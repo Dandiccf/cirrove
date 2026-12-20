@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything
-	pkgver = 0.2.0dev
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -15,7 +15,6 @@ pkgbase = cirrove
 	makedepends = kio
 	makedepends = ki18n
 	options = !lto
-	source = cirrove-0.2.0dev.tar.gz::https://github.com/Dandiccf/cirrove/archive/refs/tags/v0.2.0dev.tar.gz
 	sha256sums = SKIP
 
 pkgname = cirrove

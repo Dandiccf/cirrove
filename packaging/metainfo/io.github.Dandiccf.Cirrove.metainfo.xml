@@ -53,6 +53,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-20" type="stable">
+      <description>
+        <p>Update an existing installation with its configured accounts. This release fixes OneDrive refresh for deleted shortcuts and adds optional Folio integration on Omarchy.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-09-13" type="development">
       <description>
         <p>Development preview. Not yet released as a package.</p>

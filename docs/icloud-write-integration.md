@@ -15,8 +15,8 @@ commit `cab20511fc80276fe96d68acb3adf01b0fa4e0a9`. All seven jobs in
 [main CI](https://github.com/Dandiccf/cirrove/actions/runs/38053590436) passed;
 all nine packages were independently redownloaded and their attestations verified
 before publication. See [package versions and provenance](distribution.md#canary-2-published-snapshot).
-The retained-state deployment policy remains held; publication did not upgrade
-the regular development host.
+At publication, the retained-state deployment policy was held and the
+development host kept its previous installation.
 
 Historical checkpoints below retain their original outcomes and limits; their
 open-row counts describe their dates, not current acceptance. Later successes

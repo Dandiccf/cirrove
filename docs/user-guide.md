@@ -4,8 +4,8 @@ Cirrove puts a cloud drive into Files without copying the cloud onto your
 disk. Files appear at once; their contents download when you open them and
 stay in a bounded local cache; changes you make upload in the background.
 What you want with you when there is no network, you mark once, and Cirrove
-keeps it. OneDrive, Google Drive and the Canary's experimental iCloud
-adapter are previews with documented validation boundaries. For iCloud, start
+keeps it. OneDrive, Google Drive and the experimental iCloud adapter have
+documented validation boundaries. For iCloud, start
 with the [fresh isolated testing instructions](#icloud-development-preview).
 
 This is the guide for using it. Building it is in the [README](../README.md);
@@ -18,13 +18,16 @@ and what has been checked against a real account, and what has not, in
 **Arch:** `cirrove` contains the service and command line,
 `cirrove-desktop` the settings window, tray and Files extension, and the
 optional `cirrove-dolphin` package the KF6 plugins. The
-[0.1.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) includes
-OneDrive-focused packages and installation commands.
-[Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
-includes OneDrive, Google Drive and experimental iCloud previews. Its release
-page provides installation and verification commands for each package family.
-Use a fresh, isolated installation. Existing accounts are subject to the
-[retained-state upgrade policy](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy).
+[0.2.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0) provides
+installation and verification commands for each package family.
+
+To update an existing packaged installation, close applications using the
+mounts, install the new core and desktop packages together, and restart the
+Cirrove user service. Include the Dolphin package if you installed it
+previously. Existing accounts and local data stay in their configured state
+directory. See [retained-state upgrades](development.md#retained-state-upgrades)
+for backup and downgrade guidance.
+
 To build a committed tree instead:
 
 ```sh
@@ -138,15 +141,8 @@ is the first published snapshot with the native iCloud adapter. It is also in
 `main`, but not in 0.1.0 or Canary 1. The six registered integration criteria have
 [bounded acceptance](benchmarks/icloud-full-integration-acceptance-2026-10-10.json);
 this does not guarantee arbitrary-document fidelity or general reliability.
-The retained-state deployment policy remains
-held. Use experimental iCloud only with its
-matching binaries, a separate private state directory/socket and an empty mount
-folder. Do not open existing installed state or mix a developer installation with
-packages. Read the [deployment policy](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
-before proceeding.
-
-For a fresh isolated read-only trial, install the verified Canary 3 core package
-following its release notes. Create new private
+New iCloud accounts start read-only. For a fresh isolated read-only trial,
+install the verified 0.2.0 core package following its release notes. Create new private
 directories for state, socket and mount, with mode `0700`; substitute their
 absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -188,9 +184,9 @@ status/recovery before submitting again; do not delete journals, checkpoints or
 Stage files to make a test pass. Existing-state migration, compatible recovery and
 any installation transition are separate from this fresh read-only trial.
 
-### iWork documents in Canary 3 mounts
+### iWork documents in Cirrove mounts
 
-Canary 3 presents confirmed Pages, Numbers and Keynote packages as single
+Cirrove 0.2.0 presents confirmed Pages, Numbers and Keynote packages as single
 document files.
 Opening or inspecting a document may download its complete canonical archive to
 establish its exact size. Listing names alone does not download archives. Ordinary
@@ -404,11 +400,11 @@ deletes it in the cloud.
 
 ## Supported versions
 
-0.1.0 is the regular OneDrive-focused release. Canary prereleases are opt-in
-testing snapshots; their exact provider scope and verified assets are listed on
+0.2.0 is the current regular release. Canary prereleases are opt-in
+testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
 adds Google and excludes iCloud; [Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)
-adds the experimental iCloud preview. A Canary is not stable 0.2.0.
+adds the experimental iCloud preview.
 The supported-release policy is the latest regular release and the one before
 it for one release cycle; Canary does not replace the regular release. See
 [the compatibility matrix](compatibility.md) for recorded desktop and provider

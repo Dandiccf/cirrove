@@ -468,10 +468,7 @@ async fn icloud_login(apple_id: &str) -> Result<ICloudReadSession> {
 }
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Cirrove — your clouds, one filesystem (pre-release preview)"
-)]
+#[command(version, about = "Cirrove — your clouds, one filesystem")]
 struct Args {
     #[command(subcommand)]
     command: Command,

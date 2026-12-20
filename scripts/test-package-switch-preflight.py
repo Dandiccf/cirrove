@@ -145,10 +145,20 @@ print(json.dumps(r))
             self.run_switch(None)
 
         def test_held_retained_state_refuses_before_stop_or_remove(self):
+            policy_path = self.repo / "packaging/developer-install-policy.json"
+            policy = json.loads(policy_path.read_text())
+            policy["state"] = "held"
+            policy_path.write_text(json.dumps(policy))
             state = self.backing / ".local/state/cirrove"
             state.mkdir(parents=True)
             (state / "accounts.json").write_text("synthetic retained marker")
-            self.run_switch("package schema provenance does not attest retained local state")
+            self.run_switch("holds upgrades of retained local state")
+
+        def test_released_retained_state_reaches_switch_and_keeps_state(self):
+            state = self.backing / ".local/state/cirrove"
+            state.mkdir(parents=True)
+            (state / "accounts.json").write_text("synthetic retained marker")
+            self.run_switch(None)
 
 
 class PackageSwitchPermission(unittest.TestCase):
@@ -325,17 +335,30 @@ class PackageSwitchPortable(unittest.TestCase):
                     self.directories.remove(directory)
                     del self.entries[directory]
 
-    def test_retained_home_effective_live_and_released_all_refuse(self):
-        for route, released in [(self.home / ".local/state/cirrove", False),
-                                (Path("/var/lib/custom-effective"), False),
-                                (Path("/var/lib/custom-live"), False),
-                                (self.home / ".local/state/cirrove", True)]:
-            with self.subTest(route=str(route), released=released):
+    def test_retained_routes_follow_source_policy(self):
+        for route in [self.home / ".local/state/cirrove",
+                      Path("/var/lib/custom-effective"),
+                      Path("/var/lib/custom-live")]:
+            with self.subTest(route=str(route)):
                 self.snapshot = {"effective_state": str(Path("/var/lib/custom-effective")),
                                  "process": {"state": "/var/lib/custom-live"}}
                 self.retained = {str(route)}
-                self.policy = {"state": "released" if released else "held"}
-                self.refusal("package schema provenance does not attest retained local state")
+                self.policy["state"] = "held"
+                self.refusal("holds upgrades of retained local state")
+                self.policy["state"] = "released"
+                self.guard_call()
+
+    def test_released_retained_state_still_checks_package_storage_format(self):
+        self.policy["state"] = "released"
+        self.retained = {str(self.home / ".local/state/cirrove")}
+
+        def call():
+            with patch.object(self.guard, "package_storage_format",
+                              side_effect=self.guard.Refusal("storage format does not match")):
+                self.guard.package_preflight(ROOT)
+
+        with self.assertRaisesRegex(self.guard.Refusal, "storage format does not match"):
+            self.guard_call(call)
 
     def test_other_winning_candidates_refuse(self):
         for root in [Path("/etc/systemd/user"), self.roots[2], self.roots[3], self.roots[-1]]:

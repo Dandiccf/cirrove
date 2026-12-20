@@ -1,27 +1,24 @@
 # Distribution and installation plan
 
-[0.1.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) remains the regular
-OneDrive-focused release. [0.2.0 Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
-is the current opt-in testing snapshot with OneDrive, Google Drive and
-experimental native iCloud support. Both releases have Linux x86_64 packages.
+[0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0) is the regular
+release with OneDrive, Google Drive and experimental native iCloud support.
+The release page provides verified Linux x86_64 packages for Arch, Ubuntu
+24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
 
 ## Canary 3 published snapshot
 
 The [release page](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
 lists the verified Arch, Ubuntu 24.04 and Fedora 42 packages and their
 installation commands. `BUILD-INFO.json` records the source commit, CI run and
-package hashes. Use a fresh, isolated installation for this snapshot. The
-[deployment hold](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
-applies to installations with retained account data.
+package hashes. This historical snapshot was published for fresh, isolated
+installations under the prerelease upgrade policy.
 
 ## Canary 2 published snapshot
 
 Download packages and follow the exact installation commands on the
 [Canary 2 release page](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2).
-Use a fresh isolated installation for iCloud testing. The
-[retained-state deployment hold](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
-still applies to existing account data; do not bypass installer refusals or mix
-packages with a developer installation.
+This historical snapshot was published for fresh, isolated iCloud testing
+under the prerelease upgrade policy.
 
 | Build target | Published packages | Package metadata version |
 | --- | --- | --- |
@@ -47,9 +44,8 @@ verification commands.
 Publication does not establish a general existing-state upgrade, natural Apple
 session-expiry recovery, full document fidelity or broad desktop acceptance.
 See [iCloud's bounded acceptance](benchmarks/icloud-full-integration-acceptance-2026-10-10.json)
-and the [compatibility matrix](compatibility.md). No automatic nightly, APT or
-COPR update channel is introduced, and 0.1.0 remains GitHub's regular latest
-release.
+and the [compatibility matrix](compatibility.md). At publication, 0.1.0 remained
+GitHub's regular release. Updates are distributed as GitHub release packages.
 
 ## Distribution scope
 
@@ -309,10 +305,8 @@ milestone 6, ending with the tag itself.
 
 ## Supported versions
 
-0.1.0 is the published OneDrive-focused release. 0.2.0 Canary 3 is the published opt-in
-testing snapshot and does not replace the regular release or close the stable
-Google release gates. The supported-release policy is the latest regular release
-and the one before it for one release cycle; the distribution floor is
+0.2.0 is the current regular release. The supported-release policy is the latest
+regular release and the one before it for one release cycle. The distribution floor is
 Ubuntu 24.04 (GTK 4.14,
 libadwaita 1.5), current Fedora and current Arch, x86_64 only. Anything older
 or elsewhere may work and is not claimed. The same policy, for users, is in

@@ -5,6 +5,14 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-20
+
+- Existing installations can update in place. The regular release accepts
+  retained account state and checks the package storage formats and service
+  routes before switching from a developer installation.
+- Includes the OneDrive refresh repair, Folio integration for Omarchy, and
+  dependency updates from Canary 3. Native iCloud support remains experimental.
+
 ## 0.2.0 Canary 3 — 2026-12-20
 
 Published [testing snapshot `v0.2.0-canary.3`](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)

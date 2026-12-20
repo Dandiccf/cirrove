@@ -13,7 +13,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        0.2.0~dev
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -131,5 +131,8 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
-* Sat Sep 13 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.1.0~dev-1
+* Sun Dec 20 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.2.0-1
+- Cirrove 0.2.0 release.
+
+* Sun Sep 13 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.1.0~dev-1
 - Development build from the tree.

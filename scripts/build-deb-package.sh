@@ -23,19 +23,11 @@ done
 
 # 0.1.0~dev sorts before 0.1.0 for dpkg (tilde sorts before everything), and
 # the revision count keeps successive dev builds upgradeable.
-base=$(sed -n '1s/^cirrove (\(.*\)-[0-9]*) .*/\1/p' "$repo/packaging/debian/changelog")
-# On the commit a release is tagged at, the version is the release version and
-# nothing else. The procedure has said so since it was written -- "the package
-# version carries no suffix when `pkgver` is a release version" -- and no script
-# implemented it, so the first release build produced 0.1.0.r532.gf6ada29 and
-# would have shipped a package whose version disagrees with the tag it came
-# from. That is the exact failure the four-source version test exists to
-# prevent, one step further along: a user reporting a version that does not
-# exist.
-if [[ "$(git -C "$repo" tag --points-at HEAD)" == *"v$base"* ]]; then
-  ver="$base"
-else
+base=$(git -C "$repo" show HEAD:packaging/debian/changelog | sed -n '1s/^cirrove (\(.*\)-[0-9]*) .*/\1/p')
+if [[ "$base" == *~dev ]]; then
   ver="$base.r$(git -C "$repo" rev-list --count HEAD).g$(git -C "$repo" rev-parse --short HEAD)"
+else
+  ver="$base"
 fi
 
 work="$out/cirrove-$ver"

@@ -37,9 +37,25 @@ For a Canary such as `v0.2.0-canary.1`:
    gates open. Container installation checks do not establish clean-desktop
    browser sign-in, provider reliability, reboot acceptance or upgrades.
 
-No host installation, credential change, cloud mutation or daemon restart is
-required to publish this snapshot. The stable-release procedure below retains
-its version alignment, live acceptance and recipe verification requirements.
+Publishing this snapshot requires packages and release metadata. Host installs
+are separate from publication.
+
+## Regular 0.x releases
+
+1. State the release scope. A regular package release may include an experimental
+   provider. Keep its tested boundaries visible in the release notes.
+2. Set the workspace and package versions to the release version and update
+   the lockfile and changelog. Binary package builds use that version before
+   the tag exists. The Arch builder verifies its own local archive. The
+   standalone Arch recipe enables downloading only after it has a tag archive
+   checksum.
+3. Use the successful main-branch CI run for the release commit. Verify package
+   attestations, tag the exact commit, and verify a redownload of all draft
+   assets as for a Canary. Publish the release as GitHub's regular latest
+   release.
+4. Update the standalone Arch recipe and `.SRCINFO` with the release version
+   and checksum of the tagged archive. Verify it with
+   `scripts/verify-release-recipe.sh` before using that recipe for a source build.
 
 ## Before tagging
 

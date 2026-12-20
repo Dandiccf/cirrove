@@ -654,28 +654,26 @@ and separate mount paths:
 
 This mode still performs provider reads and normal metadata-index/cache work;
 it does not promise zero network activity or an unchanged metadata database.
-The restriction is temporary: restarting without the flag resumes normal startup
-according to the saved grants. It is not a downgrade procedure, installer-policy
-release or permission to open installed state with a development binary. The
-schema21 hold below continues to apply. The
+The restriction is temporary. Restarting without the flag resumes normal startup
+according to the saved grants. Use the upgrade guidance below for installed
+accounts. The
 [registered controls](benchmarks/icloud-recovery-only-startup-2026-10-07.json)
 distinguish synthetic journal-preservation evidence from installed acceptance.
 
 <a id="ordinary-metadata-publication-journal-schema20-held-prerelease-policy"></a>
+<a id="flat-numbers-source-journal-schema21-held-prerelease-policy"></a>
 
-### Flat Numbers source journal schema21: held prerelease policy
+### Retained-state upgrades
 
 Schema20 introduced a durable queue for publishing ordinary handoff metadata after
 its typed acknowledgement. Schema21 adds explicit flat Numbers import and
-replacement archive tags; wrapped archive tags keep their existing wire format.
+replacement archive tags. Wrapped archive tags keep their existing wire format.
 It retains the native backup-first state and native-working prerequisites
-introduced by earlier schemas. This is not permission to upgrade installed
-accounts. Canary 2 closes the six registered iCloud criteria within their
-[bounded assessment](benchmarks/icloud-full-integration-acceptance-2026-10-10.json),
-but does not lift the retained-state installation policy. Use explicitly isolated
-state, sockets, mounts and matching binaries for fresh testing. Do
-not open the user's current journal with a schema21 writer, restart the installed
-service or change package/developer installation state for these tests.
+introduced by earlier schemas. The 0.2.0 regular release uses journal schema21
+and metadata schema8. The 0.2.0 Canary packages used the same schema pair under a
+held prerelease policy. Regular 0.2.0 allows upgrades with existing Cirrove
+accounts, indexes and journals. Use isolated state, sockets and mounts when
+testing a development build.
 
 Fresh flat Numbers package uploads also use a version-2 encrypted provider
 checkpoint containing a separately derived transport receipt. The journal remains
@@ -696,17 +694,15 @@ cannot interpret those semantics. Schema20 and older writers must refuse schema2
 rather than ignore its tags or lower the version. A table being additive does not
 make the writer downgrade safe.
 
-The developer installer enforces this hold through
+The developer installer reads the source policy from
 `packaging/developer-install-policy.json`. Before building and again before its
 first installed-file copy, a read-only preflight inspects the exact user service,
 its effective command, any live process and the shipped future unit template.
 It checks the union of their state directories, using the service owner's passwd
-home rather than the caller's `XDG_STATE_HOME`. Retained account, index or journal
-markers refuse installation, including ordinary-only, disabled and read-only
-accounts. It does not parse account settings, open SQLite, read credentials or
-contact a provider. A held `--no-build` installation is also refused because the
-source policy cannot establish arbitrary build-artifact provenance. Unknown,
-ambiguous or changing routes and unsafe symlink ancestry refuse installation.
+home rather than the caller's `XDG_STATE_HOME`. Retained account, index and journal
+markers are allowed under the released policy. A held source refuses retained
+state and prebuilt `--no-build` installs. Unknown, ambiguous or changing routes
+and unsafe symlink ancestry refuse installation.
 
 A benchmark can declare a top-level `restart_embargo` object with `version: 1`,
 `hostname`, numeric `uid`, `scope: "user"`, `unit: "cirroved.service"` and
@@ -726,9 +722,9 @@ identity and bytes of the four packaged binaries. Additional unit candidates,
 unit or service-wide drop-ins, unsupported routes and changing observations refuse
 switching. Empty standard generator or transient search directories are allowed;
 a relevant unit there is refused. The current, live and packaged state routes must
-all be inspectable and empty of retained account, index or journal markers.
+all be inspectable.
 
-For supported empty state routes, the package-switch preflight queries the exact
+For supported state routes, the package-switch preflight queries the exact
 selected `cirroved` with `--storage-format-json`.
 Its versioned declaration reports the journal and metadata writer formats from
 the compiled schema constants, without opening state, mounting accounts or
@@ -739,22 +735,22 @@ policy, embargoes and retained-state markers after the queries. An old binary
 without this flag, a malformed or mismatched declaration, a timeout or a changed
 target refuses switching.
 
-**Any retained state still refuses package switching, even when the reported
-formats match and the source policy is released.** The declaration does not
-release the prerelease hold or establish package authenticity, read compatibility,
-migration safety or a safe downgrade. Inaccessible state or benchmark directories
-also refuse inspection instead of being treated as empty. Portable script controls
-run in the normal check and CI; the actual switch proof uses an isolated filesystem
-namespace with unchanged HOME and inert mutation commands.
+The released policy permits a package switch with retained state on a supported
+route with matching package formats. The held policy refuses retained state.
+The format declaration reports writer formats. Package attestations establish
+artifact provenance. Inaccessible state or benchmark directories refuse
+inspection. Portable script controls run in the normal check and CI. The switch
+fixture uses an isolated filesystem namespace and inert mutation commands.
 The [package switch evidence](benchmarks/package-switch-preflight-2026-10-04.json)
 and [developer installer evidence](benchmarks/icloud-installation-preflight-2026-10-03.json)
-establish guarded refusal, not installed iCloud transition acceptance.
+record the guarded refusal under the historical prerelease policy.
 
-Arbitrary package-manager actions and reboot still need their own checks; the
-helper does not intercept them or reserve a concurrent measurement lease. Releasing
-the source hold still requires the recovery and application acceptance above.
+The helper runs for developer installation and switching from a developer
+installation to packages. Package-manager upgrades can be performed directly
+on a packaged installation. The existing account state stays in its configured
+directory.
 
-Before any later authorized deployment, identify the actual installed version,
+Before an upgrade that needs a rollback plan, identify the actual installed version,
 state ownership and any active measurement; inventory retained uploads and dirty
 working generations using compatible read-only recovery. Export needed sealed
 and working bytes to an explicitly chosen independent local filesystem, checking

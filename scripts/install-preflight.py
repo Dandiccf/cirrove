@@ -525,8 +525,9 @@ def package_preflight(repo):
         states.add(Path(before["effective_state"]))
     if before["process"]:
         states.add(Path(before["process"]["state"]))
-    if any(retained_state(path) for path in sorted(states)):
-        raise Refusal("installation refused: package schema provenance does not attest retained local state")
+    retained = [retained_state(path) for path in sorted(states)]
+    if policy["state"] == "held" and any(retained):
+        raise Refusal("installation refused: this source holds upgrades of retained local state")
     daemon = Path("/usr/bin/cirroved")
     storage_format = package_storage_format(daemon, target["binaries"][str(daemon)], policy)
     if storage_format != package_storage_format(daemon, target["binaries"][str(daemon)], policy):
@@ -539,11 +540,11 @@ def package_preflight(repo):
     if source_policy(repo) != policy:
         raise Refusal("source installation policy changed during preflight")
     embargo(repo)
-    # A format declaration is not retained-state migration/downgrade acceptance.
-    # Recheck markers after all target reads; concurrent launch afterward still
-    # requires the documented exclusive deployment window, not this snapshot.
-    if any(retained_state(path) for path in sorted(states)):
-        raise Refusal("installation refused: package schema provenance does not attest retained local state")
+    # Recheck all routes after the target queries, including released state.
+    # A concurrent launch afterward is outside this snapshot.
+    retained = [retained_state(path) for path in sorted(states)]
+    if policy["state"] == "held" and any(retained):
+        raise Refusal("installation refused: this source holds upgrades of retained local state")
 
 
 def main(argv=None):
