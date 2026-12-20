@@ -2,9 +2,9 @@
 
 Folio can browse Cirrove's FUSE mounts as directories under `~/Cloud`, including
 from an application's Open dialog. The optional Cirrove plugin for Folio 0.8.7
-adds a sidebar section for mounted drives, **Keep Offline** and **Stop Keeping
-Offline** for individual selections inside a mount, and an availability row in
-Columns view. A folder pin includes descendants. Folio's v1 plugin interface
+adds **Keep Offline** and **Stop Keeping Offline** for individual selections
+inside a mount and an availability row in Columns view. Use Folio's existing
+Cloud location to open the drives. A folder pin includes descendants. Folio's v1 plugin interface
 provides a details row for availability. File badges would require a Folio API
 extension.
 
@@ -20,8 +20,9 @@ least one Cirrove drive mounted, run:
 Press **F5** in Folio to load the plugin. The installer copies it to
 `$XDG_DATA_HOME/folio/plugins/cirrove` (`~/.local/share/folio/plugins/cirrove`
 by default). It only changes these plugin files. Rerun the installer and reload
-Folio after adding a connection or changing its mount path. Folio applies its
-menu filters from the manifest, while the sidebar polls the current daemon.
+Folio after adding a connection or changing its mount path. The manifest limits
+the menu entries to the recorded mount paths. The plugin checks the current
+daemon before offering the actions.
 Both menu entries can be present for one selection. Cirrove validates each
 request and only removes a direct pin. For inherited availability, use the
 folder where the pin was set. Press **F5** to refresh a cached detail row.

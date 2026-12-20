@@ -27,7 +27,7 @@ def manifest(mounts, address):
     # Each activation also validates the selected path with the running daemon.
     command = ["/usr/bin/python3", "-B", "./cirrove-folio.py", "--socket", address]
     under = sorted({path.rstrip("/") + "/" for path in mounts})
-    return {"folio": 1, "section": {"title": "Cirrove"},
+    return {"folio": 1,
             "poll": {"command": [*command, "poll"]},
             "details": {"command": [*command, "details"], "under": under},
             "actions": [

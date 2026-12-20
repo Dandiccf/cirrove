@@ -7,12 +7,6 @@ import os
 
 from cirrove_provider import Provider, describe, exchange, valid_path
 
-STATUS = {
-    "ready": "Mounted",
-    "starting": "Starting",
-    "sign_in_required": "Sign in again",
-    "updating_or_offline": "Updating or offline",
-}
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
     "Kept offline": "Offline verfügbar",
@@ -31,18 +25,6 @@ def mounted_accounts(provider):
     return [account for account in accounts if account.get("mounted") is True
             and account.get("account_id") and account.get("label")
             and valid_path(account.get("mount_path")) and account["mount_path"].strip("/")]
-
-
-def poll(provider):
-    items = []
-    for account in mounted_accounts(provider):
-        item = {"id": account["account_id"], "name": account["label"],
-                "icon": "drive", "open": {"path": account["mount_path"]}}
-        status = STATUS.get(account.get("state"))
-        if status:
-            item["subtitle"] = status
-        items.append(item)
-    return {"items": items, "actions": ["pin", "unpin"] if items else []}
 
 
 def details(state, language):
@@ -65,7 +47,7 @@ def details(state, language):
 
 def run(provider, command, path=None, language="en"):
     if command == "poll":
-        return poll(provider)
+        return {"actions": ["pin", "unpin"] if mounted_accounts(provider) else []}
     if not valid_path(path):
         return [] if command == "details" else {"error": "Choose an item in a mounted Cirrove drive."}
 
@@ -102,7 +84,7 @@ def main():
     try:
         result = run(Provider(args.socket), args.command, args.path, os.environ.get("FOLIO_LANGUAGE", "en"))
     except CONTROL_ERRORS:
-        result = {"poll": {"items": [], "actions": []}, "details": []}.get(
+        result = {"poll": {"actions": []}, "details": []}.get(
             args.command, {"error": "Cirrove is unavailable. Check the Cirrove window."})
     print(json.dumps(result))
 

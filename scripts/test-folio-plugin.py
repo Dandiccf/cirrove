@@ -69,10 +69,11 @@ class FolioPlugin(unittest.TestCase):
     def action(self, action, path):
         return self.hook(next(item["command"] for item in self.manifest["actions"] if item["id"] == action), path)
 
-    def test_sidebar_and_details_use_only_the_local_index(self):
+    def test_actions_and_details_use_the_local_index_without_adding_places(self):
         poll = self.hook(self.manifest["poll"]["command"])
-        self.assertEqual(poll["items"], [{"id": "fixture", "name": "Test drive", "icon": "drive",
-                                         "open": {"path": ACCOUNT["mount_path"]}, "subtitle": "Sign in again"}])
+        self.assertEqual(poll, {"actions": ["pin", "unpin"]})
+        self.assertNotIn("section", self.manifest)
+        self.assertNotIn("view", self.manifest)
         details = self.manifest["details"]
         self.assertEqual(details["under"], [ACCOUNT["mount_path"] + "/"])
         self.assertEqual(self.hook(details["command"], ACCOUNT["mount_path"] + "/File with spaces"),
@@ -83,7 +84,7 @@ class FolioPlugin(unittest.TestCase):
                          [["Cirrove availability", "Offline-Vormerkung für Ordner"]])
         self.server.capabilities.clear()
         self.assertEqual(self.hook(details["command"], ACCOUNT["mount_path"] + "/file"), [])
-        self.assertEqual(self.hook(self.manifest["poll"]["command"]), {"items": [], "actions": []})
+        self.assertEqual(self.hook(self.manifest["poll"]["command"]), {"actions": []})
         self.assertNotIn("paths", [verb for verb, _ in self.server.requests])
 
     def test_pin_scope_and_inherited_pin(self):
