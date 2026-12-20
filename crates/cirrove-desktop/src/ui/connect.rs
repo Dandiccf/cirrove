@@ -24,6 +24,7 @@ use std::{
 const GOOGLE_PROVIDER: u32 = 1;
 const ICLOUD_PROVIDER: u32 = 2;
 const DROPBOX_PROVIDER: u32 = 3;
+const NEXTCLOUD_PROVIDER: u32 = 4;
 
 struct Form {
     dialog: adw::Dialog,
@@ -39,6 +40,7 @@ struct Form {
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
     dropbox_client: adw::EntryRow,
+    nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
     apple_code: adw::PasswordEntryRow,
@@ -88,6 +90,16 @@ impl Form {
                     }
             }
             DROPBOX_PROVIDER => !self.dropbox_client.text().trim().is_empty(),
+            NEXTCLOUD_PROVIDER => {
+                glib::Uri::parse(self.nextcloud_server.text().trim(), glib::UriFlags::NONE)
+                    .is_ok_and(|uri| {
+                        uri.scheme().eq_ignore_ascii_case("https")
+                            && uri.host().is_some_and(|host| !host.is_empty())
+                            && uri.userinfo().is_none()
+                            && uri.query().is_none()
+                            && uri.fragment().is_none()
+                    })
+            }
             _ => !self.client.text().trim().is_empty() && !self.tenant.text().trim().is_empty(),
         };
         let ready = accounts::valid_label(self.name.text().trim())
@@ -108,7 +120,12 @@ impl Form {
         }
         let choosing = !busy && self.icloud_session.borrow().is_none();
         self.name.set_sensitive(choosing);
-        for row in [&self.client, &self.tenant, &self.dropbox_client] {
+        for row in [
+            &self.client,
+            &self.tenant,
+            &self.dropbox_client,
+            &self.nextcloud_server,
+        ] {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
@@ -180,6 +197,7 @@ pub(super) fn present(ui: &Rc<Window>) {
             &gettext("Google Drive"),
             &gettext("iCloud Drive"),
             "Dropbox",
+            "Nextcloud",
         ]))
         .build();
     drive.add(&provider);
@@ -238,8 +256,13 @@ pub(super) fn present(ui: &Rc<Window>) {
         .title(gettext("Dropbox app key"))
         .visible(false)
         .build();
+    let nextcloud_server = adw::EntryRow::builder()
+        .title(gettext("Nextcloud server URL"))
+        .visible(false)
+        .build();
     sign.add(&google_client);
     sign.add(&dropbox_client);
+    sign.add(&nextcloud_server);
     sign.add(&client);
     sign.add(&tenant);
     sign.add(&apple_id);
@@ -318,6 +341,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         google_client_path: RefCell::new(None),
         existing_google_account,
         dropbox_client,
+        nextcloud_server,
         apple_id,
         apple_password,
         apple_code,
@@ -353,18 +377,21 @@ pub(super) fn present(ui: &Rc<Window>) {
             let google = selected == GOOGLE_PROVIDER;
             let icloud = selected == ICLOUD_PROVIDER;
             let dropbox = selected == DROPBOX_PROVIDER;
+            let nextcloud = selected == NEXTCLOUD_PROVIDER;
             *form.icloud_session.borrow_mut() = None;
             form.apple_password.set_text("");
             form.apple_code.set_text("");
             form.apple_id.set_sensitive(true);
             form.dialog.set_content_height(if google || icloud { 800 } else { 660 });
-            form.client.set_visible(!google && !icloud && !dropbox);
-            form.tenant.set_visible(!google && !icloud && !dropbox);
+            let microsoft = !google && !icloud && !dropbox && !nextcloud;
+            form.client.set_visible(microsoft);
+            form.tenant.set_visible(microsoft);
             form.dropbox_client.set_visible(dropbox);
+            form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
             form.apple_code.set_visible(false);
-            form.writable.set_visible(!dropbox);
+            form.writable.set_visible(!dropbox && !nextcloud);
             // A previous provider's consent choice is not an iCloud opt-in.
             if icloud { form.writable.set_active(false); }
             form.name.set_sensitive(true);
@@ -379,6 +406,8 @@ pub(super) fn present(ui: &Rc<Window>) {
                 gettext("Sign in with Google")
             } else if dropbox {
                 gettext("Sign in with Dropbox")
+            } else if nextcloud {
+                gettext("Sign in to Nextcloud")
             } else {
                 gettext("Sign in with Microsoft")
             });
@@ -388,6 +417,8 @@ pub(super) fn present(ui: &Rc<Window>) {
                 gettext("Google sign-in")
             } else if dropbox {
                 gettext("Dropbox sign-in")
+            } else if nextcloud {
+                gettext("Nextcloud sign-in")
             } else {
                 gettext("Microsoft sign-in")
             });
@@ -400,6 +431,8 @@ pub(super) fn present(ui: &Rc<Window>) {
                     &gettext("Enter your Dropbox app key and register {} as the redirect URI in the Dropbox App Console. Cirrove connects to Dropbox in read-only mode."),
                     &[&format!("http://localhost:{}/", cirrove_auth::dropbox::REDIRECT_PORT)],
                 )
+            } else if nextcloud {
+                gettext("Enter the HTTPS address of your Nextcloud server. Approve access in your browser to connect your home files in read-only mode.")
             } else { gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from.") }));
             form.check();
         });
@@ -434,6 +467,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         &form.client,
         &form.tenant,
         &form.dropbox_client,
+        &form.nextcloud_server,
         &form.apple_id,
     ] {
         let form = form.clone();
@@ -512,6 +546,10 @@ pub(super) fn present(ui: &Rc<Window>) {
 
 fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, state: &Path) {
     let selected = form.provider.selected();
+    if selected == NEXTCLOUD_PROVIDER {
+        begin_nextcloud(form, ui, runtime, state);
+        return;
+    }
     if selected == ICLOUD_PROVIDER {
         begin_icloud(form, ui, runtime, state);
         return;
@@ -598,6 +636,53 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             }
             Ok(Err(error)) => form.set_busy(false, &error),
             Err(_) => form.set_busy(false, "The sign-in did not finish."),
+        }
+    });
+}
+
+fn begin_nextcloud(
+    form: &Rc<Form>,
+    ui: &Rc<Window>,
+    runtime: &tokio::runtime::Handle,
+    state: &Path,
+) {
+    let Some(folder) = form.folder_path.borrow().clone() else {
+        return;
+    };
+    let state = state.to_path_buf();
+    let label = form.name.text().trim().to_owned();
+    let server = form.nextcloud_server.text().trim().to_owned();
+    let cancel = form.cancel.clone();
+    form.set_busy(true, &gettext("Your browser opens the Nextcloud sign-in."));
+    let (send, receive) = tokio::sync::oneshot::channel();
+    runtime.spawn_blocking(move || {
+        let result = tokio::runtime::Handle::current()
+            .block_on(accounts::connect_nextcloud(
+                state, label, server, folder, cancel,
+            ))
+            .map_err(|error| format!("{error:#}"));
+        let _ = send.send(result);
+    });
+    let form = form.clone();
+    let weak = Rc::downgrade(ui);
+    glib::spawn_future_local(async move {
+        let result = receive.await;
+        if form.cancel.is_cancelled() {
+            return;
+        }
+        match result {
+            Ok(Ok(account)) => {
+                form.dialog.close();
+                if let Some(ui) = weak.upgrade() {
+                    ui.notify(&fill(
+                        &gettext("Connected {0} read-only. Its files appear in {1}."),
+                        &[&account.label, &account.mount_path.to_string_lossy()],
+                    ));
+                    ui.refresh();
+                }
+            }
+            Ok(Err(error)) => form.set_busy(false, &error),
+            Err(_) => form.set_busy(false, &gettext("The sign-in did not finish.")),
         }
     });
 }

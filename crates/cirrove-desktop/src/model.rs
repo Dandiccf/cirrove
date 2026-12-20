@@ -604,6 +604,7 @@ impl Overview {
                         }
                         cirrove_auth::AppRegistration::ICloud => "iCloud Drive".into(),
                         cirrove_auth::AppRegistration::Dropbox { .. } => "Dropbox".into(),
+                        cirrove_auth::AppRegistration::Nextcloud { .. } => "Nextcloud".into(),
                     },
                     username: account.identity.username.clone(),
                     tenant: account.identity.tenant_id.clone(),
@@ -677,6 +678,7 @@ impl Overview {
                     supports_writes: !matches!(
                         account.registration,
                         cirrove_auth::AppRegistration::Dropbox { .. }
+                            | cirrove_auth::AppRegistration::Nextcloud { .. }
                     ),
                     supports_native_import: snapshot
                         .capabilities

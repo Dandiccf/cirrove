@@ -810,6 +810,17 @@ enum Command {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
+    /// Connect a Nextcloud home read-only through the server's browser login.
+    ConnectNextcloud {
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        mount_path: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// Experimental iCloud Drive connection; defaults to locally enforced read-only.
     ConnectIcloud {
         #[arg(long)]
@@ -1697,6 +1708,30 @@ async fn main() -> Result<()> {
                 .id
                 .clone();
             let account = pending.finish(&drive).await?;
+            println!(
+                "Connected {} read-only at {}",
+                account.label,
+                account.mount_path.display()
+            );
+        }
+        Command::ConnectNextcloud {
+            label,
+            server,
+            mount_path,
+            state_dir: state,
+        } => {
+            let state = match state {
+                Some(path) => path,
+                None => state_dir()?,
+            };
+            let account = cirrove_service::accounts::connect_nextcloud(
+                state,
+                label,
+                server,
+                mount_path,
+                cirrove_core::CancellationToken::new(),
+            )
+            .await?;
             println!(
                 "Connected {} read-only at {}",
                 account.label,

@@ -93,6 +93,10 @@ pub enum AppRegistration {
     },
     /// Native Apple sign-in uses a keyring-backed web session, not OAuth.
     ICloud,
+    /// Nextcloud uses Login Flow v2 against the user's chosen HTTPS instance.
+    Nextcloud {
+        server: String,
+    },
 }
 impl AppRegistration {
     pub fn provider_id(&self) -> &'static str {
@@ -101,6 +105,7 @@ impl AppRegistration {
             Self::Google { .. } => "googledrive",
             Self::Dropbox { .. } => "dropbox",
             Self::ICloud => "icloud",
+            Self::Nextcloud { .. } => "nextcloud",
         }
     }
     pub fn client_id(&self) -> &str {
@@ -108,7 +113,7 @@ impl AppRegistration {
             Self::Microsoft { client_id, .. }
             | Self::Google { client_id }
             | Self::Dropbox { client_id } => client_id,
-            Self::ICloud => "",
+            Self::ICloud | Self::Nextcloud { .. } => "",
         }
     }
     /// Empty for providers without a Microsoft tenant selection. Retained for
@@ -116,7 +121,9 @@ impl AppRegistration {
     pub fn authority(&self) -> &str {
         match self {
             Self::Microsoft { authority, .. } => authority,
-            Self::Google { .. } | Self::Dropbox { .. } | Self::ICloud => "",
+            Self::Google { .. } | Self::Dropbox { .. } | Self::ICloud | Self::Nextcloud { .. } => {
+                ""
+            }
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -154,7 +161,7 @@ impl AppRegistration {
                     bail!("invalid Dropbox app key");
                 }
             }
-            Self::ICloud => {}
+            Self::ICloud | Self::Nextcloud { .. } => {}
         }
         Ok(())
     }
@@ -176,6 +183,7 @@ impl AppRegistration {
             }
             .into()),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
     fn scopes(&self, access: AccessMode) -> Result<&'static str> {
@@ -188,6 +196,7 @@ impl AppRegistration {
             Self::Dropbox { .. } if access == AccessMode::ReadOnly => Ok(dropbox::SCOPES),
             Self::Dropbox { .. } => bail!("Dropbox connections are read-only"),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
     fn validate_grant(&self, access: AccessMode, granted: Option<&str>) -> Result<()> {
@@ -197,13 +206,14 @@ impl AppRegistration {
             Self::Google { .. } => google::validate_grant(access, granted),
             Self::Dropbox { .. } => dropbox::validate_grant(granted),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identity {
-    /// Microsoft tenant or Dropbox home namespace. Empty for Google and iCloud.
+    /// Microsoft tenant or Dropbox home namespace. Empty for other providers.
     pub tenant_id: String,
     pub subject: String,
     pub username: String,
@@ -900,6 +910,7 @@ impl TokenBroker {
                 }
                 AppRegistration::Dropbox { .. } => dropbox::ACCOUNT_URL,
                 AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+                AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
             }
             .into(),
             app,
@@ -989,6 +1000,7 @@ impl TokenBroker {
                 }
             }
             AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+            AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
         }
         let next = credentials_for(&self.app, reply, Some(previous), previous.access)?;
         // Persist rotation before using the new token; a keyring failure is visible.

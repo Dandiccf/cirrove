@@ -985,6 +985,7 @@ impl Window {
             "googledrive" => gettext("Google account"),
             "icloud" => gettext("Apple Account"),
             "dropbox" => gettext("Dropbox account"),
+            "nextcloud" => gettext("Nextcloud account"),
             _ => gettext("Microsoft account"),
         });
         row.identity.set_subtitle(&card.username);

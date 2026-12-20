@@ -1600,3 +1600,29 @@ msgstr ""
 #: crates/cirrove-desktop/src/ui/connect.rs:545
 msgid "Your browser opens the Dropbox sign-in."
 msgstr ""
+
+#: crates/cirrove-desktop/src/ui.rs:987
+msgid "Nextcloud account"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:245
+msgid "Nextcloud server URL"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:387
+msgid "Sign in to Nextcloud"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:396
+msgid "Nextcloud sign-in"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:405
+msgid ""
+"Enter the HTTPS address of your Nextcloud server. Approve access in your "
+"browser to connect your home files in read-only mode."
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:616
+msgid "Your browser opens the Nextcloud sign-in."
+msgstr ""

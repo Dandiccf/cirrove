@@ -83,8 +83,11 @@ currently bundled; another project's client ID is never substituted.
       Files API. Validate first sign-in, remote moves and deletions, offline
       reopening, and restart on a live test account before broader rollout.
       A shared app registration requires Dropbox's production review.
-- [ ] Nextcloud: add a read-only Files integration through WebDAV and native
-      Login Flow v2, starting with the account's own files.
+- [ ] Nextcloud: the [read-only Files preview](nextcloud.md) uses WebDAV and
+      Login Flow v2. An isolated Nextcloud 34.0.7 installation passed browser
+      enrollment, keyring storage, and a mounted FUSE read. Validate longer
+      sessions, reconnects, and additional server configurations before broader
+      rollout.
 - [ ] Google Drive: [writable My Drive and Shared Drive previews](google-drive.md)
       have bounded live read, create, edit, rename, move, trash, conflict,
       mounted-write and recovery evidence. A selected Shared Drive was also

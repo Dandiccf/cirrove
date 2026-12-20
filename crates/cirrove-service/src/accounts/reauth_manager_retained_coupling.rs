@@ -237,7 +237,7 @@ async fn coupled(session_saved: bool) -> Result<()> {
             "headers":{"scnt":"","session_id":"","session_token":"synthetic-not-a-credential","trust_token":"","account_country":"","auth_attributes":""},
             "drive_endpoint":"https://synthetic.icloud.com/","docs_endpoint":"https://synthetic.icloud.com/","cookies":[]}).to_string());
         pending.validate_snapshot(&snapshot)?;
-        let (_operation,desired)=suspend_validated_icloud_account(&pending.state,&pending.original)?;
+        let (_operation,desired)=suspend_validated_account(&pending.state,&pending.original)?;
         anyhow::ensure!(!Settings::load(&state)?.accounts[0].enabled,"suspended account enabled before completion");
         // Keep the actual operation lock held; Manager's healer must not
         // undo this live sign-in's disable or hold the retired account owner.
