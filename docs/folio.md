@@ -60,6 +60,8 @@ behavior for items with a `deleted` facet. [Microsoft Graph driveItem delta](htt
 The installed build's failure was reproduced with a synthetic HTTP fixture. The
 repaired adapter then replayed the stored cursor against the primary drive and
 decoded one page through its final delta checkpoint, with two removals and eight
-upserts. This was an in-memory replay with GET requests. The installed daemon
-still needs a deployment permitted by the retained-state installation policy.
+upserts. This was an in-memory replay with GET requests. The regular 0.2.0
+packages include the fix. After an in-place update on the Omarchy host, all four
+configured drives mounted again and OneDrive reported `ready`. Follow the
+[Omarchy installation and update steps](../README.md#install-cirrove) to upgrade.
 The Folio plugin can be installed independently of a daemon update.
