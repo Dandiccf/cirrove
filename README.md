@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
+  <a href="#install-cirrove">Install and update</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -16,13 +17,72 @@ transfers in one place.
 
 ## Install Cirrove
 
-**[Cirrove 0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0)** is the regular Linux release.
-The release page has x86_64 packages for Arch and Omarchy, Ubuntu 24.04, and
-Fedora, with install commands and package verification. Install the core and
-desktop packages, then open **Cirrove** from your application menu.
+Download the core and desktop packages for your system, along with `SHA256SUMS`,
+from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
+The commands below use the x86_64 packages from [Cirrove 0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0).
+Open a terminal in the download folder and confirm that each package you will
+install reports `OK`.
 
-Existing installations can update their packages and keep their accounts. See
-the [installation and upgrade guide](docs/user-guide.md#installing).
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+If Cirrove is already installed, follow [Update Cirrove](#update-cirrove) before
+running your system's package command.
+
+### Omarchy and Arch Linux
+
+```bash
+sudo pacman -U ./cirrove-0.2.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.2.0-1-x86_64.pkg.tar.zst
+```
+
+On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
+**Cloud** in Folio. Folio can browse the mounted drives there by default. The
+optional [Folio integration](docs/folio.md) adds offline actions and file details.
+
+For KDE Dolphin, add `./cirrove-dolphin-0.2.0-1-x86_64.pkg.tar.zst` to the same
+command if you want the extension or already have it installed.
+
+### Ubuntu 24.04
+
+```bash
+sudo apt install ./cirrove_0.2.0-1_amd64.deb \
+  ./cirrove-desktop_0.2.0-1_amd64.deb
+```
+
+### Fedora
+
+The release RPMs are built on Fedora 42.
+
+```bash
+sudo dnf install ./cirrove-0.2.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.2.0-1.fc42.x86_64.rpm
+```
+
+For KDE Dolphin, add `./cirrove-dolphin-0.2.0-1.fc42.x86_64.rpm` to the same
+command if you want the extension or already have it installed.
+
+After a fresh install, open **Cirrove** from the app menu and
+[connect your accounts](#connecting-your-own-accounts).
+
+### Update Cirrove
+
+1. Download and verify the new release packages. Use the filenames from that
+   release in place of the examples above.
+2. Close files and applications using your Cirrove drives. Run the same package
+   command for your system with the new files, including Dolphin if you already
+   use it. Your accounts and local recovery data stay in their current directory.
+3. Restart the user service so it runs the new version, then check its status.
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user restart cirroved.service
+   cirrove status
+   ```
+
+For a source or developer installation, see the
+[installation methods](docs/development.md#the-two-ways-to-have-cirrove-installed).
 
 ## What you can do
 
