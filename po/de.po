@@ -1875,3 +1875,55 @@ msgstr "Cirrove konnte die Offline-Verfügbarkeit nicht ändern"
 
 #~ msgid "New document name (including .pages)"
 #~ msgstr "Neuer Dokumentname (einschließlich .pages)"
+
+#: crates/cirrove-desktop/src/ui.rs:987
+msgid "Dropbox account"
+msgstr "Dropbox-Konto"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:238
+msgid "Dropbox app key"
+msgstr "Dropbox-App-Schlüssel"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:381
+msgid "Sign in with Dropbox"
+msgstr "Mit Dropbox anmelden"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:390
+msgid "Dropbox sign-in"
+msgstr "Dropbox-Anmeldung"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:400
+msgid ""
+"Enter your Dropbox app key and register {} as the redirect URI in the "
+"Dropbox App Console. Cirrove connects to Dropbox in read-only mode."
+msgstr "Gib den Dropbox-App-Schlüssel ein und hinterlege {} als Weiterleitungs-URI in der Dropbox App Console. Cirrove bindet Dropbox schreibgeschützt ein."
+
+#: crates/cirrove-desktop/src/ui/connect.rs:545
+msgid "Your browser opens the Dropbox sign-in."
+msgstr "Die Dropbox-Anmeldung öffnet sich im Browser."
+
+#: crates/cirrove-desktop/src/ui.rs:987
+msgid "Nextcloud account"
+msgstr "Nextcloud-Konto"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:245
+msgid "Nextcloud server URL"
+msgstr "Nextcloud-Serveradresse"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:387
+msgid "Sign in to Nextcloud"
+msgstr "Bei Nextcloud anmelden"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:396
+msgid "Nextcloud sign-in"
+msgstr "Nextcloud-Anmeldung"
+
+#: crates/cirrove-desktop/src/ui/connect.rs:405
+msgid ""
+"Enter the HTTPS address of your Nextcloud server. Approve access in your "
+"browser to connect your home files in read-only mode."
+msgstr "Gib die HTTPS-Adresse deines Nextcloud-Servers ein. Erlaube den Zugriff im Browser, um deine Dateien schreibgeschützt einzubinden."
+
+#: crates/cirrove-desktop/src/ui/connect.rs:616
+msgid "Your browser opens the Nextcloud sign-in."
+msgstr "Die Nextcloud-Anmeldung öffnet sich im Browser."

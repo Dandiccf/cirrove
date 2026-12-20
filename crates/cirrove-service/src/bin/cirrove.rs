@@ -799,6 +799,28 @@ enum Command {
         #[arg(long)]
         write_access: bool,
     },
+    /// Connect a Dropbox home read-only using your Dropbox API app key.
+    ConnectDropbox {
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        app_key: String,
+        #[arg(long)]
+        mount_path: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Connect a Nextcloud home read-only through the server's browser login.
+    ConnectNextcloud {
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        mount_path: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// Experimental iCloud Drive connection; defaults to locally enforced read-only.
     ConnectIcloud {
         #[arg(long)]
@@ -1660,6 +1682,61 @@ async fn main() -> Result<()> {
                     account.mount_path.display()
                 );
             }
+        }
+        Command::ConnectDropbox {
+            label,
+            app_key,
+            mount_path,
+            state_dir: state,
+        } => {
+            let state = match state {
+                Some(path) => path,
+                None => state_dir()?,
+            };
+            let pending = cirrove_service::accounts::begin_connect(
+                state,
+                label,
+                cirrove_auth::AppRegistration::Dropbox { client_id: app_key },
+                mount_path,
+                cirrove_auth::AccessMode::ReadOnly,
+            )
+            .await?;
+            let drive = pending
+                .drives()
+                .first()
+                .context("Dropbox home unavailable")?
+                .id
+                .clone();
+            let account = pending.finish(&drive).await?;
+            println!(
+                "Connected {} read-only at {}",
+                account.label,
+                account.mount_path.display()
+            );
+        }
+        Command::ConnectNextcloud {
+            label,
+            server,
+            mount_path,
+            state_dir: state,
+        } => {
+            let state = match state {
+                Some(path) => path,
+                None => state_dir()?,
+            };
+            let account = cirrove_service::accounts::connect_nextcloud(
+                state,
+                label,
+                server,
+                mount_path,
+                cirrove_core::CancellationToken::new(),
+            )
+            .await?;
+            println!(
+                "Connected {} read-only at {}",
+                account.label,
+                account.mount_path.display()
+            );
         }
         Command::ConnectIcloud {
             label,

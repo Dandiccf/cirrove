@@ -21,6 +21,11 @@ use std::{
     rc::Rc,
 };
 
+const GOOGLE_PROVIDER: u32 = 1;
+const ICLOUD_PROVIDER: u32 = 2;
+const DROPBOX_PROVIDER: u32 = 3;
+const NEXTCLOUD_PROVIDER: u32 = 4;
+
 struct Form {
     dialog: adw::Dialog,
     stack: gtk::Stack,
@@ -34,6 +39,8 @@ struct Form {
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
+    dropbox_client: adw::EntryRow,
+    nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
     apple_code: adw::PasswordEntryRow,
@@ -70,18 +77,28 @@ impl Form {
         *self.folder_path.borrow_mut() = path;
         self.check();
     }
-    /// Sign-in waits for a usable name and folder. Microsoft also needs an
-    /// application ID; Google uses Cirrove's Desktop OAuth app by default.
+    /// Sign-in waits for a usable name, folder and provider configuration.
     fn check(&self) {
         let provider_ready = match self.provider.selected() {
-            1 => true,
-            2 => {
+            GOOGLE_PROVIDER => true,
+            ICLOUD_PROVIDER => {
                 !self.apple_id.text().trim().is_empty()
                     && if self.icloud_session.borrow().is_some() {
                         !self.apple_code.text().trim().is_empty()
                     } else {
                         !self.apple_password.text().is_empty()
                     }
+            }
+            DROPBOX_PROVIDER => !self.dropbox_client.text().trim().is_empty(),
+            NEXTCLOUD_PROVIDER => {
+                glib::Uri::parse(self.nextcloud_server.text().trim(), glib::UriFlags::NONE)
+                    .is_ok_and(|uri| {
+                        uri.scheme().eq_ignore_ascii_case("https")
+                            && uri.host().is_some_and(|host| !host.is_empty())
+                            && uri.userinfo().is_none()
+                            && uri.query().is_none()
+                            && uri.fragment().is_none()
+                    })
             }
             _ => !self.client.text().trim().is_empty() && !self.tenant.text().trim().is_empty(),
         };
@@ -103,7 +120,12 @@ impl Form {
         }
         let choosing = !busy && self.icloud_session.borrow().is_none();
         self.name.set_sensitive(choosing);
-        for row in [&self.client, &self.tenant] {
+        for row in [
+            &self.client,
+            &self.tenant,
+            &self.dropbox_client,
+            &self.nextcloud_server,
+        ] {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
@@ -174,6 +196,8 @@ pub(super) fn present(ui: &Rc<Window>) {
             "OneDrive",
             &gettext("Google Drive"),
             &gettext("iCloud Drive"),
+            "Dropbox",
+            "Nextcloud",
         ]))
         .build();
     drive.add(&provider);
@@ -228,7 +252,17 @@ pub(super) fn present(ui: &Rc<Window>) {
         .visible(false)
         .build();
     google_client.add_suffix(&gtk::Image::from_icon_name("document-open-symbolic"));
+    let dropbox_client = adw::EntryRow::builder()
+        .title(gettext("Dropbox app key"))
+        .visible(false)
+        .build();
+    let nextcloud_server = adw::EntryRow::builder()
+        .title(gettext("Nextcloud server URL"))
+        .visible(false)
+        .build();
     sign.add(&google_client);
+    sign.add(&dropbox_client);
+    sign.add(&nextcloud_server);
     sign.add(&client);
     sign.add(&tenant);
     sign.add(&apple_id);
@@ -306,6 +340,8 @@ pub(super) fn present(ui: &Rc<Window>) {
         google_client,
         google_client_path: RefCell::new(None),
         existing_google_account,
+        dropbox_client,
+        nextcloud_server,
         apple_id,
         apple_password,
         apple_code,
@@ -337,19 +373,25 @@ pub(super) fn present(ui: &Rc<Window>) {
     {
         let form = form.clone();
         form.provider.clone().connect_selected_notify(move |_| {
-            let google = form.provider.selected() == 1;
-            let icloud = form.provider.selected() == 2;
+            let selected = form.provider.selected();
+            let google = selected == GOOGLE_PROVIDER;
+            let icloud = selected == ICLOUD_PROVIDER;
+            let dropbox = selected == DROPBOX_PROVIDER;
+            let nextcloud = selected == NEXTCLOUD_PROVIDER;
             *form.icloud_session.borrow_mut() = None;
             form.apple_password.set_text("");
             form.apple_code.set_text("");
             form.apple_id.set_sensitive(true);
             form.dialog.set_content_height(if google || icloud { 800 } else { 660 });
-            form.client.set_visible(!google && !icloud);
-            form.tenant.set_visible(!google && !icloud);
+            let microsoft = !google && !icloud && !dropbox && !nextcloud;
+            form.client.set_visible(microsoft);
+            form.tenant.set_visible(microsoft);
+            form.dropbox_client.set_visible(dropbox);
+            form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
             form.apple_code.set_visible(false);
-            form.writable.set_visible(true);
+            form.writable.set_visible(!dropbox && !nextcloud);
             // A previous provider's consent choice is not an iCloud opt-in.
             if icloud { form.writable.set_active(false); }
             form.name.set_sensitive(true);
@@ -362,6 +404,10 @@ pub(super) fn present(ui: &Rc<Window>) {
                 gettext("Sign in to iCloud")
             } else if google {
                 gettext("Sign in with Google")
+            } else if dropbox {
+                gettext("Sign in with Dropbox")
+            } else if nextcloud {
+                gettext("Sign in to Nextcloud")
             } else {
                 gettext("Sign in with Microsoft")
             });
@@ -369,6 +415,10 @@ pub(super) fn present(ui: &Rc<Window>) {
                 gettext("Apple sign-in")
             } else if google {
                 gettext("Google sign-in")
+            } else if dropbox {
+                gettext("Dropbox sign-in")
+            } else if nextcloud {
+                gettext("Nextcloud sign-in")
             } else {
                 gettext("Microsoft sign-in")
             });
@@ -376,6 +426,13 @@ pub(super) fn present(ui: &Rc<Window>) {
                 gettext("Use your regular Apple Account password. A trusted-device code may be required. Allow changes applies only to ordinary files.")
             } else if google {
                 gettext("My Drive and Shared Drives can be connected. Allow changes enables edits to ordinary files. Google Docs and Sheets appear as read-only export packages.")
+            } else if dropbox {
+                fill(
+                    &gettext("Enter your Dropbox app key and register {} as the redirect URI in the Dropbox App Console. Cirrove connects to Dropbox in read-only mode."),
+                    &[&format!("http://localhost:{}/", cirrove_auth::dropbox::REDIRECT_PORT)],
+                )
+            } else if nextcloud {
+                gettext("Enter the HTTPS address of your Nextcloud server. Approve access in your browser to connect your home files in read-only mode.")
             } else { gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from.") }));
             form.check();
         });
@@ -406,7 +463,13 @@ pub(super) fn present(ui: &Rc<Window>) {
             .clone()
             .connect_changed(move |_| form.update_default_folder());
     }
-    for row in [&form.client, &form.tenant, &form.apple_id] {
+    for row in [
+        &form.client,
+        &form.tenant,
+        &form.dropbox_client,
+        &form.nextcloud_server,
+        &form.apple_id,
+    ] {
         let form = form.clone();
         row.connect_changed(move |_| form.check());
     }
@@ -455,7 +518,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     for row in [&form.apple_password, &form.apple_code] {
         let form = form.clone();
         row.connect_entry_activated(move |_| {
-            if form.provider.selected() == 2 && form.sign_in.is_sensitive() {
+            if form.provider.selected() == ICLOUD_PROVIDER && form.sign_in.is_sensitive() {
                 form.sign_in.emit_clicked();
             }
         });
@@ -482,7 +545,12 @@ pub(super) fn present(ui: &Rc<Window>) {
 }
 
 fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, state: &Path) {
-    if form.provider.selected() == 2 {
+    let selected = form.provider.selected();
+    if selected == NEXTCLOUD_PROVIDER {
+        begin_nextcloud(form, ui, runtime, state);
+        return;
+    }
+    if selected == ICLOUD_PROVIDER {
         begin_icloud(form, ui, runtime, state);
         return;
     }
@@ -490,14 +558,21 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     let Some(folder) = form.folder_path.borrow().clone() else {
         return;
     };
-    let google = form.provider.selected() == 1;
+    let google = selected == GOOGLE_PROVIDER;
+    let dropbox = selected == DROPBOX_PROVIDER;
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
-    let app = AppRegistration::Microsoft {
-        client_id: form.client.text().trim().to_owned(),
-        authority: form.tenant.text().trim().to_owned(),
+    let app = if dropbox {
+        AppRegistration::Dropbox {
+            client_id: form.dropbox_client.text().trim().to_owned(),
+        }
+    } else {
+        AppRegistration::Microsoft {
+            client_id: form.client.text().trim().to_owned(),
+            authority: form.tenant.text().trim().to_owned(),
+        }
     };
-    let access = if form.writable.is_active() {
+    let access = if !dropbox && form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly
@@ -505,6 +580,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     form.set_busy(
         true,
         &if google { gettext("Your browser opens the Google sign-in. Choose the account there; this window continues when it is done.") }
+        else if dropbox { gettext("Your browser opens the Dropbox sign-in.") }
         else { gettext("Your browser opens the Microsoft sign-in. Choose the account there; this window continues when it is done.") },
     );
     let state = state.to_path_buf();
@@ -560,6 +636,53 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             }
             Ok(Err(error)) => form.set_busy(false, &error),
             Err(_) => form.set_busy(false, "The sign-in did not finish."),
+        }
+    });
+}
+
+fn begin_nextcloud(
+    form: &Rc<Form>,
+    ui: &Rc<Window>,
+    runtime: &tokio::runtime::Handle,
+    state: &Path,
+) {
+    let Some(folder) = form.folder_path.borrow().clone() else {
+        return;
+    };
+    let state = state.to_path_buf();
+    let label = form.name.text().trim().to_owned();
+    let server = form.nextcloud_server.text().trim().to_owned();
+    let cancel = form.cancel.clone();
+    form.set_busy(true, &gettext("Your browser opens the Nextcloud sign-in."));
+    let (send, receive) = tokio::sync::oneshot::channel();
+    runtime.spawn_blocking(move || {
+        let result = tokio::runtime::Handle::current()
+            .block_on(accounts::connect_nextcloud(
+                state, label, server, folder, cancel,
+            ))
+            .map_err(|error| format!("{error:#}"));
+        let _ = send.send(result);
+    });
+    let form = form.clone();
+    let weak = Rc::downgrade(ui);
+    glib::spawn_future_local(async move {
+        let result = receive.await;
+        if form.cancel.is_cancelled() {
+            return;
+        }
+        match result {
+            Ok(Ok(account)) => {
+                form.dialog.close();
+                if let Some(ui) = weak.upgrade() {
+                    ui.notify(&fill(
+                        &gettext("Connected {0} read-only. Its files appear in {1}."),
+                        &[&account.label, &account.mount_path.to_string_lossy()],
+                    ));
+                    ui.refresh();
+                }
+            }
+            Ok(Err(error)) => form.set_busy(false, &error),
+            Err(_) => form.set_busy(false, &gettext("The sign-in did not finish.")),
         }
     });
 }

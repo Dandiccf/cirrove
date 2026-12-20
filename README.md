@@ -107,6 +107,12 @@ show which workflows have been checked on real accounts and in synthetic tests.
 | **Microsoft OneDrive** | On-demand reads, offline pins, ordinary-file writes, and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
 | **Google Drive** | My Drive and selected Shared Drives, with ordinary-file writes and offline pins. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
 | **Apple iCloud Drive** | Experimental native sign-in, on-demand reads, and opt-in ordinary-file writes. Native iWork archive-copy workflows have separate [tested boundaries](#icloud-integration-progress). | [iCloud development preview](docs/user-guide.md#icloud-development-preview) |
+| **Dropbox** | Read-only personal home, on-demand reads and offline pins in the development build. | [Dropbox setup](docs/dropbox.md) |
+| **Nextcloud** | Read-only home files, on-demand reads and offline pins in the development build. | [Nextcloud setup](docs/nextcloud.md) |
+
+Dropbox and Nextcloud are development previews available when building the
+current source. The published 0.2.0 packages cover OneDrive, Google Drive, and
+the experimental iCloud Drive integration.
 
 ## Connecting your own accounts
 
@@ -118,6 +124,10 @@ show which workflows have been checked on real accounts and in synthetic tests.
 - **iCloud Drive** starts with a read-only connection.
   The [user guide](docs/user-guide.md#icloud-development-preview) covers access
   and the additional write opt-in.
+- **Dropbox** uses your own Dropbox API app key in the development build. See
+  [Dropbox setup](docs/dropbox.md) for the read permissions and browser callback.
+- **Nextcloud** uses the browser login on your HTTPS server. See
+  [Nextcloud setup](docs/nextcloud.md) for the development preview.
 
 ## Build and try
 

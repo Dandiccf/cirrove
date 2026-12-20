@@ -1,5 +1,6 @@
 //! Browser OAuth/PKCE, provider-specific OIDC identity and shared keyring refresh.
 //! No raw token, callback URL or provider response is used in errors or logs.
+pub mod dropbox;
 pub mod google;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -87,21 +88,32 @@ pub enum AppRegistration {
     Google {
         client_id: String,
     },
+    Dropbox {
+        client_id: String,
+    },
     /// Native Apple sign-in uses a keyring-backed web session, not OAuth.
     ICloud,
+    /// Nextcloud uses Login Flow v2 against the user's chosen HTTPS instance.
+    Nextcloud {
+        server: String,
+    },
 }
 impl AppRegistration {
     pub fn provider_id(&self) -> &'static str {
         match self {
             Self::Microsoft { .. } => "onedrive",
             Self::Google { .. } => "googledrive",
+            Self::Dropbox { .. } => "dropbox",
             Self::ICloud => "icloud",
+            Self::Nextcloud { .. } => "nextcloud",
         }
     }
     pub fn client_id(&self) -> &str {
         match self {
-            Self::Microsoft { client_id, .. } | Self::Google { client_id } => client_id,
-            Self::ICloud => "",
+            Self::Microsoft { client_id, .. }
+            | Self::Google { client_id }
+            | Self::Dropbox { client_id } => client_id,
+            Self::ICloud | Self::Nextcloud { .. } => "",
         }
     }
     /// Empty for providers without a Microsoft tenant selection. Retained for
@@ -109,8 +121,9 @@ impl AppRegistration {
     pub fn authority(&self) -> &str {
         match self {
             Self::Microsoft { authority, .. } => authority,
-            Self::Google { .. } => "",
-            Self::ICloud => "",
+            Self::Google { .. } | Self::Dropbox { .. } | Self::ICloud | Self::Nextcloud { .. } => {
+                ""
+            }
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -138,7 +151,17 @@ impl AppRegistration {
                     bail!("invalid Google client ID");
                 }
             }
-            Self::ICloud => {}
+            Self::Dropbox { client_id } => {
+                if client_id.is_empty()
+                    || client_id.len() > 128
+                    || !client_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    bail!("invalid Dropbox app key");
+                }
+            }
+            Self::ICloud | Self::Nextcloud { .. } => {}
         }
         Ok(())
     }
@@ -153,7 +176,14 @@ impl AppRegistration {
                 "https://oauth2.googleapis.com/token"
             }
             .into()),
+            Self::Dropbox { .. } => Ok(if path == "authorize" {
+                "https://www.dropbox.com/oauth2/authorize"
+            } else {
+                "https://api.dropboxapi.com/oauth2/token"
+            }
+            .into()),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
     fn scopes(&self, access: AccessMode) -> Result<&'static str> {
@@ -163,7 +193,10 @@ impl AppRegistration {
                 AccessMode::ReadOnly => google::SCOPES,
                 AccessMode::ReadWrite => google::WRITE_SCOPES,
             }),
+            Self::Dropbox { .. } if access == AccessMode::ReadOnly => Ok(dropbox::SCOPES),
+            Self::Dropbox { .. } => bail!("Dropbox connections are read-only"),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
     fn validate_grant(&self, access: AccessMode, granted: Option<&str>) -> Result<()> {
@@ -171,13 +204,16 @@ impl AppRegistration {
         match self {
             Self::Microsoft { .. } => access.validate_grant(granted),
             Self::Google { .. } => google::validate_grant(access, granted),
+            Self::Dropbox { .. } => dropbox::validate_grant(granted),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identity {
+    /// Microsoft tenant or Dropbox home namespace. Empty for other providers.
     pub tenant_id: String,
     pub subject: String,
     pub username: String,
@@ -476,7 +512,14 @@ impl PendingLogin {
     pub async fn with_access(app: AppRegistration, access: AccessMode) -> Result<Self> {
         app.validate()?;
         app.scopes(access)?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let dropbox = matches!(app, AppRegistration::Dropbox { .. });
+        let listener = if dropbox {
+            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, dropbox::REDIRECT_PORT))
+                .await
+                .context("cannot open the Dropbox callback port; close another sign-in and retry")?
+        } else {
+            TcpListener::bind("127.0.0.1:0").await?
+        };
         // Microsoft ignores localhost redirect ports; register http://localhost.
         let redirect = Url::parse(&format!(
             "http://{}:{}/",
@@ -495,21 +538,28 @@ impl PendingLogin {
             ("client_id", app.client_id()),
             ("response_type", "code"),
             ("redirect_uri", redirect.as_str()),
-            ("response_mode", "query"),
             ("scope", app.scopes(access)?),
             ("state", state.secret()),
-            ("nonce", nonce.secret()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
-            (
-                "prompt",
-                if matches!(app, AppRegistration::Google { .. }) {
-                    "consent select_account"
-                } else {
-                    "select_account"
-                },
-            ),
         ]);
+        if dropbox {
+            url.query_pairs_mut()
+                .append_pair("token_access_type", "offline");
+        } else {
+            url.query_pairs_mut().extend_pairs([
+                ("response_mode", "query"),
+                ("nonce", nonce.secret()),
+                (
+                    "prompt",
+                    if matches!(app, AppRegistration::Google { .. }) {
+                        "consent select_account"
+                    } else {
+                        "select_account"
+                    },
+                ),
+            ]);
+        }
         if matches!(app, AppRegistration::Google { .. }) {
             url.query_pairs_mut().append_pair("access_type", "offline");
         }
@@ -581,8 +631,10 @@ impl PendingLogin {
             ("code", code.as_str()),
             ("redirect_uri", self.redirect.as_str()),
             ("code_verifier", self.verifier.secret()),
-            ("scope", self.app.scopes(self.access)?),
         ];
+        if !matches!(self.app, AppRegistration::Dropbox { .. }) {
+            form.push(("scope", self.app.scopes(self.access)?));
+        }
         if let Some(secret) = &self.client_secret {
             form.push(("client_secret", secret.expose_secret()));
         }
@@ -595,6 +647,13 @@ impl PendingLogin {
                 .map_err(|_| anyhow::anyhow!("sign-in token endpoint unavailable"))?,
         )
         .await?;
+        if matches!(self.app, AppRegistration::Dropbox { .. }) {
+            let identity =
+                dropbox::identity_at(&self.client, &reply.access_token, dropbox::ACCOUNT_URL)
+                    .await?;
+            let credentials = credentials_for(&self.app, reply, None, self.access)?;
+            return Ok((identity, credentials));
+        }
         if matches!(self.app, AppRegistration::Google { .. }) {
             let identity =
                 google::login_identity(&self.client, &reply, self.app.client_id(), &self.nonce)
@@ -849,7 +908,9 @@ impl TokenBroker {
                 AppRegistration::Google { .. } => {
                     "https://openidconnect.googleapis.com/v1/userinfo"
                 }
+                AppRegistration::Dropbox { .. } => dropbox::ACCOUNT_URL,
                 AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+                AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
             }
             .into(),
             app,
@@ -897,8 +958,10 @@ impl TokenBroker {
             ("client_id", self.app.client_id()),
             ("grant_type", "refresh_token"),
             ("refresh_token", previous.refresh_token.as_str()),
-            ("scope", self.app.scopes(previous.access)?),
         ];
+        if !matches!(self.app, AppRegistration::Dropbox { .. }) {
+            form.push(("scope", self.app.scopes(previous.access)?));
+        }
         if let Some(secret) = &previous.client_secret {
             form.push(("client_secret", secret.as_str()));
         }
@@ -926,7 +989,18 @@ impl TokenBroker {
                     bail!("refreshed token belongs to a different Google account");
                 }
             }
+            AppRegistration::Dropbox { .. } => {
+                let identity =
+                    dropbox::identity_at(&self.client, &reply.access_token, &self.identity_url)
+                        .await?;
+                if identity.subject != self.identity.subject
+                    || identity.tenant_id != self.identity.tenant_id
+                {
+                    bail!("refreshed token belongs to a different Dropbox account or namespace");
+                }
+            }
             AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+            AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
         }
         let next = credentials_for(&self.app, reply, Some(previous), previous.access)?;
         // Persist rotation before using the new token; a keyring failure is visible.

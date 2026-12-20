@@ -413,6 +413,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirrove-dropbox"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "cirrove-core",
+ "httpdate",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "cirrove-googledrive"
 version = "0.2.0"
 dependencies = [
@@ -461,6 +476,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirrove-nextcloud"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "cirrove-core",
+ "httpdate",
+ "reqwest",
+ "roxmltree",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "cirrove-onedrive"
 version = "0.2.0"
 dependencies = [
@@ -490,8 +520,10 @@ dependencies = [
  "cirrove-allocator",
  "cirrove-auth",
  "cirrove-core",
+ "cirrove-dropbox",
  "cirrove-googledrive",
  "cirrove-icloud",
+ "cirrove-nextcloud",
  "cirrove-onedrive",
  "cirrove-service",
  "cirrove-store",
@@ -3039,6 +3071,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

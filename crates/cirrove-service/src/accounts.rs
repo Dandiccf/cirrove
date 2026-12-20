@@ -1,4 +1,7 @@
 //! Atomic non-secret account configuration. Tokens are exclusively in Secret Service.
+mod nextcloud;
+pub use nextcloud::connect_nextcloud;
+
 use crate::private_dir;
 use anyhow::{Context, Result, bail};
 use cirrove_auth::{
@@ -6,6 +9,7 @@ use cirrove_auth::{
     TokenBroker, save_credentials,
 };
 use cirrove_core::{CancellationToken, CollectionInfo as DriveInfo, ReadProvider, Scope};
+use cirrove_dropbox::{DropboxProvider, ROOT_ID as DROPBOX_ROOT_ID};
 use cirrove_googledrive::GoogleDrive;
 use cirrove_icloud::{
     ICloudDrive, ICloudReadSession, ROOT_ID, SealedSessionVault, probe_session_key,
@@ -20,6 +24,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+const DROPBOX_COLLECTION_TYPE: &str = "dropbox_home";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
@@ -118,6 +124,9 @@ impl Settings {
         let mut paths = std::collections::HashSet::new();
         for account in &self.accounts {
             account.registration.validate()?;
+            if matches!(account.registration, AppRegistration::Nextcloud { .. }) {
+                nextcloud::validate(account)?;
+            }
             if matches!(account.registration, AppRegistration::Google { .. })
                 && (account.drive.id != account.root_id
                     || !matches!(
@@ -138,6 +147,17 @@ impl Settings {
                     || !account.identity.graph_user_id.is_empty())
             {
                 bail!("invalid iCloud Drive");
+            }
+            if matches!(account.registration, AppRegistration::Dropbox { .. })
+                && (account.access != AccessMode::ReadOnly
+                    || account.drive.drive_type != DROPBOX_COLLECTION_TYPE
+                    || account.root_id != DROPBOX_ROOT_ID
+                    || account.drive.id != account.identity.tenant_id
+                    || !cirrove_auth::dropbox::valid_home_namespace(&account.drive.id)
+                    || !account.identity.subject.starts_with("dbid:")
+                    || account.identity.subject != account.identity.graph_user_id)
+            {
+                bail!("invalid Dropbox home collection");
             }
             if !valid_label(&account.label)
                 || uuid::Uuid::parse_str(&account.id).is_err()
@@ -302,7 +322,13 @@ async fn browser_login_with_secret(
     access: AccessMode,
     secret: Option<secrecy::SecretString>,
 ) -> Result<(Identity, cirrove_auth::Credentials)> {
-    let google = matches!(app, AppRegistration::Google { .. });
+    let provider_name = match &app {
+        AppRegistration::Microsoft { .. } => "Microsoft",
+        AppRegistration::Google { .. } => "Google",
+        AppRegistration::Dropbox { .. } => "Dropbox",
+        AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
+        AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
+    };
     let pending = PendingLogin::with_access(app, access)
         .await?
         .with_client_secret(secret);
@@ -312,7 +338,7 @@ async fn browser_login_with_secret(
              so applications can change cloud files through it."
         );
     }
-    if google {
+    if provider_name == "Google" {
         println!(
             "Google grants {} access to Drive files across your account. Cirrove mounts only the drive you choose. \
              Your name, email, file names, metadata and opened content are stored \
@@ -326,19 +352,19 @@ async fn browser_login_with_secret(
         );
     }
     println!(
-        "Opening {} sign-in in your browser. Select the account you want to connect.",
-        if google { "Google" } else { "Microsoft" }
+        "Opening {provider_name} sign-in in your browser. Select the account you want to connect."
     );
-    let mut child = tokio::process::Command::new("xdg-open")
-        .arg(pending.authorization_url().as_str())
+    let mut child = open_signin_browser(pending.authorization_url().as_str())?;
+    await_browser_login(&mut child, pending.finish()).await
+}
+fn open_signin_browser(url: &str) -> Result<tokio::process::Child> {
+    tokio::process::Command::new("xdg-open")
+        .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(browser_failure)?;
-    // Some launchers remain alive as long as a newly started browser. Receiving
-    // the callback must not depend on the launcher exiting, or close that browser.
-    await_browser_login(&mut child, pending.finish()).await
+        .map_err(browser_failure)
 }
 async fn await_browser_login<T>(
     child: &mut tokio::process::Child,
@@ -561,6 +587,14 @@ pub async fn reauthenticate(
         .find(|a| a.label == label)
         .context("unknown account label")?;
     let requested = access.unwrap_or(original.access);
+    if matches!(original.registration, AppRegistration::Dropbox { .. })
+        && requested != AccessMode::ReadOnly
+    {
+        bail!("Dropbox connections are read-only");
+    }
+    if matches!(original.registration, AppRegistration::Nextcloud { .. }) {
+        return nextcloud::reauthenticate(&state, &original, requested).await;
+    }
     let _operation = account_operation(&state, &original.id)?;
     // A marker here means an earlier run disabled this account and never put it
     // back. Its `enabled` is the account's own wish; what settings currently say
@@ -643,7 +677,18 @@ pub async fn reauthenticate(
                     bail!("Google root identity changed");
                 }
             }
+            AppRegistration::Dropbox { .. } => {
+                let scope = Scope {
+                    account: original.id.clone(),
+                    provider: cirrove_dropbox::PROVIDER_ID.into(),
+                    collection: original.drive.id.clone(),
+                };
+                DropboxProvider::new(scope.account.clone(), scope.collection.clone(), tokens)?
+                    .children(&scope, DROPBOX_ROOT_ID, None, &CancellationToken::new())
+                    .await?;
+            }
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
+            AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
         }
         save_credentials(&DesktopVault, &original.credential_id, &credentials).await?;
         Ok(())
@@ -717,7 +762,7 @@ impl PendingICloudReauthentication {
             requested,
         } = self;
 
-        let (_operation, desired) = suspend_validated_icloud_account(&state, &original)?;
+        let (_operation, desired) = suspend_validated_account(&state, &original)?;
         let result = async {
             let directory = state.join("accounts").join(&original.id);
             let _owner = tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -771,12 +816,9 @@ pub async fn reauthenticate_icloud_with_session(
         .finish(session)
         .await
 }
-/// The Apple session was checked against `original` before this local operation.
+/// The native grant was checked against `original` before this local operation.
 /// Refuse a changed account before saving credentials or changing desired state.
-fn suspend_validated_icloud_account(
-    state: &Path,
-    original: &Account,
-) -> Result<(File, DesiredState)> {
+fn suspend_validated_account(state: &Path, original: &Account) -> Result<(File, DesiredState)> {
     let operation = account_operation(state, &original.id)?;
     let lock = config_lock(state)?;
     let mut settings = Settings::load(state)?;
@@ -784,11 +826,9 @@ fn suspend_validated_icloud_account(
         .accounts
         .iter_mut()
         .find(|account| account.id == original.id)
-        .context("account removed during iCloud sign-in")?;
-    if !matches!(account.registration, AppRegistration::ICloud)
-        || serde_json::to_value(&*account)? != serde_json::to_value(original)?
-    {
-        bail!("account changed during iCloud sign-in; try again");
+        .context("account removed during sign-in")?;
+    if serde_json::to_value(&*account)? != serde_json::to_value(original)? {
+        bail!("account changed during sign-in; try again");
     }
     let enabled = interrupted_desired_state(state, &original.id).unwrap_or(account.enabled);
     write_restore_marker(state, &original.id, enabled)?;
@@ -815,6 +855,20 @@ pub fn provider_with_state(account: &Account, state: &Path) -> Result<Arc<dyn Re
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
+        AppRegistration::Dropbox { .. } => {
+            let broker = TokenBroker::new(
+                account.registration.clone(),
+                account.identity.clone(),
+                account.credential_id.clone(),
+                Arc::new(DesktopVault),
+            )?;
+            Ok(Arc::new(DropboxProvider::new(
+                account.id.clone(),
+                account.drive.id.clone(),
+                Arc::new(broker),
+            )?))
+        }
+        AppRegistration::Nextcloud { .. } => nextcloud::provider(account),
         AppRegistration::ICloud => {
             let scope = Scope {
                 account: account.id.clone(),
@@ -881,6 +935,8 @@ pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::Writ
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
+        AppRegistration::Dropbox { .. } => bail!("Dropbox connections are read-only"),
+        AppRegistration::Nextcloud { .. } => bail!("Nextcloud connections are read-only"),
         AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
     }
 }
@@ -1094,6 +1150,7 @@ pub struct PendingConnection {
 enum ConnectionProvider {
     Microsoft(OneDrive),
     Google(GoogleDrive),
+    Dropbox(DropboxProvider),
 }
 impl PendingConnection {
     /// Who signed in.
@@ -1108,14 +1165,14 @@ impl PendingConnection {
     /// so a caller who knows an id can name one the listing missed.
     pub async fn finish(self, drive_id: &str) -> Result<Account> {
         let cancel = CancellationToken::new();
-        let (drive, root) = match &self.provider {
+        let (drive, root_id, poll_seconds) = match &self.provider {
             ConnectionProvider::Microsoft(graph) => {
                 let drive = match self.drives.iter().find(|d| d.id == drive_id) {
                     Some(drive) => drive.clone(),
                     None => graph.drive(drive_id, &cancel).await?,
                 };
                 let root = graph.root(&drive.id, &cancel).await?;
-                (drive, root)
+                (drive, root.id, 30)
             }
             ConnectionProvider::Google(google) => {
                 let drive = self
@@ -1128,7 +1185,24 @@ impl PendingConnection {
                 if root.id != drive.id {
                     bail!("Google root identity changed");
                 }
-                (drive, root)
+                (drive, root.id, 30)
+            }
+            ConnectionProvider::Dropbox(dropbox) => {
+                let drive = self
+                    .drives
+                    .iter()
+                    .find(|drive| drive.id == drive_id)
+                    .cloned()
+                    .context("Dropbox home was not offered at sign-in")?;
+                let scope = Scope {
+                    account: self.id.clone(),
+                    provider: cirrove_dropbox::PROVIDER_ID.into(),
+                    collection: drive.id.clone(),
+                };
+                dropbox
+                    .children(&scope, DROPBOX_ROOT_ID, None, &cancel)
+                    .await?;
+                (drive, DROPBOX_ROOT_ID.into(), 300)
             }
         };
         if self.mount_path.exists() && std::fs::read_dir(&self.mount_path)?.next().is_some() {
@@ -1142,10 +1216,10 @@ impl PendingConnection {
             credential_id: uuid::Uuid::new_v4().to_string(),
             access: self.access,
             drive,
-            root_id: root.id,
+            root_id,
             mount_path: self.mount_path,
             enabled: true,
-            poll_seconds: 30,
+            poll_seconds,
             cache_bytes: 5 * 1024 * 1024 * 1024,
         };
         // Store the grant before acquiring the settings lock. Keyring awaits
@@ -1256,7 +1330,7 @@ pub async fn connect_icloud_with_session_and_access(
         cache_bytes: 5 * 1024 * 1024 * 1024,
     };
     let sealed = SealedSessionVault::new(&state, &account.id)?;
-    save_icloud_connection_owned(state, account.clone(), snapshot, Arc::new(sealed)).await?;
+    save_native_connection_owned(state, account.clone(), snapshot, Arc::new(sealed)).await?;
     Ok(account)
 }
 
@@ -1264,7 +1338,7 @@ pub async fn connect_icloud_with_session_and_access(
 // that waiter before credential save finishes cancels publication, but does not
 // interrupt credential readback or cleanup. Once the synchronous settings commit
 // starts, it completes and preserves uncertain-publication retention semantics.
-async fn save_icloud_connection_owned(
+async fn save_native_connection_owned(
     state: PathBuf,
     account: Account,
     snapshot: SecretString,
@@ -1272,14 +1346,14 @@ async fn save_icloud_connection_owned(
 ) -> Result<()> {
     let (send, receive) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let result = save_icloud_connection_with(
+        let result = save_native_connection_with(
             &state,
             &account,
             snapshot,
             vault.as_ref(),
             |settings, location| {
                 if send.is_closed() {
-                    bail!("iCloud connection cancelled before settings publication");
+                    bail!("connection cancelled before settings publication");
                 }
                 settings.save(location)
             },
@@ -1289,10 +1363,10 @@ async fn save_icloud_connection_owned(
     });
     receive
         .await
-        .context("iCloud connection persistence task did not finish")?
+        .context("connection persistence task did not finish")?
 }
 
-async fn save_icloud_connection_with(
+async fn save_native_connection_with(
     state: &Path,
     account: &Account,
     snapshot: SecretString,
@@ -1417,6 +1491,9 @@ async fn begin_connect_with_secret(
     secret: Option<secrecy::SecretString>,
 ) -> Result<PendingConnection> {
     app.validate()?;
+    if matches!(app, AppRegistration::Dropbox { .. }) && access != AccessMode::ReadOnly {
+        bail!("Dropbox connections are read-only");
+    }
     let secret = if matches!(
         &app,
         AppRegistration::Google { client_id }
@@ -1471,7 +1548,18 @@ async fn begin_connect_with_secret(
             let drives = google.collections(&CancellationToken::new()).await?;
             (ConnectionProvider::Google(google), drives)
         }
+        AppRegistration::Dropbox { .. } => {
+            let drive = DriveInfo {
+                id: identity.tenant_id.clone(),
+                name: "Dropbox".into(),
+                drive_type: DROPBOX_COLLECTION_TYPE.into(),
+                web_url: "https://www.dropbox.com/home".into(),
+            };
+            let dropbox = DropboxProvider::new(id.clone(), drive.id.clone(), tokens)?;
+            (ConnectionProvider::Dropbox(dropbox), vec![drive])
+        }
         AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
+        AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
     };
     Ok(PendingConnection {
         state,
@@ -2478,9 +2566,7 @@ mod tests {
         settings.accounts[0].cache_bytes += 4096;
         settings.save(&state).expect("changed during sign-in");
         let before = std::fs::read(state.join("accounts.json")).expect("bytes");
-        assert!(
-            super::suspend_validated_icloud_account(&pending.state, &pending.original).is_err()
-        );
+        assert!(super::suspend_validated_account(&pending.state, &pending.original).is_err());
         assert_eq!(
             std::fs::read(state.join("accounts.json")).expect("bytes"),
             before
@@ -2561,11 +2647,9 @@ mod tests {
                             requested,
                         )
                         .expect("pending");
-                        let (_operation, desired) = super::suspend_validated_icloud_account(
-                            &pending.state,
-                            &pending.original,
-                        )
-                        .expect("suspend");
+                        let (_operation, desired) =
+                            super::suspend_validated_account(&pending.state, &pending.original)
+                                .expect("suspend");
                         let saved = if session_saved {
                             Ok(())
                         } else {
@@ -2623,7 +2707,7 @@ mod tests {
                     )
                     .expect("pending");
                     let (_operation, desired) =
-                        super::suspend_validated_icloud_account(&pending.state, &pending.original)
+                        super::suspend_validated_account(&pending.state, &pending.original)
                             .expect("suspend");
                     let result = desired.complete_with(Some(requested), |candidate, location| {
                         if published_before_error {
@@ -2675,7 +2759,7 @@ mod tests {
             account.root_id = "foreign-root".into();
             let vault = ConnectionVault::default();
             assert!(
-                super::save_icloud_connection_with(
+                super::save_native_connection_with(
                     &state,
                     &account,
                     SecretString::from("synthetic-session"),
@@ -2701,7 +2785,7 @@ mod tests {
             let account = icloud_reauth_fixture();
             let vault = ConnectionVault::default();
             assert!(
-                super::save_icloud_connection_with(
+                super::save_native_connection_with(
                     &state,
                     &account,
                     SecretString::from("synthetic-session"),
@@ -2740,7 +2824,7 @@ mod tests {
             let mut account = icloud_reauth_fixture();
             account.access = access;
             let vault = Arc::new(ConnectionVault::default());
-            super::save_icloud_connection_owned(
+            super::save_native_connection_owned(
                 state.clone(),
                 account.clone(),
                 SecretString::from("synthetic-session"),
@@ -2803,7 +2887,7 @@ mod tests {
                 });
                 let mut account = icloud_reauth_fixture();
                 account.access = initial_access;
-                let task = tokio::spawn(super::save_icloud_connection_owned(
+                let task = tokio::spawn(super::save_native_connection_owned(
                     state.clone(),
                     account,
                     SecretString::from("synthetic-session"),
@@ -2874,7 +2958,7 @@ mod tests {
             settings.save(&state).expect("changed settings");
             let before = std::fs::read(state.join("accounts.json")).expect("settings bytes");
             assert!(
-                super::suspend_validated_icloud_account(&state, &original).is_err(),
+                super::suspend_validated_account(&state, &original).is_err(),
                 "{change}"
             );
             assert_eq!(
@@ -2976,7 +3060,7 @@ mod tests {
                 "successor owner remains exclusive"
             );
             drop(next);
-            let (_operation, desired) = super::suspend_validated_icloud_account(&state, &original)
+            let (_operation, desired) = super::suspend_validated_account(&state, &original)
                 .expect("validated suspend after inherited description release");
             assert!(!Settings::load(&state).expect("suspended settings").accounts[0].enabled);
             desired
@@ -3008,8 +3092,8 @@ mod tests {
             }
             .save(&state)
             .expect("seed");
-            let (_operation, desired) = super::suspend_validated_icloud_account(&state, &original)
-                .expect("validated account");
+            let (_operation, desired) =
+                super::suspend_validated_account(&state, &original).expect("validated account");
             assert!(!Settings::load(&state).expect("load").accounts[0].enabled);
             desired.complete(None).expect("restore");
             let after = Settings::load(&state).expect("load");
@@ -3464,6 +3548,31 @@ mod tests {
         settings
             .validate()
             .expect("an enabled Google My Drive write connection is valid");
+    }
+
+    #[test]
+    fn dropbox_settings_require_the_verified_read_only_home() {
+        let mut account = fixture_account(AccessMode::ReadOnly);
+        account.registration = AppRegistration::Dropbox {
+            client_id: "public-fixture-key".into(),
+        };
+        account.identity.tenant_id = "123".into();
+        account.identity.subject = "dbid:fixture".into();
+        account.identity.graph_user_id = account.identity.subject.clone();
+        account.drive.id = "123".into();
+        account.drive.drive_type = DROPBOX_COLLECTION_TYPE.into();
+        account.root_id = DROPBOX_ROOT_ID.into();
+        let mut settings = Settings {
+            version: 2,
+            accounts: vec![account],
+        };
+        settings.validate().unwrap();
+        settings.accounts[0].access = AccessMode::ReadWrite;
+        assert!(settings.validate().is_err());
+        assert!(write_provider(&settings.accounts[0]).is_err());
+        settings.accounts[0].access = AccessMode::ReadOnly;
+        settings.accounts[0].drive.id = "456".into();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

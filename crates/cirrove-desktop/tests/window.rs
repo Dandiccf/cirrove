@@ -1209,6 +1209,29 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
             .save_to_png(Path::new(&path))
             .expect("save Google dialog screenshot");
     }
+    let changes = action_row(window.upcast_ref(), "Allow changes")
+        .unwrap()
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    changes.set_active(true);
+    selector.set_selected(3);
+    pump_until("Dropbox sign-in choice", || {
+        button(window.upcast_ref(), "Sign in with Dropbox").is_some()
+    });
+    let sign_in = button(window.upcast_ref(), "Sign in with Dropbox").unwrap();
+    assert!(!sign_in.is_sensitive(), "Dropbox needs its own app key");
+    assert!(
+        !changes.is_visible(),
+        "Dropbox does not offer writable access"
+    );
+    assert!(!displays_text(window.upcast_ref(), "Tenant"));
+    entry_row(window.upcast_ref(), "Dropbox app key")
+        .unwrap()
+        .set_text("synthetic-dropbox-key");
+    pump_until("Dropbox is ready with an app key", || {
+        sign_in.is_sensitive()
+    });
+
     selector.set_selected(0);
     pump_until("Microsoft choice preserved", || {
         button(window.upcast_ref(), "Sign in with Microsoft").is_some()
@@ -1307,6 +1330,69 @@ fn a_second_google_account_reuses_the_app_and_receives_a_default_folder() {
         window.upcast_ref(),
         "Using the Google app from an existing connection"
     ));
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn nextcloud_connect_requires_https_and_is_read_only() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    write_settings(&state, &sample.settings.unwrap());
+    let service = fake_service(&runtime, temp.path(), sample.status.unwrap());
+    let app = application("NextcloudConnect");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    pump_until("window", || ui.current().is_some());
+    let window = ui.window.upgrade().unwrap();
+    button(window.upcast_ref(), "Connect a drive")
+        .unwrap()
+        .emit_clicked();
+    pump_until("connect dialog", || {
+        entry_row(window.upcast_ref(), "Name").is_some()
+    });
+    entry_row(window.upcast_ref(), "Name")
+        .unwrap()
+        .set_text("NextcloudTest");
+    let selector = provider_selector(window.upcast_ref()).unwrap();
+    let providers = selector
+        .model()
+        .unwrap()
+        .downcast::<gtk::StringList>()
+        .unwrap();
+    let nextcloud = (0..providers.n_items())
+        .find(|index| providers.string(*index).as_deref() == Some("Nextcloud"))
+        .unwrap();
+    selector.set_selected(nextcloud);
+    pump_until("Nextcloud fields", || {
+        button(window.upcast_ref(), "Sign in to Nextcloud").is_some()
+    });
+    let sign_in = button(window.upcast_ref(), "Sign in to Nextcloud").unwrap();
+    assert!(!sign_in.is_sensitive());
+    let server = entry_row(window.upcast_ref(), "Nextcloud server URL").unwrap();
+    assert!(server.is_visible());
+    assert!(
+        !action_row(window.upcast_ref(), "Allow changes")
+            .unwrap()
+            .is_visible()
+    );
+    server.set_text("http://cloud.example.invalid/nextcloud");
+    assert!(!sign_in.is_sensitive());
+    server.set_text("https://cloud.example.invalid/nextcloud");
+    pump_until("Nextcloud sign-in ready", || sign_in.is_sensitive());
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -2584,6 +2670,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "a_second_google_account_reuses_the_app_and_receives_a_default_folder",
         a_second_google_account_reuses_the_app_and_receives_a_default_folder,
+    ),
+    (
+        "nextcloud_connect_requires_https_and_is_read_only",
+        nextcloud_connect_requires_https_and_is_read_only,
     ),
     (
         "icloud_connect_defaults_read_only_and_requires_explicit_write_selection",
