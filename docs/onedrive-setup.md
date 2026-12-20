@@ -6,6 +6,10 @@ or credentials. The first connection described here requests **read-only** acces
 The current preview also has explicit writable connections; see the
 [user guide](user-guide.md#connecting-a-drive) for the **Allow changes** setting.
 
+For fresh, isolated testing, the [Canary 3 release page](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
+provides packages and installation commands. Follow the [distribution guide](distribution.md#canary-3-published-snapshot)
+for the supported installation scope.
+
 Starting with a personal Microsoft account and no development directory? Follow
 [Personal Microsoft development setup](microsoft-developer-setup.md) first. It covers
 Azure signup, the initial Entra directory, costs, registration and both private/work

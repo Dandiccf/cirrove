@@ -19,7 +19,7 @@ transfers in one place.
 | Download | Who it is for |
 | --- | --- |
 | [0.1.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) | The regular OneDrive-focused release. |
-| [0.2.0 Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2) | Opt-in testing of OneDrive, Google Drive, and experimental native iCloud Drive. |
+| [0.2.0 Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3) | Opt-in testing of OneDrive, Google Drive, and experimental native iCloud Drive. |
 
 Release pages include Linux x86_64 packages for Arch, Ubuntu 24.04, and Fedora,
 with install commands and package verification. Install the core and desktop
@@ -36,6 +36,8 @@ packages, then open **Cirrove** from your application menu.
 - **Keep work available offline.** Reserve cache space for specific files or
   folders and see what's ready. Nautilus and Dolphin add offline actions and
   availability badges where their Cirrove extensions are installed.
+- **Browse from Folio on Omarchy.** Open your drives in Folio's Cloud location.
+  The optional [Folio integration](docs/folio.md) adds offline actions and file details.
 - **Save ordinary files on a writable connection.** Opt in to writes, save in
   your editor, and follow uploads and conflicts in Cirrove. A local journal
   retains pending edits and recovery data through interruptions.
@@ -80,7 +82,7 @@ covers FUSE requirements, installing from source, and running `scripts/check.sh`
 
 ## iCloud integration progress
 
-Canary 2 includes the experimental adapter. The
+Canary 3 includes the experimental adapter. The
 [validation record](docs/benchmarks/icloud-full-integration-acceptance-2026-10-10.json)
 covers native sign-in, on-demand reads, ordinary-file operations, retained-byte
 recovery and selected Pages, Numbers, and Keynote archive-copy workflows.

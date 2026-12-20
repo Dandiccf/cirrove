@@ -310,14 +310,12 @@ expires after seven days; signing in again is then expected. See
 
 ## Connect
 
-Install the published [Canary 2 testing snapshot](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2),
+Install the published [Canary 3 testing snapshot](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3),
 following its verification and installation instructions, or follow
-[Development](development.md) to build the current source. The 0.1.0 release does not include Google support. Canary does not close
-the public OAuth verification or exact-release clean-desktop sign-in gates; the
-built-in app remains restricted to approved testers, with a custom app optional.
-Canary 2 supersedes Canary 1 as the current testing snapshot and also includes
-experimental iCloud support. Its publication does not complete Google production
-verification.
+[Development](development.md) to build the current source. The built-in app is
+available to approved testers. Other users can use their own Desktop app client.
+Google's production verification and exact-release clean-desktop sign-in still
+have separate acceptance gates.
 
 In the window, choose **Connect a drive → Provider → Google Drive**, enter a
 connection name and optionally change the proposed empty mount folder. The
