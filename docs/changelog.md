@@ -5,6 +5,14 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.2.0 Canary 3 — 2026-12-20
+
+Published [testing snapshot `v0.2.0-canary.3`](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
+from main commit `a470dea`. The packages cover Arch, Ubuntu 24.04 and Fedora 42.
+[Main CI run 50635999303](https://github.com/Dandiccf/cirrove/actions/runs/50635999303)
+provides their build provenance. Use a fresh, isolated installation under the
+[retained-state upgrade policy](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy).
+
 - OneDrive continues syncing when Microsoft Graph reports a deleted shortcut
   with incomplete target metadata. Live shortcuts still require a valid target.
 - The optional [Folio integration](folio.md) shows file availability in Columns

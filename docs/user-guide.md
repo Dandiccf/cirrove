@@ -4,7 +4,7 @@ Cirrove puts a cloud drive into Files without copying the cloud onto your
 disk. Files appear at once; their contents download when you open them and
 stay in a bounded local cache; changes you make upload in the background.
 What you want with you when there is no network, you mark once, and Cirrove
-keeps it. OneDrive, Google Drive and Canary 2’s experimental iCloud
+keeps it. OneDrive, Google Drive and the Canary's experimental iCloud
 adapter are previews with documented validation boundaries. For iCloud, start
 with the [fresh isolated testing instructions](#icloud-development-preview).
 
@@ -20,13 +20,11 @@ and what has been checked against a real account, and what has not, in
 optional `cirrove-dolphin` package the KF6 plugins. The
 [0.1.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) includes
 OneDrive-focused packages and installation commands.
-[Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2),
-released on 10 October 2026, includes OneDrive, Google Drive and experimental
-iCloud previews, with exact install and verification commands for each package
-family. Canary 1 has no iCloud adapter. Canary 2 retains the existing-state
-deployment hold: do not
-use package/developer installation commands to upgrade an existing account with
-that candidate. See [Development](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy).
+[Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
+includes OneDrive, Google Drive and experimental iCloud previews. Its release
+page provides installation and verification commands for each package family.
+Use a fresh, isolated installation. Existing accounts are subject to the
+[retained-state upgrade policy](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy).
 To build a committed tree instead:
 
 ```sh
@@ -147,8 +145,8 @@ folder. Do not open existing installed state or mix a developer installation wit
 packages. Read the [deployment policy](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
 before proceeding.
 
-For a fresh isolated read-only trial on a fresh installation, install the
-verified Canary 2 core package following its release notes. Create new private
+For a fresh isolated read-only trial, install the verified Canary 3 core package
+following its release notes. Create new private
 directories for state, socket and mount, with mode `0700`; substitute their
 absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -190,10 +188,10 @@ status/recovery before submitting again; do not delete journals, checkpoints or
 Stage files to make a test pass. Existing-state migration, compatible recovery and
 any installation transition are separate from this fresh read-only trial.
 
-### iWork documents in current source mounts
+### iWork documents in Canary 3 mounts
 
-Current source builds present confirmed Pages, Numbers and Keynote packages as
-single document files. The published Canary 2 still uses archive directories.
+Canary 3 presents confirmed Pages, Numbers and Keynote packages as single
+document files.
 Opening or inspecting a document may download its complete canonical archive to
 establish its exact size. Listing names alone does not download archives. Ordinary
 folders whose names end in `.numbers`, `.pages` or `.key` remain folders.

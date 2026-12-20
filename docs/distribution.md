@@ -1,12 +1,18 @@
 # Distribution and installation plan
 
 [0.1.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) remains the regular
-OneDrive-focused release. [0.2.0 Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2),
-published on 10 October 2026, is the current opt-in testing snapshot with
-OneDrive, Google Drive and experimental native iCloud support. It is built from
-`main`; iCloud is no longer confined to a development branch. Both releases have
-native Linux x86_64 packages. Broader distribution and update-channel plans below
-remain separate from published artifacts and recorded installation evidence.
+OneDrive-focused release. [0.2.0 Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
+is the current opt-in testing snapshot with OneDrive, Google Drive and
+experimental native iCloud support. Both releases have Linux x86_64 packages.
+
+## Canary 3 published snapshot
+
+The [release page](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3)
+lists the verified Arch, Ubuntu 24.04 and Fedora 42 packages and their
+installation commands. `BUILD-INFO.json` records the source commit, CI run and
+package hashes. Use a fresh, isolated installation for this snapshot. The
+[deployment hold](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
+applies to installations with retained account data.
 
 ## Canary 2 published snapshot
 
@@ -303,7 +309,7 @@ milestone 6, ending with the tag itself.
 
 ## Supported versions
 
-0.1.0 is the published OneDrive-focused release. 0.2.0 Canary 2 is the published opt-in
+0.1.0 is the published OneDrive-focused release. 0.2.0 Canary 3 is the published opt-in
 testing snapshot and does not replace the regular release or close the stable
 Google release gates. The supported-release policy is the latest regular release
 and the one before it for one release cycle; the distribution floor is
