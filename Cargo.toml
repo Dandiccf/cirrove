@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor/srp"]
 # A plain root build needs no desktop toolchain. Contributor/CI checks use --workspace.
 default-members = [
     "crates/cirrove-allocator",
@@ -34,7 +35,7 @@ httpdate = "1.0"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 chrono = "0.4"
-openidconnect = { version = "4.0", default-features = false }
+openidconnect = { version = "4.1", default-features = false }
 secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
 # Already in the tree under secret-service; declared directly for the tray,
 # which speaks StatusNotifierItem over D-Bus and has no other way to.
@@ -70,3 +71,7 @@ unwrap_used = "warn"
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+
+[patch.crates-io]
+# Keep the published SRP release with the slice-typing compatibility fix.
+srp = { path = "vendor/srp" }
