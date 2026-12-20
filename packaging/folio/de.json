@@ -1,0 +1,18 @@
+{
+  "Cirrove availability": "Cirrove-Verfügbarkeit",
+  "Keep Offline": "Offline behalten",
+  "Stop Keeping Offline": "Offline-Kopie freigeben",
+  "Mounted": "Eingehängt",
+  "Starting": "Wird gestartet",
+  "Sign in again": "Erneut anmelden",
+  "Updating or offline": "Wird aktualisiert oder offline",
+  "Choose an item in a mounted Cirrove drive.": "Wähle ein Element auf einem eingehängten Cirrove-Laufwerk.",
+  "Cirrove could not resolve this item from its local index.": "Dieses Element fehlt im lokalen Index von Cirrove.",
+  "This item has no direct offline pin. A folder pin applies from its original folder.": "Dieses Element ist nicht einzeln offline gespeichert. Eine Offline-Vormerkung für einen Ordner lässt sich dort aufheben.",
+  "Cirrove cannot keep this item offline.": "Cirrove kann dieses Element nicht offline speichern.",
+  "Cirrove could not confirm the change. Check its status before trying again.": "Cirrove konnte die Änderung nicht bestätigen. Prüfe den Status vor einem erneuten Versuch.",
+  "Cirrove did not accept the offline request.": "Cirrove hat die Offline-Anfrage abgelehnt.",
+  "Offline download requested in Cirrove.": "Offline-Download in Cirrove angefordert.",
+  "Offline pin removed in Cirrove.": "Offline-Vormerkung in Cirrove aufgehoben.",
+  "Cirrove is unavailable. Check the Cirrove window.": "Cirrove ist nicht erreichbar. Prüfe das Cirrove-Fenster."
+}

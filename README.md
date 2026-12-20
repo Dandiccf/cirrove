@@ -47,6 +47,7 @@ separate copy of data you cannot replace while the preview is under validation.
   English and German interfaces follow the desktop locale.
 - **See file state in your file manager.** Files (Nautilus) and Dolphin expose
   availability badges and offline actions, backed by the daemon's state.
+  The opt-in [Folio integration](docs/folio.md) adds offline actions and a details row on Omarchy.
 - **Control local storage.** Disk caches have budgets, pins reserve space, and
   local-data reporting shows the cache, index and retained changes.
 

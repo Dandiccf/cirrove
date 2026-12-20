@@ -291,6 +291,11 @@ changes. It therefore behaves the same for OneDrive and Google Drive. Dolphin
 does not yet have a Cirrove column or custom properties page. See the revised
 [ADR 0010](adr/0010-file-managers-and-dolphin.md).
 
+[Folio on Omarchy](folio.md) can show the mounted Cirrove drives in its sidebar
+and add offline actions and an availability row in Columns view. The optional
+plugin talks to the same daemon and asks only for cached metadata when displaying
+availability.
+
 It has to be a plugin, and the cheap alternative was checked rather than
 assumed. Dolphin reads service menus from `/usr/share/kio/servicemenus/`, which
 are plain `.desktop` files: no compiled code, no build dependency, and they
