@@ -3,6 +3,18 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
+## Unreleased
+
+- OneDrive continues syncing when Microsoft Graph reports a deleted shortcut
+  with incomplete target metadata. Live shortcuts still require a valid target.
+- The optional [Folio integration](folio.md) shows file availability in Columns
+  view and adds offline actions inside Cirrove drives on Omarchy 4.6. Open the
+  drives through Folio's existing Cloud location.
+- A malformed declaration in an inactive iCloud test record no longer blocks
+  the installation preflight. The [retained-state upgrade hold](development.md#flat-numbers-source-journal-schema21-held-prerelease-policy)
+  still applies.
+- Updated compatible runtime dependencies following the release audit.
+
 ## 0.2.0 Canary 2 — 2026-10-10
 
 Published [testing snapshot `v0.2.0-canary.2`](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)
