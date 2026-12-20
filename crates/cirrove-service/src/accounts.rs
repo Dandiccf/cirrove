@@ -6,6 +6,7 @@ use cirrove_auth::{
     TokenBroker, save_credentials,
 };
 use cirrove_core::{CancellationToken, CollectionInfo as DriveInfo, ReadProvider, Scope};
+use cirrove_dropbox::{DropboxProvider, ROOT_ID as DROPBOX_ROOT_ID};
 use cirrove_googledrive::GoogleDrive;
 use cirrove_icloud::{
     ICloudDrive, ICloudReadSession, ROOT_ID, SealedSessionVault, probe_session_key,
@@ -20,6 +21,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+const DROPBOX_COLLECTION_TYPE: &str = "dropbox_home";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
@@ -138,6 +141,17 @@ impl Settings {
                     || !account.identity.graph_user_id.is_empty())
             {
                 bail!("invalid iCloud Drive");
+            }
+            if matches!(account.registration, AppRegistration::Dropbox { .. })
+                && (account.access != AccessMode::ReadOnly
+                    || account.drive.drive_type != DROPBOX_COLLECTION_TYPE
+                    || account.root_id != DROPBOX_ROOT_ID
+                    || account.drive.id != account.identity.tenant_id
+                    || !cirrove_auth::dropbox::valid_home_namespace(&account.drive.id)
+                    || !account.identity.subject.starts_with("dbid:")
+                    || account.identity.subject != account.identity.graph_user_id)
+            {
+                bail!("invalid Dropbox home collection");
             }
             if !valid_label(&account.label)
                 || uuid::Uuid::parse_str(&account.id).is_err()
@@ -302,7 +316,12 @@ async fn browser_login_with_secret(
     access: AccessMode,
     secret: Option<secrecy::SecretString>,
 ) -> Result<(Identity, cirrove_auth::Credentials)> {
-    let google = matches!(app, AppRegistration::Google { .. });
+    let provider_name = match &app {
+        AppRegistration::Microsoft { .. } => "Microsoft",
+        AppRegistration::Google { .. } => "Google",
+        AppRegistration::Dropbox { .. } => "Dropbox",
+        AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
+    };
     let pending = PendingLogin::with_access(app, access)
         .await?
         .with_client_secret(secret);
@@ -312,7 +331,7 @@ async fn browser_login_with_secret(
              so applications can change cloud files through it."
         );
     }
-    if google {
+    if provider_name == "Google" {
         println!(
             "Google grants {} access to Drive files across your account. Cirrove mounts only the drive you choose. \
              Your name, email, file names, metadata and opened content are stored \
@@ -326,8 +345,7 @@ async fn browser_login_with_secret(
         );
     }
     println!(
-        "Opening {} sign-in in your browser. Select the account you want to connect.",
-        if google { "Google" } else { "Microsoft" }
+        "Opening {provider_name} sign-in in your browser. Select the account you want to connect."
     );
     let mut child = tokio::process::Command::new("xdg-open")
         .arg(pending.authorization_url().as_str())
@@ -561,6 +579,11 @@ pub async fn reauthenticate(
         .find(|a| a.label == label)
         .context("unknown account label")?;
     let requested = access.unwrap_or(original.access);
+    if matches!(original.registration, AppRegistration::Dropbox { .. })
+        && requested != AccessMode::ReadOnly
+    {
+        bail!("Dropbox connections are read-only");
+    }
     let _operation = account_operation(&state, &original.id)?;
     // A marker here means an earlier run disabled this account and never put it
     // back. Its `enabled` is the account's own wish; what settings currently say
@@ -642,6 +665,16 @@ pub async fn reauthenticate(
                 if root.id != original.root_id {
                     bail!("Google root identity changed");
                 }
+            }
+            AppRegistration::Dropbox { .. } => {
+                let scope = Scope {
+                    account: original.id.clone(),
+                    provider: cirrove_dropbox::PROVIDER_ID.into(),
+                    collection: original.drive.id.clone(),
+                };
+                DropboxProvider::new(scope.account.clone(), scope.collection.clone(), tokens)?
+                    .children(&scope, DROPBOX_ROOT_ID, None, &CancellationToken::new())
+                    .await?;
             }
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
         }
@@ -815,6 +848,19 @@ pub fn provider_with_state(account: &Account, state: &Path) -> Result<Arc<dyn Re
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
+        AppRegistration::Dropbox { .. } => {
+            let broker = TokenBroker::new(
+                account.registration.clone(),
+                account.identity.clone(),
+                account.credential_id.clone(),
+                Arc::new(DesktopVault),
+            )?;
+            Ok(Arc::new(DropboxProvider::new(
+                account.id.clone(),
+                account.drive.id.clone(),
+                Arc::new(broker),
+            )?))
+        }
         AppRegistration::ICloud => {
             let scope = Scope {
                 account: account.id.clone(),
@@ -881,6 +927,7 @@ pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::Writ
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
+        AppRegistration::Dropbox { .. } => bail!("Dropbox connections are read-only"),
         AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
     }
 }
@@ -1094,6 +1141,7 @@ pub struct PendingConnection {
 enum ConnectionProvider {
     Microsoft(OneDrive),
     Google(GoogleDrive),
+    Dropbox(DropboxProvider),
 }
 impl PendingConnection {
     /// Who signed in.
@@ -1108,14 +1156,14 @@ impl PendingConnection {
     /// so a caller who knows an id can name one the listing missed.
     pub async fn finish(self, drive_id: &str) -> Result<Account> {
         let cancel = CancellationToken::new();
-        let (drive, root) = match &self.provider {
+        let (drive, root_id, poll_seconds) = match &self.provider {
             ConnectionProvider::Microsoft(graph) => {
                 let drive = match self.drives.iter().find(|d| d.id == drive_id) {
                     Some(drive) => drive.clone(),
                     None => graph.drive(drive_id, &cancel).await?,
                 };
                 let root = graph.root(&drive.id, &cancel).await?;
-                (drive, root)
+                (drive, root.id, 30)
             }
             ConnectionProvider::Google(google) => {
                 let drive = self
@@ -1128,7 +1176,24 @@ impl PendingConnection {
                 if root.id != drive.id {
                     bail!("Google root identity changed");
                 }
-                (drive, root)
+                (drive, root.id, 30)
+            }
+            ConnectionProvider::Dropbox(dropbox) => {
+                let drive = self
+                    .drives
+                    .iter()
+                    .find(|drive| drive.id == drive_id)
+                    .cloned()
+                    .context("Dropbox home was not offered at sign-in")?;
+                let scope = Scope {
+                    account: self.id.clone(),
+                    provider: cirrove_dropbox::PROVIDER_ID.into(),
+                    collection: drive.id.clone(),
+                };
+                dropbox
+                    .children(&scope, DROPBOX_ROOT_ID, None, &cancel)
+                    .await?;
+                (drive, DROPBOX_ROOT_ID.into(), 300)
             }
         };
         if self.mount_path.exists() && std::fs::read_dir(&self.mount_path)?.next().is_some() {
@@ -1142,10 +1207,10 @@ impl PendingConnection {
             credential_id: uuid::Uuid::new_v4().to_string(),
             access: self.access,
             drive,
-            root_id: root.id,
+            root_id,
             mount_path: self.mount_path,
             enabled: true,
-            poll_seconds: 30,
+            poll_seconds,
             cache_bytes: 5 * 1024 * 1024 * 1024,
         };
         // Store the grant before acquiring the settings lock. Keyring awaits
@@ -1417,6 +1482,9 @@ async fn begin_connect_with_secret(
     secret: Option<secrecy::SecretString>,
 ) -> Result<PendingConnection> {
     app.validate()?;
+    if matches!(app, AppRegistration::Dropbox { .. }) && access != AccessMode::ReadOnly {
+        bail!("Dropbox connections are read-only");
+    }
     let secret = if matches!(
         &app,
         AppRegistration::Google { client_id }
@@ -1470,6 +1538,16 @@ async fn begin_connect_with_secret(
             let google = GoogleDrive::new(id.clone(), "root".into(), tokens)?;
             let drives = google.collections(&CancellationToken::new()).await?;
             (ConnectionProvider::Google(google), drives)
+        }
+        AppRegistration::Dropbox { .. } => {
+            let drive = DriveInfo {
+                id: identity.tenant_id.clone(),
+                name: "Dropbox".into(),
+                drive_type: DROPBOX_COLLECTION_TYPE.into(),
+                web_url: "https://www.dropbox.com/home".into(),
+            };
+            let dropbox = DropboxProvider::new(id.clone(), drive.id.clone(), tokens)?;
+            (ConnectionProvider::Dropbox(dropbox), vec![drive])
         }
         AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
     };
@@ -3464,6 +3542,31 @@ mod tests {
         settings
             .validate()
             .expect("an enabled Google My Drive write connection is valid");
+    }
+
+    #[test]
+    fn dropbox_settings_require_the_verified_read_only_home() {
+        let mut account = fixture_account(AccessMode::ReadOnly);
+        account.registration = AppRegistration::Dropbox {
+            client_id: "public-fixture-key".into(),
+        };
+        account.identity.tenant_id = "123".into();
+        account.identity.subject = "dbid:fixture".into();
+        account.identity.graph_user_id = account.identity.subject.clone();
+        account.drive.id = "123".into();
+        account.drive.drive_type = DROPBOX_COLLECTION_TYPE.into();
+        account.root_id = DROPBOX_ROOT_ID.into();
+        let mut settings = Settings {
+            version: 2,
+            accounts: vec![account],
+        };
+        settings.validate().unwrap();
+        settings.accounts[0].access = AccessMode::ReadWrite;
+        assert!(settings.validate().is_err());
+        assert!(write_provider(&settings.accounts[0]).is_err());
+        settings.accounts[0].access = AccessMode::ReadOnly;
+        settings.accounts[0].drive.id = "456".into();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

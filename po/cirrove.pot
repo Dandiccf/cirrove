@@ -1574,3 +1574,29 @@ msgstr ""
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:102
 msgid "Cirrove could not change offline availability"
 msgstr ""
+
+#: crates/cirrove-desktop/src/ui.rs:987
+msgid "Dropbox account"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:238
+msgid "Dropbox app key"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:381
+msgid "Sign in with Dropbox"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:390
+msgid "Dropbox sign-in"
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:400
+msgid ""
+"Enter your Dropbox app key and register {} as the redirect URI in the "
+"Dropbox App Console. Cirrove connects to Dropbox in read-only mode."
+msgstr ""
+
+#: crates/cirrove-desktop/src/ui/connect.rs:545
+msgid "Your browser opens the Dropbox sign-in."
+msgstr ""

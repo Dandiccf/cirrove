@@ -1209,6 +1209,29 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
             .save_to_png(Path::new(&path))
             .expect("save Google dialog screenshot");
     }
+    let changes = action_row(window.upcast_ref(), "Allow changes")
+        .unwrap()
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    changes.set_active(true);
+    selector.set_selected(3);
+    pump_until("Dropbox sign-in choice", || {
+        button(window.upcast_ref(), "Sign in with Dropbox").is_some()
+    });
+    let sign_in = button(window.upcast_ref(), "Sign in with Dropbox").unwrap();
+    assert!(!sign_in.is_sensitive(), "Dropbox needs its own app key");
+    assert!(
+        !changes.is_visible(),
+        "Dropbox does not offer writable access"
+    );
+    assert!(!displays_text(window.upcast_ref(), "Tenant"));
+    entry_row(window.upcast_ref(), "Dropbox app key")
+        .unwrap()
+        .set_text("synthetic-dropbox-key");
+    pump_until("Dropbox is ready with an app key", || {
+        sign_in.is_sensitive()
+    });
+
     selector.set_selected(0);
     pump_until("Microsoft choice preserved", || {
         button(window.upcast_ref(), "Sign in with Microsoft").is_some()

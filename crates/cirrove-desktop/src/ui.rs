@@ -984,6 +984,7 @@ impl Window {
         row.identity.set_title(&match card.provider_id {
             "googledrive" => gettext("Google account"),
             "icloud" => gettext("Apple Account"),
+            "dropbox" => gettext("Dropbox account"),
             _ => gettext("Microsoft account"),
         });
         row.identity.set_subtitle(&card.username);
@@ -1463,7 +1464,7 @@ impl Window {
     /// current one kept. Google's in-app data notice immediately precedes its
     /// browser consent; Microsoft still goes straight to its consent screen.
     pub fn change_access(self: &Rc<Self>, id: &str) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card(id).filter(|card| card.supports_writes) else {
             return;
         };
         let wanted = if card.writable {
