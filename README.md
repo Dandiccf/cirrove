@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Dandiccf/cirrove/releases">Downloads</a> ·
+  <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -14,15 +14,12 @@ local index, open files in your usual apps, and keep selected files or folders
 available offline. A native settings window and tray put your connections and
 transfers in one place.
 
-## Try Cirrove
+## Install Cirrove
 
-| Download | Who it is for |
-| --- | --- |
-| [0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0) | The regular release for OneDrive, Google Drive, and experimental native iCloud Drive. |
-
-Release pages include Linux x86_64 packages for Arch, Ubuntu 24.04, and Fedora,
-with install commands and package verification. Install the core and desktop
-packages, then open **Cirrove** from your application menu.
+**[Cirrove 0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0)** is the regular Linux release.
+The release page has x86_64 packages for Arch and Omarchy, Ubuntu 24.04, and
+Fedora, with install commands and package verification. Install the core and
+desktop packages, then open **Cirrove** from your application menu.
 
 Existing installations can update their packages and keep their accounts. See
 the [installation and upgrade guide](docs/user-guide.md#installing).
@@ -45,7 +42,7 @@ show which workflows have been checked on real accounts and in synthetic tests.
 
 ## Cloud services and current support
 
-| Provider | Preview scope | Setup |
+| Provider | Current support | Setup |
 | --- | --- | --- |
 | **Microsoft OneDrive** | On-demand reads, offline pins, ordinary-file writes, and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
 | **Google Drive** | My Drive and selected Shared Drives, with ordinary-file writes and offline pins. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
