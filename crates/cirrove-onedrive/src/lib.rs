@@ -667,11 +667,13 @@ struct Parent {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoteItem {
-    id: String,
+    // Delta can send an incomplete remoteItem facet on a deleted shortcut.
+    // map_item checks its target fields only when projecting a live shortcut.
+    id: Option<String>,
     file: Option<serde_json::Value>,
     folder: Option<serde_json::Value>,
     package: Option<serde_json::Value>,
-    parent_reference: Parent,
+    parent_reference: Option<Parent>,
 }
 fn map_item(item: DriveItem) -> Result<Change, ProviderError> {
     if item.id.is_empty() {
@@ -683,17 +685,17 @@ fn map_item(item: DriveItem) -> Result<Change, ProviderError> {
     let target = item
         .remote_item
         .map(|r| {
-            if r.id.is_empty() {
-                return Err(ProviderError::Protocol("empty shortcut target"));
-            }
+            let target_item =
+                r.id.filter(|id| !id.is_empty())
+                    .ok_or(ProviderError::Protocol("shortcut missing target item"))?;
             let collection = r
                 .parent_reference
-                .drive_id
-                .filter(|v| !v.is_empty())
+                .and_then(|parent| parent.drive_id)
+                .filter(|id| !id.is_empty())
                 .ok_or(ProviderError::Protocol("shortcut missing target drive"))?;
             Ok(Box::new(RemoteRef {
                 collection,
-                item: r.id,
+                item: target_item,
                 kind: if r.folder.is_some() || r.package.is_some() {
                     Some(NodeKind::Folder)
                 } else if r.file.is_some() {
@@ -815,6 +817,59 @@ mod tests {
                 .to_lowercase()
                 .contains("authorization: bearer fake-token")
         );
+    }
+    #[tokio::test]
+    async fn graph_delta_accepts_deleted_shortcut_with_sparse_remote_item() {
+        let body = r#"{"value":[
+            {"id":"deleted-link","deleted":{},"remoteItem":{"file":{}}},
+            {"id":"live-link","name":"Shared folder","remoteItem":{"id":"target","parentReference":{"driveId":"shared"},"folder":{}}},
+            {"id":"sibling","name":"Updated.txt","file":{},"size":42}
+        ],"@odata.deltaLink":"BASEdrives/drive/root/delta?token=finished"}"#;
+        let (url, task) = server(200, body, "").await;
+        let page = provider(url)
+            .changes(&scope(), None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(page.checkpoint.complete());
+        assert!(page.checkpoint.cursor().0.ends_with("?token=finished"));
+        assert_eq!(page.changes.len(), 3);
+        assert!(matches!(&page.changes[0], Change::Delete { id } if id == "deleted-link"));
+        let Change::Upsert(link) = &page.changes[1] else {
+            panic!("expected a live shortcut");
+        };
+        let target = link.target.as_ref().unwrap();
+        assert_eq!((&*target.collection, &*target.item), ("shared", "target"));
+        assert_eq!(target.kind, Some(NodeKind::Folder));
+        assert!(
+            matches!(&page.changes[2], Change::Upsert(node) if node.id == "sibling" && node.size == 42)
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn graph_delta_requires_a_target_for_live_shortcuts() {
+        for (remote, expected) in [
+            (
+                r#"{"parentReference":{"driveId":"shared"}}"#,
+                "shortcut missing target item",
+            ),
+            (r#"{"id":"target"}"#, "shortcut missing target drive"),
+            (
+                r#"{"id":"target","parentReference":{"driveId":""}}"#,
+                "shortcut missing target drive",
+            ),
+        ] {
+            let body = format!(
+                r#"{{"value":[{{"id":"link","name":"Shortcut","deleted":null,"remoteItem":{remote}}}],"@odata.deltaLink":"BASEdrives/drive/root/delta?token=finished"}}"#
+            );
+            let (url, task) = server(200, &body, "").await;
+            let error = provider(url)
+                .changes(&scope(), None, &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ProviderError::Protocol(message) if message == expected));
+            task.await.unwrap();
+        }
     }
     #[tokio::test]
     async fn malformed_delta_reports_only_a_known_schema_field() {

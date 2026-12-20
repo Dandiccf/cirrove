@@ -50,9 +50,15 @@ for a file on each of the four mounts. The automated test exercises pin and
 unpin against an isolated socket fixture.
 
 OneDrive's primary metadata feed reported `invalid Graph metadata` while a linked
-library continued to refresh. The updated adapter reports an allowlisted delta
-schema location, such as a size, shortcut or continuation field. It keeps
-rejecting invalid pages so it cannot advance the cursor past changes it failed
-to decode. The underlying live response still needs investigation with the
-updated diagnostics. The plugin and the OneDrive adapter have separate effects
-on the system, so installing the plugin needs no daemon restart.
+library continued to refresh. A read-only replay on 20 December 2026 identified
+a deleted shortcut whose `remoteItem` omitted its target ID and parent reference.
+The adapter now uses the deleted shortcut's own item ID for that removal while
+requiring both target IDs for a live shortcut. This follows the documented delta
+behavior for items with a `deleted` facet. [Microsoft Graph driveItem delta](https://learn.microsoft.com/en-us/graph/api/driveitem-delta)
+
+The installed build's failure was reproduced with a synthetic HTTP fixture. The
+repaired adapter then replayed the stored cursor against the primary drive and
+decoded one page through its final delta checkpoint, with two removals and eight
+upserts. This was an in-memory replay with GET requests. The installed daemon
+still needs a deployment permitted by the retained-state installation policy.
+The Folio plugin can be installed independently of a daemon update.
