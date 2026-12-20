@@ -310,7 +310,7 @@ expires after seven days; signing in again is then expected. See
 
 ## Connect
 
-Install the published [Canary 3 testing snapshot](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3),
+Install the published [regular release](https://github.com/Dandiccf/cirrove/releases/latest),
 following its verification and installation instructions, or follow
 [Development](development.md) to build the current source. The built-in app is
 available to approved testers. Other users can use their own Desktop app client.

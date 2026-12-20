@@ -18,16 +18,14 @@ transfers in one place.
 
 | Download | Who it is for |
 | --- | --- |
-| [0.1.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.1.0) | The regular OneDrive-focused release. |
-| [0.2.0 Canary 3](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.3) | Opt-in testing of OneDrive, Google Drive, and experimental native iCloud Drive. |
+| [0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0) | The regular release for OneDrive, Google Drive, and experimental native iCloud Drive. |
 
 Release pages include Linux x86_64 packages for Arch, Ubuntu 24.04, and Fedora,
 with install commands and package verification. Install the core and desktop
 packages, then open **Cirrove** from your application menu.
 
-> [!IMPORTANT]
-> Use a fresh, isolated installation for the Canary. Existing Cirrove accounts
-> are subject to the [retained-state upgrade policy](docs/development.md#flat-numbers-source-journal-schema21-held-prerelease-policy).
+Existing installations can update their packages and keep their accounts. See
+the [installation and upgrade guide](docs/user-guide.md#installing).
 
 ## What you can do
 
@@ -60,7 +58,7 @@ show which workflows have been checked on real accounts and in synthetic tests.
   a development directory.
 - **Google Drive** uses the bundled app for approved testers. Choose
   **Use another Google OAuth app** in Cirrove to use your own Desktop app client.
-- **iCloud Drive** starts with a read-only connection on a fresh isolated Canary.
+- **iCloud Drive** starts with a read-only connection.
   The [user guide](docs/user-guide.md#icloud-development-preview) covers access
   and the additional write opt-in.
 
@@ -82,7 +80,7 @@ covers FUSE requirements, installing from source, and running `scripts/check.sh`
 
 ## iCloud integration progress
 
-Canary 3 includes the experimental adapter. The
+Cirrove 0.2.0 includes the experimental adapter. The
 [validation record](docs/benchmarks/icloud-full-integration-acceptance-2026-10-10.json)
 covers native sign-in, on-demand reads, ordinary-file operations, retained-byte
 recovery and selected Pages, Numbers, and Keynote archive-copy workflows.

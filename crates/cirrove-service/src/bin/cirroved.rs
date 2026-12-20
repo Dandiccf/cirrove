@@ -6,7 +6,7 @@ use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Cirrove user service — pre-release preview")]
+#[command(version, about = "Cirrove user service")]
 struct Args {
     /// Report compiled storage formats without opening state or starting service.
     #[arg(long, conflicts_with_all = ["state_dir", "socket", "recovery_only"])]

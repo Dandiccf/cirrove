@@ -5,15 +5,13 @@
 # Files integration; `cirrove-dolphin` is the optional KF6 integration. A
 # headless host installs the first alone.
 #
-# This file is written for a tagged release. Until one exists,
-# scripts/build-arch-package.sh builds from the checked-in tree: it archives
-# HEAD under the name the source line expects, rewrites pkgver to carry the
-# commit, and points makepkg at the archive so nothing is downloaded. The
-# checksum stays SKIP until the first tag, when `updpkgsums` fills it in.
+# A standalone source build needs the checksum of the tagged archive.
+# scripts/build-arch-package.sh supplies a local archive and its checksum
+# when building a committed tree before tagging.
 
 pkgbase=cirrove
 pkgname=(cirrove cirrove-desktop cirrove-dolphin)
-pkgver=0.2.0dev
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything"
 arch=(x86_64)
@@ -27,10 +25,17 @@ makedepends=(cargo cmake pkgconf gtk4 libadwaita gettext qt6-base kio ki18n)
 # link fails on hundreds of undefined aws_lc symbols. Rust does its own LTO
 # from Cargo.toml; the C side is a few objects that gain nothing from it.
 options=(!lto)
-source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
+source=()
+if [[ ${sha256sums[0]} != SKIP ]]; then
+  source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+fi
 
 prepare() {
+  if [[ ${sha256sums[0]} == SKIP ]]; then
+    printf '%s\n' 'A standalone build requires the tagged tarball checksum. To build HEAD, use scripts/build-arch-package.sh.' >&2
+    return 1
+  fi
   cd "$pkgbase-$pkgver"
   # The repository pins a toolchain in rust-toolchain.toml for contributors; a
   # package builds with the distribution's rust, and a rustup on the builder

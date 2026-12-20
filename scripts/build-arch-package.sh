@@ -5,8 +5,7 @@
 # tarball by version. There is no tag yet, and a package built from a working
 # copy with uncommitted edits would be a package nobody can rebuild. So this
 # builds HEAD: it archives the commit under the file name the PKGBUILD's source
-# line expects, rewrites pkgver to name the commit, and points makepkg at the
-# archive so nothing is downloaded. What comes out is what `pacman -U` installs.
+# line expects and points makepkg at it. What comes out is what `pacman -U` installs.
 #
 # Usage: scripts/build-arch-package.sh [output-dir] [-- makepkg args...]
 #   default output: target/arch/
@@ -25,36 +24,22 @@ if ! git -C "$repo" diff --quiet HEAD -- . ':!target'; then
   echo "note: the working copy has uncommitted changes; the package is built from HEAD, not from them" >&2
 fi
 
-# 0.1.0dev sorts before 0.1.0 for pacman (a letter suffix on a segment is
-# older than the plain segment), and the revision count keeps successive dev
-# builds upgradeable.
-base=$(sed -n 's/^pkgver=//p' "$repo/packaging/arch/PKGBUILD")
-# On the commit a release is tagged at, the version is the release version and
-# nothing else. The procedure has said so since it was written -- "the package
-# version carries no suffix when `pkgver` is a release version" -- and no script
-# implemented it, so the first release build produced 0.1.0.r532.gf6ada29 and
-# would have shipped a package whose version disagrees with the tag it came
-# from. That is the exact failure the four-source version test exists to
-# prevent, one step further along: a user reporting a version that does not
-# exist.
-if [[ "$(git -C "$repo" tag --points-at HEAD)" == *"v$base"* ]]; then
-  ver="$base"
-else
+# The dev marker sorts before the final version for pacman.
+base=$(git -C "$repo" show HEAD:packaging/arch/PKGBUILD | sed -n 's/^pkgver=//p')
+if [[ "$base" == *dev ]]; then
   ver="$base.r$(git -C "$repo" rev-list --count HEAD).g$(git -C "$repo" rev-parse --short HEAD)"
+else
+  ver="$base"
 fi
 
 mkdir -p "$out/src"
-git -C "$repo" archive --format=tar.gz --prefix="cirrove-$ver/" -o "$out/src/cirrove-$ver.tar.gz" HEAD
-# Two rewrites, and the second only became necessary when a release existed.
-# This script substitutes its own archive of HEAD for the source line's release
-# tarball, so the recipe's `sha256sums` -- which is the digest of the tag's
-# tarball, and has to be, or an AUR user building from source verifies nothing
-# -- cannot match what is actually built here. Verifying a file this script
-# just made against a digest of a different file is not a check; it is a
-# guaranteed failure, which is exactly what it became the moment step 7 of the
-# release procedure filled the sum in. The repository's PKGBUILD keeps the real
-# digest; the copy this builds from skips it.
-sed -e "s/^pkgver=.*/pkgver=$ver/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" \
+archive="$out/src/cirrove-$ver.tar.gz"
+git -C "$repo" archive --format=tar.gz --prefix="cirrove-$ver/" -o "$archive" HEAD
+# Verify the local archive against its own digest. The standalone recipe's
+# digest belongs to the archive served by GitHub from the release tag.
+digest=$(sha256sum < "$archive")
+digest=${digest%% *}
+sed -e "s/^pkgver=.*/pkgver=$ver/" -e "s/^sha256sums=.*/sha256sums=('$digest')/" \
   "$repo/packaging/arch/PKGBUILD" > "$out/PKGBUILD"
 
 # makepkg checks makedepends against pacman. A developer whose cargo comes from

@@ -1,6 +1,12 @@
+cirrove (0.2.0-1) unstable; urgency=medium
+
+  * Cirrove 0.2.0 release.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sun, 20 Dec 2026 15:37:48 +0000
+
 cirrove (0.2.0~dev-1) unstable; urgency=medium
 
   * Development build from the tree. scripts/build-deb-package.sh rewrites
     this version with the commit it builds.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sat, 13 Sep 2026 00:00:00 +0000
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sun, 13 Sep 2026 00:00:00 +0000

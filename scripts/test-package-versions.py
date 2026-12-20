@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
-"""A release build names the release; a development build names the commit.
+"""Release packages have their final version before CI attests their binaries.
 
-The release procedure has always said "the package version carries no suffix
-when `pkgver` is a release version", and until 2026-09-18 no script did it. The
-first real release build produced `cirrove-0.1.0.r532.gf6ada29-1` from the
-commit tagged `v0.1.0`, which would have published a package whose version
-disagrees with the tag it came from -- the same failure the four-source version
-test exists to prevent, one step further along, where the only symptom is a
-user reporting a version that does not exist.
-
-So this drives the three build scripts' version derivation against a throwaway
-git repository: tag the commit and the version is bare, leave it untagged and
-it carries the count and the hash.
+Development builds keep a commit suffix even on a tagged snapshot. Exercise
+the three package scripts' version derivation in a throwaway repository.
 """
 
 import re
@@ -42,13 +33,11 @@ def derivation(script: pathlib.Path) -> str:
     # unterminated `if`, which is a bug in this extraction and not in the
     # script, and it looked exactly like a broken script.
     end = text.index("\nfi\n", start) + len("\nfi")
-    block = text[start:end]
-    assert "tag --points-at HEAD" in block, f"{script.name} has no release branch"
-    return block
+    return text[start:end]
 
 
-class VersionDependsOnWhetherTheCommitIsTagged(unittest.TestCase):
-    def run_derivation(self, family: str, tag: str | None) -> str:
+class VersionDependsOnTheSourceVersion(unittest.TestCase):
+    def run_derivation(self, family: str, development: bool, tag: str | None = None) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             work = pathlib.Path(tmp)
             run = lambda *a: subprocess.run(
@@ -57,11 +46,12 @@ class VersionDependsOnWhetherTheCommitIsTagged(unittest.TestCase):
             run("git", "init", "-q", "-b", "main")
             run("git", "config", "user.email", "t@example.invalid")
             run("git", "config", "user.name", "t")
-            # Only the file this family reads its base version out of.
+            arch = "0.2.0dev" if development else "0.2.0"
+            distro = "0.2.0~dev" if development else "0.2.0"
             for path, body in {
-                "packaging/arch/PKGBUILD": "pkgver=0.1.0\n",
-                "packaging/debian/changelog": "cirrove (0.1.0-1) unstable; urgency=medium\n",
-                "packaging/rpm/cirrove.spec": "Version:        0.1.0\n",
+                "packaging/arch/PKGBUILD": f"pkgver={arch}\n",
+                "packaging/debian/changelog": f"cirrove ({distro}-1) unstable; urgency=medium\n",
+                "packaging/rpm/cirrove.spec": f"Version:        {distro}\n",
             }.items():
                 target = work / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -81,68 +71,49 @@ class VersionDependsOnWhetherTheCommitIsTagged(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             return out.stdout.strip()
 
-    def test_a_tagged_commit_is_the_release_version_and_nothing_else(self):
+    def test_final_source_version_builds_release_packages_before_tagging(self):
         for family in SCRIPTS:
             with self.subTest(family=family):
-                self.assertEqual(self.run_derivation(family, "v0.1.0"), "0.1.0")
+                self.assertEqual(self.run_derivation(family, development=False), "0.2.0")
 
-    def test_an_untagged_commit_names_the_commit_it_came_from(self):
-        for family in SCRIPTS:
-            with self.subTest(family=family):
-                version = self.run_derivation(family, None)
-                self.assertRegex(version, r"^0\.1\.0\.r1\.g[0-9a-f]{7,}$")
-
-    def test_a_tag_for_another_version_does_not_count_as_this_release(self):
-        """`v0.2.0` on this commit must not make a 0.1.0 package call itself
-        released: the tag has to be the one this version belongs to."""
-        for family in SCRIPTS:
-            with self.subTest(family=family):
-                version = self.run_derivation(family, "v0.2.0")
-                self.assertRegex(version, r"^0\.1\.0\.r1\.g[0-9a-f]{7,}$")
+    def test_development_builds_keep_the_commit_suffix_even_when_tagged(self):
+        for family, marker in (("arch", "dev"), ("deb", "~dev"), ("rpm", "~dev")):
+            for tag in (None, "v0.2.0-canary.3"):
+                with self.subTest(family=family, tag=tag):
+                    version = self.run_derivation(family, development=True, tag=tag)
+                    self.assertRegex(version, rf"^0\.2\.0{marker}\.r1\.g[0-9a-f]{{7,}}$")
 
 
-class TheDevBuildSkipsADigestItCannotMatch(unittest.TestCase):
+class SourceArchiveVerification(unittest.TestCase):
     def test_the_arch_script_rewrites_the_checksum_as_well_as_the_version(self):
         """The script substitutes its own archive of HEAD for the release
         tarball, so verifying it against the tag tarball's digest is not a
         check but a guaranteed failure. It broke every dev build the moment
         step 7 filled the sum in."""
         text = SCRIPTS["arch"].read_text()
-        self.assertIn("s/^sha256sums=.*/sha256sums=('SKIP')/", text)
+        self.assertIn('digest=$(sha256sum < "$archive")', text)
+        self.assertIn("s/^sha256sums=.*/sha256sums=('$digest')/", text)
 
-    def test_the_recipe_pairs_its_checksum_with_its_version(self):
-        """A development version has no tarball to hash; a release version does.
-
-        The strong form of this -- "the digest is the digest of this version's
-        tarball" -- cannot be asserted, and the reason is worth keeping: a
-        PKGBUILD cannot contain the digest of the tarball of its own commit,
-        because writing the digest in changes the commit and therefore the
-        digest. That is why the release procedure fills it in a commit AFTER
-        the tag, and why the tagged tree's own digest necessarily belongs to
-        some earlier tarball. What is left is the pairing, and it catches both
-        real mistakes: shipping a release recipe that still says SKIP, so an
-        AUR user verifies nothing, and leaving a release digest behind in a
-        development cycle, where it points at a tarball that no longer matches
-        anything.
-        """
-        recipe = (REPO / "packaging/arch/PKGBUILD").read_text()
-        version = re.search(r"^pkgver=(.*)$", recipe, re.M).group(1).strip()
-        sums = re.search(r"^sha256sums=\((.*)\)$", recipe, re.M)
+    def test_the_recipe_needs_a_checksum_to_offer_a_standalone_download(self):
+        recipe = REPO / "packaging/arch/PKGBUILD"
+        sums = re.search(r"^sha256sums=\((.*)\)$", recipe.read_text(), re.M)
         self.assertIsNotNone(sums, "the recipe has no sha256sums line")
         digest = sums.group(1).strip()
-        if "dev" in version:
-            self.assertEqual(
-                digest,
-                "'SKIP'",
-                f"pkgver={version} names no tag, so there is no tarball to hash",
+        source_count = subprocess.check_output(
+            ["bash", "-c", 'source "$1"; printf "%s" "${#source[@]}"', "bash", str(recipe)],
+            text=True,
+        )
+        if digest == "'SKIP'":
+            self.assertEqual(source_count, "0")
+            failure = subprocess.run(
+                ["bash", "-c", 'source "$1"; prepare', "bash", str(recipe)],
+                capture_output=True, text=True,
             )
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("requires the tagged tarball checksum", failure.stderr)
         else:
-            self.assertRegex(
-                digest,
-                r"^'[0-9a-f]{64}'$",
-                f"pkgver={version} is a release, so the recipe an AUR user "
-                "builds from must carry a digest rather than SKIP",
-            )
+            self.assertRegex(digest, r"^'[0-9a-f]{64}'$")
+            self.assertEqual(source_count, "1")
 
 
 if __name__ == "__main__":

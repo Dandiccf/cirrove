@@ -1,6 +1,6 @@
 # Validation record
 
-## Current release checkpoint — 10 October 2026
+## Canary 2 release checkpoint — 10 October 2026
 
 [Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)
 is published with the experimental native iCloud preview. Its
@@ -8,7 +8,8 @@ is published with the experimental native iCloud preview. Its
 [seven successful main CI jobs](https://github.com/Dandiccf/cirrove/actions/runs/38053590436)
 and [package verification record](distribution.md#canary-2-published-snapshot)
 are separate from the [six bounded iCloud acceptance criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json).
-The retained-state deployment hold and documented provider/format limits remain.
+This checkpoint preceded the change to the regular-release upgrade policy in
+0.2.0. Its documented provider and format limits remain applicable.
 
 The sections below preserve historical checks and their original scope. Dates,
 test counts and open gates belong to those checkpoints, not the current release.
