@@ -4,9 +4,6 @@
   "registered_at": "2026-10-11T14:52:55.064527+00:00",
   "status": "registered",
   "active_measurement": false,
-  "restart_embargo": {
-    "state": "none"
-  },
   "arms": [
     "pre-fix synthetic reproduction and exact-ID read-only real observation",
     "post-fix synthetic conditional Trash/restore with lost replies and exact-ID installed real cleanup"
