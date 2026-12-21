@@ -325,6 +325,66 @@ msgstr ""
 msgid "Cloud drives"
 msgstr ""
 
+msgid "1 item kept offline."
+msgstr ""
+
+msgid "Changes made in this drive are uploaded to the cloud."
+msgstr ""
+
+msgid "Changes need attention"
+msgstr ""
+
+msgid "Connecting a drive needs the running service. This is the interface preview."
+msgstr ""
+
+msgid "Files from the drive you select will appear in the chosen folder."
+msgstr ""
+
+msgid "Make read-only"
+msgstr ""
+
+msgid "Mount this connection to choose a file"
+msgstr ""
+
+msgid "Nothing is kept offline yet."
+msgstr ""
+
+msgid "Open in Files"
+msgstr ""
+
+msgid "Read-only: files can be opened but not changed."
+msgstr ""
+
+msgid "Refresh connection status"
+msgstr ""
+
+msgid "Send these to the cloud again"
+msgstr ""
+
+msgid "Setup guides"
+msgstr ""
+
+msgid "{} setup guide"
+msgstr ""
+
+msgid "Setup guide"
+msgstr ""
+
+msgid "The cloud has decided about these; sending them again would act on what is there now"
+msgstr ""
+
+msgid "The connection could not be saved."
+msgstr ""
+
+msgid "Unmount before removing"
+msgstr ""
+
+msgid "Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores are allowed."
+msgstr ""
+
+msgid "{} of {} mounted"
+msgstr ""
+
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:167
 msgid "Cirrove service is unavailable"
 msgstr ""

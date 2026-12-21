@@ -403,6 +403,8 @@ pub struct ActivityEntry {
     /// What happened, in words: "changed in the cloud", "removed in the
     /// cloud", "saved here · uploading", ...
     pub what: String,
+    /// Symbol derived from the event, independent of the localized caption.
+    pub icon_name: &'static str,
     /// True for a local save the cloud refused, so a row can warn.
     pub warning: bool,
     /// When it happened, unix seconds. `None` for a save from a journal
@@ -451,23 +453,48 @@ impl ActivityEntry {
             } else {
                 n("changed in the cloud").to_owned()
             },
+            icon_name: if change.removed {
+                "user-trash-symbolic"
+            } else if change.kind == "folder" {
+                "folder-symbolic"
+            } else {
+                "text-x-generic-symbolic"
+            },
             warning: false,
             at_unix: Some(change.at_unix),
         });
         let local = reply.local.iter().map(|change| {
-            let (what, warning) = match change.state.as_str() {
-                "uploaded" => (n("saved here · in the cloud"), false),
-                "pending" | "preparing" => (n("saved here · waiting to upload"), false),
-                "uploading" => (n("saved here · uploading"), false),
-                "verifying" | "verifyrequired" | "verify_required" => {
-                    (n("saved here · checking cloud confirmation"), false)
-                }
+            let (what, icon_name, warning) = match change.state.as_str() {
+                "uploaded" => (
+                    n("saved here · in the cloud"),
+                    "object-select-symbolic",
+                    false,
+                ),
+                "pending" | "preparing" => (
+                    n("saved here · waiting to upload"),
+                    "document-open-recent-symbolic",
+                    false,
+                ),
+                "uploading" => (n("saved here · uploading"), "go-up-symbolic", false),
+                "verifying" | "verifyrequired" | "verify_required" => (
+                    n("saved here · checking cloud confirmation"),
+                    "view-refresh-symbolic",
+                    false,
+                ),
                 // A word with no number cannot tell a save that is moving from
                 // one that is stuck; the journal has always known how much of it
                 // the cloud has taken.
-                "conflict" => (n("saved here · the cloud refused it"), true),
-                "failed" => (n("saved here · upload failed"), true),
-                other => (other, false),
+                "conflict" => (
+                    n("saved here · the cloud refused it"),
+                    "dialog-warning-symbolic",
+                    true,
+                ),
+                "failed" => (
+                    n("saved here · upload failed"),
+                    "dialog-warning-symbolic",
+                    true,
+                ),
+                other => (other, "document-save-symbolic", false),
             };
             let moving = change.state == "uploading";
             let what = if moving && change.transferred > 0 && change.size > 0 {
@@ -486,6 +513,7 @@ impl ActivityEntry {
                 account: account.to_owned(),
                 name: change.name.clone(),
                 what,
+                icon_name,
                 warning,
                 at_unix: change.saved_at,
             }

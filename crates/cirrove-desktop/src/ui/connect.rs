@@ -25,10 +25,37 @@ const ICLOUD_PROVIDER: u32 = 2;
 const DROPBOX_PROVIDER: u32 = 3;
 const NEXTCLOUD_PROVIDER: u32 = 4;
 
+/// Keep the options and both sets of setup links in selector order.
+pub(super) fn provider_guides() -> [(String, &'static str); 5] {
+    [
+        (
+            "OneDrive".into(),
+            "https://github.com/Dandiccf/cirrove/blob/main/docs/onedrive-setup.md",
+        ),
+        (
+            gettext("Google Drive"),
+            "https://github.com/Dandiccf/cirrove/blob/main/docs/google-drive.md#connect",
+        ),
+        (
+            gettext("iCloud Drive"),
+            "https://github.com/Dandiccf/cirrove/blob/main/docs/user-guide.md#icloud-development-preview",
+        ),
+        (
+            "Dropbox".into(),
+            "https://github.com/Dandiccf/cirrove/blob/main/docs/dropbox.md",
+        ),
+        (
+            "Nextcloud".into(),
+            "https://github.com/Dandiccf/cirrove/blob/main/docs/nextcloud.md",
+        ),
+    ]
+}
+
 struct Form {
     dialog: adw::Dialog,
     stack: gtk::Stack,
     name: adw::EntryRow,
+    name_hint: gtk::Label,
     folder: adw::ActionRow,
     folder_path: RefCell<Option<PathBuf>>,
     folder_is_custom: Cell<bool>,
@@ -102,9 +129,16 @@ impl Form {
             }
             _ => !self.client.text().trim().is_empty() && !self.tenant.text().trim().is_empty(),
         };
-        let ready = accounts::valid_label(self.name.text().trim())
-            && self.folder_path.borrow().is_some()
-            && provider_ready;
+        let name = self.name.text();
+        let valid = accounts::valid_label(name.trim());
+        let invalid = !name.trim().is_empty() && !valid;
+        self.name_hint.set_visible(invalid);
+        if invalid {
+            self.name.add_css_class("error");
+        } else {
+            self.name.remove_css_class("error");
+        }
+        let ready = valid && self.folder_path.borrow().is_some() && provider_ready;
         self.sign_in.set_sensitive(ready && !*self.busy.borrow());
     }
     fn set_busy(&self, busy: bool, message: &str) {
@@ -141,7 +175,9 @@ pub(super) fn present(ui: &Rc<Window>) {
         return;
     };
     let Backend::Live { runtime, state, .. } = &ui.backend else {
-        ui.notify("Connecting a drive needs the running service; this is the interface preview.");
+        ui.notify(&gettext(
+            "Connecting a drive needs the running service. This is the interface preview.",
+        ));
         return;
     };
     let nextcloud_writes = ui.current().is_none_or(|view| view.nextcloud_writes);
@@ -169,7 +205,8 @@ pub(super) fn present(ui: &Rc<Window>) {
 
     let dialog = adw::Dialog::builder()
         .title(gettext("Connect a drive"))
-        .content_width(480)
+        .content_width(520)
+        .content_height(600)
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -182,25 +219,30 @@ pub(super) fn present(ui: &Rc<Window>) {
 
     // Page one: the form.
     let page = adw::PreferencesPage::new();
-    let drive = adw::PreferencesGroup::builder()
-        .title(gettext("Drive"))
-        .description(gettext(
-            "A name for this connection, and the folder its files appear in.",
-        ))
-        .build();
+    let drive = adw::PreferencesGroup::new();
+    let guides = provider_guides();
     let provider = adw::ComboRow::builder()
         .title(gettext("Provider"))
-        .model(&gtk::StringList::new(&[
-            "OneDrive",
-            &gettext("Google Drive"),
-            &gettext("iCloud Drive"),
-            "Dropbox",
-            "Nextcloud",
-        ]))
+        .model(&gtk::StringList::new(
+            &guides.each_ref().map(|(name, _)| name.as_str()),
+        ))
         .build();
     drive.add(&provider);
     let name = adw::EntryRow::builder().title(gettext("Name")).build();
+    let name_hint = gtk::Label::builder()
+        .label(gettext("Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores are allowed."))
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    name_hint.add_css_class("error");
+    name_hint.add_css_class("caption");
+    name.upcast_ref::<gtk::Widget>()
+        .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
+            name_hint.upcast_ref()
+        ])]);
     let folder = adw::ActionRow::builder()
+        .use_markup(false)
         .title(gettext("Folder in Files"))
         .subtitle(gettext("Choose an empty folder"))
         .activatable(true)
@@ -208,11 +250,15 @@ pub(super) fn present(ui: &Rc<Window>) {
     folder.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
     drive.add(&name);
     drive.add(&folder);
+    drive.add(&name_hint);
     page.add(&drive);
     let sign = adw::PreferencesGroup::builder()
         .title(gettext("Microsoft sign-in"))
         .description(gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from."))
         .build();
+    let guide = gtk::LinkButton::with_label(guides[0].1, &gettext("Setup guide"));
+    guide.set_valign(gtk::Align::Start);
+    sign.set_header_suffix(Some(&guide));
     let client = adw::EntryRow::builder()
         .title(gettext("Application (client) ID"))
         .text(&client_id)
@@ -276,8 +322,9 @@ pub(super) fn present(ui: &Rc<Window>) {
     sign.add(&apple_code);
     sign.add(&writable);
     page.add(&sign);
-    let actions = adw::PreferencesGroup::new();
-    let action_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    // Keep disclosures on the scrollable page. They precede the consent
+    // action for providers that need them, even on a short display.
+    let disclosures = adw::PreferencesGroup::new();
     let google_disclosure = gtk::Label::builder()
         .label(gettext(
             "Google grants account-wide Drive access: read-only, or read/write with Allow changes. Cirrove mounts only your chosen drive. Your name, email, file metadata and opened content stay local; credentials stay in your keyring. File edits go directly to Google. Removed connections keep local data until discarded.",
@@ -301,7 +348,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         .build();
     problem.add_css_class("error");
     let sign_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    sign_row.set_halign(gtk::Align::End);
+    sign_row.set_halign(gtk::Align::Center);
     let spinner = gtk::Spinner::builder().visible(false).build();
     let sign_in = gtk::Button::with_label(&gettext("Sign in with Microsoft"));
     sign_in.add_css_class("suggested-action");
@@ -309,21 +356,37 @@ pub(super) fn present(ui: &Rc<Window>) {
     sign_in.set_sensitive(false);
     sign_row.append(&spinner);
     sign_row.append(&sign_in);
-    action_box.append(&google_disclosure);
-    action_box.append(&icloud_disclosure);
-    action_box.append(&problem);
-    action_box.append(&sign_row);
-    actions.add(&action_box);
-    page.add(&actions);
-    stack.add_named(&page, Some("form"));
+    disclosures.add(&google_disclosure);
+    disclosures.add(&icloud_disclosure);
+    let inline_actions = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    disclosures.add(&inline_actions);
+    disclosures.set_visible(false);
+    page.add(&disclosures);
+    // Keep the action and errors within reach, without letting them carry
+    // over to the drive picker. On Google and Apple the action instead
+    // follows the disclosure so it cannot hide it below the fold.
+    let footer = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    footer.set_margin_start(24);
+    footer.set_margin_end(24);
+    footer.set_margin_top(12);
+    footer.set_margin_bottom(18);
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    actions.append(&problem);
+    actions.append(&sign_row);
+    footer.append(&actions);
+    let form_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.set_vexpand(true);
+    form_page.append(&page);
+    form_page.append(&footer);
+    stack.add_named(&form_page, Some("form"));
 
     // Page two: the drives, once the account is known.
     let drives_page = adw::PreferencesPage::new();
     let drives_group = adw::PreferencesGroup::builder()
         .title(gettext("Choose a drive"))
-        .description(
-            "The drives this account can see. Files from the one you choose appear in the folder.",
-        )
+        .description(gettext(
+            "Files from the drive you select will appear in the chosen folder.",
+        ))
         .build();
     let drives = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -337,6 +400,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         dialog: dialog.clone(),
         stack,
         name,
+        name_hint,
         folder,
         folder_path: RefCell::new(None),
         folder_is_custom: Cell::new(false),
@@ -390,7 +454,22 @@ pub(super) fn present(ui: &Rc<Window>) {
             form.apple_password.set_text("");
             form.apple_code.set_text("");
             form.apple_id.set_sensitive(true);
-            form.dialog.set_content_height(if google || icloud { 800 } else { 660 });
+            let disclose = google || icloud;
+            if let Some((_, url)) = guides.get(selected as usize) {
+                guide.set_uri(url);
+            }
+            if disclose != actions.is_ancestor(&inline_actions) {
+                if disclose {
+                    footer.remove(&actions);
+                    inline_actions.append(&actions);
+                } else {
+                    inline_actions.remove(&actions);
+                    footer.append(&actions);
+                }
+                disclosures.set_visible(disclose);
+                footer.set_visible(!disclose);
+            }
+            form.dialog.set_content_height(if disclose { 760 } else { 600 });
             let microsoft = !google && !icloud && !dropbox && !nextcloud;
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
@@ -946,7 +1025,7 @@ fn finish(
             }
             // The grant went with the attempt; the next try signs in again.
             Ok(Err(error)) => form.set_busy(false, &error),
-            Err(_) => form.set_busy(false, "The connection could not be saved."),
+            Err(_) => form.set_busy(false, &gettext("The connection could not be saved.")),
         }
     });
 }

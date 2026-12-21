@@ -1,0 +1,21 @@
+/* Use the desktop foreground to keep the provider tints legible in both
+   light and dark themes. Connection state also has a glyph and a label. */
+.cirrove-drive {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 12px;
+  color: @accent_color;
+  background-color: alpha(currentColor, 0.13);
+}
+.cirrove-drive.onedrive { color: mix(#3584e4, @window_fg_color, 0.25); }
+.cirrove-drive.googledrive { color: mix(#26a269, @window_fg_color, 0.25); }
+.cirrove-drive.icloud { color: mix(#9141ac, @window_fg_color, 0.32); }
+.cirrove-drive.dropbox { color: mix(#5263ff, @window_fg_color, 0.30); }
+.cirrove-drive.nextcloud { color: mix(#009bc8, @window_fg_color, 0.25); }
+
+.cirrove-state {
+  background-color: @card_bg_color;
+  border-radius: 50%;
+  padding: 2px;
+}
+.cirrove-state.cirrove-idle { color: alpha(@window_fg_color, 0.65); }
