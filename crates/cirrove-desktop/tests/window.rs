@@ -591,6 +591,7 @@ fn native_window_keeps_focus_and_waits_for_service_mount_acknowledgement() {
     );
     reply_gate.add_permits(1);
     let window = ui.window.upgrade().unwrap();
+    assert!(displays_text(window.upcast_ref(), "1 of 2 mounted"));
     let refresh = button(window.upcast_ref(), "Refresh connection status").unwrap();
     assert!(refresh.grab_focus());
     let before = pulse.get();
@@ -645,6 +646,7 @@ fn native_window_keeps_focus_and_waits_for_service_mount_acknowledgement() {
         Some(unmount.clone().upcast())
     );
     assert_eq!(unmount.label().as_deref(), Some("Mount"));
+    assert!(displays_text(window.upcast_ref(), "0 of 2 mounted"));
     // Moving focus while an operation is pending must not be undone on refresh.
     unmount.emit_clicked();
     let help = button(window.upcast_ref(), "OneDrive setup guide").unwrap();
@@ -982,15 +984,22 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         })
     });
     let window = ui.window.upgrade().unwrap();
+    assert!(button(window.upcast_ref(), "Check for updates").is_some());
     assert!(
         displays_icon(window.upcast_ref(), "folder-remote-symbolic"),
         "connected account rows must not depend on a newly installed application icon cache"
     );
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        "Changes need attention"
+    ));
+    assert!(button(window.upcast_ref(), "Sign in again").is_some());
     expand_all(window.upcast_ref());
     pump_until("accounts expanded", || {
         buttons(window.upcast_ref(), "Remove").len() == 2
     });
 
+    assert!(button(window.upcast_ref(), "Unmount").is_some());
     // Sign-in is offered on the account that needs it and nowhere else.
     let sign_in = buttons(window.upcast_ref(), "Sign in again");
     assert_eq!(sign_in.len(), 1, "one account needs a sign-in");
@@ -1168,9 +1177,22 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         "account-wide Drive access"
     ));
     assert!(displays_text_containing(window.upcast_ref(), "stay local"));
-    entry_row(window.upcast_ref(), "Name")
-        .unwrap()
-        .set_text("GooglePreview");
+    let drive_name = entry_row(window.upcast_ref(), "Name").unwrap();
+    drive_name.set_text("Not a valid name");
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        "Use up to 48 characters"
+    ));
+    assert!(
+        !button(window.upcast_ref(), "Sign in with Google")
+            .unwrap()
+            .is_sensitive()
+    );
+    drive_name.set_text("GooglePreview");
+    assert!(!displays_text_containing(
+        window.upcast_ref(),
+        "Use up to 48 characters"
+    ));
     pump_until("built-in Google app is ready", || {
         button(window.upcast_ref(), "Sign in with Google")
             .is_some_and(|button| button.is_sensitive())
@@ -1222,6 +1244,11 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
     });
     let sign_in = button(window.upcast_ref(), "Sign in with Dropbox").unwrap();
     assert_eq!(name.text(), "Dropbox");
+    let guide = button(window.upcast_ref(), "Setup guide")
+        .unwrap()
+        .downcast::<gtk::LinkButton>()
+        .unwrap();
+    assert!(guide.uri().ends_with("/docs/dropbox.md"));
     assert!(
         !changes.is_active(),
         "Dropbox requires its own write opt-in"
@@ -1255,6 +1282,7 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         button(window.upcast_ref(), "Sign in with Microsoft").is_some()
     });
     assert!(name.text().is_empty());
+    assert!(guide.uri().ends_with("/docs/onedrive-setup.md"));
     assert!(!changes.is_active());
     window.close();
     service.task.abort();
@@ -1865,7 +1893,14 @@ fn connected_icloud_account_can_sign_in_again_before_expiry() {
     ui.render(cirrove_desktop::model::Overview::from_snapshot(snapshot));
     let window = ui.window.upgrade().unwrap();
     window.present();
+    assert!(
+        button(window.upcast_ref(), "Sign in again").is_none(),
+        "a healthy session must not look expired in the overview"
+    );
     expand_all(window.upcast_ref());
+    pump_until("Apple account details are mapped", || {
+        button(window.upcast_ref(), "Sign in again").is_some()
+    });
     assert!(displays_text(window.upcast_ref(), "iCloud Drive"));
     let sign_in = buttons(window.upcast_ref(), "Sign in again");
     assert_eq!(

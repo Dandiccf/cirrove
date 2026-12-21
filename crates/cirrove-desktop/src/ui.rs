@@ -15,6 +15,7 @@ use std::{
 mod connect;
 mod native_import;
 mod offline_recovery;
+mod package_updates;
 mod recovery;
 mod saved_native_imports;
 
@@ -35,9 +36,12 @@ struct Operation {
 }
 struct AccountRow {
     row: adw::ExpanderRow,
+    icon: gtk::Image,
+    indicator: gtk::Image,
     mount: gtk::Button,
     open: gtk::Button,
     sign_in: gtk::Button,
+    renew_session: gtk::Button,
     spinner: gtk::Spinner,
     status: adw::ActionRow,
     location: adw::ActionRow,
@@ -75,6 +79,8 @@ struct AccountRow {
 pub struct Window {
     pub window: glib::WeakRef<adw::ApplicationWindow>,
     backend: Backend,
+    heading: gtk::Box,
+    summary: gtk::Label,
     group: adw::PreferencesGroup,
     /// What changed lately, across accounts; hidden while there is nothing.
     activity: adw::PreferencesGroup,
@@ -152,15 +158,33 @@ impl Window {
             .default_width(660)
             .default_height(540)
             .build();
+        thread_local! {
+            static DRIVE_STYLES: () = {
+                if let Some(display) = gtk::gdk::Display::default() {
+                    let css = gtk::CssProvider::new();
+                    css.load_from_string(include_str!("ui/drives.css"));
+                    gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                }
+            };
+        }
+        DRIVE_STYLES.with(|_| {});
         let toolbar = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&adw::WindowTitle::new(
-            &gettext("Cirrove"),
-            &gettext("Cloud drives"),
+        // Embed the mark so the first launch also works before the shell's
+        // icon cache has picked up a newly installed application.
+        let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let logo = gio::BytesIcon::new(&glib::Bytes::from_static(include_bytes!(
+            "../../../packaging/icons/scalable/apps/io.github.Dandiccf.Cirrove.svg"
         )));
-        let connect_button = icon_button("list-add-symbolic", "Connect a drive");
-        header.pack_start(&connect_button);
-        let refresh_button = icon_button("view-refresh-symbolic", "Refresh connection status");
+        let mark = gtk::Image::from_gicon(&logo);
+        mark.set_pixel_size(24);
+        brand.append(&mark);
+        brand.append(&adw::WindowTitle::new(&gettext("Cirrove"), ""));
+        header.set_title_widget(Some(&brand));
+        let refresh_button = icon_button(
+            "view-refresh-symbolic",
+            &gettext("Refresh connection status"),
+        );
         header.pack_end(&refresh_button);
         toolbar.add_top_bar(&header);
         let banner = adw::Banner::builder()
@@ -191,25 +215,37 @@ impl Window {
             .build();
         toolbar.add_top_bar(&restart_notice);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        body.set_margin_top(24);
-        body.set_margin_bottom(18);
+        body.set_margin_top(16);
+        body.set_margin_bottom(24);
         body.set_margin_start(24);
         body.set_margin_end(24);
-        let heading = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let overview = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        overview.set_hexpand(true);
         let title = gtk::Label::builder()
-            .label(gettext("Your clouds, in Files"))
+            .label(gettext("Cloud drives"))
             .xalign(0.0)
             .wrap(true)
             .build();
         title.add_css_class("title-1");
-        let description = gtk::Label::builder()
-            .label(gettext("Manage your saved cloud connections."))
-            .xalign(0.0)
-            .wrap(true)
+        let summary = gtk::Label::builder().xalign(0.0).wrap(true).build();
+        summary.add_css_class("dim-label");
+        overview.append(&title);
+        overview.append(&summary);
+        heading.append(&overview);
+        let connect_button = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("list-add-symbolic")
+                    .label(gettext("Connect a drive"))
+                    .build(),
+            )
+            .tooltip_text(gettext("Connect a drive"))
+            .valign(gtk::Align::Center)
             .build();
-        description.add_css_class("dim-label");
-        heading.append(&title);
-        heading.append(&description);
+        connect_button.add_css_class("suggested-action");
+        heading.append(&connect_button);
+        heading.set_visible(false);
         body.append(&heading);
         let group = adw::PreferencesGroup::new();
         body.append(&group);
@@ -257,34 +293,36 @@ impl Window {
         empty_content.append(&empty_description);
         let empty_actions = gtk::Box::new(gtk::Orientation::Vertical, 12);
         empty_actions.set_halign(gtk::Align::Center);
-        let empty_connect = gtk::Button::with_label("Connect a drive");
+        let empty_connect = gtk::Button::with_label(&gettext("Connect a drive"));
         empty_connect.add_css_class("pill");
         empty_connect.add_css_class("suggested-action");
         empty_connect.set_visible(false);
         empty_actions.append(&empty_connect);
-        let settings_retry = gtk::Button::with_label("Retry");
+        let settings_retry = gtk::Button::with_label(&gettext("Retry"));
         settings_retry.add_css_class("pill");
         settings_retry.set_visible(false);
         empty_actions.append(&settings_retry);
         empty_content.append(&empty_actions);
         empty.append(&empty_content);
         body.append(&empty);
-        let help = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        let onedrive_help = gtk::LinkButton::with_label(
-            "https://github.com/Dandiccf/cirrove/blob/main/docs/onedrive-setup.md",
-            &gettext("OneDrive setup guide"),
-        );
-        let google_help = gtk::LinkButton::with_label(
-            "https://github.com/Dandiccf/cirrove/blob/main/docs/google-drive.md#connect",
-            &gettext("Google Drive setup guide"),
-        );
-        help.set_halign(gtk::Align::Start);
-        if matches!(backend, Backend::Demo) {
-            onedrive_help.set_sensitive(false);
-            google_help.set_sensitive(false);
+        let help = adw::PreferencesGroup::builder()
+            .title(gettext("Setup guides"))
+            .build();
+        let links = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(5)
+            .halign(gtk::Align::Start)
+            .build();
+        for (provider, url) in connect::provider_guides() {
+            let guide = gtk::LinkButton::with_label(url, &provider);
+            let name = fill(&gettext("{} setup guide"), &[&provider]);
+            guide.set_tooltip_text(Some(&name));
+            guide.update_property(&[gtk::accessible::Property::Label(&name)]);
+            guide.set_sensitive(!matches!(backend, Backend::Demo));
+            links.append(&guide);
         }
-        help.append(&onedrive_help);
-        help.append(&google_help);
+        help.add(&links);
         body.append(&help);
         let footer = gtk::Label::builder()
             .label(gettext(if matches!(backend, Backend::Demo) {
@@ -315,6 +353,8 @@ impl Window {
         let ui = Rc::new(Self {
             window: window.downgrade(),
             backend,
+            heading,
+            summary,
             group,
             activity,
             activity_rows: RefCell::new(Vec::new()),
@@ -339,6 +379,7 @@ impl Window {
             waiting: RefCell::new(HashMap::new()),
             closed: Cell::new(false),
         });
+        ui.add_update_action(&header);
         let weak = Rc::downgrade(&ui);
         ui.refresh_button.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
@@ -463,8 +504,17 @@ impl Window {
         }
         self.empty
             .set_visible(!overview.settings_available || overview.accounts.is_empty());
-        self.group
-            .set_visible(overview.settings_available && !overview.accounts.is_empty());
+        let has_drives = overview.settings_available && !overview.accounts.is_empty();
+        self.heading.set_visible(has_drives);
+        self.group.set_visible(has_drives);
+        // Saved accounts are still listed when the service is unreachable.
+        // Never translate an unknown mount status into a count of zero.
+        self.summary.set_visible(overview.service_error.is_none());
+        let mounted = overview.accounts.iter().filter(|card| card.mounted).count();
+        self.summary.set_label(&fill(
+            &gettext("{} of {} mounted"),
+            &[&mounted.to_string(), &overview.accounts.len().to_string()],
+        ));
         self.empty_title
             .set_label(&gettext(if overview.settings_available {
                 n("No drives connected")
@@ -542,26 +592,33 @@ impl Window {
         for entry in entries.iter().take(12) {
             let row = adw::ActionRow::builder()
                 .title(&entry.name)
-                .subtitle(
-                    match entry
-                        .at_unix
-                        .and_then(|at| crate::model::how_long_ago(now_unix(), at))
-                    {
-                        Some(when) => fill(
-                            &gettext("{} · {} · {}"),
-                            &[&entry.account, &gettext(&entry.what), &when],
-                        ),
-                        None => fill(
-                            &gettext("{} · {}"),
-                            &[&entry.account, &gettext(&entry.what)],
-                        ),
-                    },
-                )
+                .subtitle(fill(
+                    &gettext("{} · {}"),
+                    &[&entry.account, &gettext(&entry.what)],
+                ))
                 .use_markup(false)
-                .subtitle_lines(1)
+                .title_lines(1)
+                .subtitle_lines(2)
                 .build();
+            let symbol = gtk::Image::from_icon_name(entry.icon_name);
             if entry.warning {
                 row.add_css_class("warning");
+            } else {
+                symbol.add_css_class(match entry.icon_name {
+                    "object-select-symbolic" => "success",
+                    "go-up-symbolic" => "accent",
+                    _ => "dim-label",
+                });
+            }
+            row.add_prefix(&symbol);
+            if let Some(when) = entry
+                .at_unix
+                .and_then(|at| crate::model::how_long_ago(now_unix(), at))
+            {
+                let timestamp = gtk::Label::new(Some(&when));
+                timestamp.add_css_class("caption");
+                timestamp.add_css_class("dim-label");
+                row.add_suffix(&timestamp);
             }
             self.activity.add(&row);
             rows.push(row);
@@ -569,18 +626,31 @@ impl Window {
         self.activity.set_visible(!entries.is_empty());
     }
     fn account_row(self: &Rc<Self>, id: &str) -> AccountRow {
-        let row = adw::ExpanderRow::builder().use_markup(false).build();
+        let row = adw::ExpanderRow::builder()
+            .use_markup(false)
+            .title_lines(1)
+            .subtitle_lines(2)
+            .build();
         // Use a stock icon here for the same reason as the first-launch card:
         // a desktop that was already running while the package was installed
         // can retain an icon-theme cache without Cirrove's newly installed
         // symbolic icon and draw a blurry missing-image placeholder.
         let icon = gtk::Image::from_icon_name("folder-remote-symbolic");
-        icon.set_pixel_size(32);
-        icon.add_css_class("accent");
-        row.add_prefix(&icon);
+        icon.set_pixel_size(22);
+        let tile = gtk::Overlay::new();
+        tile.set_valign(gtk::Align::Center);
+        tile.set_child(Some(&icon));
+        let indicator = gtk::Image::builder()
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .pixel_size(12)
+            .build();
+        indicator.add_css_class("cirrove-state");
+        tile.add_overlay(&indicator);
+        row.add_prefix(&tile);
         let spinner = gtk::Spinner::new();
         row.add_suffix(&spinner);
-        let open = icon_button("folder-open-symbolic", "Open in Files");
+        let open = icon_button("folder-open-symbolic", &gettext("Open in Files"));
         open.add_css_class("flat");
         row.add_suffix(&open);
         // Where the state says sign in, the button to do it is right there.
@@ -613,6 +683,14 @@ impl Window {
             .subtitle_selectable(true)
             .subtitle_lines(2)
             .build();
+        // An optional Apple session renewal belongs with the account.
+        // Only a required sign-in belongs next to the mount button.
+        let renew_session = gtk::Button::builder()
+            .label(gettext("Sign in again"))
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        identity.add_suffix(&renew_session);
         let access = adw::ActionRow::builder()
             .title(gettext("Access"))
             .use_markup(false)
@@ -695,9 +773,9 @@ impl Window {
             .popover(&popover)
             .build();
         keep_add.add_css_class("flat");
-        keep_add.update_property(&[gtk::accessible::Property::Label(
+        keep_add.update_property(&[gtk::accessible::Property::Label(&gettext(
             "Keep a file or folder offline",
-        )]);
+        ))]);
         kept.add_suffix(&keep_add);
 
         // Not a warning and not an offer to fix it. A folder in somebody's drive
@@ -773,11 +851,6 @@ impl Window {
         remove.add_css_class("destructive-action");
         removal.add_suffix(&remove);
         row.add_row(&status);
-        row.add_row(&identity);
-        row.add_row(&access);
-        row.add_row(&location);
-        row.add_row(&storage);
-        row.add_row(&kept);
         // Distinct from the refused row above: those are changes to the
         // namespace the cloud would not take; this is a file's content that
         // did not reach the cloud. Its remedy is different too, and so is its
@@ -808,9 +881,6 @@ impl Window {
             .use_markup(false)
             .build();
         recovery.add_suffix(&export);
-        row.add_row(&recovery);
-        row.add_row(&import);
-        row.add_row(&saved_imports);
         let weak = Rc::downgrade(self);
         let key = id.to_owned();
         export.connect_clicked(move |_| {
@@ -821,6 +891,14 @@ impl Window {
         row.add_row(&unconfirmed);
         row.add_row(&refused);
         row.add_row(&unsent);
+        row.add_row(&recovery);
+        row.add_row(&identity);
+        row.add_row(&access);
+        row.add_row(&location);
+        row.add_row(&storage);
+        row.add_row(&kept);
+        row.add_row(&import);
+        row.add_row(&saved_imports);
         row.add_row(&wastebasket);
         row.add_row(&destruction);
         row.add_row(&removal);
@@ -838,13 +916,15 @@ impl Window {
                 ui.open(&key);
             }
         });
-        let weak = Rc::downgrade(self);
-        let key = id.to_owned();
-        sign_in.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.sign_in(&key);
-            }
-        });
+        for button in [&sign_in, &renew_session] {
+            let weak = Rc::downgrade(self);
+            let key = id.to_owned();
+            button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.sign_in(&key);
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         let key = id.to_owned();
         discard.connect_clicked(move |_| {
@@ -900,9 +980,12 @@ impl Window {
         }
         AccountRow {
             row,
+            icon,
+            indicator,
             mount,
             open,
             sign_in,
+            renew_session,
             spinner,
             status,
             location,
@@ -933,6 +1016,7 @@ impl Window {
     }
     fn update_row(self: &Rc<Self>, row: &AccountRow, card: &AccountCard, late: bool) {
         row.row.set_title(&card.title);
+        row.icon.set_tooltip_text(Some(&card.title));
         let live = matches!(self.backend, Backend::Live { .. });
         let operation = self.operation.borrow();
         let idle = operation.is_none();
@@ -944,8 +1028,40 @@ impl Window {
         } else {
             card.state.label()
         });
-        row.row
-            .set_subtitle(&fill(&gettext("{} · {}"), &[&card.username, &state]));
+        let needs_recovery = card.stuck > 0 || card.failed_uploads > 0;
+        let summary = if needs_recovery {
+            fill(
+                &gettext("{} · {}"),
+                &[&state, &gettext("Changes need attention")],
+            )
+        } else if card.unconfirmed_changes > 0 {
+            fill(
+                &gettext("{} · {}"),
+                &[&state, &gettext("Checking cloud confirmation")],
+            )
+        } else {
+            state
+        };
+        let subtitle = if needs_recovery || card.unconfirmed_changes > 0 {
+            format!("{summary}\n{}", card.username)
+        } else {
+            fill(&gettext("{} · {}"), &[&summary, &card.username])
+        };
+        row.row.set_subtitle(&subtitle);
+        row.icon
+            .set_css_classes(&["cirrove-drive", card.provider_id]);
+        let (symbol, tone) = if needs_recovery || card.state.warning() || late {
+            ("dialog-warning-symbolic", "warning")
+        } else if card.unconfirmed_changes > 0 || card.state.busy() || writing.is_some() {
+            ("view-refresh-symbolic", "accent")
+        } else if card.state == ConnectionState::Connected {
+            ("object-select-symbolic", "success")
+        } else {
+            ("media-playback-pause-symbolic", "cirrove-idle")
+        };
+        row.indicator.set_icon_name(Some(symbol));
+        row.indicator.set_css_classes(&["cirrove-state", tone]);
+        row.indicator.set_tooltip_text(Some(&summary));
         row.status.set_subtitle(&if late {
             gettext(
                 "The request is saved, but the service has not confirmed it. You can change the mount preference or check the service.",
@@ -971,10 +1087,23 @@ impl Window {
         // Offered wherever the state says so, in the preview too: the preview
         // shows what the window does, and the actions themselves are what
         // check for a live service.
-        row.sign_in.set_visible(
-            card.state == ConnectionState::SignInRequired || card.provider_id == "icloud",
-        );
+        let sign_in_required = card.state == ConnectionState::SignInRequired;
+        // Avoid squeezing the account name between two wide action labels.
+        // Keep the same mount control available in the expanded status row.
+        if sign_in_required != row.mount.is_ancestor(&row.status) {
+            if sign_in_required {
+                row.row.remove(&row.mount);
+                row.status.add_suffix(&row.mount);
+            } else {
+                row.status.remove(&row.mount);
+                row.row.add_suffix(&row.mount);
+            }
+        }
+        row.sign_in.set_visible(sign_in_required);
         row.sign_in.set_sensitive(idle);
+        row.renew_session
+            .set_visible(card.provider_id == "icloud" && !sign_in_required);
+        row.renew_session.set_sensitive(idle);
         row.spinner
             .set_spinning(writing.is_some() || card.state.busy());
         row.spinner
@@ -989,15 +1118,15 @@ impl Window {
             _ => gettext("Microsoft account"),
         });
         row.identity.set_subtitle(&card.username);
-        row.access.set_subtitle(if card.writable {
-            "Changes made in this drive are uploaded to the cloud."
+        row.access.set_subtitle(&if card.writable {
+            gettext("Changes made in this drive are uploaded to the cloud.")
         } else {
-            "Read-only: files can be opened but not changed."
+            gettext("Read-only: files can be opened but not changed.")
         });
-        row.consent.set_label(if card.writable {
-            "Make read-only"
+        row.consent.set_label(&if card.writable {
+            gettext("Make read-only")
         } else {
-            "Allow changes"
+            gettext("Allow changes")
         });
         row.consent.set_tooltip_text(Some(&if card.provider_id == "icloud" {
             gettext("Sign in again to change Cirrove's local access policy. Apple session permissions stay unchanged; native document packages remain protected.")
@@ -1108,10 +1237,10 @@ impl Window {
         row.retry.set_visible(card.writable);
         row.retry
             .set_sensitive(idle && card.mounted && card.writable && card.retryable > 0);
-        row.retry.set_tooltip_text(Some(if card.retryable > 0 {
-            "Send these to the cloud again"
+        row.retry.set_tooltip_text(Some(&if card.retryable > 0 {
+            gettext("Send these to the cloud again")
         } else {
-            "The cloud has decided about these; sending them again would act on what is there now"
+            gettext("The cloud has decided about these; sending them again would act on what is there now")
         }));
         row.unsent.set_visible(card.failed_uploads > 0);
         let mut unsent = if !card.writable {
@@ -1182,10 +1311,10 @@ impl Window {
         // the button says so before the user gets that far.
         let removable = !card.enabled && !card.mounted;
         row.remove.set_sensitive(removable && idle);
-        row.remove.set_tooltip_text(Some(if removable {
-            "Remove this connection"
+        row.remove.set_tooltip_text(Some(&if removable {
+            gettext("Remove this connection")
         } else {
-            "Unmount before removing"
+            gettext("Unmount before removing")
         }));
     }
     /// Rebuild one account's list of kept-offline items.
@@ -1335,18 +1464,18 @@ impl Window {
                 // The budget sentence is the useful one, because the question a
                 // person opens this for is how much room is left.
                 (Some(budget), _) => budget.clone(),
-                (None, 0) => "Nothing is kept offline yet.".to_owned(),
-                (None, 1) => "1 item kept offline.".to_owned(),
+                (None, 0) => gettext("Nothing is kept offline yet."),
+                (None, 1) => gettext("1 item kept offline."),
                 (None, n) => fill(&gettext("{} items kept offline."), &[&n.to_string()]),
             },
         };
         row.kept.set_subtitle(&summary);
         row.keep_add
             .set_sensitive(idle && card.controls_available && card.mounted);
-        row.keep_add.set_tooltip_text(Some(if card.mounted {
-            "Keep a file or folder offline"
+        row.keep_add.set_tooltip_text(Some(&if card.mounted {
+            gettext("Keep a file or folder offline")
         } else {
-            "Mount this connection to choose a file"
+            gettext("Mount this connection to choose a file")
         }));
     }
     fn card(&self, id: &str) -> Option<AccountCard> {

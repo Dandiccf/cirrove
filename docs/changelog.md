@@ -3,6 +3,12 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
+## Unreleased
+
+- Check for newer regular releases from the desktop. On supported package
+  installations, Cirrove downloads and verifies the update and asks before
+  running the system package manager.
+
 ## 0.4.0 — 2026-12-21
 
 - Nextcloud connections can opt in to ordinary-file writes through the shared

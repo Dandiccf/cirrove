@@ -370,6 +370,66 @@ msgstr "Cirrove"
 msgid "Cloud drives"
 msgstr "Cloud-Laufwerke"
 
+msgid "1 item kept offline."
+msgstr "1 Eintrag ist offline verfügbar."
+
+msgid "Changes made in this drive are uploaded to the cloud."
+msgstr "Änderungen an diesem Laufwerk werden in die Cloud hochgeladen."
+
+msgid "Changes need attention"
+msgstr "Änderungen prüfen"
+
+msgid "Connecting a drive needs the running service. This is the interface preview."
+msgstr "Zum Verbinden eines Laufwerks muss der Dienst laufen. Dies ist die Vorschau."
+
+msgid "Files from the drive you select will appear in the chosen folder."
+msgstr "Die Dateien des gewählten Laufwerks erscheinen im ausgewählten Ordner."
+
+msgid "Make read-only"
+msgstr "Schreibschutz aktivieren"
+
+msgid "Mount this connection to choose a file"
+msgstr "Binden Sie zuerst das Laufwerk ein, um eine Datei auszuwählen"
+
+msgid "Nothing is kept offline yet."
+msgstr "Noch keine Einträge offline verfügbar."
+
+msgid "Open in Files"
+msgstr "Im Dateimanager öffnen"
+
+msgid "Read-only: files can be opened but not changed."
+msgstr "Die Dateien sind schreibgeschützt. Sie können sie öffnen, aber nicht ändern."
+
+msgid "Refresh connection status"
+msgstr "Verbindungsstatus aktualisieren"
+
+msgid "Send these to the cloud again"
+msgstr "Änderungen erneut an die Cloud senden"
+
+msgid "Setup guides"
+msgstr "Anleitungen"
+
+msgid "{} setup guide"
+msgstr "{}-Anleitung"
+
+msgid "Setup guide"
+msgstr "Anleitung"
+
+msgid "The cloud has decided about these; sending them again would act on what is there now"
+msgstr "Die Cloud hat diese Änderungen bereits verarbeitet. Erneutes Senden würde die aktuelle Version betreffen."
+
+msgid "The connection could not be saved."
+msgstr "Die Verbindung konnte nicht gespeichert werden."
+
+msgid "Unmount before removing"
+msgstr "Vor dem Entfernen aushängen"
+
+msgid "Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores are allowed."
+msgstr "Der Name darf höchstens 48 Zeichen lang sein. Erlaubt sind A–Z, a–z, 0–9, Bindestriche und Unterstriche."
+
+msgid "{} of {} mounted"
+msgstr "{} von {} eingebunden"
+
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:167
 msgid "Cirrove service is unavailable"
 msgstr "Cirrove-Dienst nicht verfügbar"
@@ -1115,7 +1175,7 @@ msgstr "Wählen Sie einen leeren Ordner"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:151
 msgid "Connect a drive"
-msgstr "Ein Laufwerk verbinden"
+msgstr "Laufwerk verbinden"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:166
 msgid "Drive"
@@ -1144,7 +1204,7 @@ msgstr "Name"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:182
 msgid "Folder in Files"
-msgstr "Ordner in Dateien"
+msgstr "Lokaler Ordner"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:191
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:373
@@ -1890,7 +1950,7 @@ msgstr "Dropbox-Anmeldung"
 
 #: crates/cirrove-desktop/src/ui/connect.rs:400
 msgid "Approve access in your browser. Allow changes lets Cirrove save and manage ordinary files in your Dropbox drive."
-msgstr "Bestätigen Sie den Zugriff im Browser. Mit „Änderungen erlauben“ kann Cirrove gewöhnliche Dateien in Ihrem Dropbox-Laufwerk speichern und verwalten."
+msgstr "Bestätigen Sie den Zugriff im Browser. „Änderungen erlauben“ aktiviert das Speichern und Verwalten von Dateien."
 
 msgid "Sign in again to make this drive read-only. You can manage earlier permissions in your Dropbox account."
 msgstr "Melden Sie sich erneut an, um das Laufwerk schreibgeschützt einzubinden. Frühere Berechtigungen können Sie in Ihrem Dropbox-Konto verwalten."
@@ -1938,9 +1998,8 @@ msgid ""
 "Enter your Nextcloud server's HTTPS address and approve access in your "
 "browser. Allow changes controls whether Cirrove saves files to this drive."
 msgstr ""
-"Gib die HTTPS-Adresse deines Nextcloud-Servers ein und erlaube den Zugriff "
-"im Browser. Mit „Änderungen erlauben“ legst du fest, ob Cirrove Dateien auf "
-"diesem Laufwerk speichern darf."
+"Geben Sie die HTTPS-Adresse Ihres Nextcloud-Servers ein und bestätigen Sie den Zugriff "
+"im Browser. Mit „Änderungen erlauben“ kann Cirrove Dateien auf diesem Laufwerk speichern."
 
 #: crates/cirrove-desktop/src/ui/connect.rs:616
 msgid "Your browser opens the Nextcloud sign-in."
@@ -1950,21 +2009,52 @@ msgid ""
 "Sign in again to change whether Cirrove saves files to this drive. Your "
 "Nextcloud permissions stay unchanged."
 msgstr ""
-"Melde dich erneut an, um festzulegen, ob Cirrove Dateien auf diesem Laufwerk "
-"speichern darf. Deine Nextcloud-Berechtigungen gelten weiterhin."
+"Melden Sie sich erneut an, um festzulegen, ob Cirrove Dateien auf diesem Laufwerk "
+"speichern darf. Ihre Nextcloud-Berechtigungen bleiben unverändert."
 
 msgid "Signed in. This Nextcloud drive is now read-only."
 msgstr "Angemeldet. Dieses Nextcloud-Laufwerk ist jetzt schreibgeschützt."
 
 msgid "Connect a Dropbox shared folder"
-msgstr "Einen freigegebenen Dropbox-Ordner verbinden"
+msgstr "Freigegebenen Ordner verbinden"
 
 msgid ""
 "Choose a shared folder already mounted in your Dropbox. Shared folders are "
 "read-only in Cirrove."
 msgstr ""
-"Wähle einen freigegebenen Ordner, der bereits in deiner Dropbox eingebunden "
-"ist. In Cirrove sind freigegebene Ordner schreibgeschützt."
+"Wählen Sie einen Ordner aus Ihrer Dropbox. Freigegebene Ordner sind in Cirrove schreibgeschützt."
 
 msgid "Dropbox shared folder · Read-only"
 msgstr "Freigegebener Dropbox-Ordner · Schreibgeschützt"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Check for updates"
+msgstr "Nach Updates suchen"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Cirrove is up to date."
+msgstr "Cirrove ist auf dem neuesten Stand."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not check for updates. Try again later."
+msgstr "Die Suche nach Updates ist fehlgeschlagen. Versuchen Sie es später erneut."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Cirrove {} is available"
+msgstr "Cirrove {} ist verfügbar"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Open release page"
+msgstr "Release-Seite öffnen"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Install update…"
+msgstr "Update installieren…"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not open the release page."
+msgstr "Die Release-Seite konnte nicht geöffnet werden."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not open a terminal. Use the release page to install the update."
+msgstr "Ein Terminal konnte nicht geöffnet werden. Installieren Sie das Update über die Release-Seite."
