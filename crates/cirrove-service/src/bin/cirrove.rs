@@ -756,7 +756,7 @@ enum Command {
         #[arg(long)]
         state_dir: Option<PathBuf>,
         /// Explicitly allow changes after sign-in, preserving the drive and cache.
-        /// For iCloud this is Cirrove's local policy, not narrower Apple consent.
+        /// For iCloud and Nextcloud this changes Cirrove's local access policy.
         #[arg(long, conflicts_with = "read_only")]
         write_access: bool,
         /// Explicitly return this account to read-only after sign-in.
@@ -799,7 +799,7 @@ enum Command {
         #[arg(long)]
         write_access: bool,
     },
-    /// Connect a Dropbox home. Read-only unless --write-access is requested.
+    /// Connect a Dropbox home or a read-only mounted share.
     ConnectDropbox {
         #[arg(long)]
         label: String,
@@ -810,11 +810,14 @@ enum Command {
         mount_path: PathBuf,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Choose a mounted shared folder by its Dropbox path or namespace ID.
+        #[arg(long, conflicts_with = "write_access", value_name = "PATH_OR_ID")]
+        shared_folder: Option<String>,
         /// Request Dropbox write consent and mount this connection read-write.
         #[arg(long)]
         write_access: bool,
     },
-    /// Connect a Nextcloud home read-only through the server's browser login.
+    /// Connect a Nextcloud home through the server's browser login.
     ConnectNextcloud {
         #[arg(long)]
         label: String,
@@ -824,6 +827,9 @@ enum Command {
         mount_path: PathBuf,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Allow Cirrove to save changes. Without this flag the mount is read-only.
+        #[arg(long)]
+        write_access: bool,
     },
     /// Experimental iCloud Drive connection; defaults to locally enforced read-only.
     ConnectIcloud {
@@ -1692,29 +1698,53 @@ async fn main() -> Result<()> {
             app_key,
             mount_path,
             state_dir: state,
+            shared_folder,
             write_access,
         } => {
             let state = match state {
                 Some(path) => path,
                 None => state_dir()?,
             };
-            let pending = cirrove_service::accounts::begin_connect(
-                state,
-                label,
-                cirrove_auth::AppRegistration::Dropbox {
-                    client_id: app_key
-                        .unwrap_or_else(|| cirrove_auth::dropbox::default_client_id().into()),
-                },
-                mount_path,
-                connection_access(write_access),
-            )
-            .await?;
-            let drive = pending
-                .drives()
-                .first()
-                .context("Dropbox home unavailable")?
-                .id
-                .clone();
+            let client_id =
+                app_key.unwrap_or_else(|| cirrove_auth::dropbox::default_client_id().into());
+            let (pending, drive) = if let Some(selected) = shared_folder {
+                let pending = cirrove_service::accounts::begin_connect_dropbox_shared(
+                    state, label, client_id, mount_path,
+                )
+                .await?;
+                let drive = pending
+                    .drives()
+                    .iter()
+                    .find(|drive| drive.id == selected || drive.name == selected)
+                    .with_context(|| {
+                        let available = pending
+                            .drives()
+                            .iter()
+                            .map(|drive| drive.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("Dropbox shared folder not found. Available paths: {available}")
+                    })?
+                    .id
+                    .clone();
+                (pending, drive)
+            } else {
+                let pending = cirrove_service::accounts::begin_connect(
+                    state,
+                    label,
+                    cirrove_auth::AppRegistration::Dropbox { client_id },
+                    mount_path,
+                    connection_access(write_access),
+                )
+                .await?;
+                let drive = pending
+                    .drives()
+                    .first()
+                    .context("Dropbox home unavailable")?
+                    .id
+                    .clone();
+                (pending, drive)
+            };
             let account = pending.finish(&drive).await?;
             println!(
                 "Connected {} {} at {}",
@@ -1732,6 +1762,7 @@ async fn main() -> Result<()> {
             server,
             mount_path,
             state_dir: state,
+            write_access,
         } => {
             let state = match state {
                 Some(path) => path,
@@ -1742,12 +1773,14 @@ async fn main() -> Result<()> {
                 label,
                 server,
                 mount_path,
+                connection_access(write_access),
                 cirrove_core::CancellationToken::new(),
             )
             .await?;
             println!(
-                "Connected {} read-only at {}",
+                "Connected {} {} at {}",
                 account.label,
+                access_name(account.access),
                 account.mount_path.display()
             );
         }
@@ -3459,6 +3492,54 @@ mod icloud_access_tests {
         };
         assert_eq!(app_key.as_deref(), Some("fixture-public-key"));
         assert_eq!(connection_access(write_access), AccessMode::ReadWrite);
+    }
+
+    #[test]
+    fn dropbox_shared_folder_and_write_access_are_mutually_exclusive() {
+        let args = [
+            "cirrove",
+            "connect-dropbox",
+            "--label",
+            "Cloud",
+            "--mount-path",
+            "/nonexistent/mount",
+            "--shared-folder",
+            "/Shared documents",
+        ];
+        let parsed = Args::try_parse_from(args).expect("CLI");
+        let Command::ConnectDropbox {
+            shared_folder,
+            write_access,
+            ..
+        } = parsed.command
+        else {
+            panic!("wrong command")
+        };
+        assert_eq!(shared_folder.as_deref(), Some("/Shared documents"));
+        assert!(!write_access);
+        assert!(Args::try_parse_from(args.into_iter().chain(["--write-access"])).is_err());
+    }
+
+    #[test]
+    fn nextcloud_connection_accepts_explicit_write_access() {
+        let args = [
+            "cirrove",
+            "connect-nextcloud",
+            "--label",
+            "Cloud",
+            "--server",
+            "https://nextcloud.example.invalid/",
+            "--mount-path",
+            "/nonexistent/mount",
+        ];
+        for expected in [AccessMode::ReadOnly, AccessMode::ReadWrite] {
+            let flags = (expected == AccessMode::ReadWrite).then_some("--write-access");
+            let parsed = Args::try_parse_from(args.into_iter().chain(flags)).expect("CLI");
+            let Command::ConnectNextcloud { write_access, .. } = parsed.command else {
+                panic!("wrong command")
+            };
+            assert_eq!(connection_access(write_access), expected);
+        }
     }
 
     #[test]

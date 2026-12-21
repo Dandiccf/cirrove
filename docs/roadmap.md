@@ -79,15 +79,14 @@ currently bundled; another project's client ID is never substituted.
 
 ## 6 — Additional providers
 
-- [ ] Dropbox: the [personal home adapter](dropbox.md) uses Dropbox's Files API
-      and the shared writable journal. Validate live conflict handling, offline
-      reopening, and restart before broader rollout. Dropbox's production
-      review covers the shared Cirrove app registration.
-- [ ] Nextcloud: the [read-only Files preview](nextcloud.md) uses WebDAV and
-      Login Flow v2. An isolated Nextcloud 34.0.7 installation passed browser
-      enrollment, keyring storage, and a mounted FUSE read. Validate longer
-      sessions, reconnects, and additional server configurations before broader
-      rollout.
+- [ ] Dropbox: the [personal home adapter](dropbox.md) uses the shared writable
+      journal and has live evidence for conflict handling, offline reopening,
+      restart and notification-driven updates. Explicit mounted shares use
+      separate read-only connections. Broader Dropbox Business namespace
+      coverage and the production review remain open.
+- [ ] Nextcloud: the [Files adapter](nextcloud.md) uses WebDAV and Login Flow v2.
+      Ordinary-file writes are opt-in and use the shared journal. Continue
+      validating other server versions, mount types and account policies.
 - [ ] Google Drive: [writable My Drive and Shared Drive previews](google-drive.md)
       have bounded live read, create, edit, rename, move, trash, conflict,
       mounted-write and recovery evidence. A selected Shared Drive was also

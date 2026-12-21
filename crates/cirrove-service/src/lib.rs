@@ -35,6 +35,8 @@ use tokio::{
 };
 
 pub const STATUS_PROTOCOL_VERSION: u32 = 1;
+pub const NEXTCLOUD_WRITES_CAPABILITY: &str = "nextcloud-writes";
+pub const DROPBOX_MOUNTED_SHARES_CAPABILITY: &str = "dropbox-mounted-shares";
 
 /// The formats this executable writes. Reporting does not open local state,
 /// establish package authenticity, or authorize migration/downgrade.
@@ -1323,6 +1325,8 @@ impl Capabilities {
                 ("import-native-package-account-binding".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
+                (NEXTCLOUD_WRITES_CAPABILITY.to_string(), 1),
+                (DROPBOX_MOUNTED_SHARES_CAPABILITY.to_string(), 1),
             ]
             .into_iter()
             .collect(),

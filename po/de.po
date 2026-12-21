@@ -1935,10 +1935,36 @@ msgstr "Nextcloud-Anmeldung"
 
 #: crates/cirrove-desktop/src/ui/connect.rs:405
 msgid ""
-"Enter the HTTPS address of your Nextcloud server. Approve access in your "
-"browser to connect your home files in read-only mode."
-msgstr "Gib die HTTPS-Adresse deines Nextcloud-Servers ein. Erlaube den Zugriff im Browser, um deine Dateien schreibgeschützt einzubinden."
+"Enter your Nextcloud server's HTTPS address and approve access in your "
+"browser. Allow changes controls whether Cirrove saves files to this drive."
+msgstr ""
+"Gib die HTTPS-Adresse deines Nextcloud-Servers ein und erlaube den Zugriff "
+"im Browser. Mit „Änderungen erlauben“ legst du fest, ob Cirrove Dateien auf "
+"diesem Laufwerk speichern darf."
 
 #: crates/cirrove-desktop/src/ui/connect.rs:616
 msgid "Your browser opens the Nextcloud sign-in."
 msgstr "Die Nextcloud-Anmeldung öffnet sich im Browser."
+
+msgid ""
+"Sign in again to change whether Cirrove saves files to this drive. Your "
+"Nextcloud permissions stay unchanged."
+msgstr ""
+"Melde dich erneut an, um festzulegen, ob Cirrove Dateien auf diesem Laufwerk "
+"speichern darf. Deine Nextcloud-Berechtigungen gelten weiterhin."
+
+msgid "Signed in. This Nextcloud drive is now read-only."
+msgstr "Angemeldet. Dieses Nextcloud-Laufwerk ist jetzt schreibgeschützt."
+
+msgid "Connect a Dropbox shared folder"
+msgstr "Einen freigegebenen Dropbox-Ordner verbinden"
+
+msgid ""
+"Choose a shared folder already mounted in your Dropbox. Shared folders are "
+"read-only in Cirrove."
+msgstr ""
+"Wähle einen freigegebenen Ordner, der bereits in deiner Dropbox eingebunden "
+"ist. In Cirrove sind freigegebene Ordner schreibgeschützt."
+
+msgid "Dropbox shared folder · Read-only"
+msgstr "Freigegebener Dropbox-Ordner · Schreibgeschützt"

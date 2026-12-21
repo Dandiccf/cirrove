@@ -449,3 +449,25 @@ fn icloud_write_controls_preserve_explicit_account_mode() {
         assert_eq!(card.writable, access == cirrove_auth::AccessMode::ReadWrite);
     }
 }
+
+#[test]
+fn nextcloud_write_controls_follow_the_running_daemon_capability() {
+    for supported in [false, true] {
+        let mut snapshot = demo::snapshot().unwrap();
+        snapshot.settings.as_mut().unwrap().accounts[0].registration =
+            cirrove_auth::AppRegistration::Nextcloud {
+                server: "https://nextcloud.example.invalid/".into(),
+            };
+        snapshot.status.as_mut().unwrap().accounts[0].provider = "nextcloud".into();
+        if !supported {
+            snapshot
+                .capabilities
+                .capabilities
+                .remove(cirrove_service::NEXTCLOUD_WRITES_CAPABILITY);
+        }
+        let view = Overview::from_snapshot(snapshot);
+        assert_eq!(view.nextcloud_writes, supported);
+        assert_eq!(view.accounts[0].supports_writes, supported);
+        assert!(!view.accounts[0].writable);
+    }
+}

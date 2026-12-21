@@ -91,6 +91,11 @@ async fn move_uses_stable_ids_and_validates_actual_revision_content() {
         let (provider, scope, task) = fixture(vec![
             rpc("get_metadata", json!({"path":"id:file"}), original.clone()),
             rpc(
+                "get_metadata",
+                json!({"path":"id:folder"}),
+                folder("Projects", "/projects"),
+            ),
+            rpc(
                 "move_v2",
                 json!({
                     "from_path":"id:file", "to_path":"id:folder/New.txt",
@@ -148,6 +153,49 @@ async fn delete_is_bound_to_the_exact_item_and_original_revision() {
     };
     let result = provider.mutate(&request, &CancellationToken::new()).await;
     assert!(matches!(result, Ok(MutationReceipt::Removed { item }) if item == "id:file"));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_shared_ids_cannot_be_used_as_write_sources_or_parents() {
+    let mut shared_parent = folder("Projects", "/projects");
+    shared_parent["sharing_info"] = json!({"shared_folder_id":"63", "read_only":false});
+    let original = revision_file("old.txt", "/old.txt", INITIAL_REV, ORIGINAL_HASH);
+    let mut shared_file = revision_file("old.txt", "/projects/old.txt", INITIAL_REV, ORIGINAL_HASH);
+    shared_file["sharing_info"] = json!({"parent_shared_folder_id":"63", "read_only":false});
+    let (provider, scope, task) = fixture(vec![
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            shared_parent.clone(),
+        ),
+        rpc("get_metadata", json!({"path":"id:file"}), original.clone()),
+        rpc("get_metadata", json!({"path":"id:folder"}), shared_parent),
+        rpc("get_metadata", json!({"path":"id:file"}), shared_file),
+    ])
+    .await;
+    let stale = node(original, ROOT_ID);
+    for intent in [
+        MutationIntent::CreateFolder {
+            parent: "id:folder".into(),
+            name: "New".into(),
+        },
+        MutationIntent::Relocate {
+            before: stale.clone(),
+            parent: "id:folder".into(),
+            name: "New.txt".into(),
+        },
+        MutationIntent::RemoveFile { before: stale },
+    ] {
+        let request = MutationRequest {
+            scope: scope.clone(),
+            intent,
+        };
+        assert!(matches!(
+            provider.mutate(&request, &CancellationToken::new()).await,
+            Err(MutationError::Conflict)
+        ));
+    }
     task.await.unwrap();
 }
 

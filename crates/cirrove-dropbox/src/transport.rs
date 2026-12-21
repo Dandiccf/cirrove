@@ -1,4 +1,4 @@
-use super::{DropboxProvider, valid_id, valid_revision};
+use super::{DropboxProvider, SharingMetadata, valid_id, valid_revision};
 use cirrove_core::{Node, NodeKind, ProviderError};
 use reqwest::{RequestBuilder, Response, StatusCode, header};
 use secrecy::ExposeSecret;
@@ -51,11 +51,23 @@ impl DropboxProvider {
         endpoint: &str,
         args: &impl Serialize,
     ) -> Result<T, ProviderError> {
+        self.rpc_in_namespace(&self.scope.collection, endpoint, args)
+            .await
+    }
+
+    pub(super) async fn rpc_in_namespace<T: DeserializeOwned>(
+        &self,
+        namespace: &str,
+        endpoint: &str,
+        args: &impl Serialize,
+    ) -> Result<T, ProviderError> {
         let url = self
             .metadata
             .join(endpoint)
             .map_err(|_| ProviderError::Protocol("invalid Dropbox RPC endpoint"))?;
-        let response = self.send(self.client.post(url).json(args)).await?;
+        let response = self
+            .send(namespace, self.client.post(url).json(args))
+            .await?;
         if response.status() != StatusCode::OK {
             return Err(ProviderError::Protocol(
                 "unexpected Dropbox metadata status",
@@ -102,7 +114,8 @@ impl DropboxProvider {
     }
 
     async fn write_response(&self, request: RequestBuilder) -> Result<Vec<u8>, WriteError> {
-        let response = self.send_response(request).await?;
+        self.require_home()?;
+        let response = self.send_response(&self.scope.collection, request).await?;
         match response.status() {
             StatusCode::OK => Ok(bounded_body(response, MAX_RPC_BODY).await?),
             StatusCode::CONFLICT => {
@@ -125,8 +138,12 @@ impl DropboxProvider {
         }
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, ProviderError> {
-        let response = self.send_response(request).await?;
+    async fn send(
+        &self,
+        namespace: &str,
+        request: RequestBuilder,
+    ) -> Result<Response, ProviderError> {
+        let response = self.send_response(namespace, request).await?;
         match response.status() {
             StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
             StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication),
@@ -151,7 +168,11 @@ impl DropboxProvider {
         }
     }
 
-    async fn send_response(&self, request: RequestBuilder) -> Result<Response, ProviderError> {
+    async fn send_response(
+        &self,
+        namespace: &str,
+        request: RequestBuilder,
+    ) -> Result<Response, ProviderError> {
         if let Some(wait) = self
             .cooldown
             .lock()
@@ -161,11 +182,10 @@ impl DropboxProvider {
             return Err(ProviderError::Throttled(wait));
         }
 
-        // The account lookup selects the home namespace. Never let a change to
-        // Dropbox's default root retarget an established collection.
+        // Never let a change to Dropbox's default root retarget a collection.
         let path_root = serde_json::json!({
             ".tag": "namespace_id",
-            "namespace_id": self.scope.collection,
+            "namespace_id": namespace,
         })
         .to_string();
         let request = request
@@ -228,6 +248,16 @@ impl DropboxProvider {
         if length == 0 {
             return Ok(Vec::new());
         }
+        if self.mounted_share.is_some() {
+            // A cached revision can outlive a file's membership in this share.
+            let entry = self.lookup(&node.id).await.map_err(|error| match error {
+                ProviderError::NotFound => ProviderError::VersionChanged,
+                other => other,
+            })?;
+            if !matches!(entry, super::Entry::File { ref item, .. } if item.id == node.id) {
+                return Err(ProviderError::VersionChanged);
+            }
+        }
 
         // Range headers and GET are supported by the Dropbox content-download
         // API. Request the saved revision, not the file's current path or head.
@@ -239,6 +269,7 @@ impl DropboxProvider {
         let arguments = serde_json::json!({"path": format!("rev:{revision}")}).to_string();
         let response = self
             .send(
+                &self.scope.collection,
                 self.client
                     .get(url)
                     .header("Dropbox-API-Arg", arguments)
@@ -257,6 +288,8 @@ impl DropboxProvider {
         if metadata.id != node.id || metadata.rev != revision || metadata.size != node.size {
             return Err(ProviderError::VersionChanged);
         }
+        self.check_location(&metadata.sharing)
+            .map_err(|_| ProviderError::VersionChanged)?;
         if response
             .headers()
             .get(header::CONTENT_ENCODING)
@@ -298,9 +331,14 @@ struct DownloadMetadata {
     id: String,
     rev: String,
     size: u64,
+    #[serde(flatten)]
+    sharing: SharingMetadata,
 }
 
-async fn bounded_body(mut response: Response, max: usize) -> Result<Vec<u8>, ProviderError> {
+pub(super) async fn bounded_body(
+    mut response: Response,
+    max: usize,
+) -> Result<Vec<u8>, ProviderError> {
     if response
         .content_length()
         .is_some_and(|length| length > max as u64)
@@ -321,7 +359,7 @@ async fn bounded_body(mut response: Response, max: usize) -> Result<Vec<u8>, Pro
     Ok(body)
 }
 
-async fn conflict(response: Response) -> Result<ProviderError, ProviderError> {
+pub(super) async fn conflict(response: Response) -> Result<ProviderError, ProviderError> {
     let data: serde_json::Value =
         serde_json::from_slice(&bounded_body(response, MAX_ERROR_BODY).await?)
             .map_err(|_| ProviderError::Protocol("invalid Dropbox error"))?;
@@ -338,7 +376,7 @@ async fn conflict(response: Response) -> Result<ProviderError, ProviderError> {
     )
 }
 
-fn retry_after(value: &str) -> Option<Duration> {
+pub(super) fn retry_after(value: &str) -> Option<Duration> {
     value
         .parse::<u64>()
         .ok()

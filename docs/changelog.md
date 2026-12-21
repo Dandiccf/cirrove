@@ -5,6 +5,14 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+- Nextcloud connections can opt in to ordinary-file writes through the shared
+  journal. Cirrove verifies uploads and retains recoverable local edits when
+  the server reports a conflict. [Nextcloud setup](nextcloud.md)
+- Dropbox notifications wake the home index after changes. Mounted Dropbox
+  shares can be connected individually in read-only mode. [Dropbox setup](dropbox.md)
+- The offline action resolves the current file revision after a confirmed
+  save or move, even while the directory index still holds the previous one.
+
 ## 0.3.0 — 2026-12-21
 
 - Connect your personal Dropbox drive with browser sign-in. Open files on

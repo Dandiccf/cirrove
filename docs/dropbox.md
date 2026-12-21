@@ -13,12 +13,24 @@ your home drive in the folder shown in the dialog. Turn on **Allow changes** if
 you want to create and edit files. An existing read-only connection can use
 **Allow changes** to request a new grant for the same drive.
 
+To connect a shared folder already mounted in your Dropbox, enable **Connect a
+Dropbox shared folder** before signing in. Select the folder after sign-in.
+Cirrove creates a separate read-only connection to the selected namespace
+using the same Dropbox app and preserves the user's existing home connection.
+Shares you have yet to add to your Dropbox and team spaces are outside this
+setup.
+Separate share enrollment and content access are covered by HTTP fixtures. The
+live Dropbox test account had no eligible mounted shares.
+
 The CLI starts with read-only access. Use an empty directory for the mount.
 
 ```bash
 cirrove connect-dropbox --label Dropbox \
   --mount-path "$HOME/Cloud/Cirrove-Dropbox"
 ```
+
+For an already mounted shared folder, pass its Dropbox path to
+`--shared-folder`, for example `--shared-folder '/Shared projects'`.
 
 You can add `--write-access` when you connect. To upgrade an existing
 connection, run `cirrove reauth Dropbox --write-access`. Use
@@ -42,11 +54,16 @@ recursive, so the mount refuses folder removal. Use Dropbox directly when
 you intentionally want to delete a folder.
 
 The adapter lists directories by stable Dropbox item ID and binds file reads
-to a specific revision. It walks the home tree with a five-minute default polling
-interval and publishes each completed traversal atomically in the local index.
+to a specific revision. Dropbox notifications wake a fresh scan. The scheduled
+five-minute scan remains a fallback. Cirrove publishes each completed traversal
+atomically in the local index.
 The previous index stays visible if the traversal is interrupted or invalid.
 Changes made during a traversal can become visible on the next refresh.
 [Dropbox file access](https://docs.dropboxapi.com/dropbox-api/docs/file-access)
+
+On 2026-12-21, a separate read-only mount observed an uploaded test file
+byte-for-byte in 10 seconds with a five-minute scheduled scan. It also
+observed the file's removal through the notification path.
 
 On 2026-12-21, a bounded live test used one writable mount and a separate
 read-only mount of the same Dropbox home. The read-only mount confirmed the
@@ -80,5 +97,6 @@ to select the test app.
 If you intend to return to a release that predates Dropbox support, remove the
 Dropbox connection in the newer Cirrove first, or keep the older installation
 on its backed-up settings. Older binaries cannot load settings containing a
-Dropbox connection. Use a separate state directory when trying the preview
+Dropbox connection. Remove any separate shared-folder connection before returning
+to Cirrove 0.3.0. Use a separate state directory when trying a development build
 alongside an installed release.

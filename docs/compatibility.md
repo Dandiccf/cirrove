@@ -24,6 +24,9 @@ tests against a synthetic provider and has never met the real service;
 | | Status | Where |
 | --- | --- | --- |
 | The account's own OneDrive (drive type `business`) | real | everything |
+| Dropbox Home and notification-driven updates | real | [Dropbox setup and validation](dropbox.md) |
+| Dropbox mounted shared folders | fixture, separate read-only connections | [Dropbox setup and validation](dropbox.md) |
+| Nextcloud home files and ordinary-file writes | real, isolated Nextcloud 34.0.7 with local opt-in | [Nextcloud setup and validation](nextcloud.md) |
 | Choosing among several drives at connection time | fixture -- the listing is real Graph, the choice was always the first | connect flow |
 | SharePoint document libraries as separate drives | no | -- |
 | A linked folder into another drive | real -- the development account's `Dokumente` is a shortcut to a second collection's root, so every recorded run has gone through one; traversed, read, kept offline, written to and deleted through the link on 2026-09-16 | validation.md § a linked folder into a second drive |

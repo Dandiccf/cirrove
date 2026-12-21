@@ -43,6 +43,14 @@ pub(crate) struct WriteControl {
     /// it after the item had moved.
     provider: Option<Arc<dyn cirrove_core::mutation::MutationProvider>>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisiblePathLookup {
+    Cached,
+    Normal,
+    Pin,
+}
+
 impl WriteControl {
     pub(crate) fn belongs_to(&self, engine: &Arc<Engine>) -> bool {
         Arc::ptr_eq(&self.inner.engine, engine)
@@ -78,6 +86,30 @@ impl WriteControl {
         path: &str,
         cached: bool,
     ) -> std::io::Result<(Scope, Node)> {
+        let lookup = if cached {
+            VisiblePathLookup::Cached
+        } else {
+            VisiblePathLookup::Normal
+        };
+        self.resolve_path(engine, path, lookup).await
+    }
+
+    pub(crate) async fn resolve_pin_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<(Scope, Node)> {
+        self.resolve_path(engine, path, VisiblePathLookup::Pin)
+            .await
+    }
+
+    async fn resolve_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        lookup: VisiblePathLookup,
+    ) -> std::io::Result<(Scope, Node)> {
+        let cached = lookup == VisiblePathLookup::Cached;
         if cached
             && (path.len() > 16384
                 || path.starts_with('/')
@@ -132,7 +164,17 @@ impl WriteControl {
                 .await
                 .map_err(unavailable)?;
         }
-        if let Some(item) = self
+        if lookup == VisiblePathLookup::Pin {
+            if let Some(bound) = self
+                .writer
+                .remote_binding(&scope, &node.id)
+                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+            {
+                node = Self::current_pin_binding(engine, &scope, bound)
+                    .await
+                    .map_err(unavailable)?;
+            }
+        } else if let Some(item) = self
             .writer
             .remote_identity(&scope, &node.id)
             .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
@@ -143,6 +185,37 @@ impl WriteControl {
                 .map_err(unavailable)?;
         }
         Ok((scope, node))
+    }
+
+    async fn current_pin_binding(
+        engine: &Arc<Engine>,
+        scope: &Scope,
+        bound: Node,
+    ) -> Result<Node, ProviderError> {
+        let same_location = |node: &Node| {
+            node.id == bound.id
+                && node.kind == bound.kind
+                && node.parent_id == bound.parent_id
+                && node.name == bound.name
+        };
+        if let Ok(indexed) = engine.status_node(scope, &bound.id, true).await
+            && same_location(&indexed)
+            && indexed.size == bound.size
+            && indexed.content_revision() == bound.content_revision()
+        {
+            return Ok(indexed);
+        }
+        // The journal can acknowledge a move or upload before the indexed
+        // Node catches up. Pin the latest exact ID, using the usual observation
+        // ticket so the refresh cannot replace a concurrent newer index row.
+        match engine.refresh_node(scope, &bound.id).await {
+            Ok(node) if same_location(&node) => Ok(node),
+            Ok(_) => Err(ProviderError::VersionChanged),
+            // While offline, the exact acknowledged bytes might already be
+            // cached. The stale indexed revision must never satisfy this pin.
+            Err(ProviderError::Unavailable | ProviderError::Throttled(_)) => Ok(bound),
+            Err(error) => Err(error),
+        }
     }
 }
 impl CloudFs {

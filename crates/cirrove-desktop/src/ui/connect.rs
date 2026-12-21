@@ -39,6 +39,7 @@ struct Form {
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
     dropbox_registration: Option<AppRegistration>,
+    dropbox_shared: adw::SwitchRow,
     nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
@@ -123,6 +124,7 @@ impl Form {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
+        self.dropbox_shared.set_sensitive(choosing);
         self.google_client.set_sensitive(!busy);
         self.apple_id
             .set_sensitive(!busy && self.icloud_session.borrow().is_none());
@@ -142,6 +144,8 @@ pub(super) fn present(ui: &Rc<Window>) {
         ui.notify("Connecting a drive needs the running service; this is the interface preview.");
         return;
     };
+    let nextcloud_writes = ui.current().is_none_or(|view| view.nextcloud_writes);
+    let dropbox_mounted_shares = ui.current().is_none_or(|view| view.dropbox_mounted_shares);
     // A second drive starts from the registration the first one used: the
     // client id is the one thing on this form nobody remembers.
     let (client_id, authority) = ui
@@ -253,11 +257,17 @@ pub(super) fn present(ui: &Rc<Window>) {
         .validate()
         .is_ok()
         .then_some(dropbox_registration);
+    let dropbox_shared = adw::SwitchRow::builder()
+        .title(gettext("Connect a Dropbox shared folder"))
+        .subtitle(gettext("Choose a shared folder already mounted in your Dropbox. Shared folders are read-only in Cirrove."))
+        .visible(false)
+        .build();
     let nextcloud_server = adw::EntryRow::builder()
         .title(gettext("Nextcloud server URL"))
         .visible(false)
         .build();
     sign.add(&google_client);
+    sign.add(&dropbox_shared);
     sign.add(&nextcloud_server);
     sign.add(&client);
     sign.add(&tenant);
@@ -337,6 +347,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         google_client_path: RefCell::new(None),
         existing_google_account,
         dropbox_registration,
+        dropbox_shared,
         nextcloud_server,
         apple_id,
         apple_password,
@@ -387,7 +398,14 @@ pub(super) fn present(ui: &Rc<Window>) {
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
             form.apple_code.set_visible(false);
-            form.writable.set_visible(!nextcloud && (!dropbox || form.dropbox_registration.is_some()));
+            form.dropbox_shared.set_active(false);
+            form.dropbox_shared.set_visible(
+                dropbox && dropbox_mounted_shares && form.dropbox_registration.is_some(),
+            );
+            form.writable.set_visible(
+                (!nextcloud || nextcloud_writes)
+                    && (!dropbox || form.dropbox_registration.is_some()),
+            );
             // Write access is an explicit choice for the currently selected provider.
             form.writable.set_active(false);
             form.name.set_sensitive(true);
@@ -429,7 +447,7 @@ pub(super) fn present(ui: &Rc<Window>) {
                     gettext("Dropbox sign-in is unavailable in this build.")
                 }
             } else if nextcloud {
-                gettext("Enter the HTTPS address of your Nextcloud server. Approve access in your browser to connect your home files in read-only mode.")
+                gettext("Enter your Nextcloud server's HTTPS address and approve access in your browser. Allow changes controls whether Cirrove saves files to this drive.")
             } else { gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from.") }));
             if dropbox && form.name.text().trim().is_empty() {
                 form.name.set_text("Dropbox");
@@ -439,6 +457,19 @@ pub(super) fn present(ui: &Rc<Window>) {
             }
             form.check();
         });
+    }
+    {
+        let form = form.clone();
+        form.dropbox_shared
+            .clone()
+            .connect_active_notify(move |row| {
+                if form.provider.selected() == DROPBOX_PROVIDER {
+                    if row.is_active() {
+                        form.writable.set_active(false);
+                    }
+                    form.writable.set_visible(!row.is_active());
+                }
+            });
     }
     {
         let form = form.clone();
@@ -562,6 +593,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     };
     let google = selected == GOOGLE_PROVIDER;
     let dropbox = selected == DROPBOX_PROVIDER;
+    let dropbox_shared = dropbox && form.dropbox_shared.is_active();
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
     let app = if dropbox {
@@ -575,7 +607,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             authority: form.tenant.text().trim().to_owned(),
         }
     };
-    let access = if form.writable.is_active() {
+    let access = if !dropbox_shared && form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly
@@ -626,7 +658,14 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => Err(anyhow::anyhow!("Dropbox sign-in cancelled")),
-                        result = accounts::begin_connect(state, label, app, folder, access) => result,
+                        result = async {
+                            if dropbox_shared {
+                                return accounts::begin_connect_dropbox_shared(
+                                    state, label, app.client_id().to_owned(), folder,
+                                ).await;
+                            }
+                            accounts::begin_connect(state, label, app, folder, access).await
+                        } => result,
                     }
                 } else {
                     accounts::begin_connect(state, label, app, folder, access).await
@@ -645,7 +684,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             return;
         }
         match result {
-            Ok(Ok(pending)) if dropbox => {
+            Ok(Ok(pending)) if dropbox && !dropbox_shared => {
                 if let [drive] = pending.drives() {
                     let drive_id = drive.id.clone();
                     *form.pending.borrow_mut() = Some(pending);
@@ -678,13 +717,18 @@ fn begin_nextcloud(
     let state = state.to_path_buf();
     let label = form.name.text().trim().to_owned();
     let server = form.nextcloud_server.text().trim().to_owned();
+    let access = if form.writable.is_active() {
+        AccessMode::ReadWrite
+    } else {
+        AccessMode::ReadOnly
+    };
     let cancel = form.cancel.clone();
     form.set_busy(true, &gettext("Your browser opens the Nextcloud sign-in."));
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current()
             .block_on(accounts::connect_nextcloud(
-                state, label, server, folder, cancel,
+                state, label, server, folder, access, cancel,
             ))
             .map_err(|error| format!("{error:#}"));
         let _ = send.send(result);
@@ -701,7 +745,11 @@ fn begin_nextcloud(
                 form.dialog.close();
                 if let Some(ui) = weak.upgrade() {
                     ui.notify(&fill(
-                        &gettext("Connected {0} read-only. Its files appear in {1}."),
+                        &if account.access == AccessMode::ReadWrite {
+                            gettext("Connected {0} with changes allowed for ordinary files. Its files appear in {1}.")
+                        } else {
+                            gettext("Connected {0} read-only. Its files appear in {1}.")
+                        },
                         &[&account.label, &account.mount_path.to_string_lossy()],
                     ));
                     ui.refresh();
@@ -829,9 +877,14 @@ fn show_drives(form: &Rc<Form>, pending: &PendingConnection) {
     let mut ids = form.drive_ids.borrow_mut();
     ids.clear();
     for drive in pending.drives() {
+        let subtitle = if form.dropbox_shared.is_active() {
+            gettext("Dropbox shared folder · Read-only")
+        } else {
+            format!("{} · {}", drive.drive_type, drive.web_url)
+        };
         let row = adw::ActionRow::builder()
             .title(&drive.name)
-            .subtitle(format!("{} · {}", drive.drive_type, drive.web_url))
+            .subtitle(subtitle)
             .use_markup(false)
             .activatable(true)
             .build();

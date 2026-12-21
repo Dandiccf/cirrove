@@ -1634,10 +1634,29 @@ msgstr ""
 
 #: crates/cirrove-desktop/src/ui/connect.rs:405
 msgid ""
-"Enter the HTTPS address of your Nextcloud server. Approve access in your "
-"browser to connect your home files in read-only mode."
+"Enter your Nextcloud server's HTTPS address and approve access in your "
+"browser. Allow changes controls whether Cirrove saves files to this drive."
 msgstr ""
 
 #: crates/cirrove-desktop/src/ui/connect.rs:616
 msgid "Your browser opens the Nextcloud sign-in."
+msgstr ""
+
+msgid ""
+"Sign in again to change whether Cirrove saves files to this drive. Your "
+"Nextcloud permissions stay unchanged."
+msgstr ""
+
+msgid "Signed in. This Nextcloud drive is now read-only."
+msgstr ""
+
+msgid "Connect a Dropbox shared folder"
+msgstr ""
+
+msgid ""
+"Choose a shared folder already mounted in your Dropbox. Shared folders are "
+"read-only in Cirrove."
+msgstr ""
+
+msgid "Dropbox shared folder · Read-only"
 msgstr ""

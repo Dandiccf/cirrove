@@ -68,11 +68,20 @@ async fn create_resumes_an_exact_lost_part_and_verifies_the_direct_receipt() {
     let offset_error = json!({
         "error": {".tag":"incorrect_offset", "incorrect_offset": {"correct_offset":4}},
     });
+    let parent = || {
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            folder("Renamed", "/renamed"),
+        )
+    };
     let (provider, scope, task) = fixture(vec![
+        parent(),
         start(),
         append(bytes, 0, 503, Value::Null),
         append(&[], 0, 409, offset_error.clone()),
         append(bytes, 0, 409, offset_error),
+        parent(),
         content(
             "upload_session/finish",
             json!({
@@ -156,8 +165,21 @@ async fn replacement_carries_revision_and_never_uses_an_overwrite_fallback() {
             "error":{".tag":"path", "path":{".tag":"conflict", "conflict":"file"}},
         }),
     );
-    let (provider, scope, task) =
-        fixture(vec![start(), append(bytes, 0, 200, Value::Null), finish]).await;
+    let source = || {
+        rpc(
+            "get_metadata",
+            json!({"path":"id:file"}),
+            file("Existing", "/existing"),
+        )
+    };
+    let (provider, scope, task) = fixture(vec![
+        source(),
+        start(),
+        append(bytes, 0, 200, Value::Null),
+        source(),
+        finish,
+    ])
+    .await;
     let cancel = CancellationToken::new();
     let request = request(scope, intent, bytes);
     let initial = begin(&provider, &request).await;
@@ -171,6 +193,46 @@ async fn replacement_carries_revision_and_never_uses_an_overwrite_fallback() {
     assert!(matches!(
         provider.commit_upload(&request, &commit, &cancel).await,
         Err(UploadError::Conflict),
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_upload_refuses_a_destination_that_became_a_share() {
+    let bytes = b"data";
+    let mut shared_parent = folder("Projects", "/projects");
+    shared_parent["sharing_info"] = json!({"shared_folder_id":"63", "read_only":false});
+    let (provider, scope, task) = fixture(vec![
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            folder("Projects", "/projects"),
+        ),
+        start(),
+        append(bytes, 0, 200, Value::Null),
+        rpc("get_metadata", json!({"path":"id:folder"}), shared_parent),
+    ])
+    .await;
+    let cancel = CancellationToken::new();
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: "id:folder".into(),
+            name: "file.txt".into(),
+        },
+        bytes,
+    );
+    let initial = begin(&provider, &request).await;
+    let UploadStep::Commit(commit) = provider
+        .upload_part(&request, &initial.checkpoint, 0, bytes.to_vec(), &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a commit checkpoint");
+    };
+    assert!(matches!(
+        provider.commit_upload(&request, &commit, &cancel).await,
+        Err(UploadError::Conflict)
     ));
     task.await.unwrap();
 }

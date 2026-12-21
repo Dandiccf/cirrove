@@ -1,4 +1,4 @@
-use super::{DropboxProvider, MAX_PAGE, PROVIDER_ID, ROOT_ID, root_node, valid_id, valid_token};
+use super::{DropboxProvider, MAX_PAGE, PROVIDER_ID, root_node, valid_id, valid_token};
 use async_trait::async_trait;
 use cirrove_core::{
     CancellationToken, Change, ChangePage, Checkpoint, Cursor, FeedMode, MetadataProvider,
@@ -9,12 +9,14 @@ use std::collections::HashSet;
 
 const MAX_DEPTH: usize = 128;
 const MAX_WALK_BYTES: usize = 8 * 1024 * 1024;
+const WALK_VERSION: u8 = 1;
 
 // Dropbox's recursive delta feed identifies deletions by path. Listing direct
 // children of stable folder IDs avoids guessing which item a recycled path used
 // to refer to. The store replaces the visible index only at snapshot completion.
 #[derive(Serialize, Deserialize)]
 struct Walk {
+    version: u8,
     scope: Scope,
     frames: Vec<Frame>,
 }
@@ -44,14 +46,15 @@ impl Frame {
 }
 
 impl Walk {
-    fn new(scope: &Scope) -> Self {
+    fn new(scope: &Scope, root: &str) -> Self {
         Self {
+            version: WALK_VERSION,
             scope: scope.clone(),
-            frames: vec![Frame::new(ROOT_ID.into())],
+            frames: vec![Frame::new(root.into())],
         }
     }
 
-    fn decode(cursor: &Cursor, scope: &Scope) -> Result<Self, ProviderError> {
+    fn decode(cursor: &Cursor, scope: &Scope, root: &str) -> Result<Self, ProviderError> {
         if cursor.0.len() > MAX_WALK_BYTES {
             return Err(ProviderError::CursorExpired);
         }
@@ -60,9 +63,10 @@ impl Walk {
         if walk.scope != *scope {
             return Err(ProviderError::Permission);
         }
-        if walk.frames.is_empty()
+        if walk.version != WALK_VERSION
+            || walk.frames.is_empty()
             || walk.frames.len() > MAX_DEPTH
-            || walk.frames[0].folder != ROOT_ID
+            || walk.frames[0].folder != root
             || walk
                 .frames
                 .last()
@@ -131,6 +135,16 @@ impl MetadataProvider for DropboxProvider {
         FeedMode::FullSnapshot
     }
 
+    async fn watch_changes(
+        &self,
+        scope: &Scope,
+        hints: cirrove_core::notifications::ChangeHintSender,
+        cancel: &CancellationToken,
+    ) -> Result<cirrove_core::notifications::WatchEnd, ProviderError> {
+        self.check_scope(scope)?;
+        self.watch_scope(hints, cancel).await
+    }
+
     async fn changes(
         &self,
         scope: &Scope,
@@ -138,9 +152,10 @@ impl MetadataProvider for DropboxProvider {
         cancel: &CancellationToken,
     ) -> Result<ChangePage, ProviderError> {
         self.check_scope(scope)?;
+        let root = self.root_id();
         let mut walk = match cursor {
-            Some(cursor) => Walk::decode(cursor, scope)?,
-            None => Walk::new(scope),
+            Some(cursor) => Walk::decode(cursor, scope, root)?,
+            None => Walk::new(scope, root),
         };
         let frame = walk.frames.last_mut().ok_or(ProviderError::CursorExpired)?;
         let page = match &frame.page {
@@ -158,15 +173,15 @@ impl MetadataProvider for DropboxProvider {
         .map_err(|error| match error {
             // The folder may disappear halfway through a walk. Start another
             // snapshot rather than completing with a partial subtree.
-            ProviderError::NotFound if frame.folder != ROOT_ID => ProviderError::CursorExpired,
+            ProviderError::NotFound if frame.folder != root => ProviderError::CursorExpired,
             other => other,
         })?;
 
-        let (nodes, next_page) = listing.into_page(&frame.folder)?;
+        let (nodes, next_page) = listing.into_page(&frame.folder, self.share_namespace())?;
         frame.page = next_page.map_or(Page::Done, Page::Continue);
         let mut changes = Vec::with_capacity(nodes.len() + 1);
         if cursor.is_none() {
-            changes.push(Change::Upsert(root_node()));
+            changes.push(Change::Upsert(root_node(root)));
         }
         for node in nodes {
             if node.kind == NodeKind::Folder {

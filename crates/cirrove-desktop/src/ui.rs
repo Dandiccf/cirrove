@@ -1001,6 +1001,8 @@ impl Window {
         });
         row.consent.set_tooltip_text(Some(&if card.provider_id == "icloud" {
             gettext("Sign in again to change Cirrove's local access policy. Apple session permissions stay unchanged; native document packages remain protected.")
+        } else if card.provider_id == "nextcloud" {
+            gettext("Sign in again to change whether Cirrove saves files to this drive. Your Nextcloud permissions stay unchanged.")
         } else if card.writable && card.provider_id == "googledrive" {
             gettext("Sign in again asking only to read. Cirrove stops making changes; withdraw the earlier permission separately in your Google Account")
         } else if card.writable && card.provider_id == "dropbox" {
@@ -1547,6 +1549,7 @@ impl Window {
         let label = card.label.clone();
         let google = card.provider_id == "googledrive";
         let dropbox = card.provider_id == "dropbox";
+        let nextcloud = card.provider_id == "nextcloud";
         let (send, receive) = tokio::sync::oneshot::channel();
         // block_on off the runtime's worker threads: the sign-in holds a
         // browser callback and the keyring open across awaits, and nothing
@@ -1574,6 +1577,8 @@ impl Window {
                             "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Google Account.".into()
                         } else if dropbox {
                             gettext("Signed in. This Dropbox drive is now read-only.")
+                        } else if nextcloud {
+                            gettext("Signed in. This Nextcloud drive is now read-only.")
                         } else {
                             "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Microsoft account.".into()
                         }
