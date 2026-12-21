@@ -9,6 +9,42 @@ use tokio::time::Instant;
 const MAX_RPC_BODY: usize = 8 * 1024 * 1024;
 const MAX_ERROR_BODY: usize = 16 * 1024;
 
+/// Write rejections can include paths and upload-session identifiers.
+pub(super) enum WriteError {
+    Provider(ProviderError),
+    Rejected(serde_json::Value),
+    Status(u16),
+}
+
+impl From<ProviderError> for WriteError {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
+#[derive(Deserialize)]
+struct WriteRejection {
+    error: serde_json::Value,
+}
+
+fn ascii_json(args: &impl Serialize) -> Result<String, ProviderError> {
+    use std::fmt::Write as _;
+    let json = serde_json::to_string(args)
+        .map_err(|_| ProviderError::Protocol("invalid Dropbox content arguments"))?;
+    let mut ascii = String::with_capacity(json.len());
+    for character in json.chars() {
+        if character.is_ascii() && character != '\u{7f}' {
+            ascii.push(character);
+        } else {
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                write!(ascii, "\\u{unit:04x}")
+                    .map_err(|_| ProviderError::Protocol("invalid Dropbox content arguments"))?;
+            }
+        }
+    }
+    Ok(ascii)
+}
+
 impl DropboxProvider {
     pub(super) async fn rpc<T: DeserializeOwned>(
         &self,
@@ -29,7 +65,93 @@ impl DropboxProvider {
             .map_err(|_| ProviderError::Protocol("invalid Dropbox metadata"))
     }
 
+    pub(super) async fn write_rpc<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        args: &impl Serialize,
+    ) -> Result<T, WriteError> {
+        let url = self
+            .metadata
+            .join(endpoint)
+            .map_err(|_| ProviderError::Protocol("invalid Dropbox RPC endpoint"))?;
+        let bytes = self
+            .write_response(self.client.post(url).json(args))
+            .await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| ProviderError::Protocol("invalid Dropbox write response").into())
+    }
+
+    pub(super) async fn write_content(
+        &self,
+        endpoint: &str,
+        args: &impl Serialize,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, WriteError> {
+        let url = self
+            .content
+            .join(endpoint)
+            .map_err(|_| ProviderError::Protocol("invalid Dropbox content endpoint"))?;
+        self.write_response(
+            self.client
+                .post(url)
+                .header("Dropbox-API-Arg", ascii_json(args)?)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(bytes),
+        )
+        .await
+    }
+
+    async fn write_response(&self, request: RequestBuilder) -> Result<Vec<u8>, WriteError> {
+        let response = self.send_response(request).await?;
+        match response.status() {
+            StatusCode::OK => Ok(bounded_body(response, MAX_RPC_BODY).await?),
+            StatusCode::CONFLICT => {
+                let rejection: WriteRejection =
+                    serde_json::from_slice(&bounded_body(response, MAX_ERROR_BODY).await?)
+                        .map_err(|_| ProviderError::Protocol("invalid Dropbox write rejection"))?;
+                Err(WriteError::Rejected(rejection.error))
+            }
+            StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication.into()),
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
+                Err(ProviderError::Permission.into())
+            }
+            StatusCode::TOO_MANY_REQUESTS => Err(self.throttled(response).await.into()),
+            StatusCode::SERVICE_UNAVAILABLE
+                if response.headers().contains_key(header::RETRY_AFTER) =>
+            {
+                Err(self.throttled(response).await.into())
+            }
+            status => Err(WriteError::Status(status.as_u16())),
+        }
+    }
+
     async fn send(&self, request: RequestBuilder) -> Result<Response, ProviderError> {
+        let response = self.send_response(request).await?;
+        match response.status() {
+            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
+            StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication),
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
+                Err(ProviderError::Permission)
+            }
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound),
+            StatusCode::CONFLICT => Err(conflict(response).await?),
+            StatusCode::PRECONDITION_FAILED | StatusCode::RANGE_NOT_SATISFIABLE => {
+                Err(ProviderError::VersionChanged)
+            }
+            StatusCode::TOO_MANY_REQUESTS => Err(self.throttled(response).await),
+            StatusCode::SERVICE_UNAVAILABLE
+                if response.headers().contains_key(header::RETRY_AFTER) =>
+            {
+                Err(self.throttled(response).await)
+            }
+            status if status.is_server_error() => Err(ProviderError::Unavailable),
+            _ => Err(ProviderError::Protocol(
+                "unexpected Dropbox response status",
+            )),
+        }
+    }
+
+    async fn send_response(&self, request: RequestBuilder) -> Result<Response, ProviderError> {
         if let Some(wait) = self
             .cooldown
             .lock()
@@ -66,39 +188,25 @@ impl DropboxProvider {
                 .await
                 .map_err(|_| ProviderError::Unavailable)?;
         }
-        match response.status() {
-            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
-            StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication),
-            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
-                Err(ProviderError::Permission)
-            }
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound),
-            StatusCode::CONFLICT => Err(conflict(response).await?),
-            StatusCode::PRECONDITION_FAILED | StatusCode::RANGE_NOT_SATISFIABLE => {
-                Err(ProviderError::VersionChanged)
-            }
-            status @ (StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) => {
-                let retry = response
-                    .headers()
-                    .get(header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(retry_after);
-                if status == StatusCode::SERVICE_UNAVAILABLE && retry.is_none() {
-                    return Err(ProviderError::Unavailable);
-                }
-                let retry = retry
-                    .unwrap_or(Duration::from_secs(30))
-                    .clamp(Duration::from_secs(1), Duration::from_secs(86_400));
-                let mut cooldown = self.cooldown.lock().await;
-                let until = Instant::now() + retry;
-                *cooldown = Some(cooldown.map_or(until, |existing| existing.max(until)));
-                Err(ProviderError::Throttled(retry))
-            }
-            status if status.is_server_error() => Err(ProviderError::Unavailable),
-            _ => Err(ProviderError::Protocol(
-                "unexpected Dropbox response status",
-            )),
+        Ok(response)
+    }
+
+    async fn throttled(&self, response: Response) -> ProviderError {
+        let retry = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(retry_after);
+        if response.status() == StatusCode::SERVICE_UNAVAILABLE && retry.is_none() {
+            return ProviderError::Unavailable;
         }
+        let retry = retry
+            .unwrap_or(Duration::from_secs(30))
+            .clamp(Duration::from_secs(1), Duration::from_secs(86_400));
+        let mut cooldown = self.cooldown.lock().await;
+        let until = Instant::now() + retry;
+        *cooldown = Some(cooldown.map_or(until, |existing| existing.max(until)));
+        ProviderError::Throttled(retry)
     }
 
     pub(super) async fn download_range(

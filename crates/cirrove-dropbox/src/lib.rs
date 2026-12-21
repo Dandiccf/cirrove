@@ -1,7 +1,9 @@
-//! Read-only Dropbox Files API transport for the personal namespace.
+//! Dropbox Files API adapter for the personal namespace.
 
 mod feed;
+mod mutation;
 mod transport;
+mod upload;
 
 use async_trait::async_trait;
 use cirrove_core::{
@@ -10,6 +12,7 @@ use cirrove_core::{
 };
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
@@ -100,6 +103,23 @@ impl DropboxProvider {
             .await
     }
 
+    async fn entry_with_parent(&self, entry: Entry) -> Result<Node, ProviderError> {
+        let path = parent_path(entry.item().path_lower.as_deref())?;
+        let parent = if path.is_empty() {
+            ROOT_ID.to_owned()
+        } else {
+            let Entry::Folder { item } = self.lookup(path).await? else {
+                return Err(ProviderError::VersionChanged);
+            };
+            if item.path_lower.as_deref() != Some(path) {
+                return Err(ProviderError::VersionChanged);
+            }
+            valid_id(&item.id)?;
+            item.id
+        };
+        entry.node(&parent)?.ok_or(ProviderError::NotFound)
+    }
+
     async fn list(&self, parent: &str, page: Option<&str>) -> Result<Listing, ProviderError> {
         let path = if parent == ROOT_ID {
             ""
@@ -169,6 +189,7 @@ enum Entry {
         item: Item,
         size: u64,
         rev: String,
+        content_hash: Option<String>,
         server_modified: Option<String>,
         is_downloadable: Option<bool>,
     },
@@ -223,6 +244,19 @@ impl Entry {
         {
             return Err(ProviderError::Protocol("invalid Dropbox directory entry"));
         }
+        // Dropbox reports file revisions but no directory revisions. The
+        // folder tag binds the journal's observed parent and name for a move
+        // preflight. It is never sent as a remote precondition.
+        let etag = content_version.clone().or_else(|| {
+            let mut location = Sha256::new();
+            location.update(parent.as_bytes());
+            location.update([0]);
+            location.update(item.name.as_bytes());
+            Some(format!(
+                "dropbox-folder-{}",
+                hex::encode(location.finalize())
+            ))
+        });
         Ok(Some(Node {
             id: item.id,
             parent_id: Some(parent.into()),
@@ -230,7 +264,7 @@ impl Entry {
             kind,
             size,
             modified_unix,
-            etag: None,
+            etag,
             content_version,
             target: None,
             package: false,
@@ -255,7 +289,10 @@ fn root_node() -> Node {
 
 fn valid_id(id: &str) -> Result<(), ProviderError> {
     if id.strip_prefix("id:").is_some_and(|suffix| {
-        !suffix.is_empty() && id.len() <= MAX_ID && !suffix.chars().any(char::is_control)
+        !suffix.is_empty()
+            && id.len() <= MAX_ID
+            // A slash turns this into a path relative to the ID.
+            && !suffix.chars().any(|c| c == '/' || c.is_control() || c.is_whitespace())
     }) {
         Ok(())
     } else {
@@ -325,20 +362,7 @@ impl ReadProvider for DropboxProvider {
                 if entry.item().id != id {
                     return Err(ProviderError::Protocol("Dropbox metadata ID mismatch"));
                 }
-                let path = parent_path(entry.item().path_lower.as_deref())?;
-                let parent = if path.is_empty() {
-                    ROOT_ID.to_owned()
-                } else {
-                    let Entry::Folder { item } = self.lookup(path).await? else {
-                        return Err(ProviderError::VersionChanged);
-                    };
-                    if item.path_lower.as_deref() != Some(path) {
-                        return Err(ProviderError::VersionChanged);
-                    }
-                    valid_id(&item.id)?;
-                    item.id
-                };
-                entry.node(&parent)?.ok_or(ProviderError::NotFound)
+                self.entry_with_parent(entry).await
             } => result,
         }
     }

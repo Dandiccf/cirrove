@@ -149,8 +149,7 @@ impl Settings {
                 bail!("invalid iCloud Drive");
             }
             if matches!(account.registration, AppRegistration::Dropbox { .. })
-                && (account.access != AccessMode::ReadOnly
-                    || account.drive.drive_type != DROPBOX_COLLECTION_TYPE
+                && (account.drive.drive_type != DROPBOX_COLLECTION_TYPE
                     || account.root_id != DROPBOX_ROOT_ID
                     || account.drive.id != account.identity.tenant_id
                     || !cirrove_auth::dropbox::valid_home_namespace(&account.drive.id)
@@ -587,11 +586,6 @@ pub async fn reauthenticate(
         .find(|a| a.label == label)
         .context("unknown account label")?;
     let requested = access.unwrap_or(original.access);
-    if matches!(original.registration, AppRegistration::Dropbox { .. })
-        && requested != AccessMode::ReadOnly
-    {
-        bail!("Dropbox connections are read-only");
-    }
     if matches!(original.registration, AppRegistration::Nextcloud { .. }) {
         return nextcloud::reauthenticate(&state, &original, requested).await;
     }
@@ -855,19 +849,7 @@ pub fn provider_with_state(account: &Account, state: &Path) -> Result<Arc<dyn Re
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
-        AppRegistration::Dropbox { .. } => {
-            let broker = TokenBroker::new(
-                account.registration.clone(),
-                account.identity.clone(),
-                account.credential_id.clone(),
-                Arc::new(DesktopVault),
-            )?;
-            Ok(Arc::new(DropboxProvider::new(
-                account.id.clone(),
-                account.drive.id.clone(),
-                Arc::new(broker),
-            )?))
-        }
+        AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadOnly)?),
         AppRegistration::Nextcloud { .. } => nextcloud::provider(account),
         AppRegistration::ICloud => {
             let scope = Scope {
@@ -931,11 +913,34 @@ pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
         .for_collection(&account.drive)?,
     ))
 }
+fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<DropboxProvider>> {
+    let broker = TokenBroker::new(
+        account.registration.clone(),
+        account.identity.clone(),
+        account.credential_id.clone(),
+        Arc::new(DesktopVault),
+    )?;
+    let broker = if required == AccessMode::ReadWrite {
+        anyhow::ensure!(
+            account.access == AccessMode::ReadWrite,
+            "Dropbox needs a separate write grant"
+        );
+        broker.require_write_access()
+    } else {
+        broker
+    };
+    Ok(Arc::new(DropboxProvider::new(
+        account.id.clone(),
+        account.drive.id.clone(),
+        Arc::new(broker),
+    )?))
+}
+
 pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::WriteProvider>> {
     match account.registration {
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
-        AppRegistration::Dropbox { .. } => bail!("Dropbox connections are read-only"),
+        AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadWrite)?),
         AppRegistration::Nextcloud { .. } => bail!("Nextcloud connections are read-only"),
         AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
     }
@@ -1491,9 +1496,6 @@ async fn begin_connect_with_secret(
     secret: Option<secrecy::SecretString>,
 ) -> Result<PendingConnection> {
     app.validate()?;
-    if matches!(app, AppRegistration::Dropbox { .. }) && access != AccessMode::ReadOnly {
-        bail!("Dropbox connections are read-only");
-    }
     let secret = if matches!(
         &app,
         AppRegistration::Google { client_id }
@@ -3551,7 +3553,7 @@ mod tests {
     }
 
     #[test]
-    fn dropbox_settings_require_the_verified_read_only_home() {
+    fn dropbox_settings_allow_writes_only_for_the_verified_home() {
         let mut account = fixture_account(AccessMode::ReadOnly);
         account.registration = AppRegistration::Dropbox {
             client_id: "public-fixture-key".into(),
@@ -3567,10 +3569,10 @@ mod tests {
             accounts: vec![account],
         };
         settings.validate().unwrap();
-        settings.accounts[0].access = AccessMode::ReadWrite;
-        assert!(settings.validate().is_err());
         assert!(write_provider(&settings.accounts[0]).is_err());
-        settings.accounts[0].access = AccessMode::ReadOnly;
+        settings.accounts[0].access = AccessMode::ReadWrite;
+        assert!(settings.validate().is_ok());
+        assert!(write_provider(&settings.accounts[0]).is_ok());
         settings.accounts[0].drive.id = "456".into();
         assert!(settings.validate().is_err());
     }

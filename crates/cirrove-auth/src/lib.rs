@@ -193,8 +193,10 @@ impl AppRegistration {
                 AccessMode::ReadOnly => google::SCOPES,
                 AccessMode::ReadWrite => google::WRITE_SCOPES,
             }),
-            Self::Dropbox { .. } if access == AccessMode::ReadOnly => Ok(dropbox::SCOPES),
-            Self::Dropbox { .. } => bail!("Dropbox connections are read-only"),
+            Self::Dropbox { .. } => Ok(match access {
+                AccessMode::ReadOnly => dropbox::SCOPES,
+                AccessMode::ReadWrite => dropbox::WRITE_SCOPES,
+            }),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
             Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
@@ -204,7 +206,7 @@ impl AppRegistration {
         match self {
             Self::Microsoft { .. } => access.validate_grant(granted),
             Self::Google { .. } => google::validate_grant(access, granted),
-            Self::Dropbox { .. } => dropbox::validate_grant(granted),
+            Self::Dropbox { .. } => dropbox::validate_grant(access, granted),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
             Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
@@ -609,10 +611,14 @@ impl PendingLogin {
                 .ok()
                 .and_then(|v| v.ok())
                 .and_then(|r| parse_callback(&r, &self.redirect, self.state.secret()));
-            let message = if outcome.is_some() {
-                "Sign-in received. Return to Cirrove to select your drive. You can close this tab."
-            } else {
-                "This request is not a valid Cirrove sign-in callback."
+            let message = match (&self.app, &outcome) {
+                (_, None) => "This request is not a valid Cirrove sign-in callback.",
+                (AppRegistration::Dropbox { .. }, Some(_)) => {
+                    "Sign-in received. Return to Cirrove to continue. You can close this tab."
+                }
+                (_, Some(_)) => {
+                    "Sign-in received. Return to Cirrove to select your drive. You can close this tab."
+                }
             };
             let reply = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
@@ -890,6 +896,7 @@ pub struct TokenBroker {
     client: Client,
     gate: Mutex<()>,
     memory: Mutex<Option<Credentials>>,
+    require_write_access: bool,
 }
 impl TokenBroker {
     pub fn new(
@@ -920,8 +927,15 @@ impl TokenBroker {
             client: http_client()?,
             gate: Mutex::new(()),
             memory: Mutex::new(None),
+            require_write_access: false,
         })
     }
+    /// Require a saved write grant before returning a bearer for a write adapter.
+    pub fn require_write_access(mut self) -> Self {
+        self.require_write_access = true;
+        self
+    }
+
     pub async fn invalidate(&self, rejected: &SecretString) {
         if let Some(c) = self.memory.lock().await.as_mut() {
             // A delayed 401 for the old token must not invalidate a newer grant.
@@ -951,6 +965,9 @@ impl TokenBroker {
         if previous.provider.as_deref().unwrap_or("onedrive") != self.app.provider_id() {
             bail!("credential belongs to a different provider");
         }
+        if self.require_write_access && previous.access != AccessMode::ReadWrite {
+            bail!("credential has read-only access; sign in again to allow changes");
+        }
         if previous.expires_at > now().saturating_add(90) {
             return Ok(previous.access_token());
         }
@@ -959,9 +976,7 @@ impl TokenBroker {
             ("grant_type", "refresh_token"),
             ("refresh_token", previous.refresh_token.as_str()),
         ];
-        if !matches!(self.app, AppRegistration::Dropbox { .. }) {
-            form.push(("scope", self.app.scopes(previous.access)?));
-        }
+        form.push(("scope", self.app.scopes(previous.access)?));
         if let Some(secret) = &previous.client_secret {
             form.push(("client_secret", secret.as_str()));
         }
@@ -1217,7 +1232,7 @@ mod tests {
         assert!(verify_id_token(&parts.join("."), tenant, client, &nonce, keys).is_err());
     }
     #[derive(Default)]
-    struct MemoryVault {
+    pub(super) struct MemoryVault {
         value: Mutex<Option<SecretString>>,
         fail_save: std::sync::atomic::AtomicBool,
     }

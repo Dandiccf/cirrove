@@ -1345,7 +1345,7 @@ async fn mount_checked(
     };
     let journal = context.journal();
     let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
-    let control = fs.write_control()?;
+    let control = fs.write_control()?.with_provider(provider.clone());
     let session = tokio::task::spawn_blocking(move || {
         validate_mount_directory(&path)?;
         Ok::<_, anyhow::Error>(fs.mount(&path)?)

@@ -155,6 +155,13 @@ impl Writeback {
     /// journal refuses one whose children exist only locally, and the adapter
     /// checks the provider's side immediately before deleting.
     pub async fn rmdir(self: &Arc<Self>, inner: &Arc<Inner>, view: View) -> Result<()> {
+        if self
+            .provider
+            .get()
+            .is_some_and(|provider| !provider.supports_empty_folder_removal())
+        {
+            return Err(Errno::EOPNOTSUPP);
+        }
         let _lease = self.lease(&view.scope, &view.id, &inner.cancel).await?;
         let parent = view
             .node

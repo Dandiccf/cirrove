@@ -79,10 +79,10 @@ currently bundled; another project's client ID is never substituted.
 
 ## 6 — Additional providers
 
-- [ ] Dropbox: the [read-only personal home adapter](dropbox.md) uses Dropbox's
-      Files API. Validate first sign-in, remote moves and deletions, offline
-      reopening, and restart on a live test account before broader rollout.
-      A shared app registration requires Dropbox's production review.
+- [ ] Dropbox: the [personal home adapter](dropbox.md) uses Dropbox's Files API
+      and the shared writable journal. Validate live conflict handling, offline
+      reopening, and restart before broader rollout. Dropbox's production
+      review covers the shared Cirrove app registration.
 - [ ] Nextcloud: the [read-only Files preview](nextcloud.md) uses WebDAV and
       Login Flow v2. An isolated Nextcloud 34.0.7 installation passed browser
       enrollment, keyring storage, and a mounted FUSE read. Validate longer

@@ -10,11 +10,13 @@ publish = false
 async-trait.workspace = true
 chrono.workspace = true
 cirrove-core.workspace = true
+hex.workspace = true
 httpdate.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 
 [lints]

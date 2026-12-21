@@ -1,31 +1,43 @@
 # Dropbox development preview
 
-Dropbox connects as a read-only home drive. Cirrove lists folders, reads files
-on demand, and can keep selected files and folders offline. On Omarchy, open the
+Dropbox connects as a home drive. Cirrove lists folders, reads files on demand,
+and can keep selected files and folders offline. On Omarchy, open the
 mount under **Cloud** in Folio. The preview scopes the mount to the Dropbox home
 namespace and excludes separately mounted shared folders and team spaces.
 
-The preview uses your own app key. In the [Dropbox App Console](https://www.dropbox.com/developers/apps),
-create a scoped app with **Full Dropbox** access, enable public clients, and
-register `http://localhost:53683/` as a redirect URI. Enable `account_info.read`,
-`files.metadata.read`, and `files.content.read`. Full Dropbox means the app can
-request access to the home drive. Cirrove requests only the three read scopes.
-The OAuth flow uses PKCE and stores the per-account grant in the desktop keyring.
-[Dropbox authorization](https://docs.dropboxapi.com/dropbox-api/docs/get-started/authorization)
+In Cirrove, choose **Connect a drive**, select **Dropbox**, and click
+**Sign in with Dropbox**. Approve access in your browser. Cirrove then connects
+your home drive in the folder shown in the dialog. Turn on **Allow changes** if
+you want to create and edit files. An existing read-only connection can use
+**Allow changes** to request a new grant for the same drive.
 
-In a development build, choose **Connect a drive**, select **Dropbox**, and
-enter the app key. Complete the browser sign-in, then select the home drive.
-The CLI starts the same sign-in and stores the home drive directly.
+The CLI starts with read-only access. Use an empty directory for the mount.
 
 ```bash
-cirrove connect-dropbox --label Dropbox --app-key YOUR_APP_KEY \
+cirrove connect-dropbox --label Dropbox \
   --mount-path "$HOME/Cloud/Cirrove-Dropbox"
 ```
 
-Use a new empty directory for the mount. The Cirrove window or `cirrove status`
-shows the connection state. To renew a grant, choose **Sign in again** or run
-`cirrove reauth Dropbox`. Cirrove checks the same account and home namespace
-before it replaces the saved grant.
+You can add `--write-access` when you connect. To upgrade an existing
+connection, run `cirrove reauth Dropbox --write-access`. Use
+`cirrove reauth Dropbox --read-only` to return to read-only access, or
+`cirrove reauth Dropbox` to renew the current access mode. Cirrove checks the
+same account and home namespace before it replaces the saved grant.
+
+## What the writable preview covers
+
+The shared Cirrove journal queues file creation, replacement, folder creation,
+relocation and ordinary file deletion. Dropbox uploads use resumable sessions
+and conditional revision checks for replacements. File deletion targets the
+saved item ID and revision. Files removed through ordinary deletion can be
+recovered from Dropbox Deleted Files under the account's retention policy.
+
+Dropbox moves target the stable item ID and refuse an occupied destination.
+Dropbox's move API offers no atomic precondition for the old location or
+revision. Cirrove checks the source first and validates the returned item.
+Dropbox rejects case-only renames. Dropbox's folder-delete endpoint is
+recursive, so the mount refuses folder removal. Use Dropbox directly when
+you intentionally want to delete a folder.
 
 The adapter lists directories by stable Dropbox item ID and binds file reads
 to a specific revision. It walks the home tree with a five-minute default polling
@@ -34,9 +46,31 @@ The previous index stays visible if the traversal is interrupted or invalid.
 Changes made during a traversal can become visible on the next refresh.
 [Dropbox file access](https://docs.dropboxapi.com/dropbox-api/docs/file-access)
 
-The preview has synthetic API coverage. Live account acceptance and a shared
-production app registration are separate rollout steps.
+On 2026-12-21, a bounded live test used one writable mount and a separate
+read-only mount of the same Dropbox home. The read-only mount confirmed the
+creation and replacement of a synthetic 8 MiB file, its relocation into a
+nested folder, and its later deletion. The writable mount refused folder
+removal before journaling the operation. An editor-style save through a
+temporary file also matched the remote bytes. The exact file content and
+its offline pin were still available after restarting the writable mount.
+A second writable mount then committed a newer version while the first
+held an unsaved edit. Dropbox retained the newer version. Cirrove kept
+the other version byte-for-byte in the conflict journal.
+
+## App registration for Cirrove maintainers
+
+Cirrove includes the public app identifier. The OAuth flow uses PKCE and stores
+the per-account grant in the desktop keyring. The Dropbox app starts in
+Development status. Broader rollout follows Dropbox's production review.
 [Dropbox production review](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide)
+
+For a separately registered test app, choose **Scoped access** and
+**Full Dropbox** in the [Dropbox App Console](https://www.dropbox.com/developers/apps).
+Enable public clients and register `http://localhost:53683/` as a redirect URI.
+Enable `account_info.read`, `files.metadata.read`, and `files.content.read`.
+Enable `files.content.write` for writable connections. Use
+`CIRROVE_DROPBOX_APP_KEY` at build time or `connect-dropbox --app-key` on the CLI
+to select the test app.
 
 If you intend to return to a release that predates Dropbox support, remove the
 Dropbox connection in the newer Cirrove first, or keep the older installation

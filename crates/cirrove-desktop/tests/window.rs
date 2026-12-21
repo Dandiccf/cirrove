@@ -1214,28 +1214,48 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         .downcast::<adw::SwitchRow>()
         .unwrap();
     changes.set_active(true);
+    let name = entry_row(window.upcast_ref(), "Name").unwrap();
+    name.set_text("");
     selector.set_selected(3);
     pump_until("Dropbox sign-in choice", || {
         button(window.upcast_ref(), "Sign in with Dropbox").is_some()
     });
     let sign_in = button(window.upcast_ref(), "Sign in with Dropbox").unwrap();
-    assert!(!sign_in.is_sensitive(), "Dropbox needs its own app key");
+    assert_eq!(name.text(), "Dropbox");
     assert!(
-        !changes.is_visible(),
-        "Dropbox does not offer writable access"
+        !changes.is_active(),
+        "Dropbox requires its own write opt-in"
     );
     assert!(!displays_text(window.upcast_ref(), "Tenant"));
-    entry_row(window.upcast_ref(), "Dropbox app key")
-        .unwrap()
-        .set_text("synthetic-dropbox-key");
-    pump_until("Dropbox is ready with an app key", || {
-        sign_in.is_sensitive()
-    });
+    assert!(!displays_text(window.upcast_ref(), "Dropbox app key"));
+    assert!(!displays_text_containing(window.upcast_ref(), "localhost"));
+    let configured = (cirrove_auth::AppRegistration::Dropbox {
+        client_id: cirrove_auth::dropbox::default_client_id().into(),
+    })
+    .validate()
+    .is_ok();
+    assert_eq!(sign_in.is_sensitive(), configured);
+    assert_eq!(changes.is_visible(), configured);
+    if configured {
+        changes.set_active(true);
+        assert!(changes.is_active());
+        assert!(sign_in.is_sensitive());
+    }
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        if configured {
+            "Approve access in your browser."
+        } else {
+            "Dropbox sign-in is unavailable in this build."
+        }
+    ));
 
     selector.set_selected(0);
     pump_until("Microsoft choice preserved", || {
         button(window.upcast_ref(), "Sign in with Microsoft").is_some()
     });
+    assert!(name.text().is_empty());
+    assert!(!changes.is_active());
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));

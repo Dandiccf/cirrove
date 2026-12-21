@@ -10,21 +10,45 @@ use tokio::{
     task::JoinHandle,
 };
 
-struct Step {
+pub(super) struct Step {
     method: &'static str,
     endpoint: &'static str,
     args: Value,
+    request_body: Option<Vec<u8>>,
     status: u16,
     headers: String,
     body: Vec<u8>,
 }
 
-fn rpc(endpoint: &'static str, args: Value, result: Value) -> Step {
+pub(super) fn rpc(endpoint: &'static str, args: Value, result: Value) -> Step {
+    rpc_status(endpoint, args, 200, result)
+}
+
+pub(super) fn rpc_status(endpoint: &'static str, args: Value, status: u16, result: Value) -> Step {
     Step {
         method: "POST",
         endpoint,
         args,
-        status: 200,
+        request_body: None,
+        status,
+        headers: String::new(),
+        body: serde_json::to_vec(&result).unwrap(),
+    }
+}
+
+pub(super) fn content(
+    endpoint: &'static str,
+    args: Value,
+    expected_body: &[u8],
+    status: u16,
+    result: Value,
+) -> Step {
+    Step {
+        method: "POST",
+        endpoint,
+        args,
+        request_body: Some(expected_body.to_vec()),
+        status,
         headers: String::new(),
         body: serde_json::to_vec(&result).unwrap(),
     }
@@ -40,6 +64,7 @@ fn range_result(status: u16, result: Value, content_range: &str, bytes: &[u8]) -
         method: "GET",
         endpoint: "download",
         args: json!({"path":"rev:0102030405060708"}),
+        request_body: None,
         status,
         headers: format!("Dropbox-API-Result: {result}\r\nContent-Range: {content_range}\r\n"),
         body: bytes.into(),
@@ -65,7 +90,7 @@ async fn request(stream: &mut TcpStream) -> (String, Vec<u8>) {
         .unwrap();
     let mut body = buffer.split_off(header_end);
     let received = body.len();
-    assert!(length <= 65536 && received <= length);
+    assert!(length <= 4 * 1024 * 1024 && received <= length);
     body.resize(length, 0);
     stream.read_exact(&mut body[received..]).await.unwrap();
     (headers, body)
@@ -78,7 +103,7 @@ fn header<'a>(headers: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(name, value)| name.eq_ignore_ascii_case(key).then_some(value.trim()))
 }
 
-async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHandle<()>) {
+pub(super) async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/2/files/", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -104,6 +129,15 @@ async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHandle<()>) {
                     serde_json::from_str(header(&headers, "dropbox-api-arg").unwrap()).unwrap();
                 assert_eq!(args, step.args);
                 assert_eq!(header(&headers, "range"), Some("bytes=1-3"));
+            } else if let Some(expected) = step.request_body.as_ref() {
+                let encoded = header(&headers, "dropbox-api-arg").unwrap();
+                assert!(encoded.is_ascii());
+                assert_eq!(serde_json::from_str::<Value>(encoded).unwrap(), step.args);
+                assert_eq!(
+                    header(&headers, "content-type"),
+                    Some("application/octet-stream")
+                );
+                assert_eq!(&body, expected);
             } else {
                 let args: Value = serde_json::from_slice(&body).unwrap();
                 for (key, value) in step.args.as_object().unwrap() {
@@ -132,12 +166,12 @@ async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHandle<()>) {
     (provider, scope, task)
 }
 
-fn file(name: &str, path: &str) -> Value {
+pub(super) fn file(name: &str, path: &str) -> Value {
     json!({".tag":"file", "id":"id:file", "name": name, "path_lower": path,
         "rev":"0102030405060708", "size":4, "server_modified":"2026-01-02T03:04:05Z"})
 }
 
-fn folder(name: &str, path: &str) -> Value {
+pub(super) fn folder(name: &str, path: &str) -> Value {
     json!({".tag":"folder", "id":"id:folder", "name": name, "path_lower": path})
 }
 

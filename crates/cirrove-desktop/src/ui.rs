@@ -1003,6 +1003,8 @@ impl Window {
             gettext("Sign in again to change Cirrove's local access policy. Apple session permissions stay unchanged; native document packages remain protected.")
         } else if card.writable && card.provider_id == "googledrive" {
             gettext("Sign in again asking only to read. Cirrove stops making changes; withdraw the earlier permission separately in your Google Account")
+        } else if card.writable && card.provider_id == "dropbox" {
+            gettext("Sign in again to make this drive read-only. You can manage earlier permissions in your Dropbox account.")
         } else if card.writable {
             // Deliberately about what Cirrove will do, not about what the token
             // can do. Asking for the narrower scope does not take the wider one
@@ -1544,6 +1546,7 @@ impl Window {
         let state = state.clone();
         let label = card.label.clone();
         let google = card.provider_id == "googledrive";
+        let dropbox = card.provider_id == "dropbox";
         let (send, receive) = tokio::sync::oneshot::channel();
         // block_on off the runtime's worker threads: the sign-in holds a
         // browser callback and the keyring open across awaits, and nothing
@@ -1562,18 +1565,20 @@ impl Window {
             };
             ui.end_operation();
             match result {
-                Ok(Ok(())) => ui.notify(match access {
+                Ok(Ok(())) => ui.notify(&match access {
                     Some(cirrove_auth::AccessMode::ReadWrite) => {
-                        "Signed in. Changes in this drive are uploaded to the cloud."
+                        gettext("Signed in. Changes in this drive are uploaded to the cloud.")
                     }
                     Some(cirrove_auth::AccessMode::ReadOnly) => {
                         if google {
-                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Google Account."
+                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Google Account.".into()
+                        } else if dropbox {
+                            gettext("Signed in. This Dropbox drive is now read-only.")
                         } else {
-                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Microsoft account."
+                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Microsoft account.".into()
                         }
                     }
-                    None => "Signed in again.",
+                    None => gettext("Signed in again."),
                 }),
                 Ok(Err(error)) => ui.notify(&fill(&gettext("The sign-in did not finish: {}"), &[&error.to_string()])),
                 Err(_) => ui.notify(&gettext("The sign-in did not finish.")),
