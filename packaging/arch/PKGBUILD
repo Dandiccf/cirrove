@@ -25,7 +25,7 @@ makedepends=(cargo cmake pkgconf gtk4 libadwaita gettext qt6-base kio ki18n)
 # link fails on hundreds of undefined aws_lc symbols. Rust does its own LTO
 # from Cargo.toml; the C side is a few objects that gain nothing from it.
 options=(!lto)
-sha256sums=('SKIP')
+sha256sums=('9d89eeb014451d33ac1ac4c9480c1273e7a4361401ede01457a41f34e3f54c41')
 source=()
 if [[ ${sha256sums[0]} != SKIP ]]; then
   source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
