@@ -1,8 +1,8 @@
-# Dropbox development preview
+# Connecting Dropbox
 
 Dropbox connects as a home drive. Cirrove lists folders, reads files on demand,
 and can keep selected files and folders offline. On Omarchy, open the
-mount under **Cloud** in Folio. The preview scopes the mount to the Dropbox home
+mount under **Cloud** in Folio. Cirrove scopes the mount to the Dropbox home
 namespace and excludes separately mounted shared folders and team spaces.
 [Cirrove's privacy policy for Dropbox](dropbox-privacy.md) describes the data
 used by the connection and how to remove it or revoke access.
@@ -26,7 +26,7 @@ connection, run `cirrove reauth Dropbox --write-access`. Use
 `cirrove reauth Dropbox` to renew the current access mode. Cirrove checks the
 same account and home namespace before it replaces the saved grant.
 
-## What the writable preview covers
+## Supported write operations
 
 The shared Cirrove journal queues file creation, replacement, folder creation,
 relocation and ordinary file deletion. Dropbox uploads use resumable sessions

@@ -18,7 +18,7 @@ and what has been checked against a real account, and what has not, in
 **Arch:** `cirrove` contains the service and command line,
 `cirrove-desktop` the settings window, tray and Files extension, and the
 optional `cirrove-dolphin` package the KF6 plugins. The
-[0.2.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0) provides
+[0.3.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.3.0) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -101,7 +101,7 @@ full cloud size. Tools that total allocated blocks exclude that remote content.
 ## Connecting a drive
 
 Open **Cirrove** from your application menu and press **+** (or **Connect a
-drive** on the empty page). Choose OneDrive or Google Drive, then provide:
+drive** on the empty page). Choose your provider. The connection details include the following.
 
 - a **name** for the connection -- letters, digits, hyphens; it is what the
   command line calls the account;
@@ -133,6 +133,15 @@ From the command line, OneDrive uses `cirrove connect --label <name>
 `cirrove connect-google --label <name> --mount-path <folder>`. The Google CLI
 selects My Drive by default; pass an offered `--drive-id` to select a Shared
 Drive. The window presents the available drives after browser sign-in.
+
+For **Dropbox**, click **Sign in with Dropbox** and approve access in your
+browser. Cirrove mounts your home drive in the displayed folder. Choose
+**Allow changes** if you want to save files back to Dropbox.
+[Dropbox guide](dropbox.md)
+
+For **Nextcloud**, enter your server's HTTPS address and approve the
+connection in the browser. The preview gives you read-only access to the
+home files your server exposes. [Nextcloud guide](nextcloud.md)
 
 ## iCloud development preview
 
@@ -400,7 +409,7 @@ deletes it in the cloud.
 
 ## Supported versions
 
-0.2.0 is the current regular release. Canary prereleases are opt-in
+0.3.0 is the current regular release. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
 adds Google and excludes iCloud; [Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)

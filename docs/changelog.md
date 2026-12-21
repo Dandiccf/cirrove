@@ -5,7 +5,7 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
-## 0.3.0
+## 0.3.0 — 2026-12-21
 
 - Connect your personal Dropbox drive with browser sign-in. Open files on
   demand, keep them offline and turn on **Allow changes** for ordinary-file
