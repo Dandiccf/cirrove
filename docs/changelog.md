@@ -3,11 +3,17 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
-## Unreleased
+## 0.5.0 — 2026-12-21
 
+- The desktop shows mount status and provider identity at a glance. Connection
+  dialogs make the next step easier to find, and the window header displays
+  the running desktop version.
 - Check for newer regular releases from the desktop. On supported package
   installations, Cirrove downloads and verifies the update and asks before
   running the system package manager.
+- The browser confirmation tells you when Cirrove received your sign-in and
+  where to continue. It uses English or German according to the browser's
+  preference.
 
 ## 0.4.0 — 2026-12-21
 

@@ -1,3 +1,9 @@
+cirrove (0.5.0-1) unstable; urgency=medium
+
+  * Refresh the desktop, add package updates and improve browser sign-in confirmation.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Mon, 21 Dec 2026 20:40:00 +0000
+
 cirrove (0.4.0-1) unstable; urgency=medium
 
   * Add opt-in Nextcloud writes and read-only mounted Dropbox shares.
