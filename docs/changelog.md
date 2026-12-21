@@ -3,11 +3,12 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
-## Unreleased
+## 0.4.0 — 2026-12-21
 
 - Nextcloud connections can opt in to ordinary-file writes through the shared
   journal. Cirrove verifies uploads and retains recoverable local edits when
-  the server reports a conflict. [Nextcloud setup](nextcloud.md)
+  the server reports a conflict. Regular files in personal storage can be
+  renamed, moved and sent to the trash. [Nextcloud setup](nextcloud.md)
 - Dropbox notifications wake the home index after changes. Mounted Dropbox
   shares can be connected individually in read-only mode. [Dropbox setup](dropbox.md)
 - The offline action resolves the current file revision after a confirmed

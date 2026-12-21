@@ -13,7 +13,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -130,6 +130,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Mon Dec 21 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.4.0-1
+- Add opt-in Nextcloud writes and read-only mounted Dropbox shares.
+
 * Mon Dec 21 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.3.0-1
 - Add Dropbox with optional writes and a read-only Nextcloud preview.
 
