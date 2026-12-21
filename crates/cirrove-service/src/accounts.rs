@@ -8,8 +8,10 @@ use cirrove_auth::{
     AccessMode, AppRegistration, CredentialVault, DesktopVault, Identity, PendingLogin,
     TokenBroker, save_credentials,
 };
-use cirrove_core::{CancellationToken, CollectionInfo as DriveInfo, ReadProvider, Scope};
-use cirrove_dropbox::{DropboxProvider, ROOT_ID as DROPBOX_ROOT_ID};
+use cirrove_core::{
+    CancellationToken, CollectionInfo as DriveInfo, ReadProvider, Scope, TokenSource,
+};
+use cirrove_dropbox::{DropboxProvider, MountedShare, ROOT_ID as DROPBOX_ROOT_ID};
 use cirrove_googledrive::GoogleDrive;
 use cirrove_icloud::{
     ICloudDrive, ICloudReadSession, ROOT_ID, SealedSessionVault, probe_session_key,
@@ -26,6 +28,7 @@ use std::{
 };
 
 const DROPBOX_COLLECTION_TYPE: &str = "dropbox_home";
+const DROPBOX_MOUNTED_SHARE_TYPE: &str = "dropbox_shared_folder";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
@@ -42,6 +45,37 @@ pub struct Account {
     pub enabled: bool,
     pub poll_seconds: u64,
     pub cache_bytes: u64,
+}
+impl Account {
+    pub fn is_dropbox_mounted_share(&self) -> bool {
+        matches!(self.registration, AppRegistration::Dropbox { .. })
+            && self.drive.drive_type == DROPBOX_MOUNTED_SHARE_TYPE
+    }
+
+    fn validate_dropbox_collection(&self) -> Result<()> {
+        if !cirrove_auth::dropbox::valid_home_namespace(&self.identity.tenant_id)
+            || !self.identity.subject.starts_with("dbid:")
+            || self.identity.subject != self.identity.graph_user_id
+        {
+            bail!("invalid Dropbox account identity");
+        }
+        match self.drive.drive_type.as_str() {
+            DROPBOX_COLLECTION_TYPE
+                if self.root_id == DROPBOX_ROOT_ID && self.drive.id == self.identity.tenant_id =>
+            {
+                Ok(())
+            }
+            DROPBOX_MOUNTED_SHARE_TYPE
+                if self.access == AccessMode::ReadOnly
+                    && self.drive.id != self.identity.tenant_id
+                    && cirrove_dropbox::valid_share_namespace(&self.drive.id)
+                    && cirrove_dropbox::valid_share_mount_id(&self.root_id) =>
+            {
+                Ok(())
+            }
+            _ => bail!("invalid Dropbox collection"),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -148,15 +182,8 @@ impl Settings {
             {
                 bail!("invalid iCloud Drive");
             }
-            if matches!(account.registration, AppRegistration::Dropbox { .. })
-                && (account.drive.drive_type != DROPBOX_COLLECTION_TYPE
-                    || account.root_id != DROPBOX_ROOT_ID
-                    || account.drive.id != account.identity.tenant_id
-                    || !cirrove_auth::dropbox::valid_home_namespace(&account.drive.id)
-                    || !account.identity.subject.starts_with("dbid:")
-                    || account.identity.subject != account.identity.graph_user_id)
-            {
-                bail!("invalid Dropbox home collection");
+            if matches!(account.registration, AppRegistration::Dropbox { .. }) {
+                account.validate_dropbox_collection()?;
             }
             if !valid_label(&account.label)
                 || uuid::Uuid::parse_str(&account.id).is_err()
@@ -587,7 +614,13 @@ pub async fn reauthenticate(
         .context("unknown account label")?;
     let requested = access.unwrap_or(original.access);
     if matches!(original.registration, AppRegistration::Nextcloud { .. }) {
+        if requested == AccessMode::ReadWrite && original.access != requested {
+            require_default_daemon_capability(&state, crate::NEXTCLOUD_WRITES_CAPABILITY).await?;
+        }
         return nextcloud::reauthenticate(&state, &original, requested).await;
+    }
+    if original.is_dropbox_mounted_share() && requested == AccessMode::ReadWrite {
+        bail!("Dropbox shared-folder connections are read-only");
     }
     let _operation = account_operation(&state, &original.id)?;
     // A marker here means an earlier run disabled this account and never put it
@@ -677,9 +710,15 @@ pub async fn reauthenticate(
                     provider: cirrove_dropbox::PROVIDER_ID.into(),
                     collection: original.drive.id.clone(),
                 };
-                DropboxProvider::new(scope.account.clone(), scope.collection.clone(), tokens)?
-                    .children(&scope, DROPBOX_ROOT_ID, None, &CancellationToken::new())
-                    .await?;
+                let provider = configured_dropbox(&original, tokens)?;
+                let cancel = CancellationToken::new();
+                if original.is_dropbox_mounted_share() {
+                    provider.verify_mounted_share(&cancel).await?;
+                } else {
+                    provider
+                        .children(&scope, &original.root_id, None, &cancel)
+                        .await?;
+                }
             }
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
@@ -850,7 +889,7 @@ pub fn provider_with_state(account: &Account, state: &Path) -> Result<Arc<dyn Re
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
         AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadOnly)?),
-        AppRegistration::Nextcloud { .. } => nextcloud::provider(account),
+        AppRegistration::Nextcloud { .. } => Ok(nextcloud::provider(account)?),
         AppRegistration::ICloud => {
             let scope = Scope {
                 account: account.id.clone(),
@@ -914,6 +953,13 @@ pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
     ))
 }
 fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<DropboxProvider>> {
+    account.validate_dropbox_collection()?;
+    if required == AccessMode::ReadWrite {
+        anyhow::ensure!(
+            !account.is_dropbox_mounted_share() && account.access == AccessMode::ReadWrite,
+            "Dropbox writes require a home connection with a separate write grant"
+        );
+    }
     let broker = TokenBroker::new(
         account.registration.clone(),
         account.identity.clone(),
@@ -921,19 +967,29 @@ fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<Dropb
         Arc::new(DesktopVault),
     )?;
     let broker = if required == AccessMode::ReadWrite {
-        anyhow::ensure!(
-            account.access == AccessMode::ReadWrite,
-            "Dropbox needs a separate write grant"
-        );
         broker.require_write_access()
     } else {
         broker
     };
-    Ok(Arc::new(DropboxProvider::new(
-        account.id.clone(),
-        account.drive.id.clone(),
-        Arc::new(broker),
-    )?))
+    Ok(Arc::new(configured_dropbox(account, Arc::new(broker))?))
+}
+
+fn configured_dropbox(account: &Account, tokens: Arc<dyn TokenSource>) -> Result<DropboxProvider> {
+    if account.is_dropbox_mounted_share() {
+        Ok(DropboxProvider::new_mounted_share(
+            account.id.clone(),
+            account.identity.tenant_id.clone(),
+            account.drive.id.clone(),
+            account.root_id.clone(),
+            tokens,
+        )?)
+    } else {
+        Ok(DropboxProvider::new(
+            account.id.clone(),
+            account.drive.id.clone(),
+            tokens,
+        )?)
+    }
 }
 
 pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::WriteProvider>> {
@@ -941,7 +997,13 @@ pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::Writ
         AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
         AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadWrite)?),
-        AppRegistration::Nextcloud { .. } => bail!("Nextcloud connections are read-only"),
+        AppRegistration::Nextcloud { .. } => {
+            anyhow::ensure!(
+                account.access == AccessMode::ReadWrite,
+                "Nextcloud changes require explicit write access"
+            );
+            Ok(nextcloud::provider(account)?)
+        }
         AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
     }
 }
@@ -1155,7 +1217,8 @@ pub struct PendingConnection {
 enum ConnectionProvider {
     Microsoft(OneDrive),
     Google(GoogleDrive),
-    Dropbox(DropboxProvider),
+    Dropbox(Box<DropboxProvider>),
+    DropboxShares(Vec<MountedShare>),
 }
 impl PendingConnection {
     /// Who signed in.
@@ -1208,6 +1271,27 @@ impl PendingConnection {
                     .children(&scope, DROPBOX_ROOT_ID, None, &cancel)
                     .await?;
                 (drive, DROPBOX_ROOT_ID.into(), 300)
+            }
+            ConnectionProvider::DropboxShares(shares) => {
+                let share = shares
+                    .iter()
+                    .find(|share| share.namespace == drive_id)
+                    .context("Dropbox shared folder was not offered at sign-in")?;
+                let drive = self
+                    .drives
+                    .iter()
+                    .find(|drive| drive.id == drive_id)
+                    .cloned()
+                    .context("missing Dropbox shared-folder selection")?;
+                let provider = DropboxProvider::new_mounted_share(
+                    self.id.clone(),
+                    self.identity.tenant_id.clone(),
+                    share.namespace.clone(),
+                    share.mount_id.clone(),
+                    Arc::new(StaticToken(self.credentials.access_token())),
+                )?;
+                provider.verify_mounted_share(&cancel).await?;
+                (drive, provider.root_id().to_owned(), 300)
             }
         };
         if self.mount_path.exists() && std::fs::read_dir(&self.mount_path)?.next().is_some() {
@@ -1429,7 +1513,53 @@ pub async fn begin_connect(
     mount_path: PathBuf,
     access: AccessMode,
 ) -> Result<PendingConnection> {
-    begin_connect_with_secret(state, label, app, mount_path, access, None).await
+    begin_connect_with_secret(state, label, app, mount_path, access, None, false).await
+}
+
+pub async fn begin_connect_dropbox_shared(
+    state: PathBuf,
+    label: String,
+    client_id: String,
+    mount_path: PathBuf,
+) -> Result<PendingConnection> {
+    require_default_daemon_capability(&state, crate::DROPBOX_MOUNTED_SHARES_CAPABILITY).await?;
+    begin_connect_with_secret(
+        state,
+        label,
+        AppRegistration::Dropbox { client_id },
+        mount_path,
+        AccessMode::ReadOnly,
+        None,
+        true,
+    )
+    .await
+}
+
+/// Older running daemons reject settings containing these connection types.
+/// A custom state directory may use an independent socket, so only check the
+/// default runtime here. The desktop also checks its own selected socket.
+async fn require_default_daemon_capability(state: &Path, capability: &str) -> Result<()> {
+    let (Ok(default_state), Ok(socket)) = (crate::state_dir(), crate::socket_path()) else {
+        return Ok(());
+    };
+    let same_state = state == default_state
+        || state
+            .canonicalize()
+            .ok()
+            .zip(default_state.canonicalize().ok())
+            .is_some_and(|(selected, default)| selected == default);
+    if !same_state {
+        return Ok(());
+    }
+
+    match crate::capabilities(&socket).await {
+        Ok(capabilities) if capabilities.capabilities.get(capability) == Some(&1) => Ok(()),
+        Err(_) if crate::status(&socket).await.is_err() => Ok(()),
+        _ => bail!(
+            "this connection needs the current Cirrove service; restart it with \
+             `systemctl --user restart cirroved.service` and try again"
+        ),
+    }
 }
 pub async fn begin_connect_google(
     state: PathBuf,
@@ -1455,6 +1585,7 @@ pub async fn begin_connect_google_with_access(
         mount_path,
         access,
         client.secret,
+        false,
     )
     .await
 }
@@ -1484,6 +1615,7 @@ pub async fn begin_connect_google_with_existing_app(
         mount_path,
         access,
         secret,
+        false,
     )
     .await
 }
@@ -1494,6 +1626,7 @@ async fn begin_connect_with_secret(
     mount_path: PathBuf,
     access: AccessMode,
     secret: Option<secrecy::SecretString>,
+    dropbox_shared: bool,
 ) -> Result<PendingConnection> {
     app.validate()?;
     let secret = if matches!(
@@ -1558,7 +1691,25 @@ async fn begin_connect_with_secret(
                 web_url: "https://www.dropbox.com/home".into(),
             };
             let dropbox = DropboxProvider::new(id.clone(), drive.id.clone(), tokens)?;
-            (ConnectionProvider::Dropbox(dropbox), vec![drive])
+            if dropbox_shared {
+                let shares = dropbox.mounted_shares(&CancellationToken::new()).await?;
+                anyhow::ensure!(
+                    !shares.is_empty(),
+                    "no readable mounted Dropbox shared folders were found"
+                );
+                let drives = shares
+                    .iter()
+                    .map(|share| DriveInfo {
+                        id: share.namespace.clone(),
+                        name: share.path.clone(),
+                        drive_type: DROPBOX_MOUNTED_SHARE_TYPE.into(),
+                        web_url: "https://www.dropbox.com/home".into(),
+                    })
+                    .collect();
+                (ConnectionProvider::DropboxShares(shares), drives)
+            } else {
+                (ConnectionProvider::Dropbox(Box::new(dropbox)), vec![drive])
+            }
         }
         AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
         AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
@@ -3574,6 +3725,35 @@ mod tests {
         assert!(settings.validate().is_ok());
         assert!(write_provider(&settings.accounts[0]).is_ok());
         settings.accounts[0].drive.id = "456".into();
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn dropbox_mounted_share_requires_its_own_namespace_and_read_only_mode() {
+        let mut account = fixture_account(AccessMode::ReadOnly);
+        account.registration = AppRegistration::Dropbox {
+            client_id: "public-fixture-key".into(),
+        };
+        account.identity.tenant_id = "123".into();
+        account.identity.subject = "dbid:fixture".into();
+        account.identity.graph_user_id = account.identity.subject.clone();
+        account.drive.id = "456".into();
+        account.drive.drive_type = DROPBOX_MOUNTED_SHARE_TYPE.into();
+        account.root_id = "id:mounted-fixture".into();
+        let mut settings = Settings {
+            version: 2,
+            accounts: vec![account],
+        };
+        settings.validate().unwrap();
+        assert!(dropbox_provider(&settings.accounts[0], AccessMode::ReadOnly).is_ok());
+        assert!(write_provider(&settings.accounts[0]).is_err());
+
+        settings.accounts[0].access = AccessMode::ReadWrite;
+        assert!(settings.validate().is_err());
+        assert!(write_provider(&settings.accounts[0]).is_err());
+
+        settings.accounts[0].access = AccessMode::ReadOnly;
+        settings.accounts[0].drive.id = "123".into();
         assert!(settings.validate().is_err());
     }
 

@@ -6,7 +6,9 @@ Cirrove makes remote files usable through ordinary Linux applications. Cached
 metadata should stay available when a provider is slow; file bytes arrive on demand.
 The current implementation is a **writable preview under validation**. Accounts
 whose verified OAuth grant allows changes mount read-write; read-only grants stay
-read-only. Experimental native iCloud connections use Apple web-session sign-in
+read-only. Nextcloud binds the browser-issued app password to its originating
+server and account, and a separate local opt-in enables writes within the
+server's permissions. Experimental native iCloud connections use Apple web-session sign-in
 and default to read-only, with a separate explicit write opt-in. The shared upload
 journal and workers protect sealed edits, persist
 resumable provider sessions through the keyring, reconcile uncertain attempts and
@@ -35,7 +37,7 @@ flowchart LR
     FUSE --> Engine[Per-account service]
     Engine --> Store[SQLite metadata and stable inodes]
     Engine --> Cache[Version-keyed disk blocks]
-    Engine --> Provider[OneDrive / Google Drive / iCloud Drive]
+    Engine --> Provider[OneDrive / Google Drive / iCloud Drive / Dropbox / Nextcloud]
     Provider --> Auth
     Settings --> Manager[Mount and worker manager]
     Manager --> Engine

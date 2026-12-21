@@ -11,6 +11,7 @@ use tokio::{
 };
 
 pub(super) struct Step {
+    namespace: &'static str,
     method: &'static str,
     endpoint: &'static str,
     args: Value,
@@ -20,12 +21,20 @@ pub(super) struct Step {
     body: Vec<u8>,
 }
 
+impl Step {
+    fn for_namespace(mut self, namespace: &'static str) -> Self {
+        self.namespace = namespace;
+        self
+    }
+}
+
 pub(super) fn rpc(endpoint: &'static str, args: Value, result: Value) -> Step {
     rpc_status(endpoint, args, 200, result)
 }
 
 pub(super) fn rpc_status(endpoint: &'static str, args: Value, status: u16, result: Value) -> Step {
     Step {
+        namespace: "31",
         method: "POST",
         endpoint,
         args,
@@ -44,6 +53,7 @@ pub(super) fn content(
     result: Value,
 ) -> Step {
     Step {
+        namespace: "31",
         method: "POST",
         endpoint,
         args,
@@ -61,6 +71,7 @@ fn range(status: u16, revision: &str, content_range: &str, bytes: &[u8]) -> Step
 
 fn range_result(status: u16, result: Value, content_range: &str, bytes: &[u8]) -> Step {
     Step {
+        namespace: "31",
         method: "GET",
         endpoint: "download",
         args: json!({"path":"rev:0102030405060708"}),
@@ -117,13 +128,22 @@ pub(super) async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHa
                 headers.lines().next().unwrap(),
                 format!("{} /2/files/{} HTTP/1.1", step.method, step.endpoint)
             );
-            assert_eq!(
-                header(&headers, "authorization"),
-                Some("Bearer fixture-token")
-            );
-            let root: Value =
-                serde_json::from_str(header(&headers, "dropbox-api-path-root").unwrap()).unwrap();
-            assert_eq!(root, json!({".tag":"namespace_id", "namespace_id":"31"}));
+            if step.endpoint == "list_folder/longpoll" {
+                assert!(header(&headers, "authorization").is_none());
+                assert!(header(&headers, "dropbox-api-path-root").is_none());
+            } else {
+                assert_eq!(
+                    header(&headers, "authorization"),
+                    Some("Bearer fixture-token")
+                );
+                let root: Value =
+                    serde_json::from_str(header(&headers, "dropbox-api-path-root").unwrap())
+                        .unwrap();
+                assert_eq!(
+                    root,
+                    json!({".tag":"namespace_id", "namespace_id": step.namespace})
+                );
+            }
             if step.method == "GET" {
                 let args: Value =
                     serde_json::from_str(header(&headers, "dropbox-api-arg").unwrap()).unwrap();
@@ -158,6 +178,7 @@ pub(super) async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHa
         "account".into(),
         "31".into(),
         Arc::new(StaticToken(SecretString::from("fixture-token"))),
+        &endpoint,
         &endpoint,
         &endpoint,
     )
@@ -197,6 +218,11 @@ async fn snapshot_resumes_stable_folder_traversal_across_pages_and_moves() {
             listing("root-resume", true, vec![folder("Original", "/original")]),
         ),
         rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            folder("Original", "/original"),
+        ),
+        rpc(
             "list_folder",
             json!({"path":"id:folder"}),
             listing(
@@ -223,6 +249,11 @@ async fn snapshot_resumes_stable_folder_traversal_across_pages_and_moves() {
                 false,
                 vec![folder("Renamed", "/renamed"), file("Report", "/report")],
             ),
+        ),
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            folder("Renamed", "/renamed"),
         ),
         rpc(
             "list_folder",
@@ -274,6 +305,11 @@ async fn snapshot_resumes_stable_folder_traversal_across_pages_and_moves() {
 #[tokio::test]
 async fn foreground_pages_are_bound_to_the_folder_and_scope() {
     let (provider, scope, task) = fixture(vec![
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder"}),
+            folder("Map", "/map"),
+        ),
         rpc(
             "list_folder",
             json!({"path":"id:folder"}),
@@ -355,6 +391,13 @@ async fn content_requires_exact_revision_identity_size_and_range() {
             "bytes 1-3/4",
             b"bcd",
         ),
+        range_result(
+            206,
+            json!({"id":"id:file", "rev":"0102030405060708", "size":4,
+                "sharing_info":{"read_only":false, "parent_shared_folder_id":"63"}}),
+            "bytes 1-3/4",
+            b"bcd",
+        ),
         range(206, "0102030405060708", "bytes 0-2/4", b"abc"),
         range(200, "0102030405060708", "bytes 1-3/4", b"abcd"),
         range(206, "0102030405060708", "bytes 1-3/4", b"bc"),
@@ -370,7 +413,7 @@ async fn content_requires_exact_revision_identity_size_and_range() {
             .unwrap(),
         b"bcd"
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert!(matches!(
             provider.read_range(&scope, &node, 1, 3, &cancel).await,
             Err(ProviderError::VersionChanged)
@@ -395,7 +438,7 @@ async fn content_requires_exact_revision_identity_size_and_range() {
 #[tokio::test]
 async fn disappearing_folder_requests_new_baseline_and_leaves_cursors_opaque() {
     let mut missing = rpc(
-        "list_folder",
+        "get_metadata",
         json!({"path":"id:folder"}),
         json!({"error":{".tag":"path","path":{".tag":"not_found"}}}),
     );
@@ -410,6 +453,16 @@ async fn disappearing_folder_requests_new_baseline_and_leaves_cursors_opaque() {
     ])
     .await;
     let cancel = CancellationToken::new();
+    let old = Cursor(
+        json!({"scope":scope, "frames":[
+            {"folder":"id:folder", "page":"Start", "pending":[]}
+        ]})
+        .to_string(),
+    );
+    assert!(matches!(
+        provider.changes(&scope, Some(&old), &cancel).await,
+        Err(ProviderError::CursorExpired)
+    ));
     let page = provider.changes(&scope, None, &cancel).await.unwrap();
     let Checkpoint::Continue(cursor) = page.checkpoint else {
         panic!("expected directory continuation")
@@ -420,4 +473,287 @@ async fn disappearing_folder_requests_new_baseline_and_leaves_cursors_opaque() {
         Err(ProviderError::CursorExpired)
     ));
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_share_entries_stay_out_of_home_snapshots_and_direct_reads() {
+    let mut mount = folder("Shared", "/shared");
+    mount["sharing_info"] = json!({"shared_folder_id":"63", "read_only":false});
+    let mut legacy_mount = folder("Legacy", "/legacy");
+    legacy_mount["id"] = json!("id:legacy");
+    legacy_mount["shared_folder_id"] = json!("64");
+    let mut restricted = folder("Restricted", "/restricted");
+    restricted["id"] = json!("id:restricted");
+    restricted["sharing_info"] = json!({"read_only":true, "traverse_only":true, "no_access":true});
+    let mut descendant = file("Share document", "/shared/file");
+    descendant["id"] = json!("id:shared-file");
+    descendant["sharing_info"] = json!({"parent_shared_folder_id":"63", "read_only":false});
+    let mut ordinary = file("Home document", "/home-document");
+    ordinary["has_explicit_shared_members"] = json!(true);
+    let mut unmounted = file("Unmounted", "/file");
+    unmounted["id"] = json!("id:unmounted");
+    unmounted["path_lower"] = Value::Null;
+    let (provider, scope, task) = fixture(vec![
+        rpc(
+            "list_folder",
+            json!({"path":"", "include_mounted_folders":false}),
+            listing(
+                "done",
+                false,
+                vec![
+                    mount.clone(),
+                    legacy_mount,
+                    restricted,
+                    descendant.clone(),
+                    ordinary,
+                    unmounted.clone(),
+                ],
+            ),
+        ),
+        rpc("get_metadata", json!({"path":"id:folder"}), mount),
+        rpc("get_metadata", json!({"path":"id:shared-file"}), descendant),
+        rpc("get_metadata", json!({"path":"id:unmounted"}), unmounted),
+    ])
+    .await;
+    let cancel = CancellationToken::new();
+    let snapshot = provider.changes(&scope, None, &cancel).await.unwrap();
+    assert!(
+        snapshot.checkpoint.complete(),
+        "share mountpoints cannot enqueue walks"
+    );
+    assert_eq!(
+        snapshot
+            .changes
+            .iter()
+            .map(|change| upsert(change).id.as_str())
+            .collect::<Vec<_>>(),
+        [ROOT_ID, "id:file"]
+    );
+    assert!(matches!(
+        provider.children(&scope, "id:folder", None, &cancel).await,
+        Err(ProviderError::NotFound)
+    ));
+    assert!(matches!(
+        provider.node(&scope, "id:shared-file", &cancel).await,
+        Err(ProviderError::NotFound)
+    ));
+    assert!(matches!(
+        provider.node(&scope, "id:unmounted", &cancel).await,
+        Err(ProviderError::NotFound)
+    ));
+    task.await.unwrap();
+}
+
+fn mounted_folder() -> Value {
+    let mut entry = folder("Design Team", "/projects/design team");
+    entry["id"] = json!("id:design-team");
+    entry["path_display"] = json!("/Projects/Design Team");
+    entry["sharing_info"] = json!({"shared_folder_id":"63", "read_only":true});
+    entry
+}
+
+#[tokio::test]
+async fn discovery_enumerates_only_accessible_home_carriers_without_sharing_scope() {
+    let mount = mounted_folder();
+    let mut unmounted = mount.clone();
+    unmounted["path_lower"] = Value::Null;
+    let mut nested = mount.clone();
+    nested["sharing_info"]["parent_shared_folder_id"] = json!("59");
+    let mut inaccessible = mount.clone();
+    inaccessible["sharing_info"]["no_access"] = json!(true);
+    let mut traverse_only = mount.clone();
+    traverse_only["sharing_info"]["traverse_only"] = json!(true);
+    let mut legacy = folder("Legacy", "/legacy");
+    legacy["shared_folder_id"] = json!("ns:64-a");
+    let (provider, _, server) = fixture(vec![
+        rpc(
+            "list_folder",
+            json!({"path":"", "recursive":true, "include_mounted_folders":false}),
+            listing(
+                "next",
+                true,
+                vec![mount.clone(), nested, inaccessible, unmounted],
+            ),
+        ),
+        rpc(
+            "list_folder/continue",
+            json!({"cursor":"next"}),
+            listing(
+                "done",
+                false,
+                vec![legacy, mount, traverse_only, folder("Home", "/home")],
+            ),
+        ),
+    ])
+    .await;
+    let shares = provider
+        .mounted_shares(&CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        shares,
+        [
+            MountedShare {
+                namespace: "63".into(),
+                mount_id: "id:design-team".into(),
+                name: "Design Team".into(),
+                path: "/Projects/Design Team".into()
+            },
+            MountedShare {
+                namespace: "ns:64-a".into(),
+                mount_id: "id:folder".into(),
+                name: "Legacy".into(),
+                path: "/legacy".into()
+            },
+        ]
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_share_binds_home_carrier_and_namespace_for_read_only_access() {
+    use cirrove_core::mutation::{
+        MutationError, MutationIntent, MutationProvider, MutationRequest,
+    };
+    use cirrove_core::upload::{
+        UploadError, UploadIntent, UploadProvider, UploadRepresentation, UploadRequest,
+    };
+
+    let carrier = || {
+        rpc(
+            "get_metadata",
+            json!({"path":"id:design-team"}),
+            mounted_folder(),
+        )
+    };
+    let mut member = file("File", "/file");
+    member["sharing_info"] = json!({"parent_shared_folder_id":"63", "read_only":true});
+    let mut nested = folder("Nested Share", "/nested");
+    nested["sharing_info"] = json!({"shared_folder_id":"65", "parent_shared_folder_id":"63"});
+    let mut other_member = member.clone();
+    other_member["id"] = json!("id:outside");
+    other_member["sharing_info"]["parent_shared_folder_id"] = json!("65");
+    let mut conflicting = member.clone();
+    conflicting["parent_shared_folder_id"] = json!("65");
+    let root_page = |entries| {
+        rpc(
+            "list_folder",
+            json!({"path":"", "recursive":false}),
+            listing("done", false, entries),
+        )
+        .for_namespace("63")
+    };
+    let valid_download = json!({"id":"id:file", "rev":"0102030405060708", "size":4, "sharing_info":{"parent_shared_folder_id":"63", "read_only":true}});
+    let stale_download = json!({"id":"id:file", "rev":"0102030405060708", "size":4, "sharing_info":{"parent_shared_folder_id":"65"}});
+    let (home, home_scope, server) = fixture(vec![
+        carrier(),
+        root_page(vec![]),
+        carrier(),
+        root_page(vec![
+            member.clone(),
+            nested,
+            other_member,
+            conflicting,
+            folder("Home", "/home"),
+        ]),
+        carrier(),
+        rpc("get_metadata", json!({"path":"id:file"}), member.clone()).for_namespace("63"),
+        range_result(206, valid_download, "bytes 1-3/4", b"bcd").for_namespace("63"),
+        carrier(),
+        rpc("get_metadata", json!({"path":"id:file"}), member.clone()).for_namespace("63"),
+        range_result(206, stale_download, "bytes 1-3/4", b"bcd").for_namespace("63"),
+    ])
+    .await;
+    let provider = home
+        .bind_share("63".into(), "id:design-team".into())
+        .unwrap();
+    let scope = provider.scope.clone();
+    let cancel = CancellationToken::new();
+    provider.verify_mounted_share(&cancel).await.unwrap();
+    assert!(matches!(
+        provider.children(&home_scope, ROOT_ID, None, &cancel).await,
+        Err(ProviderError::Permission)
+    ));
+    let page = provider.changes(&scope, None, &cancel).await.unwrap();
+    assert!(page.checkpoint.complete());
+    assert_eq!(page.changes.len(), 2);
+    assert_eq!(upsert(&page.changes[0]).id, "id:design-team");
+    let node = upsert(&page.changes[1]);
+    assert_eq!(node.id, "id:file");
+    assert_eq!(node.parent_id.as_deref(), Some("id:design-team"));
+    assert_eq!(
+        provider
+            .read_range(&scope, node, 1, 3, &cancel)
+            .await
+            .unwrap(),
+        b"bcd"
+    );
+    assert!(matches!(
+        provider.read_range(&scope, node, 1, 3, &cancel).await,
+        Err(ProviderError::VersionChanged)
+    ));
+
+    assert!(!provider.deletion().recycle_bin);
+    let mutation = MutationRequest {
+        scope: scope.clone(),
+        intent: MutationIntent::CreateFolder {
+            parent: provider.root_id().to_owned(),
+            name: "folder".into(),
+        },
+    };
+    assert!(matches!(
+        provider.mutate(&mutation, &cancel).await,
+        Err(MutationError::Provider(ProviderError::Permission))
+    ));
+    assert!(matches!(
+        provider.reconcile_mutation(&mutation, &cancel).await,
+        Err(MutationError::Provider(ProviderError::Permission))
+    ));
+    let upload = UploadRequest {
+        scope,
+        representation: UploadRepresentation::FileBytes,
+        intent: UploadIntent::Create {
+            parent: provider.root_id().to_owned(),
+            name: "file".into(),
+        },
+        size: 0,
+        sha256: "0".repeat(64),
+    };
+    assert!(matches!(
+        provider.begin_upload(&upload, &cancel).await,
+        Err(UploadError::Provider(ProviderError::Permission))
+    ));
+    assert!(matches!(
+        provider.reconcile_upload(&upload, None, &cancel).await,
+        Err(UploadError::Provider(ProviderError::Permission))
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn unavailable_or_replaced_share_cannot_use_an_old_carrier_binding() {
+    let mount = mounted_folder();
+    let mut replaced = mount.clone();
+    replaced["sharing_info"]["shared_folder_id"] = json!("65");
+    let mut unmounted = mount.clone();
+    unmounted["path_lower"] = Value::Null;
+    let (home, _, server) = fixture(vec![
+        rpc("get_metadata", json!({"path":"id:design-team"}), replaced),
+        rpc("get_metadata", json!({"path":"id:design-team"}), unmounted),
+        rpc("get_metadata", json!({"path":"id:design-team"}), mount),
+        rpc_status("list_folder", json!({"path":""}), 422, json!({})).for_namespace("63"),
+    ])
+    .await;
+    let provider = home
+        .bind_share("63".into(), "id:design-team".into())
+        .unwrap();
+    for _ in 0..3 {
+        assert!(matches!(
+            provider
+                .verify_mounted_share(&CancellationToken::new())
+                .await,
+            Err(ProviderError::Permission)
+        ));
+    }
+    server.await.unwrap();
 }

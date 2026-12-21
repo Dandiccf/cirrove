@@ -55,6 +55,12 @@ impl Writeback {
             .and_then(|o| o.remote.as_ref())
             .map(|r| r.id.clone()))
     }
+    pub fn remote_binding(&self, scope: &Scope, item: &str) -> Result<Option<Node>> {
+        let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
+        Ok(projection
+            .local_object(scope, item)
+            .and_then(|object| object.remote.clone()))
+    }
     pub fn follows_remote(&self, scope: &Scope, item: &str) -> Result<bool> {
         let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
         Ok(projection

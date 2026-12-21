@@ -1,9 +1,11 @@
-//! Read-only Nextcloud Files through account-scoped WebDAV.
+//! Nextcloud Files through account-scoped WebDAV.
 
 mod dav;
 mod instance;
 pub mod login;
+mod mutation;
 mod transport;
+mod upload;
 
 pub use instance::Instance;
 

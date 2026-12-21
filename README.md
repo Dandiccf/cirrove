@@ -26,8 +26,8 @@ items offline.
 | **OneDrive** | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
 | **Google Drive** | Ordinary-file writes in My Drive and selected Shared Drives. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
 | **iCloud Drive** | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | [iCloud Drive](docs/user-guide.md#icloud-development-preview) |
-| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. | [Dropbox](docs/dropbox.md) |
-| **Nextcloud** | Read-only preview for the home files on your own or hosted server. | [Nextcloud](docs/nextcloud.md) |
+| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. Current source also supports separate read-only mounted shares. | [Dropbox](docs/dropbox.md) |
+| **Nextcloud** | Your own or hosted server. Cirrove 0.3.0 reads home files, and current source adds opt-in ordinary-file writes. | [Nextcloud](docs/nextcloud.md) |
 
 ## Install Cirrove
 
@@ -127,7 +127,7 @@ show which workflows have been checked on real accounts and in synthetic tests.
 - **Dropbox** uses browser sign-in through the Cirrove Dropbox app. It starts
   read-only unless you choose **Allow changes**. See [Dropbox setup](docs/dropbox.md).
 - **Nextcloud** uses the browser login on your HTTPS server. See
-  [Nextcloud setup](docs/nextcloud.md) for the read-only preview.
+  [Nextcloud setup](docs/nextcloud.md) for connection and file-operation details.
 
 ## Build and try
 

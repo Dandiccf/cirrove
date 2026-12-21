@@ -110,6 +110,7 @@ fn content_hash(entry: &Entry) -> Option<&str> {
 
 impl DropboxProvider {
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
+        self.require_home()?;
         self.check_scope(&request.scope)?;
         match request.intent {
             MutationIntent::RemoveFolder { .. } => {
@@ -167,15 +168,11 @@ impl DropboxProvider {
         // create_folder_v2 requires a path rather than a folder ID. Resolve
         // the intended parent before submitting and check the returned parent
         // again before recording a receipt.
-        let Entry::Folder { item } = self.lookup(parent).await.map_err(preflight_error)? else {
-            return Err(MutationError::Conflict);
-        };
-        if item.id != parent {
-            return Err(MutationError::Conflict);
-        }
-        let path = item.path_lower.as_deref();
-        parent_path(path)?;
-        child_path(path.ok_or(MutationError::Conflict)?, name)
+        let item = self.home_folder(parent).await.map_err(preflight_error)?;
+        child_path(
+            item.path_lower.as_deref().ok_or(MutationError::Conflict)?,
+            name,
+        )
     }
 
     async fn mkdir(&self, parent: &str, name: &str) -> Result<MutationReceipt> {
@@ -189,6 +186,9 @@ impl DropboxProvider {
             )
             .await
             .map_err(write_error)?;
+        item.sharing
+            .check_home()
+            .map_err(|_| MutationError::Uncertain)?;
         let returned_parent =
             parent_path(item.path_lower.as_deref()).map_err(|_| MutationError::Uncertain)?;
         if parent == ROOT_ID {
@@ -225,6 +225,9 @@ impl DropboxProvider {
         let source_hash = self.check_source(before).await?;
         if same_parent && before.name == name {
             return Ok(MutationReceipt::Upsert(before.clone()));
+        }
+        if !same_parent && parent != ROOT_ID {
+            self.home_folder(parent).await.map_err(preflight_error)?;
         }
         let to_path = child_path(if parent == ROOT_ID { "" } else { parent }, name)?;
         // Stable IDs bind the source and destination parent, and Dropbox
@@ -279,6 +282,9 @@ impl DropboxProvider {
         let Entry::File { item, rev, .. } = response.metadata else {
             return Err(MutationError::Uncertain);
         };
+        item.sharing
+            .check_home()
+            .map_err(|_| MutationError::Uncertain)?;
         if item.id != before.id || before.etag.as_deref() != Some(rev.as_str()) {
             return Err(MutationError::Uncertain);
         }
@@ -294,7 +300,7 @@ impl MutationProvider for DropboxProvider {
 
     fn deletion(&self) -> DeletionSupport {
         DeletionSupport {
-            recycle_bin: true,
+            recycle_bin: self.mounted_share.is_none(),
             permanent: false,
         }
     }

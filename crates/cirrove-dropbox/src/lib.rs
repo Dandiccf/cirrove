@@ -1,7 +1,9 @@
-//! Dropbox Files API adapter for the personal namespace.
+//! Dropbox Files API adapter for the home namespace and mounted shares.
 
 mod feed;
 mod mutation;
+mod notifications;
+mod share;
 mod transport;
 mod upload;
 
@@ -16,6 +18,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
+pub use share::{MountedShare, valid_share_mount_id, valid_share_namespace};
+
 pub const PROVIDER_ID: &str = "dropbox";
 pub const ROOT_ID: &str = "dropbox-root";
 
@@ -27,10 +31,12 @@ const PAGE_LIMIT: u16 = 200;
 
 pub struct DropboxProvider {
     scope: Scope,
+    mounted_share: Option<share::Binding>,
     tokens: Arc<dyn TokenSource>,
     client: Client,
     metadata: Url,
     content: Url,
+    notify: Url,
     budget: RequestBudget,
     cooldown: Mutex<Option<Instant>>,
 }
@@ -47,6 +53,7 @@ impl DropboxProvider {
             tokens,
             "https://api.dropboxapi.com/2/files/",
             "https://content.dropboxapi.com/2/files/",
+            "https://notify.dropboxapi.com/2/files/",
         )
     }
 
@@ -56,6 +63,7 @@ impl DropboxProvider {
         tokens: Arc<dyn TokenSource>,
         metadata: &str,
         content: &str,
+        notify: &str,
     ) -> Result<Self, ProviderError> {
         if account.is_empty()
             || account.len() > MAX_ID
@@ -81,10 +89,12 @@ impl DropboxProvider {
                 collection,
                 provider: PROVIDER_ID.into(),
             },
+            mounted_share: None,
             tokens,
             client,
             metadata: endpoint(metadata)?,
             content: endpoint(content)?,
+            notify: endpoint(notify)?,
             budget: RequestBudget::default(),
             cooldown: Mutex::new(None),
         })
@@ -99,14 +109,42 @@ impl DropboxProvider {
     }
 
     async fn lookup(&self, path: &str) -> Result<Entry, ProviderError> {
-        self.rpc("get_metadata", &serde_json::json!({"path": path}))
-            .await
+        let entry: Entry = self
+            .rpc("get_metadata", &serde_json::json!({"path": path}))
+            .await?;
+        self.check_location(&entry.item().sharing)?;
+        // An ID can be looked up even when Dropbox has no mounted path for
+        // it in this request root. Require a mounted path as well.
+        let mounted = entry
+            .item()
+            .path_lower
+            .as_deref()
+            .ok_or(ProviderError::NotFound)?;
+        parent_path(Some(mounted))?;
+        Ok(entry)
+    }
+
+    async fn scoped_folder(&self, id: &str) -> Result<Item, ProviderError> {
+        valid_id(id)?;
+        let Entry::Folder { item } = self.lookup(id).await? else {
+            return Err(ProviderError::VersionChanged);
+        };
+        if item.id != id {
+            return Err(ProviderError::VersionChanged);
+        }
+        Ok(item)
+    }
+
+    async fn home_folder(&self, id: &str) -> Result<Item, ProviderError> {
+        self.require_home()?;
+        self.scoped_folder(id).await
     }
 
     async fn entry_with_parent(&self, entry: Entry) -> Result<Node, ProviderError> {
+        self.check_location(&entry.item().sharing)?;
         let path = parent_path(entry.item().path_lower.as_deref())?;
         let parent = if path.is_empty() {
-            ROOT_ID.to_owned()
+            self.root_id().to_owned()
         } else {
             let Entry::Folder { item } = self.lookup(path).await? else {
                 return Err(ProviderError::VersionChanged);
@@ -117,16 +155,33 @@ impl DropboxProvider {
             valid_id(&item.id)?;
             item.id
         };
-        entry.node(&parent)?.ok_or(ProviderError::NotFound)
+        entry
+            .node_in(&parent, self.share_namespace())?
+            .ok_or(ProviderError::NotFound)
     }
 
     async fn list(&self, parent: &str, page: Option<&str>) -> Result<Listing, ProviderError> {
-        let path = if parent == ROOT_ID {
+        self.check_mounted_carrier().await?;
+        let path = if parent == self.root_id() {
             ""
         } else {
             valid_id(parent)?;
+            // A folder may have moved across namespace boundaries since it
+            // was indexed. Validate it before starting a new directory scan.
+            if page.is_none() || self.mounted_share.is_some() {
+                self.scoped_folder(parent).await?;
+            }
             parent
         };
+        self.list_entries(path, page, false).await
+    }
+
+    async fn list_entries(
+        &self,
+        path: &str,
+        page: Option<&str>,
+        recursive: bool,
+    ) -> Result<Listing, ProviderError> {
         let result: Listing = if let Some(page) = page {
             valid_token(page)?;
             self.rpc("list_folder/continue", &serde_json::json!({"cursor": page}))
@@ -136,7 +191,7 @@ impl DropboxProvider {
                 "list_folder",
                 &serde_json::json!({
                     "path": path,
-                    "recursive": false,
+                    "recursive": recursive,
                     "include_deleted": false,
                     "include_mounted_folders": false,
                     "include_non_downloadable_files": false,
@@ -166,11 +221,15 @@ struct Listing {
 }
 
 impl Listing {
-    fn into_page(self, parent: &str) -> Result<(Vec<Node>, Option<String>), ProviderError> {
+    fn into_page(
+        self,
+        parent: &str,
+        share_namespace: Option<&str>,
+    ) -> Result<(Vec<Node>, Option<String>), ProviderError> {
         let mut ids = HashSet::with_capacity(self.entries.len());
         let mut nodes = Vec::with_capacity(self.entries.len());
         for entry in self.entries {
-            if let Some(node) = entry.node(parent)? {
+            if let Some(node) = entry.node_in(parent, share_namespace)? {
                 if !ids.insert(node.id.clone()) {
                     return Err(ProviderError::Protocol("duplicate Dropbox directory item"));
                 }
@@ -204,6 +263,47 @@ struct Item {
     id: String,
     name: String,
     path_lower: Option<String>,
+    path_display: Option<String>,
+    #[serde(flatten)]
+    sharing: SharingMetadata,
+}
+
+#[derive(Deserialize)]
+struct SharingMetadata {
+    // Older entries may still identify the mounted namespace at the top level.
+    shared_folder_id: Option<String>,
+    parent_shared_folder_id: Option<String>,
+    sharing_info: Option<SharingInfo>,
+}
+
+#[derive(Deserialize)]
+struct SharingInfo {
+    shared_folder_id: Option<String>,
+    parent_shared_folder_id: Option<String>,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    traverse_only: bool,
+    #[serde(default)]
+    no_access: bool,
+}
+
+impl SharingMetadata {
+    fn is_home(&self) -> bool {
+        self.shared_folder_id.is_none()
+            && self.parent_shared_folder_id.is_none()
+            && self.sharing_info.as_ref().is_none_or(|info| {
+                info.shared_folder_id.is_none()
+                    && info.parent_shared_folder_id.is_none()
+                    && !info.read_only
+                    && !info.traverse_only
+                    && !info.no_access
+            })
+    }
+
+    fn check_home(&self) -> Result<(), ProviderError> {
+        self.is_home().then_some(()).ok_or(ProviderError::NotFound)
+    }
 }
 
 impl Entry {
@@ -214,6 +314,19 @@ impl Entry {
     }
 
     fn node(self, parent: &str) -> Result<Option<Node>, ProviderError> {
+        self.node_in(parent, None)
+    }
+
+    fn node_in(
+        self,
+        parent: &str,
+        share_namespace: Option<&str>,
+    ) -> Result<Option<Node>, ProviderError> {
+        // include_mounted_folders=false still returns share mountpoints.
+        if !self.item().sharing.is_in(share_namespace) || self.item().path_lower.is_none() {
+            return Ok(None);
+        }
+        parent_path(self.item().path_lower.as_deref())?;
         let (item, kind, size, content_version, modified_unix) = match self {
             Self::File {
                 is_downloadable: Some(false),
@@ -272,9 +385,9 @@ impl Entry {
     }
 }
 
-fn root_node() -> Node {
+fn root_node(id: &str) -> Node {
     Node {
-        id: ROOT_ID.into(),
+        id: id.into(),
         parent_id: None,
         name: "Dropbox".into(),
         kind: NodeKind::Folder,
@@ -336,6 +449,8 @@ struct DirectoryCursor {
     scope: Scope,
     parent: String,
     page: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share_root: Option<String>,
 }
 
 #[async_trait]
@@ -350,14 +465,18 @@ impl ReadProvider for DropboxProvider {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        if id == ROOT_ID {
-            return Ok(root_node());
+        if id == self.root_id() {
+            if self.mounted_share.is_some() {
+                self.verify_mounted_share(cancel).await?;
+            }
+            return Ok(root_node(id));
         }
         valid_id(id)?;
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                self.check_mounted_carrier().await?;
                 let entry = self.lookup(id).await?;
                 if entry.item().id != id {
                     return Err(ProviderError::Protocol("Dropbox metadata ID mismatch"));
@@ -386,10 +505,12 @@ impl ReadProvider for DropboxProvider {
                     .map_err(|_| ProviderError::Protocol("invalid Dropbox directory cursor"))
             })
             .transpose()?;
-        if page
-            .as_ref()
-            .is_some_and(|page| page.scope != *scope || page.parent != parent)
-        {
+        let share_root = self.mounted_share.as_ref().map(|_| self.root_id());
+        if page.as_ref().is_some_and(|page| {
+            page.scope != *scope
+                || page.parent != parent
+                || page.share_root.as_deref() != share_root
+        }) {
             return Err(ProviderError::Permission);
         }
         tokio::select! { biased;
@@ -397,10 +518,11 @@ impl ReadProvider for DropboxProvider {
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
                 let listing = self.list(parent, page.as_ref().map(|page| page.page.as_str())).await?;
-                let (nodes, next_page) = listing.into_page(parent)?;
+                let (nodes, next_page) = listing.into_page(parent, self.share_namespace())?;
                 let next = next_page.map(|page| {
                     serde_json::to_string(&DirectoryCursor {
                         scope: scope.clone(), parent: parent.into(), page,
+                        share_root: share_root.map(str::to_owned),
                     }).map(Cursor).map_err(|_| ProviderError::Protocol("Dropbox directory cursor encoding"))
                 }).transpose()?;
                 Ok(DirectoryPage { nodes, next })
@@ -421,6 +543,7 @@ impl ReadProvider for DropboxProvider {
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
                 let _permit = self.budget.acquire(Priority::Content, cancel).await?;
+                self.check_mounted_carrier().await?;
                 self.download_range(node, offset, length).await
             } => result,
         }

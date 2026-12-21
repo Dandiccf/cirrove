@@ -502,6 +502,8 @@ pub struct Overview {
     pub settings_available: bool,
     pub settings_error: Option<SettingsFailure>,
     pub service_error: Option<ServiceFailure>,
+    pub nextcloud_writes: bool,
+    pub dropbox_mounted_shares: bool,
     /// The daemon is running a version that is no longer the one on disk,
     /// because a package upgrade replaced its binary underneath it. Nothing
     /// else tells the person, and the symptom is subtle -- the upgrade appears
@@ -515,6 +517,12 @@ impl Overview {
             .status
             .as_ref()
             .is_ok_and(|s| s.protocol_version == cirrove_service::STATUS_PROTOCOL_VERSION);
+        let supports = |capability| {
+            !reachable
+                || (compatible && snapshot.capabilities.capabilities.get(capability) == Some(&1))
+        };
+        let nextcloud_writes = supports(cirrove_service::NEXTCLOUD_WRITES_CAPABILITY);
+        let dropbox_mounted_shares = supports(cirrove_service::DROPBOX_MOUNTED_SHARES_CAPABILITY);
         // Only from a compatible daemon: an older one always answers false,
         // which would be indistinguishable from "no upgrade is pending".
         let restart_required = snapshot
@@ -539,6 +547,8 @@ impl Overview {
                     settings_available: false,
                     settings_error: Some(error),
                     service_error,
+                    nextcloud_writes,
+                    dropbox_mounted_shares,
                     restart_required,
                 };
             }
@@ -675,10 +685,12 @@ impl Overview {
                         s.local_recovery
                             || (s.mounted && account.access == cirrove_auth::AccessMode::ReadWrite)
                     }),
-                    supports_writes: !matches!(
-                        account.registration,
-                        cirrove_auth::AppRegistration::Nextcloud { .. }
-                    ),
+                    supports_writes: !account.is_dropbox_mounted_share()
+                        && (nextcloud_writes
+                            || !matches!(
+                                account.registration,
+                                cirrove_auth::AppRegistration::Nextcloud { .. }
+                            )),
                     supports_native_import: snapshot
                         .capabilities
                         .capabilities
@@ -737,6 +749,8 @@ impl Overview {
             settings_available: true,
             settings_error: None,
             service_error,
+            nextcloud_writes,
+            dropbox_mounted_shares,
             restart_required,
         }
     }

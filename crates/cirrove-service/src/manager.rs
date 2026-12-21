@@ -744,7 +744,7 @@ impl Manager {
         if let Some(path) = request.path.as_deref() {
             let control = { self.writers.read().await.get(&engine.account.id).cloned() };
             if let Some(control) = control {
-                return match control.resolve_visible_path(&engine, path).await {
+                return match control.resolve_pin_path(&engine, path).await {
                     Ok((scope, node)) => engine.apply_pin_resolved(request, scope, node).await,
                     Err(error) => Ok(crate::PinReply {
                         refusal: Some(error.to_string()),
@@ -1488,6 +1488,217 @@ mod tests {
             ));
         }
         assert!(!injected.owns_icloud_session(&AppRegistration::ICloud, false));
+    }
+
+    #[tokio::test]
+    async fn pin_after_a_confirmed_move_fetches_the_current_remote_revision() {
+        use cirrove_core::{
+            ChangePage, Cursor, DirectoryPage, MetadataProvider, Node, NodeKind, ProviderError,
+            Scope,
+        };
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        struct MovedItem {
+            current: Node,
+            lookups: AtomicUsize,
+            offline: AtomicBool,
+        }
+        #[async_trait::async_trait]
+        impl MetadataProvider for MovedItem {
+            fn provider_id(&self) -> &'static str {
+                "onedrive"
+            }
+            async fn changes(
+                &self,
+                _: &Scope,
+                _: Option<&Cursor>,
+                _: &CancellationToken,
+            ) -> std::result::Result<ChangePage, ProviderError> {
+                Err(ProviderError::Unavailable)
+            }
+        }
+        #[async_trait::async_trait]
+        impl ReadProvider for MovedItem {
+            async fn node(
+                &self,
+                _: &Scope,
+                id: &str,
+                _: &CancellationToken,
+            ) -> std::result::Result<Node, ProviderError> {
+                self.lookups.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(id, self.current.id);
+                if self.offline.load(Ordering::SeqCst) {
+                    return Err(ProviderError::Unavailable);
+                }
+                Ok(self.current.clone())
+            }
+            async fn children(
+                &self,
+                _: &Scope,
+                _: &str,
+                _: Option<&Cursor>,
+                _: &CancellationToken,
+            ) -> std::result::Result<DirectoryPage, ProviderError> {
+                Err(ProviderError::Unavailable)
+            }
+            async fn read_range(
+                &self,
+                _: &Scope,
+                node: &Node,
+                offset: u64,
+                length: u32,
+                _: &CancellationToken,
+            ) -> std::result::Result<Vec<u8>, ProviderError> {
+                if self.offline.load(Ordering::SeqCst) {
+                    return Err(ProviderError::Unavailable);
+                }
+                if node != &self.current {
+                    return Err(ProviderError::VersionChanged);
+                }
+                let end = (offset + u64::from(length)).min(node.size);
+                Ok(b"latest"[offset as usize..end as usize].to_vec())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let account = Account {
+            id: "pin-fixture".into(),
+            label: "fixture".into(),
+            registration: cirrove_auth::AppRegistration::Microsoft {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "synthetic".into(),
+                username: "test@example.invalid".into(),
+                graph_user_id: "synthetic".into(),
+                display_name: "Fixture".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadWrite,
+            drive: cirrove_core::CollectionInfo {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                drive_type: "business".into(),
+                web_url: "https://example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path: temp.path().join("mount"),
+            enabled: false,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        let current = Node {
+            id: "same-item".into(),
+            parent_id: Some("nested".into()),
+            name: "Renamed.bin".into(),
+            kind: NodeKind::File,
+            size: 6,
+            modified_unix: 2,
+            etag: Some("new-revision".into()),
+            content_version: None,
+            target: None,
+            package: false,
+        };
+        let provider = Arc::new(MovedItem {
+            current: current.clone(),
+            lookups: AtomicUsize::new(0),
+            offline: AtomicBool::new(false),
+        });
+        let engine = Engine::new(account.clone(), provider.clone(), temp.path().join("state"))
+            .await
+            .unwrap();
+        let scope = engine.scope(&account.drive.id);
+        let root = Node {
+            id: "root".into(),
+            name: "Fixture".into(),
+            parent_id: None,
+            kind: NodeKind::Folder,
+            size: 0,
+            etag: None,
+            ..current.clone()
+        };
+        let nested = Node {
+            id: "nested".into(),
+            parent_id: Some("root".into()),
+            name: "Nested".into(),
+            ..root.clone()
+        };
+        let stale = Node {
+            parent_id: Some("root".into()),
+            name: "Large file.bin".into(),
+            size: 3,
+            etag: Some("old-revision".into()),
+            ..current.clone()
+        };
+        {
+            let mut store = cirrove_store::Store::open(&engine.db).unwrap();
+            store.observe_node(&scope, &root).unwrap();
+            store
+                .observe_directory(&scope, "root", &[nested, stale])
+                .unwrap();
+            store.observe_directory(&scope, "nested", &[]).unwrap();
+        }
+        let mut journal =
+            crate::journal::UploadJournal::open(&temp.path().join("journal"), &account.id, 4096)
+                .unwrap();
+        journal
+            .create_working(scope, current, false, &b"latest"[..])
+            .unwrap();
+        let fs = CloudFs::new_experimental_writable(engine.clone(), Arc::new(Mutex::new(journal)))
+            .await
+            .unwrap();
+        let manager = Manager::default();
+        manager.status.write().await.push(AccountStatus {
+            account_id: account.id.clone(),
+            label: account.label.clone(),
+            ..Default::default()
+        });
+        manager
+            .engines
+            .write()
+            .await
+            .insert(account.id.clone(), engine.clone());
+        manager
+            .writers
+            .write()
+            .await
+            .insert(account.id, fs.write_control().unwrap());
+        let request = crate::PinRequest {
+            label: account.label,
+            item: None,
+            path: Some("Nested/Renamed.bin".into()),
+            recursive: false,
+            bytes: None,
+        };
+
+        // Pin the latest selected remote version, then re-pin those same kept
+        // bytes offline without making a gratuitous metadata request.
+        for offline in [false, true] {
+            provider.offline.store(offline, Ordering::SeqCst);
+            let reply = manager.apply_pin_request(&request).await.unwrap();
+            assert!(reply.accepted, "{:?}", reply.refusal);
+            let id = reply.job.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(job) = engine.jobs.list().into_iter().find(|job| job.id == id) {
+                    assert_eq!(job.state, crate::jobs::JobState::Running, "{:?}", job.issue);
+                    assert_eq!(job.name, "Nested/Renamed.bin");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let pins = engine.pin_status().await.unwrap();
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].path.as_deref(), Some("Nested/Renamed.bin"));
+            assert_eq!(pins[0].blocks, 1);
+            assert_eq!(pins[0].resident, reply.reserved);
+            assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
+        }
     }
 
     fn feed(state: &str) -> FeedHealth {

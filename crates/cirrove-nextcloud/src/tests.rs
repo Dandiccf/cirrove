@@ -9,43 +9,79 @@ use tokio::{
     task::JoinHandle,
 };
 
-const HOME: &str = "/cloud/remote.php/dav/files/canonical/";
-const OLD: &str = "/cloud/remote.php/dav/files/canonical/Report.txt";
-const NEW: &str = "/cloud/remote.php/dav/files/canonical/New%20Report.txt";
+pub(super) const HOME: &str = "/cloud/remote.php/dav/files/canonical/";
+pub(super) const OLD: &str = "/cloud/remote.php/dav/files/canonical/Report.txt";
+pub(super) const NEW: &str = "/cloud/remote.php/dav/files/canonical/New%20Report.txt";
 
-struct Step {
+pub(super) struct Step {
     method: &'static str,
     path: &'static str,
     depth: Option<&'static str>,
     status: u16,
     response_headers: &'static str,
     response: String,
+    expected_headers: Vec<(&'static str, &'static str)>,
+    expected_body: Option<&'static str>,
+    destination: Option<&'static str>,
 }
 
-fn dav(
+impl Step {
+    pub(super) fn expect_request(
+        mut self,
+        headers: &[(&'static str, &'static str)],
+        body: Option<&'static str>,
+    ) -> Self {
+        self.expected_headers = headers.to_vec();
+        self.expected_body = body;
+        self
+    }
+
+    pub(super) fn expect_destination(mut self, path: &'static str) -> Self {
+        self.destination = Some(path);
+        self
+    }
+}
+
+pub(super) fn exchange(
+    method: &'static str,
+    path: &'static str,
+    status: u16,
+    response_headers: &'static str,
+    response: impl Into<String>,
+) -> Step {
+    Step {
+        method,
+        path,
+        status,
+        response_headers,
+        response: response.into(),
+        depth: None,
+        expected_headers: Vec::new(),
+        expected_body: None,
+        destination: None,
+    }
+}
+
+pub(super) fn dav(
     method: &'static str,
     path: &'static str,
     depth: Option<&'static str>,
     body: String,
 ) -> Step {
     Step {
-        method,
-        path,
         depth,
-        status: 207,
-        response_headers: "",
-        response: body,
+        ..exchange(method, path, 207, "", body)
     }
 }
 
-fn multistatus(rows: &[String]) -> String {
+pub(super) fn multistatus(rows: &[String]) -> String {
     format!(
         r#"<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">{}</d:multistatus>"#,
         rows.join("")
     )
 }
 
-fn row(path: &str, id: &str, kind: &str, etag: &str, size: usize) -> String {
+pub(super) fn row(path: &str, id: &str, kind: &str, etag: &str, size: usize) -> String {
     format!(
         "<d:response><d:href>{path}</d:href><d:propstat><d:prop>\
         <oc:fileid>{id}</oc:fileid><d:resourcetype>{kind}</d:resourcetype>\
@@ -55,10 +91,10 @@ fn row(path: &str, id: &str, kind: &str, etag: &str, size: usize) -> String {
     )
 }
 
-fn root() -> String {
+pub(super) fn root() -> String {
     row(HOME, "3", "<d:collection/>", "home", 0)
 }
-fn file(path: &str, id: &str) -> String {
+pub(super) fn file(path: &str, id: &str) -> String {
     row(path, id, "", "rev1", 4)
 }
 
@@ -94,7 +130,7 @@ fn header<'a>(headers: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(name, value)| name.eq_ignore_ascii_case(key).then_some(value.trim()))
 }
 
-async fn fixture(steps: Vec<Step>) -> (NextcloudProvider, Scope, JoinHandle<()>) {
+pub(super) async fn fixture(steps: Vec<Step>) -> (NextcloudProvider, Scope, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let instance =
         Instance::parse_loopback(&format!("http://{}/cloud", listener.local_addr().unwrap()))
@@ -115,11 +151,24 @@ async fn fixture(steps: Vec<Step>) -> (NextcloudProvider, Scope, JoinHandle<()>)
                 Some("Basic bG9naW46c2VjcmV0")
             );
             assert_eq!(header(&headers, "depth"), step.depth);
-            if step.method == "SEARCH" {
+            for (name, value) in &step.expected_headers {
+                assert_eq!(header(&headers, name), Some(*value), "{name}");
+            }
+            if let Some(expected) = step.expected_body {
+                assert_eq!(body, expected);
+            }
+            if let Some(path) = step.destination {
+                let authority = header(&headers, "host").unwrap();
+                assert_eq!(
+                    header(&headers, "destination"),
+                    Some(format!("http://{authority}{path}").as_str())
+                );
+            }
+            if step.method == "SEARCH" && step.expected_body.is_none() {
                 assert!(body.contains("<d:href>/files/canonical</d:href>"));
                 assert!(body.contains("<d:literal>75</d:literal>"));
             }
-            if step.method == "GET" {
+            if step.method == "GET" && step.expected_headers.is_empty() {
                 assert_eq!(header(&headers, "if-match"), Some("\"rev1\""));
                 assert_eq!(header(&headers, "range"), Some("bytes=1-3"));
             }
@@ -246,6 +295,9 @@ async fn moved_file_uses_its_id_and_reads_only_verified_ranges() {
             status: 206,
             response_headers: "ETag: \"rev1\"\r\nContent-Range: bytes 1-3/4\r\n",
             response: "bcd".into(),
+            expected_headers: Vec::new(),
+            expected_body: None,
+            destination: None,
         },
         dav("PROPFIND", NEW, Some("0"), multistatus(&[file(NEW, "75")])),
         dav("PROPFIND", NEW, Some("0"), multistatus(&[file(NEW, "75")])),
@@ -256,6 +308,9 @@ async fn moved_file_uses_its_id_and_reads_only_verified_ranges() {
             status: 206,
             response_headers: "ETag: \"rev1\"\r\nContent-Range: bytes 1-3/4\r\n",
             response: "BAD".into(),
+            expected_headers: Vec::new(),
+            expected_body: None,
+            destination: None,
         },
         dav("PROPFIND", NEW, Some("0"), multistatus(&[file(NEW, "77")])),
     ])
@@ -298,6 +353,9 @@ async fn fresh_adapter_recovers_stable_ids_and_rejects_bad_range() {
             status: 206,
             response_headers: "ETag: \"rev1\"\r\nContent-Range: bytes 0-2/4\r\n",
             response: "abc".into(),
+            expected_headers: Vec::new(),
+            expected_body: None,
+            destination: None,
         },
     ])
     .await;

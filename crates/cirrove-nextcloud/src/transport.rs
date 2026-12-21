@@ -69,6 +69,25 @@ impl NextcloudProvider {
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, ProviderError> {
+        let response = self.write_request(request).await?;
+        match response.status() {
+            StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::MULTI_STATUS => Ok(response),
+            StatusCode::FORBIDDEN => Err(ProviderError::Permission),
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound),
+            StatusCode::PRECONDITION_FAILED | StatusCode::RANGE_NOT_SATISFIABLE => {
+                Err(ProviderError::VersionChanged)
+            }
+            status if status.is_server_error() => Err(ProviderError::Unavailable),
+            _ => Err(ProviderError::Protocol("unexpected Nextcloud DAV status")),
+        }
+    }
+
+    // Keep method-specific receipts and DAV conflicts available to the write
+    // adapters. Authentication and cooldown behavior are shared with reads.
+    pub(super) async fn write_request(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<Response, ProviderError> {
         if let Some(wait) = self
             .cooldown
             .lock()
@@ -85,15 +104,9 @@ impl NextcloudProvider {
             .await
             .map_err(|_| ProviderError::Unavailable)?;
         match response.status() {
-            StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::MULTI_STATUS => Ok(response),
             StatusCode::UNAUTHORIZED => {
                 self.tokens.invalidate(&password).await;
                 Err(ProviderError::Authentication)
-            }
-            StatusCode::FORBIDDEN => Err(ProviderError::Permission),
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound),
-            StatusCode::PRECONDITION_FAILED | StatusCode::RANGE_NOT_SATISFIABLE => {
-                Err(ProviderError::VersionChanged)
             }
             status @ (StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) => {
                 let retry = response
@@ -112,8 +125,7 @@ impl NextcloudProvider {
                 *cooldown = Some(cooldown.map_or(until, |existing| existing.max(until)));
                 Err(ProviderError::Throttled(delay))
             }
-            status if status.is_server_error() => Err(ProviderError::Unavailable),
-            _ => Err(ProviderError::Protocol("unexpected Nextcloud DAV status")),
+            _ => Ok(response),
         }
     }
 
@@ -224,7 +236,10 @@ fn check_version(entry: &Entry, node: &Node, version: &str) -> Result<(), Provid
     }
 }
 
-async fn bounded_body(mut response: Response, max: usize) -> Result<Vec<u8>, ProviderError> {
+pub(super) async fn bounded_body(
+    mut response: Response,
+    max: usize,
+) -> Result<Vec<u8>, ProviderError> {
     if response
         .content_length()
         .is_some_and(|length| length > max as u64)

@@ -6,13 +6,16 @@ use std::time::UNIX_EPOCH;
 
 const DAV: &str = "DAV:";
 const OC: &str = "http://owncloud.org/ns";
+const NC: &str = "http://nextcloud.org/ns";
 const MAX_ROWS: usize = 16_384;
-const PROPERTIES: &str =
-    "<oc:fileid/><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/>";
+const PROPERTIES: &str = concat!(
+    "<oc:fileid/><oc:id/><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/>",
+    "<nc:mount-type/><nc:is-mount-root/>",
+);
 
 pub(super) fn propfind_body() -> String {
     format!(
-        r#"<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop>{PROPERTIES}</d:prop></d:propfind>"#
+        r#"<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:prop>{PROPERTIES}</d:prop></d:propfind>"#
     )
 }
 
@@ -25,21 +28,37 @@ pub(super) fn search_body(user: &str, id: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     format!(
-        r#"<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:basicsearch><d:select><d:prop>{PROPERTIES}</d:prop></d:select><d:from><d:scope><d:href>/files/{user}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:eq><d:prop><oc:fileid/></d:prop><d:literal>{id}</d:literal></d:eq></d:where><d:limit><d:nresults>2</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+        r#"<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:basicsearch><d:select><d:prop>{PROPERTIES}</d:prop></d:select><d:from><d:scope><d:href>/files/{user}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:eq><d:prop><oc:fileid/></d:prop><d:literal>{id}</d:literal></d:eq></d:where><d:limit><d:nresults>2</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
     )
 }
 
 #[derive(Clone)]
 pub(super) struct Entry {
     pub id: String,
+    pub dav_id: Option<String>,
     pub path: Vec<String>,
     pub collection: bool,
     pub etag: Option<String>,
     pub size: u64,
+    mount_type: Option<MountType>,
+    mount_root: Option<bool>,
     modified_unix: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MountType {
+    Local,
+    NonLocal,
+}
+
 impl Entry {
+    pub fn in_personal_home(&self, allow_mount_root: bool) -> bool {
+        self.mount_type == Some(MountType::Local)
+            && self
+                .mount_root
+                .is_some_and(|mount_root| !mount_root || allow_mount_root)
+    }
+
     pub fn into_node(self, parent_id: String) -> Result<Node, ProviderError> {
         let name = self
             .path
@@ -115,6 +134,33 @@ pub(super) fn parse_multi_status(
             "Nextcloud did not identify resource type",
         ))?;
         let collection = child(kind, (DAV, "collection")).is_some();
+        let dav_id = property((OC, "id"))
+            .and_then(|prop| prop.text())
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 256
+                    && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .map(str::to_owned);
+        // A successful empty property is documented as local. Distinguish it
+        // from an unavailable or malformed property.
+        let mount_property = |name| {
+            property((NC, name)).filter(|prop| {
+                prop.attributes().len() == 0 && prop.children().all(|node| node.is_text())
+            })
+        };
+        let mount_type = mount_property("mount-type").map(|prop| match prop.text() {
+            None | Some("") => MountType::Local,
+            Some(_) => MountType::NonLocal,
+        });
+        let mount_root = mount_property("is-mount-root")
+            .and_then(|prop| prop.text())
+            .and_then(|value| match value.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            });
         let etag = property((DAV, "getetag"))
             .and_then(|prop| prop.text())
             .map(str::trim)
@@ -140,10 +186,13 @@ pub(super) fn parse_multi_status(
             .map_or(0, |duration| duration.as_secs());
         entries.push(Entry {
             id,
+            dav_id,
             path,
             collection,
             etag,
             size,
+            mount_type,
+            mount_root,
             modified_unix,
         });
     }
@@ -170,4 +219,9 @@ pub(super) fn strong_etag(value: &str) -> bool {
             .is_some_and(|tag| {
                 !tag.is_empty() && tag.bytes().all(|byte| matches!(byte, b'!' | b'#'..=b'~'))
             })
+}
+
+pub(super) fn conditional_etag(value: &str) -> bool {
+    // Sabre splits If-Match at commas, including commas inside opaque tags.
+    strong_etag(value) && !value.contains(',')
 }

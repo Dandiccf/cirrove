@@ -1,4 +1,4 @@
-//! Nextcloud enrollment, app-password storage, and read-only provider routing.
+//! Nextcloud enrollment, app-password storage, and provider routing.
 use super::*;
 use cirrove_core::{ProviderError, TokenSource};
 use cirrove_nextcloud::{Instance, NextcloudProvider, PROVIDER_ID, ROOT_ID, login};
@@ -13,8 +13,7 @@ pub(super) fn validate(account: &Account) -> Result<()> {
         bail!("this operation requires a Nextcloud connection");
     };
     let instance = Instance::parse(server)?;
-    if account.access != AccessMode::ReadOnly
-        || server != instance.as_str()
+    if server != instance.as_str()
         || account.root_id != ROOT_ID
         || account.drive.drive_type != COLLECTION_TYPE
         || account.drive.id != account.identity.subject
@@ -100,7 +99,7 @@ impl TokenSource for KeyringPassword {
     }
 }
 
-pub(super) fn provider(account: &Account) -> Result<Arc<dyn ReadProvider>> {
+pub(super) fn provider(account: &Account) -> Result<Arc<NextcloudProvider>> {
     let binding = Binding::for_account(account)?;
     let instance = Instance::parse(&binding.server)?;
     let login_name = binding.login_name.clone();
@@ -162,8 +161,12 @@ pub async fn connect_nextcloud(
     label: String,
     server: String,
     mount_path: PathBuf,
+    access: AccessMode,
     cancel: CancellationToken,
 ) -> Result<Account> {
+    if access == AccessMode::ReadWrite {
+        require_default_daemon_capability(&state, crate::NEXTCLOUD_WRITES_CAPABILITY).await?;
+    }
     let instance = Instance::parse(&server)?;
     if !valid_label(&label) {
         bail!("use a label of 1–48 letters, digits, hyphens or underscores");
@@ -199,7 +202,7 @@ pub async fn connect_nextcloud(
             display_name: profile.display_name,
         },
         credential_id: uuid::Uuid::new_v4().to_string(),
-        access: AccessMode::ReadOnly,
+        access,
         drive: DriveInfo {
             id: profile.user_id,
             name: "Nextcloud".into(),
@@ -229,9 +232,6 @@ pub(super) async fn reauthenticate(
     original: &Account,
     access: AccessMode,
 ) -> Result<()> {
-    if access != AccessMode::ReadOnly {
-        bail!("Nextcloud connections are read-only");
-    }
     let binding = Binding::for_account(original)?;
     let cancel = CancellationToken::new();
     let (profile, password) = sign_in(Instance::parse(&binding.server)?, &cancel).await?;
@@ -261,8 +261,13 @@ pub(super) async fn reauthenticate(
     })
     .await
     .context("desktop keyring operation timed out")??;
-    desired.complete(None)?;
-    println!("{} is signed in to Nextcloud again.", original.label);
+    // Nextcloud issues an app password bound to the same account. The mount
+    // access mode is enforced by Cirrove and never widens server permissions.
+    desired.complete(Some(access))?;
+    println!(
+        "{} is signed in to Nextcloud again; access is now {access:?}.",
+        original.label
+    );
     Ok(())
 }
 

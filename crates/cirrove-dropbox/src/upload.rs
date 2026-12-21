@@ -194,6 +194,7 @@ fn upload_error(error: WriteError) -> UploadError {
 
 impl DropboxProvider {
     fn check_upload(&self, request: &UploadRequest) -> Result<()> {
+        self.require_home()?;
         request.require_file_bytes()?;
         self.check_scope(&request.scope)?;
         if request.size > MAX_SIZE {
@@ -201,6 +202,39 @@ impl DropboxProvider {
         }
         destination(&request.intent)?;
         Ok(())
+    }
+
+    async fn check_upload_home(
+        &self,
+        intent: &UploadIntent,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if matches!(intent, UploadIntent::Create { parent, .. } if parent == ROOT_ID) {
+            return Ok(());
+        }
+        let result = tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                match intent {
+                    UploadIntent::Create { parent, .. } => self.home_folder(parent).await.map(|_| ()),
+                    UploadIntent::Replace { item, expected_etag } => {
+                        match self.lookup(item).await? {
+                            Entry::File { item: metadata, rev, .. }
+                                if metadata.id == *item && rev == *expected_etag => Ok(()),
+                            _ => Err(ProviderError::VersionChanged),
+                        }
+                    }
+                }
+            } => result,
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(ProviderError::NotFound | ProviderError::VersionChanged) => {
+                Err(UploadError::Conflict)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn upload_call(
@@ -273,6 +307,9 @@ impl DropboxProvider {
         expected_hash: Option<String>,
         cancel: &CancellationToken,
     ) -> Result<Option<Node>> {
+        if !entry.item().sharing.is_home() {
+            return Ok(None);
+        }
         let Entry::File {
             ref item,
             ref rev,
@@ -366,6 +403,7 @@ impl UploadProvider for DropboxProvider {
         self.check_upload(request)?;
         let mut session = Checkpoint::load(request, checkpoint)?;
         if session.session.is_none() {
+            self.check_upload_home(&request.intent, cancel).await?;
             // Starting an anonymous staging session cannot publish any file.
             // If its reply is lost, the orphan expires and recovery can start
             // another empty session before any commit has been armed.
@@ -460,6 +498,9 @@ impl UploadProvider for DropboxProvider {
         if session.offset != request.size {
             return Err(UploadError::Invalid);
         }
+        // A persisted upload can outlive a folder's original location. Check
+        // the Home boundary again before finishing into a named destination.
+        self.check_upload_home(&request.intent, cancel).await?;
         let args = json!({
             "cursor":{"session_id":session.session()?, "offset":session.offset},
             "commit":{
