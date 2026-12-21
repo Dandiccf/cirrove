@@ -2058,3 +2058,7 @@ msgstr "Die Release-Seite konnte nicht geöffnet werden."
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Could not open a terminal. Use the release page to install the update."
 msgstr "Ein Terminal konnte nicht geöffnet werden. Installieren Sie das Update über die Release-Seite."
+
+#: crates/cirrove-desktop/src/ui.rs
+msgid "Version {}"
+msgstr "Version {}"

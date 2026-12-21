@@ -1,5 +1,6 @@
 //! Browser OAuth/PKCE, provider-specific OIDC identity and shared keyring refresh.
 //! No raw token, callback URL or provider response is used in errors or logs.
+mod callback_page;
 pub mod dropbox;
 pub mod google;
 use anyhow::{Context, Result, bail};
@@ -607,23 +608,17 @@ impl PendingLogin {
                 Ok::<_, anyhow::Error>(String::from_utf8(request)?)
             })
             .await;
+            let request = request.ok().and_then(Result::ok);
             let outcome = request
-                .ok()
-                .and_then(|v| v.ok())
-                .and_then(|r| parse_callback(&r, &self.redirect, self.state.secret()));
-            let message = match (&self.app, &outcome) {
-                (_, None) => "This request is not a valid Cirrove sign-in callback.",
-                (AppRegistration::Dropbox { .. }, Some(_)) => {
-                    "Sign-in received. Return to Cirrove to continue. You can close this tab."
-                }
-                (_, Some(_)) => {
-                    "Sign-in received. Return to Cirrove to select your drive. You can close this tab."
-                }
+                .as_deref()
+                .and_then(|r| parse_callback(r, &self.redirect, self.state.secret()));
+            let page = match (&self.app, &outcome) {
+                (_, None) => callback_page::Page::Invalid,
+                (_, Some(Err(_))) => callback_page::Page::Incomplete,
+                (AppRegistration::Dropbox { .. }, Some(Ok(_))) => callback_page::Page::Continue,
+                (_, Some(Ok(_))) => callback_page::Page::SelectDrive,
             };
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
-                message.len()
-            );
+            let reply = page.response(request.as_deref().unwrap_or_default());
             let _ =
                 tokio::time::timeout(Duration::from_secs(2), socket.write_all(reply.as_bytes()))
                     .await;

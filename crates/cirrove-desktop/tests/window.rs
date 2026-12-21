@@ -921,6 +921,10 @@ fn an_empty_first_launch_has_a_complete_connection_card() {
             )
             && button(window.upcast_ref(), "Connect a drive").is_some()
     });
+    assert!(displays_text(
+        window.upcast_ref(),
+        &format!("Version {}", env!("CARGO_PKG_VERSION"))
+    ));
     let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
     assert!(
         theme.has_icon("folder-remote-symbolic"),
