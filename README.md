@@ -26,14 +26,14 @@ items offline.
 | **OneDrive** | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
 | **Google Drive** | Ordinary-file writes in My Drive and selected Shared Drives. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
 | **iCloud Drive** | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | [iCloud Drive](docs/user-guide.md#icloud-development-preview) |
-| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. Current source also supports separate read-only mounted shares. | [Dropbox](docs/dropbox.md) |
-| **Nextcloud** | Your own or hosted server. Cirrove 0.3.0 reads home files, and current source adds opt-in ordinary-file writes. | [Nextcloud](docs/nextcloud.md) |
+| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. Connect mounted shares separately with read-only access. | [Dropbox](docs/dropbox.md) |
+| **Nextcloud** | Your own or hosted server. Read home files and opt in to ordinary-file writes. | [Nextcloud](docs/nextcloud.md) |
 
 ## Install Cirrove
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.3.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.3.0).
+The commands below use the x86_64 packages from [Cirrove 0.4.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.4.0).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -47,22 +47,22 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.3.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.4.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. Folio can browse the mounted drives there by default. The
 optional [Folio integration](docs/folio.md) adds offline actions and file details.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.3.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.4.0-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
 
 ```bash
-sudo apt install ./cirrove_0.3.0-1_amd64.deb \
-  ./cirrove-desktop_0.3.0-1_amd64.deb
+sudo apt install ./cirrove_0.4.0-1_amd64.deb \
+  ./cirrove-desktop_0.4.0-1_amd64.deb
 ```
 
 ### Fedora
@@ -70,11 +70,11 @@ sudo apt install ./cirrove_0.3.0-1_amd64.deb \
 The release RPMs are built on Fedora 42.
 
 ```bash
-sudo dnf install ./cirrove-0.3.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.3.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.4.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.4.0-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.3.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.4.0-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and

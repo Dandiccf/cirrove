@@ -18,7 +18,7 @@ and what has been checked against a real account, and what has not, in
 **Arch:** `cirrove` contains the service and command line,
 `cirrove-desktop` the settings window, tray and Files extension, and the
 optional `cirrove-dolphin` package the KF6 plugins. The
-[0.3.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.3.0) provides
+[0.4.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.4.0) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -417,7 +417,7 @@ deletes it in the cloud.
 
 ## Supported versions
 
-0.3.0 is the current regular release. Canary prereleases are opt-in
+0.4.0 is the current regular release. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
 adds Google and excludes iCloud; [Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)

@@ -1,7 +1,8 @@
 # Distribution and installation plan
 
-[0.3.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.3.0) is the regular
-release. It adds Dropbox and a read-only Nextcloud preview.
+[0.4.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.4.0) is the regular
+release. It adds opt-in Nextcloud writes and read-only mounts for Dropbox
+shared folders.
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
 
@@ -305,7 +306,7 @@ milestone 6, ending with the tag itself.
 
 ## Supported versions
 
-0.3.0 is the current regular release. The supported-release policy is the latest
+0.4.0 is the current regular release. The supported-release policy is the latest
 regular release and the one before it for one release cycle. The distribution floor is
 Ubuntu 24.04 (GTK 4.14,
 libadwaita 1.5), current Fedora and current Arch, x86_64 only. Anything older
