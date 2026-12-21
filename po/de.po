@@ -1968,3 +1968,35 @@ msgstr ""
 
 msgid "Dropbox shared folder · Read-only"
 msgstr "Freigegebener Dropbox-Ordner · Schreibgeschützt"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Check for updates"
+msgstr "Nach Updates suchen"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Cirrove is up to date."
+msgstr "Cirrove ist auf dem neuesten Stand."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not check for updates. Try again later."
+msgstr "Die Suche nach Updates ist fehlgeschlagen. Versuchen Sie es später erneut."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Cirrove {} is available"
+msgstr "Cirrove {} ist verfügbar"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Open release page"
+msgstr "Release-Seite öffnen"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Install update…"
+msgstr "Update installieren…"
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not open the release page."
+msgstr "Die Release-Seite konnte nicht geöffnet werden."
+
+#: crates/cirrove-desktop/src/ui/package_updates.rs
+msgid "Could not open a terminal. Use the release page to install the update."
+msgstr "Ein Terminal konnte nicht geöffnet werden. Installieren Sie das Update über die Release-Seite."

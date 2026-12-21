@@ -15,6 +15,7 @@ use std::{
 mod connect;
 mod native_import;
 mod offline_recovery;
+mod package_updates;
 mod recovery;
 mod saved_native_imports;
 
@@ -339,6 +340,7 @@ impl Window {
             waiting: RefCell::new(HashMap::new()),
             closed: Cell::new(false),
         });
+        ui.add_update_action(&header);
         let weak = Rc::downgrade(&ui);
         ui.refresh_button.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {

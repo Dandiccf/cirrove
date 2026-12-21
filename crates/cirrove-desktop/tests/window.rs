@@ -982,6 +982,7 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         })
     });
     let window = ui.window.upgrade().unwrap();
+    assert!(button(window.upcast_ref(), "Check for updates").is_some());
     assert!(
         displays_icon(window.upcast_ref(), "folder-remote-symbolic"),
         "connected account rows must not depend on a newly installed application icon cache"

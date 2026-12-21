@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, bail};
 
+#[path = "cirrove/update.rs"]
+mod update;
+
 async fn require_abandon_capability(socket: &std::path::Path, verb: &str) -> Result<()> {
     if cirrove_service::capabilities(socket)
         .await?
@@ -475,6 +478,12 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Check for a newer regular release and offer to install verified packages.
+    Update {
+        /// Install only this version if it is still the latest regular release.
+        #[arg(long)]
+        tag: Option<String>,
+    },
     /// Copy one registered stopped synthetic account; opaque bytes only, no replay.
     #[cfg(feature = "icloud-write-probe")]
     OwnedAccountSnapshot {
@@ -1301,6 +1310,7 @@ async fn main() -> Result<()> {
     let command = Args::parse().command;
     let validate_session = matches!(&command, Command::ValidateOnedriveReadSession { .. });
     match command {
+        Command::Update { tag } => update::run(tag.as_deref()).await?,
         #[cfg(feature = "icloud-write-probe")]
         Command::OwnedAccountSnapshot {
             registration,
