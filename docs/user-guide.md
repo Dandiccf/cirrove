@@ -28,6 +28,14 @@ previously. Existing accounts and local data stay in their configured state
 directory. See [retained-state upgrades](development.md#retained-state-upgrades)
 for backup and downgrade guidance.
 
+On a build with **Check for updates** in the Cirrove window, use it to find the
+latest regular release. **Install update…** opens a terminal on packaged
+x86_64 Arch/Omarchy, Ubuntu and Fedora installations. It downloads the
+packages you already have, checks their size and SHA-256 digest against the
+official GitHub release metadata, and asks before invoking the system package
+manager. Log out and back in once your files are saved and the update is
+installed. **Open release page** also works for source builds.
+
 To build a committed tree instead:
 
 ```sh
