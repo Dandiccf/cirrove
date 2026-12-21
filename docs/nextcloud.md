@@ -5,7 +5,7 @@ drive. Cirrove reads file data on demand and keeps selected files or folders
 offline. The mount follows the server's home listing, which may include shares
 or other storage that the server exposes there.
 
-In a development build, choose **Connect a drive**, select **Nextcloud**, and
+In Cirrove, choose **Connect a drive**, select **Nextcloud**, and
 enter your server's HTTPS URL. Include the subdirectory if Nextcloud is installed
 under one. Sign in and grant access in the browser. The server issues an app
 password, which Cirrove stores in the desktop keyring and binds to the server

@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="docs/assets/cirrove-github-hero.svg" alt="Cirrove. Cloud drives at home on Linux." width="100%">
+  <img src="docs/assets/cirrove-github-hero.svg" alt="Cirrove connects five cloud services to your Linux folders." width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
   <a href="#install-cirrove">Install and update</a> ·
+  <a href="#cloud-services">Cloud services</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -15,11 +16,24 @@ local index, open files in your usual apps, and keep selected files or folders
 available offline. A native settings window and tray put your connections and
 transfers in one place.
 
+## Cloud services
+
+All five services appear as folders. Open files on demand and keep selected
+items offline.
+
+| Service | Drive scope and support | Setup |
+| --- | --- | --- |
+| **OneDrive** | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
+| **Google Drive** | Ordinary-file writes in My Drive and selected Shared Drives. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
+| **iCloud Drive** | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | [iCloud Drive](docs/user-guide.md#icloud-development-preview) |
+| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. | [Dropbox](docs/dropbox.md) |
+| **Nextcloud** | Read-only preview for the home files on your own or hosted server. | [Nextcloud](docs/nextcloud.md) |
+
 ## Install Cirrove
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.2.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0).
+The commands below use the x86_64 packages from [Cirrove 0.3.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.3.0).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -33,22 +47,22 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.2.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.3.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. Folio can browse the mounted drives there by default. The
 optional [Folio integration](docs/folio.md) adds offline actions and file details.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.2.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.3.0-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
 
 ```bash
-sudo apt install ./cirrove_0.2.0-1_amd64.deb \
-  ./cirrove-desktop_0.2.0-1_amd64.deb
+sudo apt install ./cirrove_0.3.0-1_amd64.deb \
+  ./cirrove-desktop_0.3.0-1_amd64.deb
 ```
 
 ### Fedora
@@ -56,11 +70,11 @@ sudo apt install ./cirrove_0.2.0-1_amd64.deb \
 The release RPMs are built on Fedora 42.
 
 ```bash
-sudo dnf install ./cirrove-0.2.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.2.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.3.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.3.0-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.2.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.3.0-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -100,20 +114,6 @@ For a source or developer installation, see the
 The [compatibility matrix](docs/compatibility.md) and [validation record](docs/validation.md)
 show which workflows have been checked on real accounts and in synthetic tests.
 
-## Cloud services and current support
-
-| Provider | Current support | Setup |
-| --- | --- | --- |
-| **Microsoft OneDrive** | On-demand reads, offline pins, ordinary-file writes, and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
-| **Google Drive** | My Drive and selected Shared Drives, with ordinary-file writes and offline pins. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
-| **Apple iCloud Drive** | Experimental native sign-in, on-demand reads, and opt-in ordinary-file writes. Native iWork archive-copy workflows have separate [tested boundaries](#icloud-integration-progress). | [iCloud development preview](docs/user-guide.md#icloud-development-preview) |
-| **Dropbox** | Personal home, on-demand reads, offline pins, and opt-in ordinary-file writes in the development build. | [Dropbox setup](docs/dropbox.md) |
-| **Nextcloud** | Read-only home files, on-demand reads and offline pins in the development build. | [Nextcloud setup](docs/nextcloud.md) |
-
-Dropbox and Nextcloud are development previews available when building the
-current source. The published 0.2.0 packages cover OneDrive, Google Drive, and
-the experimental iCloud Drive integration.
-
 ## Connecting your own accounts
 
 - **OneDrive** uses your own Microsoft Entra desktop app registration. See the
@@ -127,7 +127,7 @@ the experimental iCloud Drive integration.
 - **Dropbox** uses browser sign-in through the Cirrove Dropbox app. It starts
   read-only unless you choose **Allow changes**. See [Dropbox setup](docs/dropbox.md).
 - **Nextcloud** uses the browser login on your HTTPS server. See
-  [Nextcloud setup](docs/nextcloud.md) for the development preview.
+  [Nextcloud setup](docs/nextcloud.md) for the read-only preview.
 
 ## Build and try
 
@@ -147,7 +147,7 @@ covers FUSE requirements, installing from source, and running `scripts/check.sh`
 
 ## iCloud integration progress
 
-Cirrove 0.2.0 includes the experimental adapter. The
+Cirrove includes the experimental adapter. The
 [validation record](docs/benchmarks/icloud-full-integration-acceptance-2026-10-10.json)
 covers native sign-in, on-demand reads, ordinary-file operations, retained-byte
 recovery and selected Pages, Numbers, and Keynote archive-copy workflows.

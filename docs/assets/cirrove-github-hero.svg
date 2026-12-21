@@ -1,22 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="350" viewBox="0 0 1200 350" role="img" aria-labelledby="title description">
   <title id="title">Cirrove</title>
-  <desc id="description">Cloud drives at home on Linux. Three colored paths flow toward a folder.</desc>
+  <desc id="description">OneDrive, Google Drive, iCloud Drive, Dropbox and Nextcloud connect to a Linux folder.</desc>
   <defs>
-    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#111737"/>
-      <stop offset=".63" stop-color="#1d2c75"/>
-      <stop offset="1" stop-color="#292886"/>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#101731"/>
+      <stop offset=".59" stop-color="#212361"/>
+      <stop offset="1" stop-color="#392383"/>
     </linearGradient>
-    <linearGradient id="brand" x2=".35" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#4da3ff"/>
-      <stop offset="1" stop-color="#1b4fd0"/>
+    <radialGradient id="glow">
+      <stop stop-color="#7866ff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#7866ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brand" x2=".35" y2="1">
+      <stop stop-color="#58c1ff"/>
+      <stop offset="1" stop-color="#3158df"/>
     </linearGradient>
-    <linearGradient id="folder" x2=".35" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#7ae7ff"/>
-      <stop offset="1" stop-color="#5378fc"/>
+    <linearGradient id="folder" x2=".35" y2="1">
+      <stop stop-color="#a2f5ff"/>
+      <stop offset="1" stop-color="#7588ff"/>
     </linearGradient>
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="3" cy="3" r="1.3" fill="#d5e0ff" opacity=".28"/>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#d5e0ff" opacity=".26"/>
     </pattern>
     <clipPath id="frame">
       <rect width="1200" height="350" rx="25"/>
@@ -24,33 +28,46 @@
   </defs>
   <g clip-path="url(#frame)">
     <rect width="1200" height="350" fill="url(#background)"/>
-    <circle cx="1044" cy="209" r="244" fill="#4756ed" opacity=".24"/>
-    <circle cx="1044" cy="209" r="190" fill="none" stroke="#c2caff" stroke-opacity=".2" stroke-width="2"/>
-    <circle cx="1044" cy="209" r="158" fill="url(#dots)"/>
-    <g transform="translate(73 52) scale(.51)">
+    <circle cx="1020" cy="173" r="246" fill="url(#glow)"/>
+    <circle cx="1014" cy="175" r="164" fill="none" stroke="#c2caff" stroke-opacity=".2"/>
+    <circle cx="1014" cy="175" r="133" fill="url(#dots)"/>
+    <g transform="translate(73 49) scale(.51)">
       <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#brand)"/>
       <g fill="none" stroke="#fff" stroke-linecap="round">
         <path d="M92.32 27.75 A46 46 0 1 0 107.75 78.21" stroke-width="17"/>
         <path d="M46.68 74 A20 20 0 1 0 52.53 47.62" stroke-width="15"/>
       </g>
     </g>
-    <g fill="#f7f9ff" font-family="Inter, system-ui, 'Liberation Sans', sans-serif">
-      <text x="70" y="225" font-weight="800" font-size="116" letter-spacing="-6">Cirrove</text>
-      <text x="75" y="281" fill="#dfe7ff" font-weight="500" font-size="32">Cloud drives at home on Linux.</text>
+    <g font-family="Inter, system-ui, 'Liberation Sans', sans-serif">
+      <text x="69" y="220" fill="#f7f9ff" font-weight="800" font-size="110" letter-spacing="-6">Cirrove</text>
+      <text x="76" y="272" fill="#e2e8ff" font-weight="500" font-size="31">Your cloud drives on Linux</text>
+      <g fill="#f6f7ff" font-size="20" font-weight="600" text-anchor="end">
+        <text x="719" y="83">OneDrive</text>
+        <text x="719" y="132">Google Drive</text>
+        <text x="719" y="181">iCloud Drive</text>
+        <text x="719" y="230">Dropbox</text>
+        <text x="719" y="279">Nextcloud</text>
+      </g>
     </g>
-    <g fill="none" stroke-linecap="round" stroke-width="5">
-      <path d="M690 105H776Q811 105 830 130L858 165H906" stroke="#91f4ff"/>
-      <path d="M665 179H914" stroke="#dcff68"/>
-      <path d="M716 252H768Q811 252 835 222L861 193H911" stroke="#ffaddd"/>
+    <g fill="none" stroke-linecap="round" stroke-width="4">
+      <path d="M741 76h49c48 0 60 59 107 59h54" stroke="#84efff"/>
+      <path d="M741 125h60c38 0 54 28 96 28h54" stroke="#daff78"/>
+      <path d="M741 174h210" stroke="#d8c6ff"/>
+      <path d="M741 223h60c38 0 54-28 96-28h54" stroke="#ffaddd"/>
+      <path d="M741 272h49c48 0 60-59 107-59h54" stroke="#ffcd94"/>
     </g>
-    <circle cx="690" cy="105" r="7" fill="#91f4ff"/>
-    <circle cx="665" cy="179" r="7" fill="#dcff68"/>
-    <circle cx="716" cy="252" r="7" fill="#ffaddd"/>
-    <path d="M911 141Q911 126 926 126H956Q965 126 974 135L981 142H1053Q1069 142 1069 158V233Q1069 249 1053 249H927Q911 249 911 233Z" fill="#202d85" stroke="#98b1ff" stroke-width="3" opacity=".5" transform="translate(12 17)"/>
-    <path d="M911 141Q911 126 926 126H956Q965 126 974 135L981 142H1053Q1069 142 1069 158V233Q1069 249 1053 249H927Q911 249 911 233Z" fill="#a1b6ff"/>
-    <rect x="903" y="155" width="175" height="97" rx="16" fill="url(#folder)" stroke="#b6efff" stroke-width="2"/>
-    <path d="M983 183v39m-14-15 14 15 14-15" fill="none" stroke="#142c80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M1108 108h22m-11-11v22" fill="none" stroke="#dcff68" stroke-width="4" stroke-linecap="round"/>
-    <circle cx="1104" cy="247" r="4" fill="#91f4ff"/>
+    <g>
+      <circle cx="741" cy="76" r="5" fill="#84efff"/>
+      <circle cx="741" cy="125" r="5" fill="#daff78"/>
+      <circle cx="741" cy="174" r="5" fill="#d8c6ff"/>
+      <circle cx="741" cy="223" r="5" fill="#ffaddd"/>
+      <circle cx="741" cy="272" r="5" fill="#ffcd94"/>
+    </g>
+    <path d="M929 134c0-9 7-16 16-16h32c10 0 15 5 21 11l7 7h66c10 0 17 7 17 17v78c0 10-7 17-17 17H945c-9 0-16-7-16-17Z" fill="#1d2363" opacity=".72" transform="translate(10 13)"/>
+    <path d="M929 134c0-9 7-16 16-16h32c10 0 15 5 21 11l7 7h66c10 0 17 7 17 17v78c0 10-7 17-17 17H945c-9 0-16-7-16-17Z" fill="#a7b9ff"/>
+    <rect x="921" y="150" width="175" height="101" rx="16" fill="url(#folder)" stroke="#c4f6ff" stroke-width="2"/>
+    <path d="M992 184h34m-34 16h26m-26 16h19" fill="none" stroke="#232d77" stroke-width="4" stroke-linecap="round"/>
+    <path d="M1118 102h20m-10-10v20" fill="none" stroke="#daff78" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="1125" cy="254" r="4" fill="#84efff"/>
   </g>
 </svg>
