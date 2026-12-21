@@ -1880,23 +1880,38 @@ msgstr "Cirrove konnte die Offline-Verfügbarkeit nicht ändern"
 msgid "Dropbox account"
 msgstr "Dropbox-Konto"
 
-#: crates/cirrove-desktop/src/ui/connect.rs:238
-msgid "Dropbox app key"
-msgstr "Dropbox-App-Schlüssel"
-
 #: crates/cirrove-desktop/src/ui/connect.rs:381
 msgid "Sign in with Dropbox"
-msgstr "Mit Dropbox anmelden"
+msgstr "Bei Dropbox anmelden"
 
 #: crates/cirrove-desktop/src/ui/connect.rs:390
 msgid "Dropbox sign-in"
 msgstr "Dropbox-Anmeldung"
 
 #: crates/cirrove-desktop/src/ui/connect.rs:400
-msgid ""
-"Enter your Dropbox app key and register {} as the redirect URI in the "
-"Dropbox App Console. Cirrove connects to Dropbox in read-only mode."
-msgstr "Gib den Dropbox-App-Schlüssel ein und hinterlege {} als Weiterleitungs-URI in der Dropbox App Console. Cirrove bindet Dropbox schreibgeschützt ein."
+msgid "Approve access in your browser. Allow changes lets Cirrove save and manage ordinary files in your Dropbox drive."
+msgstr "Bestätigen Sie den Zugriff im Browser. Mit „Änderungen erlauben“ kann Cirrove gewöhnliche Dateien in Ihrem Dropbox-Laufwerk speichern und verwalten."
+
+msgid "Sign in again to make this drive read-only. You can manage earlier permissions in your Dropbox account."
+msgstr "Melden Sie sich erneut an, um das Laufwerk schreibgeschützt einzubinden. Frühere Berechtigungen können Sie in Ihrem Dropbox-Konto verwalten."
+
+msgid "Signed in. This Dropbox drive is now read-only."
+msgstr "Angemeldet. Das Dropbox-Laufwerk ist jetzt schreibgeschützt."
+
+msgid "Signed in. Changes in this drive are uploaded to the cloud."
+msgstr "Angemeldet. Änderungen auf diesem Laufwerk werden in die Cloud hochgeladen."
+
+msgid "Signed in again."
+msgstr "Erneut angemeldet."
+
+msgid "Dropbox sign-in is unavailable in this build."
+msgstr "Die Dropbox-Anmeldung ist in dieser Version nicht verfügbar."
+
+msgid "Your Dropbox drive could not be found."
+msgstr "Dein Dropbox-Laufwerk wurde nicht gefunden."
+
+msgid "Saving the connection…"
+msgstr "Verbindung wird gespeichert …"
 
 #: crates/cirrove-desktop/src/ui/connect.rs:545
 msgid "Your browser opens the Dropbox sign-in."

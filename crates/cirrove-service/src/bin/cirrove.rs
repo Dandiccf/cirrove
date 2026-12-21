@@ -799,16 +799,20 @@ enum Command {
         #[arg(long)]
         write_access: bool,
     },
-    /// Connect a Dropbox home read-only using your Dropbox API app key.
+    /// Connect a Dropbox home. Read-only unless --write-access is requested.
     ConnectDropbox {
         #[arg(long)]
         label: String,
+        /// Use a different public Dropbox app key.
         #[arg(long)]
-        app_key: String,
+        app_key: Option<String>,
         #[arg(long)]
         mount_path: PathBuf,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Request Dropbox write consent and mount this connection read-write.
+        #[arg(long)]
+        write_access: bool,
     },
     /// Connect a Nextcloud home read-only through the server's browser login.
     ConnectNextcloud {
@@ -1688,6 +1692,7 @@ async fn main() -> Result<()> {
             app_key,
             mount_path,
             state_dir: state,
+            write_access,
         } => {
             let state = match state {
                 Some(path) => path,
@@ -1696,9 +1701,12 @@ async fn main() -> Result<()> {
             let pending = cirrove_service::accounts::begin_connect(
                 state,
                 label,
-                cirrove_auth::AppRegistration::Dropbox { client_id: app_key },
+                cirrove_auth::AppRegistration::Dropbox {
+                    client_id: app_key
+                        .unwrap_or_else(|| cirrove_auth::dropbox::default_client_id().into()),
+                },
                 mount_path,
-                cirrove_auth::AccessMode::ReadOnly,
+                connection_access(write_access),
             )
             .await?;
             let drive = pending
@@ -1709,8 +1717,13 @@ async fn main() -> Result<()> {
                 .clone();
             let account = pending.finish(&drive).await?;
             println!(
-                "Connected {} read-only at {}",
+                "Connected {} {} at {}",
                 account.label,
+                if account.access == cirrove_auth::AccessMode::ReadWrite {
+                    "writable"
+                } else {
+                    "read-only"
+                },
                 account.mount_path.display()
             );
         }
@@ -3407,6 +3420,46 @@ mod icloud_access_tests {
     }
 
     use cirrove_auth::AccessMode;
+
+    #[test]
+    fn dropbox_connection_defaults_read_only_and_uses_an_optional_app_override() {
+        let args = [
+            "cirrove",
+            "connect-dropbox",
+            "--label",
+            "Cloud",
+            "--mount-path",
+            "/nonexistent/mount",
+        ];
+        let parsed = Args::try_parse_from(args).expect("CLI");
+        let Command::ConnectDropbox {
+            app_key,
+            write_access,
+            ..
+        } = parsed.command
+        else {
+            panic!("wrong command")
+        };
+        assert!(app_key.is_none());
+        assert_eq!(connection_access(write_access), AccessMode::ReadOnly);
+
+        let parsed = Args::try_parse_from(args.into_iter().chain([
+            "--write-access",
+            "--app-key",
+            "fixture-public-key",
+        ]))
+        .expect("CLI");
+        let Command::ConnectDropbox {
+            app_key,
+            write_access,
+            ..
+        } = parsed.command
+        else {
+            panic!("wrong command")
+        };
+        assert_eq!(app_key.as_deref(), Some("fixture-public-key"));
+        assert_eq!(connection_access(write_access), AccessMode::ReadWrite);
+    }
 
     #[test]
     fn icloud_connection_defaults_read_only_and_write_choice_is_explicit() {

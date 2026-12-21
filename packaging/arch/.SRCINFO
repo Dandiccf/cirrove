@@ -1,6 +1,6 @@
 pkgbase = cirrove
-	pkgdesc = Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything
-	pkgver = 0.2.0
+	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
+	pkgver = 0.3.0
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -15,11 +15,10 @@ pkgbase = cirrove
 	makedepends = kio
 	makedepends = ki18n
 	options = !lto
-	source = cirrove-0.2.0.tar.gz::https://github.com/Dandiccf/cirrove/archive/refs/tags/v0.2.0.tar.gz
-	sha256sums = d0d5e055f240f3a621c9a1dae0a9606294af517237c6aca05d2b07aa260504bd
+	sha256sums = SKIP
 
 pkgname = cirrove
-	pkgdesc = Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything (service and command line)
+	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (service and command line)
 	depends = fuse3
 	depends = gcc-libs
 	depends = glibc
@@ -28,7 +27,7 @@ pkgname = cirrove
 	optdepends = cirrove-desktop: settings window, tray, and desktop integration
 
 pkgname = cirrove-desktop
-	pkgdesc = Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything (settings window, tray and desktop integration)
+	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (settings window, tray and desktop integration)
 	depends = cirrove
 	depends = gtk4
 	depends = libadwaita
@@ -37,7 +36,7 @@ pkgname = cirrove-desktop
 	optdepends = cirrove-dolphin: badges and Keep offline in Dolphin
 
 pkgname = cirrove-dolphin
-	pkgdesc = Cloud drive filesystem that keeps the cloud where it is: OneDrive mounted on demand, without syncing everything (Dolphin badges and offline actions)
+	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (Dolphin badges and offline actions)
 	depends = cirrove-desktop
 	depends = kio
 	depends = ki18n

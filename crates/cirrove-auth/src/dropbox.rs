@@ -2,15 +2,33 @@
 use super::*;
 
 pub const SCOPES: &str = "account_info.read files.metadata.read files.content.read";
+pub const WRITE_SCOPES: &str =
+    "account_info.read files.metadata.read files.content.read files.content.write";
 pub const REDIRECT_PORT: u16 = 53683;
 pub(super) const ACCOUNT_URL: &str = "https://api.dropboxapi.com/2/users/get_current_account";
+const CIRROVE_CLIENT_ID: &str = "x9d5ivjnk2ab8ec";
 
-pub(super) fn validate_grant(grant: Option<&str>) -> Result<()> {
-    if grant.is_some_and(|grant| {
-        !SCOPES
+/// The public Cirrove registration, optionally replaced by the distributor.
+pub fn default_client_id() -> &'static str {
+    option_env!("CIRROVE_DROPBOX_APP_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .unwrap_or(CIRROVE_CLIENT_ID)
+}
+
+pub(super) fn validate_grant(access: AccessMode, grant: Option<&str>) -> Result<()> {
+    let required = match access {
+        AccessMode::ReadOnly => SCOPES,
+        AccessMode::ReadWrite => WRITE_SCOPES,
+    };
+    // A write grant needs an explicit scope reply. Older read-only refreshes
+    // can omit it when the request did not ask for a scope.
+    let valid = grant.map_or(access == AccessMode::ReadOnly, |grant| {
+        required
             .split_ascii_whitespace()
             .all(|scope| grant.split_ascii_whitespace().any(|entry| entry == scope))
-    }) {
+    });
+    if !valid {
         return Err(ProviderError::Authentication.into());
     }
     Ok(())
@@ -72,6 +90,7 @@ impl CurrentAccount {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::tests::MemoryVault;
 
     #[test]
     fn identity_uses_home_namespace_and_immutable_account_id() {
@@ -90,13 +109,66 @@ mod tests {
     }
 
     #[test]
-    fn permits_read_scope_only_for_the_local_mount() {
+    fn scopes_require_explicit_permission_for_write_access() {
         let app = AppRegistration::Dropbox {
             client_id: "fixture-public-key".into(),
         };
         assert_eq!(app.scopes(AccessMode::ReadOnly).unwrap(), SCOPES);
-        assert!(app.scopes(AccessMode::ReadWrite).is_err());
-        assert!(validate_grant(Some(SCOPES)).is_ok());
-        assert!(validate_grant(Some("account_info.read files.metadata.read")).is_err());
+        assert_eq!(app.scopes(AccessMode::ReadWrite).unwrap(), WRITE_SCOPES);
+        assert!(validate_grant(AccessMode::ReadOnly, None).is_ok());
+        assert!(validate_grant(AccessMode::ReadOnly, Some(SCOPES)).is_ok());
+        assert!(validate_grant(AccessMode::ReadOnly, Some(WRITE_SCOPES)).is_ok());
+        assert!(
+            validate_grant(
+                AccessMode::ReadOnly,
+                Some("account_info.read files.metadata.read")
+            )
+            .is_err()
+        );
+        assert!(validate_grant(AccessMode::ReadWrite, Some(WRITE_SCOPES)).is_ok());
+        assert!(validate_grant(AccessMode::ReadWrite, Some(SCOPES)).is_err());
+        assert!(validate_grant(AccessMode::ReadWrite, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn writable_broker_rejects_a_read_only_grant_before_returning_a_token() {
+        let vault = Arc::new(MemoryVault::default());
+        let access = AccessMode::ReadOnly;
+        let app = AppRegistration::Dropbox {
+            client_id: "fixture-public-key".into(),
+        };
+        let credentials = Credentials {
+            access_token: "fixture-access".into(),
+            refresh_token: "fixture-refresh".into(),
+            expires_at: now() + 300,
+            access,
+            provider: Some("dropbox".into()),
+            client_secret: None,
+        };
+        save_credentials(vault.as_ref(), "fixture", &credentials)
+            .await
+            .unwrap();
+        let identity = Identity {
+            tenant_id: "123".into(),
+            subject: "dbid:fixture".into(),
+            username: "fixture@example.invalid".into(),
+            graph_user_id: "dbid:fixture".into(),
+            display_name: "Fixture".into(),
+        };
+        let reader = TokenBroker::new(
+            app.clone(),
+            identity.clone(),
+            "fixture".into(),
+            vault.clone(),
+        )
+        .unwrap();
+        assert!(reader.access_token().await.is_ok());
+        let writer = TokenBroker::new(app, identity, "fixture".into(), vault)
+            .unwrap()
+            .require_write_access();
+        assert!(matches!(
+            writer.access_token().await,
+            Err(ProviderError::Authentication)
+        ));
     }
 }

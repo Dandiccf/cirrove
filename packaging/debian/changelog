@@ -1,3 +1,9 @@
+cirrove (0.3.0-1) unstable; urgency=medium
+
+  * Add Dropbox with optional writes and a read-only Nextcloud preview.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Mon, 21 Dec 2026 07:31:43 +0000
+
 cirrove (0.2.0-1) unstable; urgency=medium
 
   * Cirrove 0.2.0 release.

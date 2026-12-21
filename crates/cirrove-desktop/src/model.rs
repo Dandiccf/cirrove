@@ -677,8 +677,7 @@ impl Overview {
                     }),
                     supports_writes: !matches!(
                         account.registration,
-                        cirrove_auth::AppRegistration::Dropbox { .. }
-                            | cirrove_auth::AppRegistration::Nextcloud { .. }
+                        cirrove_auth::AppRegistration::Nextcloud { .. }
                     ),
                     supports_native_import: snapshot
                         .capabilities

@@ -1579,10 +1579,6 @@ msgstr ""
 msgid "Dropbox account"
 msgstr ""
 
-#: crates/cirrove-desktop/src/ui/connect.rs:238
-msgid "Dropbox app key"
-msgstr ""
-
 #: crates/cirrove-desktop/src/ui/connect.rs:381
 msgid "Sign in with Dropbox"
 msgstr ""
@@ -1592,9 +1588,28 @@ msgid "Dropbox sign-in"
 msgstr ""
 
 #: crates/cirrove-desktop/src/ui/connect.rs:400
-msgid ""
-"Enter your Dropbox app key and register {} as the redirect URI in the "
-"Dropbox App Console. Cirrove connects to Dropbox in read-only mode."
+msgid "Approve access in your browser. Allow changes lets Cirrove save and manage ordinary files in your Dropbox drive."
+msgstr ""
+
+msgid "Sign in again to make this drive read-only. You can manage earlier permissions in your Dropbox account."
+msgstr ""
+
+msgid "Signed in. This Dropbox drive is now read-only."
+msgstr ""
+
+msgid "Signed in. Changes in this drive are uploaded to the cloud."
+msgstr ""
+
+msgid "Signed in again."
+msgstr ""
+
+msgid "Dropbox sign-in is unavailable in this build."
+msgstr ""
+
+msgid "Your Dropbox drive could not be found."
+msgstr ""
+
+msgid "Saving the connection…"
 msgstr ""
 
 #: crates/cirrove-desktop/src/ui/connect.rs:545

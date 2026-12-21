@@ -5,6 +5,16 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.3.0
+
+- Connect your personal Dropbox drive with browser sign-in. Open files on
+  demand, keep them offline and turn on **Allow changes** for ordinary-file
+  saves, moves and recoverable file deletion. Cirrove keeps local copies of
+  conflicting saves. [Dropbox setup and limitations](dropbox.md)
+- Connect your Nextcloud home files with the browser login on your HTTPS
+  server. Open files on demand and keep selected files and folders available
+  offline. [Nextcloud preview](nextcloud.md)
+
 ## 0.2.0 — 2026-12-20
 
 - Existing installations can update in place. The regular release accepts

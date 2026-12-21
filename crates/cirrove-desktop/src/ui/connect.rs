@@ -1,11 +1,10 @@
 //! Connecting a drive from the window: a name, a folder, the app registration,
-//! a sign-in in the browser, and a choice among the drives the account can see.
+//! a sign-in in the browser, and a drive choice where applicable.
 //!
 //! The same steps the CLI's `connect` walks, in the same order, against the
 //! same service code -- `accounts::begin_connect` and
 //! `PendingConnection::finish`. What the CLI asks on stdin, this asks with
-//! a list. Nothing is saved until a drive is chosen; closing the dialog before
-//! that forgets the grant.
+//! a list. Dropbox only offers its home drive, which is connected after consent.
 use super::{Backend, Window};
 use crate::i18n::{fill, gettext};
 use adw::prelude::*;
@@ -39,7 +38,7 @@ struct Form {
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
-    dropbox_client: adw::EntryRow,
+    dropbox_registration: Option<AppRegistration>,
     nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
@@ -89,7 +88,7 @@ impl Form {
                         !self.apple_password.text().is_empty()
                     }
             }
-            DROPBOX_PROVIDER => !self.dropbox_client.text().trim().is_empty(),
+            DROPBOX_PROVIDER => self.dropbox_registration.is_some(),
             NEXTCLOUD_PROVIDER => {
                 glib::Uri::parse(self.nextcloud_server.text().trim(), glib::UriFlags::NONE)
                     .is_ok_and(|uri| {
@@ -120,12 +119,7 @@ impl Form {
         }
         let choosing = !busy && self.icloud_session.borrow().is_none();
         self.name.set_sensitive(choosing);
-        for row in [
-            &self.client,
-            &self.tenant,
-            &self.dropbox_client,
-            &self.nextcloud_server,
-        ] {
+        for row in [&self.client, &self.tenant, &self.nextcloud_server] {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
@@ -252,16 +246,18 @@ pub(super) fn present(ui: &Rc<Window>) {
         .visible(false)
         .build();
     google_client.add_suffix(&gtk::Image::from_icon_name("document-open-symbolic"));
-    let dropbox_client = adw::EntryRow::builder()
-        .title(gettext("Dropbox app key"))
-        .visible(false)
-        .build();
+    let dropbox_registration = AppRegistration::Dropbox {
+        client_id: cirrove_auth::dropbox::default_client_id().into(),
+    };
+    let dropbox_registration = dropbox_registration
+        .validate()
+        .is_ok()
+        .then_some(dropbox_registration);
     let nextcloud_server = adw::EntryRow::builder()
         .title(gettext("Nextcloud server URL"))
         .visible(false)
         .build();
     sign.add(&google_client);
-    sign.add(&dropbox_client);
     sign.add(&nextcloud_server);
     sign.add(&client);
     sign.add(&tenant);
@@ -340,7 +336,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         google_client,
         google_client_path: RefCell::new(None),
         existing_google_account,
-        dropbox_client,
+        dropbox_registration,
         nextcloud_server,
         apple_id,
         apple_password,
@@ -372,6 +368,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     }
     {
         let form = form.clone();
+        let dropbox_suggested_name = Cell::new(false);
         form.provider.clone().connect_selected_notify(move |_| {
             let selected = form.provider.selected();
             let google = selected == GOOGLE_PROVIDER;
@@ -386,14 +383,13 @@ pub(super) fn present(ui: &Rc<Window>) {
             let microsoft = !google && !icloud && !dropbox && !nextcloud;
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
-            form.dropbox_client.set_visible(dropbox);
             form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
             form.apple_code.set_visible(false);
-            form.writable.set_visible(!dropbox && !nextcloud);
-            // A previous provider's consent choice is not an iCloud opt-in.
-            if icloud { form.writable.set_active(false); }
+            form.writable.set_visible(!nextcloud && (!dropbox || form.dropbox_registration.is_some()));
+            // Write access is an explicit choice for the currently selected provider.
+            form.writable.set_active(false);
             form.name.set_sensitive(true);
             form.folder.set_sensitive(true);
             form.writable.set_sensitive(true);
@@ -427,13 +423,20 @@ pub(super) fn present(ui: &Rc<Window>) {
             } else if google {
                 gettext("My Drive and Shared Drives can be connected. Allow changes enables edits to ordinary files. Google Docs and Sheets appear as read-only export packages.")
             } else if dropbox {
-                fill(
-                    &gettext("Enter your Dropbox app key and register {} as the redirect URI in the Dropbox App Console. Cirrove connects to Dropbox in read-only mode."),
-                    &[&format!("http://localhost:{}/", cirrove_auth::dropbox::REDIRECT_PORT)],
-                )
+                if form.dropbox_registration.is_some() {
+                    gettext("Approve access in your browser. Allow changes lets Cirrove save and manage ordinary files in your Dropbox drive.")
+                } else {
+                    gettext("Dropbox sign-in is unavailable in this build.")
+                }
             } else if nextcloud {
                 gettext("Enter the HTTPS address of your Nextcloud server. Approve access in your browser to connect your home files in read-only mode.")
             } else { gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from.") }));
+            if dropbox && form.name.text().trim().is_empty() {
+                form.name.set_text("Dropbox");
+                dropbox_suggested_name.set(true);
+            } else if !dropbox && dropbox_suggested_name.replace(false) && form.name.text() == "Dropbox" {
+                form.name.set_text("");
+            }
             form.check();
         });
     }
@@ -466,7 +469,6 @@ pub(super) fn present(ui: &Rc<Window>) {
     for row in [
         &form.client,
         &form.tenant,
-        &form.dropbox_client,
         &form.nextcloud_server,
         &form.apple_id,
     ] {
@@ -563,16 +565,17 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
     let app = if dropbox {
-        AppRegistration::Dropbox {
-            client_id: form.dropbox_client.text().trim().to_owned(),
-        }
+        let Some(registration) = form.dropbox_registration.clone() else {
+            return;
+        };
+        registration
     } else {
         AppRegistration::Microsoft {
             client_id: form.client.text().trim().to_owned(),
             authority: form.tenant.text().trim().to_owned(),
         }
     };
-    let access = if !dropbox && form.writable.is_active() {
+    let access = if form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly
@@ -583,8 +586,10 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
         else if dropbox { gettext("Your browser opens the Dropbox sign-in.") }
         else { gettext("Your browser opens the Microsoft sign-in. Choose the account there; this window continues when it is done.") },
     );
-    let state = state.to_path_buf();
+    let state_for_finish = state.to_path_buf();
+    let state = state_for_finish.clone();
     let (send, receive) = tokio::sync::oneshot::channel();
+    let cancel = form.cancel.clone();
     // block_on off the runtime's worker threads: the sign-in holds a browser
     // callback across awaits, and nothing about that needs to be Send.
     runtime.spawn_blocking(move || {
@@ -617,6 +622,12 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                         )
                         .await
                     }
+                } else if dropbox {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(anyhow::anyhow!("Dropbox sign-in cancelled")),
+                        result = accounts::begin_connect(state, label, app, folder, access) => result,
+                    }
                 } else {
                     accounts::begin_connect(state, label, app, folder, access).await
                 }
@@ -625,9 +636,24 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
         let _ = send.send(result);
     });
     let form = form.clone();
-    let _ui = ui.clone();
+    let ui = ui.clone();
+    let runtime = runtime.clone();
+    let state = state_for_finish;
     glib::spawn_future_local(async move {
-        match receive.await {
+        let result = receive.await;
+        if form.cancel.is_cancelled() {
+            return;
+        }
+        match result {
+            Ok(Ok(pending)) if dropbox => {
+                if let [drive] = pending.drives() {
+                    let drive_id = drive.id.clone();
+                    *form.pending.borrow_mut() = Some(pending);
+                    finish(&form, &ui, &runtime, &state, drive_id);
+                } else {
+                    form.set_busy(false, &gettext("Your Dropbox drive could not be found."));
+                }
+            }
             Ok(Ok(pending)) => {
                 show_drives(&form, &pending);
                 *form.pending.borrow_mut() = Some(pending);
@@ -635,7 +661,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                 form.stack.set_visible_child_name("drives");
             }
             Ok(Err(error)) => form.set_busy(false, &error),
-            Err(_) => form.set_busy(false, "The sign-in did not finish."),
+            Err(_) => form.set_busy(false, &gettext("The sign-in did not finish.")),
         }
     });
 }
@@ -826,7 +852,8 @@ fn finish(
         return;
     };
     form.stack.set_visible_child_name("form");
-    form.set_busy(true, "Saving the connection…");
+    form.set_busy(true, &gettext("Saving the connection…"));
+    let dropbox = form.provider.selected() == DROPBOX_PROVIDER;
     let state = state.to_path_buf();
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
@@ -836,7 +863,7 @@ fn finish(
                 if !account.enabled {
                     accounts::set_enabled_by_id(&state, &account.id, true)?;
                 }
-                Ok::<_, anyhow::Error>((account.label, account.mount_path))
+                Ok::<_, anyhow::Error>((account.label, account.mount_path, account.access))
             })
             .map_err(|error| format!("{error:#}"));
         let _ = send.send(result);
@@ -845,12 +872,23 @@ fn finish(
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match receive.await {
-            Ok(Ok((label, path))) => {
+            Ok(Ok((label, path, access))) => {
                 form.dialog.close();
-                ui.notify(&format!(
-                    "Connected {label}. Its files appear in {}.",
-                    path.display()
-                ));
+                if dropbox {
+                    let message = if access == AccessMode::ReadWrite {
+                        gettext(
+                            "Connected {0} with changes allowed for ordinary files. Its files appear in {1}.",
+                        )
+                    } else {
+                        gettext("Connected {0} read-only. Its files appear in {1}.")
+                    };
+                    ui.notify(&fill(&message, &[&label, &path.to_string_lossy()]));
+                } else {
+                    ui.notify(&format!(
+                        "Connected {label}. Its files appear in {}.",
+                        path.display()
+                    ));
+                }
                 ui.refresh();
             }
             // The grant went with the attempt; the next try signs in again.

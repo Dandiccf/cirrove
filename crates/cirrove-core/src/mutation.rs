@@ -299,6 +299,12 @@ pub trait MutationProvider: Send + Sync {
         DeletionSupport::default()
     }
 
+    /// Whether the provider can attempt an ordinary empty-directory removal.
+    /// A provider that only exposes unguarded recursive deletion should refuse.
+    fn supports_empty_folder_removal(&self) -> bool {
+        true
+    }
+
     /// Remove an item without passing through the provider's recovery.
     ///
     /// Never the answer to an ordinary `unlink`: POSIX has one delete and no

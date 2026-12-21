@@ -38,7 +38,11 @@ impl WriteWorkers {
         vault: Arc<dyn CredentialVault>,
         parent: &CancellationToken,
     ) -> Self {
-        let control = control.with_provider(provider.clone());
+        let control = if control.provider().is_some() {
+            control
+        } else {
+            control.with_provider(provider.clone())
+        };
         let cancel = parent.child_token();
         let workers = TaskTracker::new();
         let issue = Arc::new(Mutex::new(None));
@@ -194,7 +198,7 @@ impl WritableSession {
         provider: Arc<dyn WriteProvider>,
         vault: Arc<dyn CredentialVault>,
     ) -> io::Result<Self> {
-        let control = fs.write_control()?;
+        let control = fs.write_control()?.with_provider(provider.clone());
         if let Err(error) = engine.start().await {
             engine.stop().await;
             return Err(io::Error::other(error));
