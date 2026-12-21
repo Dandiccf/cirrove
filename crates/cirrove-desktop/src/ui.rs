@@ -179,7 +179,8 @@ impl Window {
         let mark = gtk::Image::from_gicon(&logo);
         mark.set_pixel_size(24);
         brand.append(&mark);
-        brand.append(&adw::WindowTitle::new(&gettext("Cirrove"), ""));
+        let version = fill(&gettext("Version {}"), &[env!("CARGO_PKG_VERSION")]);
+        brand.append(&adw::WindowTitle::new(&gettext("Cirrove"), &version));
         header.set_title_widget(Some(&brand));
         let refresh_button = icon_button(
             "view-refresh-symbolic",
