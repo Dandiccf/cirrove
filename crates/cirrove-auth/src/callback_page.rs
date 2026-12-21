@@ -27,7 +27,7 @@ impl Page {
             (Self::SelectDrive, false) => (
                 "en",
                 "Sign-in received",
-                "Return to Cirrove to select your drive.",
+                "Return to Cirrove to continue. If prompted, select your drive there.",
                 "You can close this tab.",
             ),
             (Self::Incomplete, false) => (
@@ -51,7 +51,7 @@ impl Page {
             (Self::SelectDrive, true) => (
                 "de",
                 "Anmeldung empfangen",
-                "Kehren Sie zu Cirrove zurück und wählen Sie Ihr Laufwerk aus.",
+                "Kehren Sie zu Cirrove zurück. Wählen Sie Ihr Laufwerk aus, falls Cirrove Sie danach fragt.",
                 "Sie können diesen Tab schließen.",
             ),
             (Self::Incomplete, true) => (
@@ -122,7 +122,7 @@ mod tests {
         assert!(headers.contains("Referrer-Policy: no-referrer"));
         assert!(headers.contains(&format!("Content-Length: {}\r\n", page.len())));
         assert!(page.contains("<html lang=\"de\">"));
-        assert!(page.contains("wählen Sie Ihr Laufwerk aus"));
+        assert!(page.contains("Wählen Sie Ihr Laufwerk aus, falls Cirrove Sie danach fragt."));
         assert!(!page.contains("example-code"));
         assert!(!page.contains("example-state"));
     }
