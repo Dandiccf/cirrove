@@ -13,7 +13,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -39,10 +39,9 @@ Recommends:     gnome-keyring
 Suggests:       %{name}-desktop
 
 %description
-Cirrove mounts a cloud drive -- OneDrive first -- as a filesystem that
-downloads files when they are opened and uploads changes in the background,
-without syncing everything. This package is the daemon, its user service unit
-and the command line; it needs no desktop library.
+Cirrove mounts cloud drives as folders. It downloads files when you open them
+and uploads changes in the background on writable connections. This package
+provides the daemon, user service and command line.
 
 %package        desktop
 Summary:        Settings window, tray and desktop integration for Cirrove
@@ -131,6 +130,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Mon Dec 21 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.3.0-1
+- Add Dropbox with optional writes and a read-only Nextcloud preview.
+
 * Sun Dec 20 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.2.0-1
 - Cirrove 0.2.0 release.
 

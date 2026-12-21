@@ -4,6 +4,8 @@ Dropbox connects as a home drive. Cirrove lists folders, reads files on demand,
 and can keep selected files and folders offline. On Omarchy, open the
 mount under **Cloud** in Folio. The preview scopes the mount to the Dropbox home
 namespace and excludes separately mounted shared folders and team spaces.
+[Cirrove's privacy policy for Dropbox](dropbox-privacy.md) describes the data
+used by the connection and how to remove it or revoke access.
 
 In Cirrove, choose **Connect a drive**, select **Dropbox**, and click
 **Sign in with Dropbox**. Approve access in your browser. Cirrove then connects
@@ -60,8 +62,11 @@ the other version byte-for-byte in the conflict journal.
 ## App registration for Cirrove maintainers
 
 Cirrove includes the public app identifier. The OAuth flow uses PKCE and stores
-the per-account grant in the desktop keyring. The Dropbox app starts in
-Development status. Broader rollout follows Dropbox's production review.
+the per-account grant in the desktop keyring. In Development status, use
+**Enable additional users** to allow other Dropbox accounts to connect. Submit
+the app for production review with the Cirrove icon and the
+[Dropbox privacy policy](dropbox-privacy.md). Dropbox normally reviews the
+submission once the app has 50 linked users.
 [Dropbox production review](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide)
 
 For a separately registered test app, choose **Scoped access** and
