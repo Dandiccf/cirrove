@@ -1355,7 +1355,7 @@ fn a_second_google_account_reuses_the_app_and_receives_a_default_folder() {
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
-fn nextcloud_connect_requires_https_and_is_read_only() {
+fn nextcloud_connect_requires_https_and_defaults_to_read_only() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -1404,15 +1404,25 @@ fn nextcloud_connect_requires_https_and_is_read_only() {
     assert!(!sign_in.is_sensitive());
     let server = entry_row(window.upcast_ref(), "Nextcloud server URL").unwrap();
     assert!(server.is_visible());
-    assert!(
-        !action_row(window.upcast_ref(), "Allow changes")
-            .unwrap()
-            .is_visible()
-    );
+    let changes = action_row(window.upcast_ref(), "Allow changes")
+        .unwrap()
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert!(changes.is_visible());
+    assert!(!changes.is_active(), "Nextcloud starts read-only");
+    changes.set_active(true);
+    assert!(changes.is_active(), "the user can explicitly allow writes");
     server.set_text("http://cloud.example.invalid/nextcloud");
     assert!(!sign_in.is_sensitive());
     server.set_text("https://cloud.example.invalid/nextcloud");
     pump_until("Nextcloud sign-in ready", || sign_in.is_sensitive());
+    selector.set_selected(0);
+    changes.set_active(true);
+    selector.set_selected(nextcloud);
+    assert!(
+        !changes.is_active(),
+        "the opt-in must be selected for Nextcloud itself"
+    );
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -2692,8 +2702,8 @@ const SCENARIOS: &[(&str, fn())] = &[
         a_second_google_account_reuses_the_app_and_receives_a_default_folder,
     ),
     (
-        "nextcloud_connect_requires_https_and_is_read_only",
-        nextcloud_connect_requires_https_and_is_read_only,
+        "nextcloud_connect_requires_https_and_defaults_to_read_only",
+        nextcloud_connect_requires_https_and_defaults_to_read_only,
     ),
     (
         "icloud_connect_defaults_read_only_and_requires_explicit_write_selection",
