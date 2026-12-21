@@ -1,0 +1,91 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  --background: #f2f5fc;
+  --card: #fff;
+  --border: #dce5f2;
+  --text: #172138;
+  --muted: #43536e;
+  --accent: #2058ae;
+  --badge: #e5eeff;
+  --warning: #8a400a;
+  --warning-badge: #fff1d7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #151a25;
+    --card: #202738;
+    --border: #39445b;
+    --text: #f1f5ff;
+    --muted: #b7c4da;
+    --accent: #a4c7ff;
+    --badge: #283c64;
+    --warning: #ffd78b;
+    --warning-badge: #51341e;
+  }
+}
+
+body {
+  box-sizing: border-box;
+  min-height: 100vh;
+  margin: 0;
+  padding: clamp(16px, 5vw, 48px);
+  display: grid;
+  place-items: center;
+  background: var(--background);
+  color: var(--text);
+}
+
+main {
+  width: min(100%, 464px);
+  box-sizing: border-box;
+  padding: clamp(24px, 6vw, 44px);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--card);
+  box-shadow: 0 16px 48px #10172b16;
+}
+
+.brand {
+  margin: 0 0 28px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 720;
+}
+
+.status {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--badge);
+  color: var(--accent);
+  font-size: 27px;
+  font-weight: 720;
+}
+
+.attention {
+  color: var(--warning);
+  background: var(--warning-badge);
+}
+
+h1 {
+  margin: 20px 0 10px;
+  font-size: clamp(24px, 5vw, 31px);
+  line-height: 1.15;
+  letter-spacing: -.025em;
+}
+
+p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.hint {
+  margin-top: 20px;
+  color: var(--muted);
+  font-size: 14px;
+}
