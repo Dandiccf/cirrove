@@ -10,7 +10,7 @@ use crate::i18n::{fill, gettext};
 use adw::prelude::*;
 use cirrove_auth::{AccessMode, AppRegistration};
 use cirrove_core::CancellationToken;
-use cirrove_icloud::{ICloudReadSession, SignInStep};
+use cirrove_icloud::{ICloudReadSession, SignInResponseError, SignInStep};
 use cirrove_service::accounts::{self, PendingConnection, PendingICloudReauthentication};
 use gtk::{gio, glib};
 use secrecy::SecretString;
@@ -853,6 +853,25 @@ enum ICloudOutcome {
     Connected(String, PathBuf, AccessMode),
 }
 
+fn icloud_sign_in_error(error: anyhow::Error) -> String {
+    let Some(response) = error.downcast_ref::<SignInResponseError>() else {
+        return format!("{error:#}");
+    };
+    eprintln!("cirrove-desktop: {response}");
+    let status = response.status_code();
+    let text = match status {
+        429 => gettext("Apple received too many sign-in requests (HTTP {}). Try again later."),
+        500..=599 => gettext("Apple returned a sign-in server error (HTTP {}). Try again later."),
+        _ if response.during_start() => gettext(
+            "Apple did not start sign-in (HTTP {}). Try again later or check your account on iCloud.com.",
+        ),
+        _ => gettext(
+            "Apple did not complete sign-in (HTTP {}). Check your Apple Account password and try again.",
+        ),
+    };
+    fill(&text, &[&status.to_string()])
+}
+
 fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, state: &Path) {
     let label = form.name.text().trim().to_owned();
     let Some(folder) = form.folder_path.borrow().clone() else {
@@ -899,7 +918,7 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
                     Ok::<_, anyhow::Error>(ICloudOutcome::Connected(account.label, account.mount_path, account.access))
                 } => result,
             }
-        }).map_err(|error| format!("{error:#}"));
+        }).map_err(icloud_sign_in_error);
         let _ = send.send(result);
     });
     let form = form.clone();
@@ -1275,7 +1294,7 @@ fn start_icloud_reauth(
                     Ok::<_, anyhow::Error>(ICloudReauthOutcome::Done(access))
                 } => result,
             }
-        }).map_err(|error| format!("{error:#}"));
+        }).map_err(icloud_sign_in_error);
         let _ = send.send(result);
     });
     let form = form.clone();

@@ -10,6 +10,8 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 - **Check for updates** is a labeled button. Open the arrow beside it to enable
   daily update checks while the Cirrove tray process is running. Cirrove
   announces each new release once and asks for confirmation before installing it.
+- Failed iCloud sign-ins show a translated message with Apple's HTTP status.
+  The desktop journal records the status for troubleshooting.
 
 ## 0.5.0 — 2026-12-21
 

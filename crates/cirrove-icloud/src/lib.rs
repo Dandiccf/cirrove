@@ -294,6 +294,63 @@ pub enum SignInStep {
     NeedsTrustedDeviceCode,
 }
 
+/// A failed password sign-in request. The status and phase contain no account data.
+#[derive(Debug)]
+pub struct SignInResponseError {
+    status: StatusCode,
+    during_start: bool,
+}
+
+impl SignInResponseError {
+    pub fn status_code(&self) -> u16 {
+        self.status.as_u16()
+    }
+
+    pub fn during_start(&self) -> bool {
+        self.during_start
+    }
+}
+
+impl std::fmt::Display for SignInResponseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let stage = if self.during_start {
+            "start"
+        } else {
+            "complete"
+        };
+        write!(
+            f,
+            "Apple did not {stage} iCloud sign-in (HTTP {})",
+            self.status_code()
+        )
+    }
+}
+
+impl std::error::Error for SignInResponseError {}
+
+fn check_sign_in_start(status: StatusCode) -> Result<()> {
+    if status != StatusCode::OK {
+        return Err(SignInResponseError {
+            status,
+            during_start: true,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn sign_in_completion(status: StatusCode) -> Result<SignInStep> {
+    match status {
+        StatusCode::OK => Ok(SignInStep::Ready),
+        StatusCode::CONFLICT => Ok(SignInStep::NeedsTrustedDeviceCode),
+        status => Err(SignInResponseError {
+            status,
+            during_start: false,
+        }
+        .into()),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DriveEntry {
     pub drivewsid: String,
@@ -886,9 +943,7 @@ impl ICloudReadSession {
                 "protocols": ["s2k", "s2k_fo"]
             })))
             .await?;
-        if response.status() != StatusCode::OK {
-            bail!("Apple rejected the SRP initiation");
-        }
+        check_sign_in_start(response.status())?;
         let challenge: SrpChallenge = read_json(response, "Apple SRP challenge").await?;
         let salt = STANDARD
             .decode(&challenge.salt)
@@ -934,15 +989,11 @@ impl ICloudReadSession {
                     })),
             )
             .await?;
-        match response.status() {
-            StatusCode::OK => {
-                self.account_login().await?;
-                Ok(SignInStep::Ready)
-            }
-            StatusCode::CONFLICT => Ok(SignInStep::NeedsTrustedDeviceCode),
-            StatusCode::FORBIDDEN => bail!("Apple rejected the account sign-in"),
-            _ => bail!("Apple sign-in requires an unsupported account step"),
+        let step = sign_in_completion(response.status())?;
+        if step == SignInStep::Ready {
+            self.account_login().await?;
         }
+        Ok(step)
     }
 
     pub async fn request_trusted_device_code(&mut self) -> Result<()> {
@@ -1858,6 +1909,35 @@ mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn sign_in_errors_keep_the_phase_and_status() -> Result<()> {
+        check_sign_in_start(StatusCode::OK)?;
+        let Err(start_error) = check_sign_in_start(StatusCode::TOO_MANY_REQUESTS) else {
+            bail!("an unsuccessful start response was accepted");
+        };
+        let start = start_error.downcast::<SignInResponseError>()?;
+        assert!(start.during_start());
+        assert_eq!(start.status_code(), 429);
+        assert_eq!(sign_in_completion(StatusCode::OK)?, SignInStep::Ready);
+        assert_eq!(
+            sign_in_completion(StatusCode::CONFLICT)?,
+            SignInStep::NeedsTrustedDeviceCode
+        );
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let Err(error) = sign_in_completion(status) else {
+                bail!("an unsuccessful response was accepted");
+            };
+            let response = error.downcast::<SignInResponseError>()?;
+            assert!(!response.during_start());
+            assert_eq!(response.status_code(), status.as_u16());
+        }
+        Ok(())
+    }
 
     async fn synthetic_range_response(
         status: &'static str,
