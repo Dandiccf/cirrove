@@ -364,7 +364,7 @@ msgstr ""
 msgid "Setup guides"
 msgstr ""
 
-msgid "{} setup guide"
+msgid "Could not open the setup guide."
 msgstr ""
 
 msgid "Setup guide"
@@ -438,9 +438,6 @@ msgid "Interface preview · sample accounts"
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:293
-msgid "Files download when opened"
-msgstr ""
-
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:452
 msgid "Could not read connection status. Try again."
 msgstr ""
@@ -1211,6 +1208,18 @@ msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:668
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1045
+msgid "Apple received too many sign-in requests (HTTP {}). Try again later."
+msgstr ""
+
+msgid "Apple returned a sign-in server error (HTTP {}). Try again later."
+msgstr ""
+
+msgid "Apple did not complete sign-in (HTTP {}). Check your Apple Account password and try again."
+msgstr ""
+
+msgid "Apple did not start sign-in (HTTP {}). Try again later or check your account on iCloud.com."
+msgstr ""
+
 msgid "The iCloud sign-in did not finish."
 msgstr ""
 
@@ -1723,6 +1732,15 @@ msgstr ""
 
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Check for updates"
+msgstr ""
+
+msgid "Check for updates daily"
+msgstr ""
+
+msgid "Update settings"
+msgstr ""
+
+msgid "Could not save the update setting."
 msgstr ""
 
 #: crates/cirrove-desktop/src/ui/package_updates.rs

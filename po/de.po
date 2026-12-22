@@ -409,8 +409,8 @@ msgstr "Änderungen erneut an die Cloud senden"
 msgid "Setup guides"
 msgstr "Anleitungen"
 
-msgid "{} setup guide"
-msgstr "{}-Anleitung"
+msgid "Could not open the setup guide."
+msgstr "Die Anleitung konnte nicht geöffnet werden."
 
 msgid "Setup guide"
 msgstr "Anleitung"
@@ -488,9 +488,6 @@ msgid "Interface preview · sample accounts"
 msgstr "Vorschau der Oberfläche · Beispielkonten"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:293
-msgid "Files download when opened"
-msgstr "Dateien werden beim Öffnen heruntergeladen"
-
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:452
 msgid "Could not read connection status. Try again."
 msgstr ""
@@ -1383,6 +1380,18 @@ msgstr "{0} wurde schreibgeschützt verbunden. Die Dateien erscheinen in {1}."
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:668
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1045
+msgid "Apple received too many sign-in requests (HTTP {}). Try again later."
+msgstr "Apple hat zu viele Anmeldeversuche erhalten (HTTP {}). Versuchen Sie es später erneut."
+
+msgid "Apple returned a sign-in server error (HTTP {}). Try again later."
+msgstr "Bei Apple ist ein Serverfehler aufgetreten (HTTP {}). Versuchen Sie es später erneut."
+
+msgid "Apple did not complete sign-in (HTTP {}). Check your Apple Account password and try again."
+msgstr "Apple hat die Anmeldung nicht abgeschlossen (HTTP {}). Prüfen Sie das Passwort Ihres Apple-Kontos und versuchen Sie es erneut."
+
+msgid "Apple did not start sign-in (HTTP {}). Try again later or check your account on iCloud.com."
+msgstr "Apple hat die Anmeldung nicht gestartet (HTTP {}). Versuchen Sie es später erneut oder prüfen Sie Ihr Konto auf iCloud.com."
+
 msgid "The iCloud sign-in did not finish."
 msgstr "Die iCloud-Anmeldung wurde nicht abgeschlossen."
 
@@ -2030,6 +2039,15 @@ msgstr "Freigegebener Dropbox-Ordner · Schreibgeschützt"
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Check for updates"
 msgstr "Nach Updates suchen"
+
+msgid "Check for updates daily"
+msgstr "Täglich nach Updates suchen"
+
+msgid "Update settings"
+msgstr "Update-Einstellungen"
+
+msgid "Could not save the update setting."
+msgstr "Die Update-Einstellung konnte nicht gespeichert werden."
 
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Cirrove is up to date."

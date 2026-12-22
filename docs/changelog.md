@@ -3,6 +3,16 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
+## 0.5.1 — 2026-12-22
+
+- The Cirrove title is larger, the drive heading is smaller, and provider setup
+  guides open from a menu in the header.
+- **Check for updates** is a labeled button. Open the arrow beside it to enable
+  daily update checks while the Cirrove tray process is running. Cirrove
+  announces each new release once and asks for confirmation before installing it.
+- Failed iCloud sign-ins show a translated message with Apple's HTTP status.
+  The desktop journal records the status for troubleshooting.
+
 ## 0.5.0 — 2026-12-21
 
 - The desktop shows mount status and provider identity at a glance. Connection

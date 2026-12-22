@@ -13,7 +13,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -130,6 +130,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Tue Dec 22 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.1-1
+- Refine desktop settings and add optional daily update checks.
+
 * Mon Dec 21 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.0-1
 - Refresh the desktop, add package updates and improve browser sign-in confirmation.
 

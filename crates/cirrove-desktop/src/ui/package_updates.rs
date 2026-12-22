@@ -1,4 +1,5 @@
-use super::{Backend, Window, icon_button};
+use super::{Backend, Window};
+use crate::daily_updates;
 use crate::i18n::{fill, gettext};
 use adw::prelude::*;
 use cirrove_service::package_update::{self, Update};
@@ -7,14 +8,55 @@ use std::{path::Path, rc::Rc};
 
 impl Window {
     pub(super) fn add_update_action(self: &Rc<Self>, header: &adw::HeaderBar) {
-        let Backend::Live { runtime, .. } = &self.backend else {
+        let button = gtk::Button::builder()
+            .label(gettext("Check for updates"))
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("raised");
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        controls.add_css_class("linked");
+        controls.set_valign(gtk::Align::Center);
+        controls.append(&button);
+        header.pack_end(&controls);
+
+        let menu = gio::Menu::new();
+        menu.append(
+            Some(&gettext("Check for updates daily")),
+            Some("win.daily-updates"),
+        );
+        let menu_label = gettext("Update settings");
+        let settings = gtk::MenuButton::builder()
+            .icon_name("pan-down-symbolic")
+            .tooltip_text(&menu_label)
+            .menu_model(&menu)
+            .build();
+        settings.update_property(&[gtk::accessible::Property::Label(&menu_label)]);
+        controls.append(&settings);
+
+        let Backend::Live { runtime, state, .. } = &self.backend else {
+            button.set_sensitive(false);
+            settings.set_sensitive(false);
             return;
         };
-        let button = icon_button(
-            "software-update-available-symbolic",
-            &gettext("Check for updates"),
-        );
-        header.pack_end(&button);
+
+        if let Some(window) = self.window.upgrade() {
+            let enabled = daily_updates::enabled(state);
+            let action =
+                gio::SimpleAction::new_stateful("daily-updates", None, &enabled.to_variant());
+            let state = state.clone();
+            let ui = Rc::downgrade(self);
+            action.connect_change_state(move |action, value| {
+                let Some(enabled) = value.and_then(|value| value.get::<bool>()) else {
+                    return;
+                };
+                if daily_updates::set_enabled(&state, enabled).is_ok() {
+                    action.set_state(&enabled.to_variant());
+                } else if let Some(ui) = ui.upgrade() {
+                    ui.notify(&gettext("Could not save the update setting."));
+                }
+            });
+            window.add_action(&action);
+        }
         let runtime = runtime.clone();
         let window = Rc::downgrade(self);
         button.connect_clicked(move |button| {

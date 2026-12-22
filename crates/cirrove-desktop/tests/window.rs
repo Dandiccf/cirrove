@@ -649,13 +649,13 @@ fn native_window_keeps_focus_and_waits_for_service_mount_acknowledgement() {
     assert!(displays_text(window.upcast_ref(), "0 of 2 mounted"));
     // Moving focus while an operation is pending must not be undone on refresh.
     unmount.emit_clicked();
-    let help = button(window.upcast_ref(), "OneDrive setup guide").unwrap();
-    assert!(help.grab_focus());
+    let update = button(window.upcast_ref(), "Check for updates").expect("update button");
+    assert!(update.grab_focus());
     pump_until("new mount preference awaiting service", || {
         ui.current()
             .is_some_and(|v| v.accounts[0].state == ConnectionState::Mounting)
     });
-    assert_eq!(gtk::prelude::RootExt::focus(&window), Some(help.upcast()));
+    assert_eq!(gtk::prelude::RootExt::focus(&window), Some(update.upcast()));
     // Actual rendered failures must preserve their causes, and a recovered
     // snapshot must clear both warnings without restarting the window.
     let saved = std::fs::read(state.join("accounts.json")).unwrap();
@@ -988,7 +988,20 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         })
     });
     let window = ui.window.upgrade().unwrap();
-    assert!(button(window.upcast_ref(), "Check for updates").is_some());
+    let update = button(window.upcast_ref(), "Check for updates").expect("update button");
+    assert_eq!(update.label().as_deref(), Some("Check for updates"));
+    assert!(update.is_sensitive());
+    let daily = window
+        .lookup_action("daily-updates")
+        .expect("daily update setting");
+    let daily_enabled = || daily.state().and_then(|state| state.get::<bool>());
+    assert_eq!(daily_enabled(), Some(false));
+    daily.activate(None);
+    assert_eq!(daily_enabled(), Some(true));
+    assert!(state.join("daily-update-check").is_file());
+    daily.activate(None);
+    assert_eq!(daily_enabled(), Some(false));
+    assert!(!state.join("daily-update-check").exists());
     assert!(
         displays_icon(window.upcast_ref(), "folder-remote-symbolic"),
         "connected account rows must not depend on a newly installed application icon cache"
