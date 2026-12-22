@@ -36,6 +36,12 @@ official GitHub release metadata, and asks before invoking the system package
 manager. Log out and back in once your files are saved and the update is
 installed. **Open release page** also works for source builds.
 
+Open the arrow beside **Check for updates** and enable **Check for updates
+daily** to receive a desktop notification when a newer release is available.
+The Cirrove tray process checks while you are logged in, including when the
+Cirrove window is closed. Use **Check for updates** in the window to install
+the release.
+
 To build a committed tree instead:
 
 ```sh

@@ -890,7 +890,7 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
     let connection = publish(
         state.clone(),
         revision.clone(),
-        state_dir,
+        state_dir.clone(),
         socket.clone(),
         redraw.clone(),
     )
@@ -920,6 +920,7 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
     // has not come up yet is a tray that never runs on half the desktops it is
     // installed on, so it waits instead and registers when one appears.
     tokio::spawn(follow_watcher(connection.clone()));
+    tokio::spawn(crate::daily_updates::watch(state_dir, connection.clone()));
 
     loop {
         match cirrove_service::Subscription::open(&socket).await {

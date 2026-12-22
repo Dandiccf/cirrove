@@ -177,10 +177,24 @@ impl Window {
             "../../../packaging/icons/scalable/apps/io.github.Dandiccf.Cirrove.svg"
         )));
         let mark = gtk::Image::from_gicon(&logo);
-        mark.set_pixel_size(24);
+        mark.set_pixel_size(28);
         brand.append(&mark);
-        let version = fill(&gettext("Version {}"), &[env!("CARGO_PKG_VERSION")]);
-        brand.append(&adw::WindowTitle::new(&gettext("Cirrove"), &version));
+        let wordmark = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        wordmark.set_valign(gtk::Align::Center);
+        let app_title = gtk::Label::builder()
+            .label(gettext("Cirrove"))
+            .xalign(0.0)
+            .build();
+        app_title.add_css_class("title-2");
+        let version = gtk::Label::builder()
+            .label(fill(&gettext("Version {}"), &[env!("CARGO_PKG_VERSION")]))
+            .xalign(0.0)
+            .build();
+        version.add_css_class("caption");
+        version.add_css_class("dim-label");
+        wordmark.append(&app_title);
+        wordmark.append(&version);
+        brand.append(&wordmark);
         header.set_title_widget(Some(&brand));
         let refresh_button = icon_button(
             "view-refresh-symbolic",
@@ -188,6 +202,13 @@ impl Window {
         );
         header.pack_end(&refresh_button);
         toolbar.add_top_bar(&header);
+        if matches!(backend, Backend::Demo) {
+            let preview = adw::Banner::builder()
+                .title(gettext("Interface preview · sample accounts"))
+                .revealed(true)
+                .build();
+            toolbar.add_top_bar(&preview);
+        }
         let banner = adw::Banner::builder()
             .title(gettext("Cirrove service is unavailable"))
             .button_label(gettext("Retry"))
@@ -228,7 +249,7 @@ impl Window {
             .xalign(0.0)
             .wrap(true)
             .build();
-        title.add_css_class("title-1");
+        title.add_css_class("title-4");
         let summary = gtk::Label::builder().xalign(0.0).wrap(true).build();
         summary.add_css_class("dim-label");
         overview.append(&title);
@@ -306,37 +327,6 @@ impl Window {
         empty_content.append(&empty_actions);
         empty.append(&empty_content);
         body.append(&empty);
-        let help = adw::PreferencesGroup::builder()
-            .title(gettext("Setup guides"))
-            .build();
-        let links = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .min_children_per_line(1)
-            .max_children_per_line(5)
-            .halign(gtk::Align::Start)
-            .build();
-        for (provider, url) in connect::provider_guides() {
-            let guide = gtk::LinkButton::with_label(url, &provider);
-            let name = fill(&gettext("{} setup guide"), &[&provider]);
-            guide.set_tooltip_text(Some(&name));
-            guide.update_property(&[gtk::accessible::Property::Label(&name)]);
-            guide.set_sensitive(!matches!(backend, Backend::Demo));
-            links.append(&guide);
-        }
-        help.add(&links);
-        body.append(&help);
-        let footer = gtk::Label::builder()
-            .label(gettext(if matches!(backend, Backend::Demo) {
-                n("Interface preview · sample accounts")
-            } else {
-                n("Files download when opened")
-            }))
-            .xalign(0.0)
-            .wrap(true)
-            .build();
-        footer.add_css_class("dim-label");
-        footer.add_css_class("caption");
-        body.append(&footer);
         let clamp = adw::Clamp::builder()
             .maximum_size(700)
             .tightening_threshold(560)
@@ -381,6 +371,7 @@ impl Window {
             closed: Cell::new(false),
         });
         ui.add_update_action(&header);
+        ui.add_guides_menu(&window, &header);
         let weak = Rc::downgrade(&ui);
         ui.refresh_button.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
@@ -426,6 +417,42 @@ impl Window {
         window.present();
         ui
     }
+
+    fn add_guides_menu(self: &Rc<Self>, window: &adw::ApplicationWindow, header: &adw::HeaderBar) {
+        let guides = connect::provider_guides();
+        let menu = gio::Menu::new();
+        for (index, (provider, _)) in guides.iter().enumerate() {
+            let item = gio::MenuItem::new(Some(provider), None);
+            item.set_action_and_target_value(
+                Some("win.open-guide"),
+                Some(&(index as u32).to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        let button = gtk::MenuButton::builder()
+            .label(gettext("Setup guides"))
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .build();
+        header.pack_start(&button);
+
+        let action = gio::SimpleAction::new("open-guide", Some(glib::VariantTy::UINT32));
+        action.set_enabled(!matches!(self.backend, Backend::Demo));
+        let ui = Rc::downgrade(self);
+        action.connect_activate(move |_, target| {
+            let Some(index) = target.and_then(|target| target.get::<u32>()) else {
+                return;
+            };
+            if let Some((_, url)) = guides.get(index as usize)
+                && gio::AppInfo::launch_default_for_uri(url, gio::AppLaunchContext::NONE).is_err()
+                && let Some(ui) = ui.upgrade()
+            {
+                ui.notify(&gettext("Could not open the setup guide."));
+            }
+        });
+        window.add_action(&action);
+    }
+
     /// Ask the session bus whether a tray host is running, and show or hide the
     /// notice. A bus that cannot be asked says nothing: not knowing is not the
     /// same as knowing there is none.

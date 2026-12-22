@@ -409,8 +409,8 @@ msgstr "Änderungen erneut an die Cloud senden"
 msgid "Setup guides"
 msgstr "Anleitungen"
 
-msgid "{} setup guide"
-msgstr "{}-Anleitung"
+msgid "Could not open the setup guide."
+msgstr "Die Anleitung konnte nicht geöffnet werden."
 
 msgid "Setup guide"
 msgstr "Anleitung"
@@ -488,9 +488,6 @@ msgid "Interface preview · sample accounts"
 msgstr "Vorschau der Oberfläche · Beispielkonten"
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:293
-msgid "Files download when opened"
-msgstr "Dateien werden beim Öffnen heruntergeladen"
-
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:452
 msgid "Could not read connection status. Try again."
 msgstr ""
@@ -2030,6 +2027,15 @@ msgstr "Freigegebener Dropbox-Ordner · Schreibgeschützt"
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Check for updates"
 msgstr "Nach Updates suchen"
+
+msgid "Check for updates daily"
+msgstr "Täglich nach Updates suchen"
+
+msgid "Update settings"
+msgstr "Update-Einstellungen"
+
+msgid "Could not save the update setting."
+msgstr "Die Update-Einstellung konnte nicht gespeichert werden."
 
 #: crates/cirrove-desktop/src/ui/package_updates.rs
 msgid "Cirrove is up to date."
