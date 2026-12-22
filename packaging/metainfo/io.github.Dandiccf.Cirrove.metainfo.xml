@@ -53,6 +53,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.5.1" date="2026-12-22" type="stable">
+      <description>
+        <p>Find updates and provider guides in the redesigned header and opt in to daily update notifications.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-21" type="stable">
       <description>
         <p>Check for package updates from Cirrove, see drive status in a refreshed desktop window, and get clearer guidance after browser sign-in.</p>
