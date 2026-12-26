@@ -644,11 +644,16 @@ linkage.
 The inventory rejects symbolic links inside unpacked crate trees and records
 relative paths ending in `.a`, `.lib`, `.dll`, `.so` (including versioned
 `.so.<N>` names), `.dylib`, `.exe`, `.o`, `.obj`, `.wasm` or `.rlib`, as well
-as files carrying ELF, `ar`, Mach-O, PE, COFF or WebAssembly headers. Another
+as loose files carrying common ELF, `ar`, single-architecture Mach-O, PE,
+standard COFF or core WebAssembly headers. Another
 2,815 matches in 11 unselected packages remain visible in both inventories.
 These include the two `winapi` target packages, eight `windows_*` crates and
-`wit-bindgen`. The Android `.aar` ZIP archive above falls outside the binary
-scan. Review all bundled sources and notices separately before publication.
+`wit-bindgen`. Compressed archives inside crates are not unpacked by the loose
+file scan (including the unselected Android `.aar` above, three test archives
+holding `libtest.a` in `system-deps 9.0.0`, and `gettext-1.0.tar.xz` in
+`gettext-sys 0.27.0`, which Fedora builds bypass in favor of system `gettext`
+and which carries upstream `.exe`/`.class` test fixtures). Review all bundled
+sources, nested archives and notices separately before public COPR submission.
 
 ### 3.4 Optional offline vendor tarball pruning
 

@@ -27,11 +27,8 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def has_binary_signature(path):
-    try:
-        with path.open("rb") as stream:
-            head = stream.read(512)
-    except OSError:
-        return False
+    with path.open("rb") as stream:
+        head = stream.read(512)
     if head.startswith((b"\x7fELF", b"!<arch>\n", b"\x00asm\x01\x00\x00\x00")):
         return True
     if len(head) >= 4 and head[:4] in MACH_O_MAGICS:
@@ -39,13 +36,10 @@ def has_binary_signature(path):
     if len(head) >= 64 and head[:2] == b"MZ":
         pe_offset = struct.unpack_from("<I", head, 0x3C)[0]
         if pe_offset < 1024 * 1024:
-            try:
-                with path.open("rb") as stream:
-                    stream.seek(pe_offset)
-                    if stream.read(4) == b"PE\x00\x00":
-                        return True
-            except OSError:
-                pass
+            with path.open("rb") as stream:
+                stream.seek(pe_offset)
+                if stream.read(4) == b"PE\x00\x00":
+                    return True
     if len(head) >= 20:
         machine, nsects, _, symptr, nsyms, optsize, _ = struct.unpack_from("<HHIIIHH", head, 0)
         if machine in COFF_MACHINES and 1 <= nsects <= 96 and optsize == 0 and (symptr == 0 or symptr >= 20):

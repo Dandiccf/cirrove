@@ -167,7 +167,8 @@ The [inventory](../scripts/rpm-source-inventory.py) compares directory
 names, manifest identities and declared registry package checksums against
 Cargo.lock. It compares all non-workspace names and versions with Cargo's
 resolution. It records the manifest license expression or license file and
-relative paths to matching notices and prebuilt binary filenames at any depth.
+relative paths to matching notices and prebuilt binaries (by filename or common
+binary header, rejecting symbolic links) at any depth.
 It does not recompute the original crate archives or inspect the contents of license texts. Build, test and
 platform-specific sources are included regardless of which binaries use them.
 
