@@ -1,8 +1,9 @@
 # Distribution and installation plan
 
-[0.5.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.0) is the regular
-release. It refreshes the desktop, adds a package updater and presents a
-clearer browser sign-in confirmation.
+[0.5.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.1) is the regular
+release. It refines the desktop header and update controls, adds SharePoint and
+conflict-preview tools, and hardens connection removal, accessibility and
+diagnostics.
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
 
@@ -519,13 +520,13 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.5.0 is the current regular release. The supported-release policy is the latest
+0.5.1 is the current regular release. The supported-release policy is the latest
 regular release and the one before it for one release cycle. This currently
-includes 0.4.0. The x86_64
+includes 0.5.0. The x86_64
 targets are Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and
 current Arch. See the [user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.5.0 RPMs. The
+Fedora 42 identifies the build environment for the 0.5.1 and 0.5.0 RPMs. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

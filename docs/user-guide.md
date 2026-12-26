@@ -18,7 +18,7 @@ and what has been checked against a real account, and what has not, in
 **Arch:** `cirrove` contains the service and command line,
 `cirrove-desktop` the settings window, tray and Files extension, and the
 optional `cirrove-dolphin` package the KF6 plugins. The
-[0.5.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.0) provides
+[0.5.1 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.1) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -28,10 +28,10 @@ previously. Existing accounts and local data stay in their configured state
 directory. See [retained-state upgrades](development.md#retained-state-upgrades)
 for backup and downgrade guidance.
 
-**Before testing the development build**, use separate state or keep
-a compatible backup with Cirrove stopped. The development service
-upgrades both the shared `metadata.db` and each account's local index
-when it opens them. Version 0.5.0 cannot open the upgraded database:
+**Before upgrading from 0.5.0 or testing a newer development build**, use
+separate state or keep a compatible backup with Cirrove stopped. Cirrove 0.5.1
+and newer builds upgrade both the shared `metadata.db` and each account's local
+index when they open them. Version 0.5.0 cannot open the upgraded database:
 starting the 0.5.0 service on upgraded state exits immediately with
 `unsupported database schema version` in the user journal, and
 `cirrove diagnose` reports the service as **not reachable** rather than
@@ -46,7 +46,7 @@ official GitHub release metadata, and asks before invoking the system package
 manager. Log out and back in once your files are saved and the update is
 installed. **Open release page** also works for source builds.
 
-In 0.5.0, check manually. In development builds after 0.5.0, open
+In 0.5.0, check manually. Starting with 0.5.1, open
 the arrow beside **Check for updates** and enable **Check for updates
 daily** to receive a desktop notification when a newer release is available.
 The Cirrove tray process checks while you are logged in, including when the
@@ -183,7 +183,7 @@ is the first published snapshot with the native iCloud adapter. It is also in
 this does not guarantee arbitrary-document fidelity or general reliability.
 New iCloud accounts start read-only. For a fresh isolated read-only trial,
 verify and install the core package using the
-[0.5.0 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.0).
+[0.5.1 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.1).
 Use an isolated test system. Create new private directories for state,
 socket and mount with mode `0700`. Substitute their absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -284,9 +284,9 @@ Cirrove to refresh). Deleting sends the item to the cloud's own recycle bin, not
 desktop's wastebasket -- Cirrove refuses a `.Trash` folder in the drive's root
 rather than pretend it has one. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 
-**Checking OneDrive access (development builds after 0.5.0).** Version 0.5.0
+**Checking OneDrive access (0.5.1 and later).** Version 0.5.0
 does not include **Check OneDrive access…** or `cirrove item-access`. In
-development builds of GNOME Files with
+0.5.1 and later builds of GNOME Files with
 the Cirrove extension, right-click one file or folder in a OneDrive mount
 and choose **Check OneDrive access…**. To check the open folder,
 right-click its background. This also works at the top of a mounted
@@ -776,8 +776,8 @@ If the first byte count is smaller than the second, check
 file again. Wait for completion and check the byte counts again.
 This command pins the file directly, even if a folder already covers it.
 
-**Current version cached temporarily** (a development feature added after
-0.5.0) means opening the file brought
+**Current version cached temporarily** (added in
+0.5.1) means opening the file brought
 all its bytes onto this computer, but Cirrove can reclaim that space.
 A pin can still cover an older version. Repeat the pin command above
 while connected, even if both byte counts are equal. Check that the
@@ -893,7 +893,7 @@ ready, transfer arrows while something is being fetched or sent, an
 exclamation mark when a person must act. Its menu opens each drive's folder,
 mounts and unmounts, and opens the window.
 
-**Linked library updates unavailable** (in development builds after 0.5.0)
+**Linked library updates unavailable** (in 0.5.1 and later)
 means the main OneDrive is connected,
 but Cirrove cannot check at least one linked library for changes. Shared
 folders may still open. If a listing looks stale, check the folder in the
@@ -905,7 +905,7 @@ An upload can fail if the cloud runs out of space or you lose write access.
 The cloud may still have an older version or no file at all. The window
 shows **Saves that did not reach the cloud** with a count. In the activity
 view, **saved here · upload failed** identifies a failed upload.
-Version 0.5.0 reports only the `failed` state; development builds after 0.5.0
+Version 0.5.0 reports only the `failed` state; 0.5.1 and later
 add the specific failure reasons below in `cirrove recent`, the window, the
 tray and **Recover local changes**. **No edit permission** means SharePoint reported that you could
 not edit the file at that step. A checkout or retention rule can also
@@ -1089,8 +1089,8 @@ If OneDrive refuses the new copy, run `cirrove recent work --limit 200`
 again. Use the **new copy’s UUID** to export it. You can also choose
 **Save a local copy…** in the window. Keep your earlier export.
 
-**Online location and folder-rights checks during Keep both copies (development
-builds after 0.5.0).** Version 0.5.0 performs neither of the checks in the
+**Online location and folder-rights checks during Keep both copies (0.5.1
+and later).** Version 0.5.0 performs neither of the checks in the
 next three paragraphs: in 0.5.0 `keep-both` queues copies directly from the
 local index and immediately marks the original saves `resolved` so they can
 no longer be exported under their original UUIDs, which is why every 0.5.0
@@ -1186,8 +1186,8 @@ or **Newer upload journal** (`newer_journal_schema`) means the running
 service cannot open that account's local data while the shared service
 database itself opened. Other accounts may still work. The affected
 account stays unmounted. A zero upload count cannot tell you whether
-the unopened journal holds pending work. (By contrast, if you run the
-development service and then downgrade to 0.5.0 on the same state
+the unopened journal holds pending work. (By contrast, if you run
+0.5.1 or a newer build and then downgrade to 0.5.0 on the same state
 directory, the upgraded shared `metadata.db` stops the entire 0.5.0
 `cirroved` process at startup with `unsupported database schema version`
 and `cirrove diagnose` reports **not reachable**; see [Installing](#installing).)
@@ -1361,8 +1361,8 @@ writable connection this can delete them in the cloud.
 
 ## Supported versions
 
-The current regular release is [0.5.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.0).
-Its predecessor [0.4.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.4.0)
+The current regular release is [0.5.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.1).
+Its predecessor [0.5.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.0)
 is also supported during this release cycle. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
@@ -1372,5 +1372,5 @@ The supported-release policy is the latest regular release and the one before
 it for one release cycle. Canary releases do not change that policy.
 The [distribution policy](distribution.md#supported-versions) covers x86_64
 on Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and current Arch.
-The 0.5.0 RPMs were built on Fedora 42. See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
+The 0.5.1 and 0.5.0 RPMs were built on Fedora 42. See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
 and [compatibility matrix](compatibility.md) for the versions and workflows tested.
