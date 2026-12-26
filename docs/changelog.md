@@ -3,20 +3,36 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
-## Unreleased
+## 0.6.0 — 2026-12-26
 
 - Package updates now switch to the newly installed version automatically when
   no files or folders are open on Cirrove drives and no transfers are running
   (restarting `cirroved.service` and reloading `cirrove-tray` and the Cirrove
   window in place). When open files or transfers are active, Cirrove keeps the
   drives undisturbed and adds a **Restart now** button to the update banner.
+- Fixed the `org.kde.StatusNotifierItem` `NewStatus(s)` D-Bus signal so strict
+  Qt and Quickshell tray hosts update Cirrove's visibility immediately after
+  startup. On Arch and Omarchy desktops, `cirrove-desktop` also ships an
+  opt-in native Omarchy bar panel (`/usr/lib/cirrove/cirrove-omarchy-panel enable`)
+  built on Omarchy's `Panel`, `PanelHero`, `PanelKeyCatcher` and
+  `CursorSurface` kit components.
+- Two-step sign-in and re-authentication dialogs keep their progress spinner
+  rotating across the trusted-device verification step on GTK 4.24 / libadwaita
+  1.10, and iCloud sign-in reports each verification, drive-access and
+  mount-reconnection step as it runs.
+- Browser OAuth callbacks bind both IPv4 (`127.0.0.1`) and IPv6 (`[::1]`)
+  loopback addresses and keep the local listener open for 30 minutes so
+  multi-factor sign-ins complete cleanly. Live OneDrive Personal (`consumers`)
+  sign-in, mounted reads and writes, offline edits and `keep-both` conflict
+  recovery across daemon restarts are now verified.
 - The systemd user service (`cirroved.service`) now uses `%S/cirrove` so its
   state directory follows `$XDG_STATE_HOME` directly, matching the `cirrove`
   command line and desktop app.
 - Set-aside local-data disposal (`cirrove local-data --discard-removed`) uses
-  kernel `openat2` mount-crossing and containment flags where supported, and
+  kernel `openat2` mount-crossing and containment flags where supported,
   existing SQLite `-wal` and `-shm` files are tightened to private `0600`
-  permissions on startup without interrupting database locks.
+  permissions on startup without interrupting database locks, and the D-Bus /
+  keyring stack is updated to `secret-service` 6.0 and `zbus` 6.9.
 - Closing desktop confirmation and inspection dialogs restores keyboard focus
   to the button that opened them, overflowing dialog lists in Cirrove and
   GNOME Files scroll with the `Up`, `Down`, `Home` and `End` keys, and

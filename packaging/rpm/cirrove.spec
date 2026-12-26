@@ -12,7 +12,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        0.6.0~dev
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -145,6 +145,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Sat Dec 26 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.6.0-1
+- Automatically restart idle service after updates, fix SNI NewStatus(s) signal and iCloud 2FA dialog spinner/progress, harden OAuth loopback callbacks, openat2 disposal and XDG_STATE_HOME systemd routing, and validate live OneDrive Personal conflict recovery.
+
 * Sat Dec 26 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.1-1
 - Refine desktop settings, add daily update checks, SharePoint drive-id and OneDrive item-access checks, and harden local recovery, accessibility and German translations.
 

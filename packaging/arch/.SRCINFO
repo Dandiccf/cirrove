@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
-	pkgver = 0.6.0dev
+	pkgver = 0.6.0
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -34,6 +34,7 @@ pkgname = cirrove-desktop
 	optdepends = gnome-shell-extension-appindicator: show the tray icon on GNOME
 	optdepends = nautilus-python: badges and Keep offline in Files
 	optdepends = cirrove-dolphin: badges and Keep offline in Dolphin
+	optdepends = python: enable the optional native Omarchy bar widget
 
 pkgname = cirrove-dolphin
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (Dolphin badges and offline actions)
