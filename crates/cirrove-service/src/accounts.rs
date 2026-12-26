@@ -731,6 +731,12 @@ pub async fn reauthenticate(
 /// The exact original settings are revalidated under the account operation lock
 /// after same-account session validation. Dropping this pending intent changes
 /// neither settings nor the mounted account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ICloudFinishStage {
+    CheckingDrive,
+    SavingAndMounting,
+}
+
 pub struct PendingICloudReauthentication {
     state: PathBuf,
     original: Account,
@@ -772,7 +778,16 @@ impl PendingICloudReauthentication {
         self.requested.unwrap_or(self.original.access)
     }
 
-    pub async fn finish(self, mut session: ICloudReadSession) -> Result<()> {
+    pub async fn finish(self, session: ICloudReadSession) -> Result<()> {
+        self.finish_with_progress(session, |_| {}).await
+    }
+
+    pub async fn finish_with_progress(
+        self,
+        mut session: ICloudReadSession,
+        mut progress: impl FnMut(ICloudFinishStage),
+    ) -> Result<()> {
+        progress(ICloudFinishStage::CheckingDrive);
         DesktopVault::reachable().await?;
         session
             .list_root()
@@ -780,6 +795,7 @@ impl PendingICloudReauthentication {
             .context("iCloud Drive root is unavailable")?;
         let snapshot = session.session_snapshot()?;
         self.validate_snapshot(&snapshot)?;
+        progress(ICloudFinishStage::SavingAndMounting);
         let Self {
             state,
             original,
@@ -1359,8 +1375,29 @@ pub async fn connect_icloud_with_session_and_access(
     label: String,
     mount_path: PathBuf,
     apple_id: String,
+    session: ICloudReadSession,
+    access: AccessMode,
+) -> Result<Account> {
+    connect_icloud_with_session_and_access_progress(
+        state,
+        label,
+        mount_path,
+        apple_id,
+        session,
+        access,
+        |_| {},
+    )
+    .await
+}
+
+pub async fn connect_icloud_with_session_and_access_progress(
+    state: PathBuf,
+    label: String,
+    mount_path: PathBuf,
+    apple_id: String,
     mut session: ICloudReadSession,
     access: AccessMode,
+    mut progress: impl FnMut(ICloudFinishStage),
 ) -> Result<Account> {
     if !valid_label(&label) {
         bail!("use a label of 1–48 letters, digits, hyphens or underscores");
@@ -1381,6 +1418,7 @@ pub async fn connect_icloud_with_session_and_access(
             bail!("this label or mount path is already configured");
         }
     }
+    progress(ICloudFinishStage::CheckingDrive);
     DesktopVault::reachable().await?;
     session
         .list_root()
@@ -1389,6 +1427,7 @@ pub async fn connect_icloud_with_session_and_access(
     let snapshot = session.session_snapshot()?;
     ICloudReadSession::from_session_snapshot(&snapshot, &apple_id)
         .context("signed-in Apple account does not match the selected identifier")?;
+    progress(ICloudFinishStage::SavingAndMounting);
     let account = Account {
         id: uuid::Uuid::new_v4().to_string(),
         label,

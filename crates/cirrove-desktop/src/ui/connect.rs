@@ -5,13 +5,15 @@
 //! same service code -- `accounts::begin_connect` and
 //! `PendingConnection::finish`. What the CLI asks on stdin, this asks with
 //! a list. Dropbox only offers its home drive, which is connected after consent.
-use super::{Backend, Window};
+use super::{Backend, BusySpinner, Window};
 use crate::i18n::{fill, gettext};
 use adw::prelude::*;
 use cirrove_auth::{AccessMode, AppRegistration};
 use cirrove_core::CancellationToken;
 use cirrove_icloud::{ICloudReadSession, SignInResponseError, SignInStep};
-use cirrove_service::accounts::{self, PendingConnection, PendingICloudReauthentication};
+use cirrove_service::accounts::{
+    self, ICloudFinishStage, PendingConnection, PendingICloudReauthentication,
+};
 use gtk::{gio, glib};
 use secrecy::SecretString;
 use std::{
@@ -79,7 +81,7 @@ struct Form {
     google_disclosure: gtk::Label,
     icloud_disclosure: gtk::Label,
     sign_in: gtk::Button,
-    spinner: gtk::Spinner,
+    spinner: BusySpinner,
     problem: gtk::Label,
     drives: gtk::ListBox,
     pending: RefCell<Option<PendingConnection>>,
@@ -157,7 +159,6 @@ impl Form {
     }
     fn set_busy(&self, busy: bool, message: &str) {
         *self.busy.borrow_mut() = busy;
-        self.spinner.set_visible(busy);
         self.spinner.set_spinning(busy);
         self.problem.set_label(message);
         self.problem.set_visible(!message.is_empty());
@@ -186,6 +187,14 @@ impl Form {
         self.folder.set_sensitive(choosing);
         self.writable.set_sensitive(choosing);
         self.check();
+    }
+
+    fn update_busy_message(&self, message: &str) {
+        if *self.busy.borrow() {
+            self.problem.remove_css_class("error");
+            self.problem.set_label(message);
+            self.problem.set_visible(!message.is_empty());
+        }
     }
 }
 
@@ -387,12 +396,12 @@ pub(super) fn present(ui: &Rc<Window>) {
     problem.add_css_class("error");
     let sign_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     sign_row.set_halign(gtk::Align::Center);
-    let spinner = gtk::Spinner::builder().visible(false).build();
+    let spinner = BusySpinner::new();
     let sign_in = gtk::Button::with_label(&gettext("Sign in with Microsoft"));
     sign_in.add_css_class("suggested-action");
     sign_in.add_css_class("pill");
     sign_in.set_sensitive(false);
-    sign_row.append(&spinner);
+    sign_row.append(spinner.widget());
     sign_row.append(&sign_in);
     disclosures.add(&google_disclosure);
     disclosures.add(&icloud_disclosure);
@@ -906,7 +915,8 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
         AccessMode::ReadOnly
     };
     let waiting = form.icloud_session.borrow_mut().take();
-    let secret = if waiting.is_some() {
+    let verifying_code = waiting.is_some();
+    let secret = if verifying_code {
         let code = SecretString::new(form.apple_code.text().to_string().into());
         form.apple_code.set_text("");
         code
@@ -915,9 +925,15 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
         form.apple_password.set_text("");
         password
     };
-    form.set_busy(true, &gettext("Signing in to iCloud…"));
+    let initial_status = if verifying_code {
+        gettext("Verifying trusted-device code…")
+    } else {
+        gettext("Signing in to iCloud…")
+    };
+    form.set_busy(true, &initial_status);
     let state = state.to_path_buf();
     let cancel = form.cancel.clone();
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current().block_on(async move {
@@ -931,12 +947,32 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
                         cirrove_auth::DesktopVault::reachable().await?;
                         let mut attempt = ICloudConnectionAttempt { session: ICloudReadSession::new()?, label, folder, apple_id, access };
                         if matches!(attempt.session.sign_in(&attempt.apple_id, &secret).await?, SignInStep::NeedsTrustedDeviceCode) {
+                            let _ = progress_tx.send(gettext("Requesting trusted-device code…"));
                             attempt.session.request_trusted_device_code().await?;
                             return Ok(ICloudOutcome::NeedsCode(Box::new(attempt)));
                         }
                         attempt
                     };
-                    let account = accounts::connect_icloud_with_session_and_access(state, attempt.label, attempt.folder, attempt.apple_id, attempt.session, attempt.access).await?;
+                    let account = accounts::connect_icloud_with_session_and_access_progress(
+                        state,
+                        attempt.label,
+                        attempt.folder,
+                        attempt.apple_id,
+                        attempt.session,
+                        attempt.access,
+                        |stage| {
+                            let text = match stage {
+                                ICloudFinishStage::CheckingDrive => {
+                                    gettext("Checking iCloud Drive access…")
+                                }
+                                ICloudFinishStage::SavingAndMounting => {
+                                    gettext("Saving session and mounting drive…")
+                                }
+                            };
+                            let _ = progress_tx.send(text);
+                        },
+                    )
+                    .await?;
                     Ok::<_, anyhow::Error>(ICloudOutcome::Connected(account.label, account.mount_path, account.access))
                 } => result,
             }
@@ -948,6 +984,12 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
     glib::spawn_future_local(async move {
         if form.cancel.is_cancelled() {
             return;
+        }
+        while let Some(stage) = progress_rx.recv().await {
+            if form.cancel.is_cancelled() {
+                return;
+            }
+            form.update_busy_message(&stage);
         }
         let result = receive.await;
         if form.cancel.is_cancelled() {
@@ -1101,7 +1143,7 @@ struct ICloudReauthForm {
     password: adw::PasswordEntryRow,
     code: adw::PasswordEntryRow,
     button: gtk::Button,
-    spinner: gtk::Spinner,
+    spinner: BusySpinner,
     problem: gtk::Label,
     session: RefCell<Option<ICloudReauthAttempt>>,
     pending: RefCell<Option<PendingICloudReauthentication>>,
@@ -1127,7 +1169,6 @@ impl ICloudReauthForm {
         self.busy.set(busy);
         self.password.set_sensitive(!busy);
         self.code.set_sensitive(!busy);
-        self.spinner.set_visible(busy);
         self.spinner.set_spinning(busy);
         self.problem.set_label(issue);
         self.problem.set_visible(!issue.is_empty());
@@ -1137,6 +1178,14 @@ impl ICloudReauthForm {
             self.problem.add_css_class("error");
         }
         self.check();
+    }
+
+    fn update_busy_message(&self, message: &str) {
+        if self.busy.get() {
+            self.problem.remove_css_class("error");
+            self.problem.set_label(message);
+            self.problem.set_visible(!message.is_empty());
+        }
     }
 }
 
@@ -1197,11 +1246,11 @@ pub(super) fn present_icloud_reauth(ui: &Rc<Window>, id: &str, requested: Option
     actions.add(&note);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.set_halign(gtk::Align::End);
-    let spinner = gtk::Spinner::builder().visible(false).build();
+    let spinner = BusySpinner::new();
     let button = gtk::Button::with_label(&gettext("Sign in again"));
     button.add_css_class("suggested-action");
     button.set_sensitive(false);
-    row.append(&spinner);
+    row.append(spinner.widget());
     row.append(&button);
     let problem = gtk::Label::builder()
         .wrap(true)
@@ -1305,7 +1354,8 @@ fn start_icloud_reauth(
     if waiting.is_none() && pending.is_none() {
         return;
     }
-    let secret = if waiting.is_some() {
+    let verifying_code = waiting.is_some();
+    let secret = if verifying_code {
         let code = SecretString::new(form.code.text().to_string().into());
         form.code.set_text("");
         code
@@ -1314,8 +1364,14 @@ fn start_icloud_reauth(
         form.password.set_text("");
         password
     };
-    form.set_busy(true, &gettext("Signing in to iCloud…"));
+    let initial_status = if verifying_code {
+        gettext("Verifying trusted-device code…")
+    } else {
+        gettext("Signing in to iCloud…")
+    };
+    form.set_busy(true, &initial_status);
     let cancel = form.cancel.clone();
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current().block_on(async move {
@@ -1323,19 +1379,34 @@ fn start_icloud_reauth(
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("iCloud sign-in cancelled")),
                 result = async move {
                     let attempt = if let Some(mut attempt) = waiting {
-                        attempt.session.verify_trusted_device_code(&secret).await?; attempt
+                        attempt.session.verify_trusted_device_code(&secret).await?;
+                        attempt
                     } else {
                         let pending = pending.ok_or_else(|| anyhow::anyhow!("iCloud sign-in intent is unavailable"))?;
                         cirrove_auth::DesktopVault::reachable().await?;
                         let mut attempt = ICloudReauthAttempt { session: ICloudReadSession::new()?, pending };
                         if matches!(attempt.session.sign_in(attempt.pending.apple_id(), &secret).await?, SignInStep::NeedsTrustedDeviceCode) {
+                            let _ = progress_tx.send(gettext("Requesting trusted-device code…"));
                             attempt.session.request_trusted_device_code().await?;
                             return Ok(ICloudReauthOutcome::NeedsCode(Box::new(attempt)));
                         }
                         attempt
                     };
                     let access = attempt.pending.access();
-                    attempt.pending.finish(attempt.session).await?;
+                    attempt
+                        .pending
+                        .finish_with_progress(attempt.session, |stage| {
+                            let text = match stage {
+                                ICloudFinishStage::CheckingDrive => {
+                                    gettext("Checking iCloud Drive access…")
+                                }
+                                ICloudFinishStage::SavingAndMounting => {
+                                    gettext("Saving session and reconnecting drive…")
+                                }
+                            };
+                            let _ = progress_tx.send(text);
+                        })
+                        .await?;
                     Ok::<_, anyhow::Error>(ICloudReauthOutcome::Done(access))
                 } => result,
             }
@@ -1348,6 +1419,12 @@ fn start_icloud_reauth(
     let label = label.to_owned();
     let id = id.to_owned();
     glib::spawn_future_local(async move {
+        while let Some(stage) = progress_rx.recv().await {
+            if form.cancel.is_cancelled() {
+                return;
+            }
+            form.update_busy_message(&stage);
+        }
         let result = receive.await;
         if form.cancel.is_cancelled() {
             return;
@@ -1572,5 +1649,81 @@ mod tests {
             child = current.next_sibling();
         }
         None
+    }
+
+    fn pump_for(duration: std::time::Duration) {
+        let until = std::time::Instant::now() + duration;
+        while std::time::Instant::now() < until {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn capture_widget_bytes(
+        widget: &gtk::Widget,
+        window: &adw::ApplicationWindow,
+    ) -> Option<Vec<u8>> {
+        let width = widget.width().max(1);
+        let height = widget.height().max(1);
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(widget)).snapshot(&snapshot, width as f64, height as f64);
+        let node = snapshot.to_node()?;
+        let texture = window.renderer()?.render_texture(node, None);
+        Some(texture.save_to_png_bytes().to_vec())
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn second_busy_cycle_keeps_spinner_animating() {
+        adw::init().expect("display");
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_enable_animations(true);
+        }
+        let window = adw::ApplicationWindow::builder()
+            .default_width(480)
+            .default_height(430)
+            .content(&gtk::Label::new(Some("host")))
+            .build();
+        window.present();
+
+        let spinner = super::super::BusySpinner::new();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.append(spinner.widget());
+        row.append(&gtk::Button::with_label("Verify code"));
+        let dialog = adw::Dialog::builder()
+            .title("Sign in to iCloud again")
+            .content_width(360)
+            .content_height(220)
+            .child(&row)
+            .build();
+        dialog.present(Some(&window));
+        pump_for(std::time::Duration::from_millis(250));
+
+        // First busy cycle (password submission), then idle while entering 2FA code.
+        spinner.set_spinning(true);
+        pump_for(std::time::Duration::from_millis(500));
+        spinner.set_spinning(false);
+        pump_for(std::time::Duration::from_millis(200));
+
+        // Second busy cycle (2FA code confirmation + ~12s drive check / remount).
+        spinner.set_spinning(true);
+        pump_for(std::time::Duration::from_millis(450));
+
+        let mut frames = std::collections::BTreeSet::new();
+        for _ in 0..7 {
+            pump_for(std::time::Duration::from_millis(95));
+            if let Some(bytes) = capture_widget_bytes(spinner.widget(), &window) {
+                frames.insert(bytes);
+            }
+        }
+        dialog.close();
+        window.close();
+        assert!(
+            frames.len() >= 2,
+            "spinner froze on its second busy cycle: captured only {} distinct frame(s)",
+            frames.len()
+        );
     }
 }
