@@ -43,6 +43,54 @@ fn literal_text(text: &str) -> String {
     )
 }
 
+#[derive(Clone)]
+pub(super) struct BusySpinner {
+    slot: gtk::Box,
+    active: Rc<Cell<bool>>,
+}
+
+impl BusySpinner {
+    pub(super) fn new() -> Self {
+        Self {
+            slot: gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .valign(gtk::Align::Center)
+                .visible(false)
+                .build(),
+            active: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub(super) fn widget(&self) -> &gtk::Widget {
+        self.slot.upcast_ref()
+    }
+
+    /// Mounts a fresh `gtk::Spinner` on every idle-to-busy transition and drops
+    /// it when returning to idle. Reusing an unmapped `gtk::Spinner` across a
+    /// second busy phase in GTK 4.24 / libadwaita 1.10 leaves its CSS rotation
+    /// stuck on a single static frame.
+    pub(super) fn set_spinning(&self, busy: bool) {
+        if self.active.replace(busy) == busy {
+            return;
+        }
+        while let Some(child) = self.slot.first_child() {
+            if let Some(spinner) = child.downcast_ref::<gtk::Spinner>() {
+                spinner.set_spinning(false);
+            }
+            self.slot.remove(&child);
+        }
+        if busy {
+            let spinner = gtk::Spinner::builder()
+                .spinning(true)
+                .visible(true)
+                .valign(gtk::Align::Center)
+                .build();
+            self.slot.append(&spinner);
+        }
+        self.slot.set_visible(busy);
+    }
+}
+
 struct AccountRow {
     row: adw::ExpanderRow,
     icon: gtk::Image,
@@ -51,7 +99,7 @@ struct AccountRow {
     open: gtk::Button,
     sign_in: gtk::Button,
     renew_session: gtk::Button,
-    spinner: gtk::Spinner,
+    spinner: BusySpinner,
     status: adw::ActionRow,
     location: adw::ActionRow,
     storage: adw::ActionRow,
@@ -1348,8 +1396,8 @@ impl Window {
         indicator.add_css_class("cirrove-state");
         tile.add_overlay(&indicator);
         row.add_prefix(&tile);
-        let spinner = gtk::Spinner::new();
-        row.add_suffix(&spinner);
+        let spinner = BusySpinner::new();
+        row.add_suffix(spinner.widget());
         let open = icon_button("folder-open-symbolic", &gettext("Open in Files"));
         open.add_css_class("flat");
         row.add_suffix(&open);
@@ -1843,8 +1891,6 @@ impl Window {
         row.renew_session.set_sensitive(idle);
         row.spinner
             .set_spinning(writing.is_some() || card.state.busy());
-        row.spinner
-            .set_visible(writing.is_some() || card.state.busy());
         row.location
             .set_subtitle(&card.mount_path.to_string_lossy());
         row.identity

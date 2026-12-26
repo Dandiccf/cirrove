@@ -91,6 +91,8 @@ jobs:
         run: timeout 30s xvfb-run -a dbus-run-session -- cargo test -p cirrove-desktop --lib --locked ui::native_import::tests::native_import_chooser_filter_accepts_case_variants_only -- --ignored --exact --test-threads=1
       - name: Same-name drive rows select the displayed library
         run: timeout 30s xvfb-run -a dbus-run-session -- cargo test -p cirrove-desktop --lib --locked ui::connect::tests::same_name_library_rows_activate_the_displayed_drive -- --ignored --exact --test-threads=1
+      - name: Dialog spinner keeps animating across a second busy phase
+        run: timeout 30s xvfb-run -a dbus-run-session -- cargo test -p cirrove-desktop --lib --locked ui::connect::tests::second_busy_cycle_keeps_spinner_animating -- --ignored --exact --test-threads=1
       # Keep the ten read-only receipt arms out of the main group budget.
       # The 25-scenario group takes ~29-31 s on a shared runner and gets 90 s.
       - name: Read-only recovery verifies exact saved and working receipts
