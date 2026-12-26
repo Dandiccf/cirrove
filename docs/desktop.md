@@ -609,6 +609,25 @@ availability details and Cirrove's branded badges through a companion generic
 file-provider API. Stock Strata 0.20.1 does not yet expose that API. The isolated
 preview does not replace a working file manager or install global custom actions.
 
+## Native Omarchy bar panel
+
+On Arch/Omarchy desktops, `cirrove-desktop` ships an opt-in Quickshell bar
+widget (`cirrove.tray`) built on Omarchy's `Panel`, `PanelHero`,
+`PanelKeyCatcher` and `CursorSurface` components and following live
+`bar.foreground`, `barForeground`, `bar.urgent` and `Commons.Color.popups`
+tokens:
+
+```sh
+/usr/lib/cirrove/cirrove-omarchy-panel enable
+/usr/lib/cirrove/cirrove-omarchy-panel status
+```
+
+Enabling the widget places `cirrove.tray` in the Omarchy bar and adds `cirrove`
+to `omarchy.tray` `hidden` so the generic `StatusNotifierItem` icon is not shown
+twice while `cirrove-tray` continues serving privacy-filtered recent activity.
+Run `/usr/lib/cirrove/cirrove-omarchy-panel disable` to remove the native panel
+and restore the standard system-tray icon.
+
 
 ## Explicit native replacement jobs
 

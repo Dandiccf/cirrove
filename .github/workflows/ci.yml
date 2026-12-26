@@ -268,6 +268,8 @@ jobs:
         run: CIRROVE_REQUIRE_NAUTILUS=1 /usr/bin/python3 scripts/test-nautilus-extension.py
       - name: Folio plugin commands use Cirrove's local control socket
         run: python3 scripts/test-folio-plugin.py
+      - name: Native Omarchy bar widget follows shell design tokens and UI safety rules
+        run: python3 scripts/test-omarchy-plugin.py
       - name: Nothing is reachable only through one file manager
         run: python3 scripts/test-file-manager-docs.py
       - name: Google release evidence and the unpublished OAuth site stay coherent
@@ -394,10 +396,12 @@ jobs:
           appstreamcli validate --no-net /usr/share/metainfo/io.github.Dandiccf.Cirrove.metainfo.xml
           test -f /usr/share/icons/hicolor/scalable/apps/io.github.Dandiccf.Cirrove-attention.svg
           test -f /usr/share/nautilus-python/extensions/cirrove.py
+          test -x /usr/lib/cirrove/cirrove-omarchy-panel
+          test -f /usr/share/cirrove/omarchy/cirrove.tray/manifest.json
           test -f /usr/lib/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so
           test -f /usr/lib/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           pacman -Rns --noconfirm cirrove-dolphin cirrove-desktop cirrove
-          for f in /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
+          for f in /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/cirrove/cirrove-omarchy-panel /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
             ! test -e "$f" || { echo "$f survived removal"; exit 1; }
           done
 

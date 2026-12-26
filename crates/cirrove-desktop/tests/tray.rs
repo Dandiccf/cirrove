@@ -218,3 +218,32 @@ async fn the_attention_icon_is_answered_and_not_empty() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "needs a session bus; CI provides a private one"]
+async fn sni_introspection_declares_new_status_with_its_string_argument() {
+    // Qt StatusNotifierItem hosts (KDE Plasma, Quickshell on Omarchy) bind
+    // D-Bus signals by exact argument signature: NewStatus carries `(s)`,
+    // whereas NewIcon, NewAttentionIcon, NewTitle and NewToolTip carry `()`.
+    // Emitting NewStatus with `()` leaves a host that first read `Passive`
+    // permanently stuck in `Passive` after accounts arrive.
+    let connection = tray::publish_for_test()
+        .await
+        .expect("could not publish the item on the session bus");
+    let introspectable = zbus::Proxy::new(
+        &connection,
+        connection.unique_name().expect("no unique name").clone(),
+        "/StatusNotifierItem",
+        "org.freedesktop.DBus.Introspectable",
+    )
+    .await
+    .expect("no introspectable proxy");
+    let xml: String = introspectable
+        .call("Introspect", &())
+        .await
+        .expect("Introspect failed");
+    assert!(
+        xml.contains("<signal name=\"NewStatus\">") && xml.contains("type=\"s\""),
+        "StatusNotifierItem must declare NewStatus(s) in Introspect XML: {xml}"
+    );
+}

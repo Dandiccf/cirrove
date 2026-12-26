@@ -1,0 +1,58 @@
+{
+  "tooltip.ready": {
+    "one": "Cirrove · %1 drive ready",
+    "other": "Cirrove · %1 drives ready"
+  },
+  "tooltip.working": "Cirrove · Synchronizing drives…",
+  "tooltip.attention": "Cirrove · Needs attention",
+  "tooltip.idle": "Cirrove · No active drives",
+  "tooltip.offline": "Cirrove · Service not running",
+  "panel.drivesSection": "Cloud drives",
+  "panel.settings": "Open Cirrove",
+  "panel.refresh": "Refresh status",
+  "panel.restartBanner": "A newer Cirrove version is installed.",
+  "panel.restartNow": "Restart service",
+  "panel.serviceStopped": "The Cirrove background service is not running.",
+  "panel.startService": "Start service",
+  "panel.empty": "No cloud drives connected yet.",
+  "panel.connectDrive": "Connect drive…",
+  "summary.allReady": {
+    "one": "%1 drive ready",
+    "other": "All %1 drives ready"
+  },
+  "summary.attention": {
+    "one": "%1 drive needs attention",
+    "other": "%1 drives need attention"
+  },
+  "summary.working": {
+    "one": "%1 drive synchronizing…",
+    "other": "%1 drives synchronizing…"
+  },
+  "summary.partial": "%1 of %2 drives mounted",
+  "state.ready": "Ready",
+  "state.updating": "Updating or offline",
+  "state.signIn": "Sign-in required",
+  "state.linkedWarning": "Shared root limited",
+  "state.unmounted": "Unmounted",
+  "state.attention": "Needs review",
+  "drive.items": {
+    "one": "%1 indexed item",
+    "other": "%1 indexed items"
+  },
+  "drive.failedUploads": {
+    "one": "%1 refused or conflicted save",
+    "other": "%1 refused or conflicted saves"
+  },
+  "drive.stuckChanges": {
+    "one": "%1 change not applied",
+    "other": "%1 changes not applied"
+  },
+  "drive.pendingTransfers": {
+    "one": "%1 transfer in flight",
+    "other": "%1 transfers in flight"
+  },
+  "drive.openFolder": "Open folder",
+  "drive.mount": "Mount",
+  "drive.unmount": "Unmount",
+  "drive.review": "Review in Cirrove"
+}
