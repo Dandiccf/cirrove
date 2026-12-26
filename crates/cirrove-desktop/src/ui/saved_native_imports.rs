@@ -104,6 +104,9 @@ impl Window {
                 return;
             };
             ui.end_operation();
+            if let Some(view) = ui.current() {
+                ui.render(view);
+            }
             if !ui.card(&selected.id).is_some_and(|current| {
                 current.can_list_native_imports()
                     && current.same_native_import_connection(&selected)

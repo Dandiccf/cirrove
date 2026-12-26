@@ -1747,12 +1747,47 @@ if Nautilus is not None:
 
             # Do not keep the window alive through its own callbacks.
             def escape(controller, key, _code, state):
+                win = controller.get_widget()
                 if key == Gdk.KEY_Escape:
-                    controller.get_widget().close()
+                    win.close()
                     return True
                 if isinstance(state, int) or hasattr(Gdk, "ModifierType"):
                     mods = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK
                     if not bool(state & mods):
+                        if (
+                            not bool(state & Gdk.ModifierType.SHIFT_MASK)
+                            and win is not None
+                            and win.get_focus() == scroll
+                            and scroll.get_focusable()
+                        ):
+                            lower, upper, page, step_inc, cur = (
+                                vadj.get_lower(),
+                                vadj.get_upper(),
+                                vadj.get_page_size(),
+                                vadj.get_step_increment(),
+                                vadj.get_value(),
+                            )
+                            if (
+                                all(isinstance(v, (int, float)) for v in (lower, upper, page, cur))
+                                and upper > page + 1.0
+                                and page > 0.0
+                            ):
+                                max_val = max(lower, upper - page)
+                                base_step = step_inc if isinstance(step_inc, (int, float)) else 0.0
+                                step = max(base_step, max(page * 0.2, 24.0))
+                                target = None
+                                if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+                                    target = min(max_val, max(lower, cur + step))
+                                elif key in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                                    target = min(max_val, max(lower, cur - step))
+                                elif key in (Gdk.KEY_Home, Gdk.KEY_KP_Home):
+                                    target = lower
+                                elif key in (Gdk.KEY_End, Gdk.KEY_KP_End):
+                                    target = max_val
+                                if target is not None:
+                                    if abs(target - cur) > 1e-6:
+                                        vadj.set_value(target)
+                                    return True
                         if key == Gdk.KEY_ISO_Left_Tab or (
                             key in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab)
                             and bool(state & Gdk.ModifierType.SHIFT_MASK)

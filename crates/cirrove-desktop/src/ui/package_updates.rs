@@ -85,6 +85,10 @@ impl Window {
         let runtime = runtime.clone();
         let window = Rc::downgrade(self);
         button.connect_clicked(move |button| {
+            let restore_focus = button.root().is_some_and(|root| {
+                gtk::prelude::RootExt::focus(&root).as_ref()
+                    == Some(button.upcast_ref::<gtk::Widget>())
+            });
             button.set_sensitive(false);
             let check = runtime.spawn(package_update::available(env!("CARGO_PKG_VERSION")));
             let button = button.downgrade();
@@ -96,6 +100,15 @@ impl Window {
                 };
                 if let Some(button) = button.upgrade() {
                     button.set_sensitive(true);
+                    if restore_focus
+                        && button.is_mapped()
+                        && ui
+                            .window
+                            .upgrade()
+                            .is_some_and(|w| gtk::prelude::RootExt::focus(&w).is_none())
+                    {
+                        let _ = button.grab_focus();
+                    }
                 }
                 match result {
                     Ok(Ok(Some(update))) => ui.offer_update(&update),
