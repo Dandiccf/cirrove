@@ -37,7 +37,7 @@ private information. Keep the entire state directory private. In
 `--state-dir ~/.local/state/cirrove` explicitly, whereas CLI and desktop
 commands default to `$XDG_STATE_HOME/cirrove` when `XDG_STATE_HOME` is set
 unless `--state-dir ~/.local/state/cirrove` (or `--state ~/.local/state/cirrove`
-for offline recovery commands) is supplied; development builds after 0.5.1 use
+for offline recovery commands) is supplied; 0.6.0 and later use
 `--state-dir %S/cirrove` in `cirroved.service` so the user unit follows
 `$XDG_STATE_HOME` as well.
 
