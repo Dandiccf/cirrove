@@ -76,6 +76,7 @@ import json
 from pathlib import Path
 
 reviewed = {
+    "aws-lc-sys-0.45.0": ["builder/prebuilt-nasm/*.obj"],
     "ring-0.17.14": ["pregenerated/*.o"],
     "system-deps-7.0.8": ["src/tests/lib/libteststatic.a"],
     "system-deps-9.0.0": ["src/tests/lib/libteststatic.a", "src/tests/uninstalled/lib/libtest.a"],

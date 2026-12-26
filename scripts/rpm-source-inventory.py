@@ -7,13 +7,52 @@ to the supplied build tree and do not determine which code is linked.
 import argparse
 import json
 from pathlib import Path
+import re
+import struct
 import sys
 import tomllib
 
 from licence_policy import acceptable
 
-BINARY_SUFFIXES = {".a", ".lib", ".dll", ".so", ".dylib", ".exe", ".o", ".wasm", ".rlib"}
+BINARY_SUFFIXES = {".a", ".lib", ".dll", ".so", ".dylib", ".exe", ".o", ".obj", ".wasm", ".rlib"}
+VERSIONED_SO = re.compile(r"\.so(\.\d+)+$", re.IGNORECASE)
+MACH_O_MAGICS = {
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+}
+COFF_MACHINES = {0x014C, 0x8664, 0xAA64, 0x01C0, 0x01C4}
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def has_binary_signature(path):
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(512)
+    except OSError:
+        return False
+    if head.startswith((b"\x7fELF", b"!<arch>\n", b"\x00asm\x01\x00\x00\x00")):
+        return True
+    if len(head) >= 4 and head[:4] in MACH_O_MAGICS:
+        return True
+    if len(head) >= 64 and head[:2] == b"MZ":
+        pe_offset = struct.unpack_from("<I", head, 0x3C)[0]
+        if pe_offset < 1024 * 1024:
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(pe_offset)
+                    if stream.read(4) == b"PE\x00\x00":
+                        return True
+            except OSError:
+                pass
+    if len(head) >= 20:
+        machine, nsects, _, symptr, nsyms, optsize, _ = struct.unpack_from("<HHIIIHH", head, 0)
+        if machine in COFF_MACHINES and 1 <= nsects <= 96 and optsize == 0 and (symptr == 0 or symptr >= 20):
+            size = path.stat().st_size
+            if 20 + nsects * 40 <= size and (symptr == 0 or symptr + nsyms * 18 <= size):
+                return True
+    return False
 
 
 def read_toml(path):
@@ -44,13 +83,17 @@ def entry(root, directory, locked):
     notices = []
     binaries = []
     for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"{relative}: unexpected symbolic link {path.relative_to(directory).as_posix()}")
         if not path.is_file():
             continue
         if path.name.upper().startswith(
             ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE")
         ):
             notices.append(path.relative_to(directory).as_posix())
-        if path.suffix.lower() in BINARY_SUFFIXES:
+        if (path.suffix.lower() in BINARY_SUFFIXES
+                or VERSIONED_SO.search(path.name)
+                or has_binary_signature(path)):
             binaries.append(path.relative_to(directory).as_posix())
     return dict(name=locked["name"], version=locked["version"], source=relative,
                 license=license_id, license_file=license_file, notices=sorted(notices),

@@ -67,7 +67,7 @@ impl Library {
     async fn new(dir: &Path) -> Self {
         let mount = dir.join("mount");
         std::fs::create_dir(&mount).unwrap();
-        let state = dir.join("state");
+        let state = dir.join("st");
         cirrove_service::private_dir(&state).unwrap();
         let mut config = account(&mount);
         config.label = LABEL.into();
@@ -222,9 +222,9 @@ async fn inquiry(socket: &Path, path: &str, destination: Option<&str>) -> String
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires synthetic kernel FUSE and loopback Graph"]
 async fn real_sharepoint_move_out_of_read_only_parent_checks_file_and_destination() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new().prefix("sp-").tempdir().unwrap();
     let library = Library::new(temp.path()).await;
-    let daemon = library.start(&temp.path().join("state")).await;
+    let daemon = library.start(&temp.path().join("st")).await;
     for (source, destination, expected) in [
         ("Read/direct.txt", "Read", "No Add right reported here"),
         ("Read/delete.txt", "Inbox", "no edit right on the source"),
@@ -310,8 +310,8 @@ assert os.listdir("Inbox") == ["direct.txt"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires synthetic kernel FUSE and loopback Graph"]
 async fn real_sharepoint_maskless_root_keeps_refused_create_exportable_across_restart() {
-    let temp = tempfile::tempdir().unwrap();
-    let state = temp.path().join("state");
+    let temp = tempfile::Builder::new().prefix("sp-").tempdir().unwrap();
+    let state = temp.path().join("st");
     let library = Library::new(temp.path()).await;
     let daemon = library.start(&state).await;
     let output = inquiry(&daemon.socket, ".", None).await;

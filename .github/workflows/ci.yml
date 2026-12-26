@@ -518,9 +518,8 @@ jobs:
           # %prep without requiring the distribution's Rust packages.
           rpmbuild -rp --nodeps --define "_topdir $work/check" "$work"/source/*.src.rpm
           cd "$work"/check/BUILD/cirrove-*-build/cirrove-*
-          export CARGO_HOME="$work/empty-cargo"
-          cargo metadata --format-version 1 --frozen > "$work/metadata.json"
-          cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+          CARGO_HOME="$work/empty-cargo" cargo metadata --format-version 1 --frozen > "$work/metadata.json"
+          CARGO_HOME="$work/empty-cargo" cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
             --edges normal,build --prefix none --format '{p}' > "$work/build-tree"
           python3 scripts/test-rpm-source-inventory.py
           python3 scripts/rpm-source-inventory.py . --metadata "$work/metadata.json" \
@@ -529,8 +528,8 @@ jobs:
           scripts/build-rpm-package.sh --offline-srpm --copr "$work/copr-source"
           rpmbuild -rp --nodeps --define "_topdir $work/copr-check" "$work"/copr-source/*.src.rpm
           cd "$work"/copr-check/BUILD/cirrove-*-build/cirrove-*
-          cargo metadata --format-version 1 --frozen > "$work/copr-metadata.json"
-          cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+          CARGO_HOME="$work/empty-cargo-copr" cargo metadata --format-version 1 --frozen > "$work/copr-metadata.json"
+          CARGO_HOME="$work/empty-cargo-copr" cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
             --edges normal,build --prefix none --format '{p}' > "$work/copr-build-tree"
           python3 scripts/rpm-source-inventory.py . --metadata "$work/copr-metadata.json" \
             --build-tree "$work/copr-build-tree" --enforce-copr-policy \
@@ -538,7 +537,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rpm-source-review
-          path: target/rpm-source-inventory.json
+          path: |
+            target/rpm-source-inventory.json
+            target/rpm-copr-source-inventory.json
           if-no-files-found: error
       # The packages are the artefact a release takes and a VM installs; every
       # push leaves a set to download.

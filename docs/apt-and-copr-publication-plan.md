@@ -197,8 +197,8 @@ SIGNER_GNUPGHOME="/srv/cirrove-signer-gnupg"
 SUBKEY_FPR="<40-HEX-CHAR-SIGNING-SUBKEY-FINGERPRINT>"
 KEYRING_PUB="$APT_STATE/keys/cirrove-archive-keyring.gpg"
 
-VER="0.5.1-1"
-PREV_VER="0.5.0-1"
+VER="0.6.0-1"
+PREV_VER="0.5.1-1"
 INCOMING="$APT_STATE/incoming/$VER"
 CORE_DEB="$INCOMING/cirrove_${VER}_amd64.deb"
 DESKTOP_DEB="$INCOMING/cirrove-desktop_${VER}_amd64.deb"
@@ -626,25 +626,29 @@ the 0.5.1 sources at `52503d41` (`Cargo.lock` with 453 registry crates plus
 
 #### Binary files in the Linux build tree
 
-The original 0.5.1 tree selects four package versions with 361 matching
-files. The 0.6.0 lockfile at `fef37d26` selects 352 of 447 third-party
-versions and includes the same four. All selected license expressions pass
-the Cirrove check in both trees. The unmodified vendor archives fail
+The original 0.5.1 tree selects five package versions with 387 matching
+files. The 0.6.0 lockfile selects 352 of 447 third-party versions and
+includes the same five. All selected license expressions pass the Cirrove
+check in both trees. The unmodified vendor archives fail
 `--enforce-copr-policy` because the check covers files shipped inside each
-selected crate, including fixtures, regardless of linkage.
+selected crate, including Windows objects and test fixtures, regardless of
+linkage.
 
 | Selected crate | Prebuilt files |
 | --- | --- |
+| `aws-lc-sys 0.45.0` | 26 Windows COFF objects in `builder/prebuilt-nasm/` |
 | `ring 0.17.14` | 17 Windows objects in `pregenerated/` |
 | `system-deps 7.0.8` and `9.0.0` | 3 static library fixtures under `src/tests/` |
 | `vcpkg 0.2.15` | 211 import libraries, 120 DLLs and 10 static archives under `test-data/` |
 
-The inventory records relative paths ending in `.a`, `.lib`, `.dll`, `.so`,
-`.dylib`, `.exe`, `.o`, `.wasm` or `.rlib`. Another 2,815 matches in 11
-unselected packages remain visible in both inventories. These include the
-two `winapi` target packages, eight `windows_*` crates and `wit-bindgen`.
-The Android `.aar` above falls outside the extension scan. Review all
-bundled sources and notices separately before publication.
+The inventory rejects symbolic links inside unpacked crate trees and records
+relative paths ending in `.a`, `.lib`, `.dll`, `.so` (including versioned
+`.so.<N>` names), `.dylib`, `.exe`, `.o`, `.obj`, `.wasm` or `.rlib`, as well
+as files carrying ELF, `ar`, Mach-O, PE, COFF or WebAssembly headers. Another
+2,815 matches in 11 unselected packages remain visible in both inventories.
+These include the two `winapi` target packages, eight `windows_*` crates and
+`wit-bindgen`. The Android `.aar` ZIP archive above falls outside the binary
+scan. Review all bundled sources and notices separately before publication.
 
 ### 3.4 Optional offline vendor tarball pruning
 
@@ -758,7 +762,7 @@ After `watch-build` succeeds, download the built RPMs from COPR into a scratch
 directory and verify the daemon/desktop split before announcing:
 
 ```bash
-rpm -qpR cirrove-0.5.1-1.fc*.x86_64.rpm \
+rpm -qpR "cirrove-${TAG#v}-1.fc"*.x86_64.rpm \
   | (! grep -E '^(gtk4|libadwaita|kf6-|qt6-)|libgtk-4|libadwaita-1|libKF6|libQt6')
 ```
 

@@ -7169,12 +7169,12 @@ impl GraphDaemon {
             read_factory,
             Some(write_factory),
         );
-        let socket = state.join("run/control");
+        let socket = state.join("s");
         let server_socket = socket.clone();
         let server_cancel = manager_cancel.clone();
         let server_manager = manager.clone();
         let status_db = state.join("status.sqlite");
-        let control_server = tokio::spawn(async move {
+        let mut control_server = Some(tokio::spawn(async move {
             cirrove_service::serve_managed(
                 status_db,
                 server_socket,
@@ -7182,10 +7182,20 @@ impl GraphDaemon {
                 Some(server_manager),
             )
             .await
-        });
+        }));
 
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
+                if control_server
+                    .as_ref()
+                    .is_some_and(tokio::task::JoinHandle::is_finished)
+                {
+                    let result = control_server.take().unwrap().await.unwrap();
+                    panic!(
+                        "control server exited before mount became ready (socket {}): {result:?}",
+                        socket.display()
+                    );
+                }
                 // Read the feed directly instead of waiting for the next five-second
                 // status snapshot after the initial mount.
                 if socket.exists()
@@ -7215,7 +7225,7 @@ impl GraphDaemon {
             journal: journal.get().unwrap().clone(),
             cancel: manager_cancel,
             worker: manager_worker,
-            control: control_server,
+            control: control_server.unwrap(),
         }
     }
 

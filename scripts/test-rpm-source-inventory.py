@@ -141,7 +141,8 @@ class SourceInventoryTests(unittest.TestCase):
 
     def test_copr_reports_foreign_archives_but_checks_only_selected_versions(self):
         (self.first / "lib").mkdir()
-        paths = ["lib/foo." + ext for ext in "a lib dll so dylib exe o wasm rlib".split()]
+        paths = ["lib/foo." + ext for ext in "a lib dll so dylib exe o obj wasm rlib".split()]
+        paths.append("lib/libfoo.so.1.2")
         for path in paths + ["lib/foo.rs"]:
             (self.first / path).touch()
         self.manifest(self.first, "foo", "1.0.0", 'license = "GPL-3.0-only"')
@@ -156,14 +157,62 @@ class SourceInventoryTests(unittest.TestCase):
 
     def test_copr_rejects_build_tree_binary_even_in_test_data(self):
         (self.srp / "tests").mkdir()
-        (self.srp / "tests/helper.o").touch()
+        for name in ("helper.o", "helper.obj", "libplanted.so.1"):
+            with self.subTest(name=name):
+                planted = self.srp / "tests" / name
+                planted.touch()
+                try:
+                    args = self.build_tree_args()
+                    self.assertEqual(self.invoke(*args).returncode, 0)
+                    result = self.invoke(*args, "--enforce-copr-policy")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("srp 0.7.0-rc.3", result.stderr)
+                    self.assertIn(f"tests/{name}", result.stderr)
+                finally:
+                    planted.unlink()
+
+    def test_copr_rejects_magic_signature_binaries_and_symlinks(self):
+        import struct
+
+        pe = bytearray(128)
+        pe[0:2] = b"MZ"
+        struct.pack_into("<I", pe, 0x3C, 64)
+        pe[64:68] = b"PE\x00\x00"
+        coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0, 0) + (b"\x00" * 40)
+        signatures = {
+            "elf.bin": b"\x7fELF\x02\x01\x01\x00",
+            "archive.dat": b"!<arch>\n",
+            "module.raw": b"\x00asm\x01\x00\x00\x00",
+            "macho.dat": b"\xcf\xfa\xed\xfe\x07\x00\x00\x01",
+            "winpe.dat": bytes(pe),
+            "wincoff.dat": coff,
+        }
+        (self.srp / "fixtures").mkdir()
         args = self.build_tree_args()
-        self.assertEqual(self.invoke(*args).returncode, 0)
-        result = self.invoke(*args, "--enforce-copr-policy")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("srp 0.7.0-rc.3", result.stderr)
-        self.assertIn("tests/helper.o", result.stderr)
+        for name, payload in signatures.items():
+            with self.subTest(signature=name):
+                target = self.srp / "fixtures" / name
+                target.write_bytes(payload)
+                try:
+                    inv = self.invoke(*args)
+                    self.assertEqual(inv.returncode, 0, inv.stderr)
+                    srp_row, = [r for r in json.loads(inv.stdout)["packages"] if r["name"] == "srp"]
+                    self.assertIn(f"fixtures/{name}", srp_row["prebuilt_binaries"])
+                    enforced = self.invoke(*args, "--enforce-copr-policy")
+                    self.assertNotEqual(enforced.returncode, 0)
+                    self.assertIn(f"fixtures/{name}", enforced.stderr)
+                finally:
+                    target.unlink()
+
+        for sym_name, sym_target in (("live.rs", self.srp / "LICENSE"), ("dangling.o", self.srp / "missing.o")):
+            with self.subTest(symlink=sym_name):
+                link = self.srp / "fixtures" / sym_name
+                link.symlink_to(sym_target)
+                try:
+                    self.assert_rejected()
+                finally:
+                    link.unlink()
 
     def test_copr_rejects_unapproved_or_missing_expression(self):
         args = self.build_tree_args()
