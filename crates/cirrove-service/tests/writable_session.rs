@@ -7138,3 +7138,1151 @@ async fn real_onedrive_retention_blocks_recycle_before_staging() {
     )
     .await;
 }
+
+mod personal_conflict_journey {
+    use super::*;
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    pub const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+    pub const BASELINE: &[u8] = b"personal-onedrive-same-size-trial:baseline-v001\n";
+    pub const EDIT_A: &[u8] = b"personal-onedrive-same-size-trial:local-edit-a!\n";
+    pub const EDIT_B: &[u8] = b"personal-onedrive-same-size-trial:cloud-edit-b!\n";
+
+    #[derive(Clone)]
+    struct PersonalItem {
+        id: String,
+        name: String,
+        parent_id: String,
+        e_tag: String,
+        c_tag: String,
+        bytes: Vec<u8>,
+    }
+
+    enum StagedKind {
+        DeferredReplace,
+        Create { parent_id: String, name: String },
+    }
+
+    struct StagedSession {
+        kind: StagedKind,
+        bytes: Vec<u8>,
+    }
+
+    struct MockState {
+        generation: u64,
+        next_session: u64,
+        items: HashMap<String, PersonalItem>,
+        sessions: HashMap<u64, StagedSession>,
+        competing_on_commit: Option<(String, String, Vec<u8>)>,
+    }
+
+    pub struct PersonalGraphServer {
+        pub origin: String,
+        state: Arc<Mutex<MockState>>,
+        pub offline: Arc<AtomicBool>,
+        pub hold_replacement_check: Arc<AtomicBool>,
+        pub replacement_check_entered: Arc<Notify>,
+        pub replacement_check_release: Arc<Notify>,
+        pub refuse_create_parent_check: Arc<AtomicBool>,
+        pub content_downloads: Arc<AtomicUsize>,
+        pub commit_412_conflicts: Arc<AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for PersonalGraphServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn percent_decode(input: &str) -> String {
+        let raw = input.as_bytes();
+        let mut out = Vec::with_capacity(raw.len());
+        let mut idx = 0;
+        while idx < raw.len() {
+            if raw[idx] == b'%'
+                && idx + 2 < raw.len()
+                && let Ok(text) = std::str::from_utf8(&raw[idx + 1..idx + 3])
+                && let Ok(byte) = u8::from_str_radix(text, 16)
+            {
+                out.push(byte);
+                idx += 3;
+                continue;
+            }
+            out.push(raw[idx]);
+            idx += 1;
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn item_json(origin: &str, item: &PersonalItem) -> Value {
+        json!({
+            "id": item.id,
+            "name": item.name,
+            "size": item.bytes.len(),
+            "eTag": item.e_tag,
+            "cTag": item.c_tag,
+            "lastModifiedDateTime": "2026-12-26T10:00:00Z",
+            "file": { "mimeType": "text/plain" },
+            "parentReference": {
+                "driveId": "personal",
+                "driveType": "personal",
+                "id": item.parent_id,
+            },
+            "@microsoft.graph.downloadUrl": format!("{origin}/content/{}", item.id),
+        })
+    }
+
+    fn root_json(child_count: usize) -> Value {
+        json!({
+            "id": "root",
+            "name": "root",
+            "folder": { "childCount": child_count },
+            "parentReference": {
+                "driveId": "personal",
+                "driveType": "personal",
+            },
+        })
+    }
+
+    async fn read_http_request(
+        socket: &mut TcpStream,
+    ) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 4096];
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            assert!(buf.len() <= 64 * 1024, "oversized synthetic HTTP header");
+        };
+        let head = String::from_utf8(buf[..header_end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n").filter(|line| !line.is_empty());
+        let request_line = lines.next()?;
+        let mut parts = request_line.split_ascii_whitespace();
+        let method = parts.next()?.to_owned();
+        let target = parts.next()?.to_owned();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let expected_len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < expected_len {
+            let mut chunk = [0u8; 4096];
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(expected_len);
+        Some((method, target, headers, body))
+    }
+
+    async fn write_http_response(
+        socket: &mut TcpStream,
+        status: u16,
+        reason: &str,
+        extra_headers: &str,
+        body: &[u8],
+    ) {
+        let head = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n",
+            body.len()
+        );
+        if socket.write_all(head.as_bytes()).await.is_ok() {
+            let _ = socket.write_all(body).await;
+        }
+    }
+
+    impl PersonalGraphServer {
+        pub async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let mut items = HashMap::new();
+            items.insert(
+                "report-item".into(),
+                PersonalItem {
+                    id: "report-item".into(),
+                    name: "Report.txt".into(),
+                    parent_id: "root".into(),
+                    e_tag: "\"a1b2c3d4.1\"".into(),
+                    c_tag: "\"ad:a1b2c3d4.1\"".into(),
+                    bytes: BASELINE.to_vec(),
+                },
+            );
+            let state = Arc::new(Mutex::new(MockState {
+                generation: 1,
+                next_session: 1,
+                items,
+                sessions: HashMap::new(),
+                competing_on_commit: None,
+            }));
+            let offline = Arc::new(AtomicBool::new(false));
+            let hold_replacement_check = Arc::new(AtomicBool::new(false));
+            let replacement_check_entered = Arc::new(Notify::new());
+            let replacement_check_release = Arc::new(Notify::new());
+            let refuse_create_parent_check = Arc::new(AtomicBool::new(false));
+            let content_downloads = Arc::new(AtomicUsize::new(0));
+            let commit_412_conflicts = Arc::new(AtomicUsize::new(0));
+
+            let server_origin = origin.clone();
+            let server_state = state.clone();
+            let server_offline = offline.clone();
+            let server_hold_replace = hold_replacement_check.clone();
+            let server_replace_entered = replacement_check_entered.clone();
+            let server_replace_release = replacement_check_release.clone();
+            let server_refuse_create = refuse_create_parent_check.clone();
+            let server_downloads = content_downloads.clone();
+            let server_conflicts = commit_412_conflicts.clone();
+
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let origin = server_origin.clone();
+                    let state = server_state.clone();
+                    let offline = server_offline.clone();
+                    let hold_replace = server_hold_replace.clone();
+                    let replace_entered = server_replace_entered.clone();
+                    let replace_release = server_replace_release.clone();
+                    let refuse_create = server_refuse_create.clone();
+                    let downloads = server_downloads.clone();
+                    let conflicts = server_conflicts.clone();
+
+                    tokio::spawn(async move {
+                        let Some((method, target, headers, body)) =
+                            read_http_request(&mut socket).await
+                        else {
+                            return;
+                        };
+                        // Personal consumers connections must never request SharePoint
+                        // listItem rights expansion or compliance retention labels.
+                        assert!(
+                            !target.contains("listItem") && !target.contains("PermMask"),
+                            "Personal consumers request expanded SharePoint rights: {target}"
+                        );
+                        assert!(
+                            !target.contains("retentionLabel"),
+                            "Personal consumers request queried retention policy: {target}"
+                        );
+                        let (path, query) = target
+                            .split_once('?')
+                            .map_or((target.as_str(), ""), |(p, q)| (p, q));
+                        if path.starts_with("/content/") || path.starts_with("/session/") {
+                            assert!(
+                                !headers.contains_key("authorization"),
+                                "Graph bearer leaked to preauthenticated endpoint: {path}"
+                            );
+                        } else {
+                            assert_eq!(
+                                headers.get("authorization").map(String::as_str),
+                                Some("Bearer synthetic-test-token"),
+                                "missing Graph bearer on {path}"
+                            );
+                        }
+
+                        if method == "GET"
+                            && path == "/v1.0/drives/personal/items/report-item"
+                            && query.contains("%24select=")
+                            && hold_replace.swap(false, Ordering::SeqCst)
+                        {
+                            replace_entered.notify_one();
+                            replace_release.notified().await;
+                        }
+                        if method == "GET"
+                            && path == "/v1.0/drives/personal/items/root"
+                            && query.contains("%24select=")
+                            && refuse_create.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        if offline.load(Ordering::SeqCst) {
+                            return;
+                        }
+
+                        if method == "GET"
+                            && path == "/v1.0/drives/personal/root/subscriptions/socketIo"
+                        {
+                            write_http_response(&mut socket, 404, "Not Found", "", b"{}").await;
+                            return;
+                        }
+                        if method == "GET" && path == "/v1.0/drives/personal" {
+                            let payload = serde_json::to_vec(&json!({
+                                "id": "personal",
+                                "name": "OneDrive",
+                                "driveType": "personal",
+                            }))
+                            .unwrap();
+                            write_http_response(&mut socket, 200, "OK", "", &payload).await;
+                            return;
+                        }
+                        if method == "GET" && path == "/v1.0/drives/personal/root/delta" {
+                            let payload = {
+                                let guard = state.lock().unwrap();
+                                let mut entries = vec![root_json(guard.items.len())];
+                                let mut sorted: Vec<_> = guard.items.values().collect();
+                                sorted.sort_by(|a, b| a.id.cmp(&b.id));
+                                for item in sorted {
+                                    entries.push(item_json(&origin, item));
+                                }
+                                serde_json::to_vec(&json!({
+                                    "value": entries,
+                                    "@odata.deltaLink": format!(
+                                        "{origin}/v1.0/drives/personal/root/delta?token=settled-{}",
+                                        guard.generation
+                                    ),
+                                }))
+                                .unwrap()
+                            };
+                            write_http_response(&mut socket, 200, "OK", "", &payload).await;
+                            return;
+                        }
+                        if method == "GET" && path == "/v1.0/drives/personal/items/root" {
+                            let payload = {
+                                let guard = state.lock().unwrap();
+                                serde_json::to_vec(&root_json(guard.items.len())).unwrap()
+                            };
+                            write_http_response(&mut socket, 200, "OK", "", &payload).await;
+                            return;
+                        }
+                        if method == "GET" && path == "/v1.0/drives/personal/items/root/children" {
+                            let payload = {
+                                let guard = state.lock().unwrap();
+                                let mut sorted: Vec<_> = guard.items.values().collect();
+                                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                                let value: Vec<_> =
+                                    sorted.into_iter().map(|i| item_json(&origin, i)).collect();
+                                serde_json::to_vec(&json!({ "value": value })).unwrap()
+                            };
+                            write_http_response(&mut socket, 200, "OK", "", &payload).await;
+                            return;
+                        }
+                        if method == "GET"
+                            && let Some(item_id) = path.strip_prefix("/v1.0/drives/personal/items/")
+                            && !item_id.contains('/')
+                            && !item_id.contains(':')
+                        {
+                            let payload = {
+                                let guard = state.lock().unwrap();
+                                guard.items.get(item_id).map(|item| {
+                                    serde_json::to_vec(&item_json(&origin, item)).unwrap()
+                                })
+                            };
+                            match payload {
+                                Some(bytes) => {
+                                    write_http_response(&mut socket, 200, "OK", "", &bytes).await;
+                                }
+                                None => {
+                                    write_http_response(&mut socket, 404, "Not Found", "", b"{}")
+                                        .await;
+                                }
+                            }
+                            return;
+                        }
+                        if method == "GET"
+                            && let Some(item_id) = path.strip_prefix("/content/")
+                        {
+                            downloads.fetch_add(1, Ordering::SeqCst);
+                            let item = state.lock().unwrap().items.get(item_id).cloned();
+                            let Some(item) = item else {
+                                write_http_response(&mut socket, 404, "Not Found", "", b"{}").await;
+                                return;
+                            };
+                            if let Some(if_match) = headers.get("if-match")
+                                && if_match != &item.e_tag
+                            {
+                                write_http_response(
+                                    &mut socket,
+                                    412,
+                                    "Precondition Failed",
+                                    "",
+                                    b"{}",
+                                )
+                                .await;
+                                return;
+                            }
+                            let total = item.bytes.len();
+                            let (start, end) = headers
+                                .get("range")
+                                .and_then(|value| value.strip_prefix("bytes="))
+                                .and_then(|span| span.split_once('-'))
+                                .map(|(s, e)| {
+                                    let s = s.parse::<usize>().unwrap();
+                                    let e = if e.is_empty() {
+                                        total.saturating_sub(1)
+                                    } else {
+                                        e.parse::<usize>().unwrap().min(total.saturating_sub(1))
+                                    };
+                                    (s, e)
+                                })
+                                .unwrap_or((0, total.saturating_sub(1)));
+                            let slice = &item.bytes[start..=end];
+                            let extra = format!(
+                                "ETag: {}\r\nContent-Range: bytes {start}-{end}/{total}\r\n",
+                                item.e_tag
+                            );
+                            write_http_response(&mut socket, 206, "Partial Content", &extra, slice)
+                                .await;
+                            return;
+                        }
+                        if method == "POST"
+                            && path == "/v1.0/drives/personal/items/report-item/createUploadSession"
+                        {
+                            let parsed: Value = serde_json::from_slice(&body).unwrap();
+                            assert_eq!(parsed["deferCommit"], json!(true));
+                            assert_eq!(
+                                parsed["item"]["@microsoft.graph.conflictBehavior"],
+                                json!("replace")
+                            );
+                            let reply = {
+                                let mut guard = state.lock().unwrap();
+                                let current = guard.items.get("report-item").unwrap();
+                                if headers.get("if-match").map(String::as_str)
+                                    != Some(current.e_tag.as_str())
+                                {
+                                    None
+                                } else {
+                                    let id = guard.next_session;
+                                    guard.next_session += 1;
+                                    guard.sessions.insert(
+                                        id,
+                                        StagedSession {
+                                            kind: StagedKind::DeferredReplace,
+                                            bytes: Vec::new(),
+                                        },
+                                    );
+                                    Some(
+                                        serde_json::to_vec(&json!({
+                                            "uploadUrl": format!("{origin}/session/{id}"),
+                                            "expirationDateTime": "2099-01-01T00:00:00Z",
+                                            "nextExpectedRanges": ["0-"],
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                            };
+                            match reply {
+                                Some(bytes) => {
+                                    write_http_response(&mut socket, 200, "OK", "", &bytes).await;
+                                }
+                                None => {
+                                    conflicts.fetch_add(1, Ordering::SeqCst);
+                                    write_http_response(
+                                        &mut socket,
+                                        412,
+                                        "Precondition Failed",
+                                        "",
+                                        b"{}",
+                                    )
+                                    .await;
+                                }
+                            }
+                            return;
+                        }
+                        if method == "POST"
+                            && let Some(rest) =
+                                path.strip_prefix("/v1.0/drives/personal/items/root:/")
+                            && let Some(encoded_name) = rest.strip_suffix(":/createUploadSession")
+                        {
+                            let name = percent_decode(encoded_name);
+                            let parsed: Value = serde_json::from_slice(&body).unwrap();
+                            assert_eq!(parsed["item"]["name"], json!(name));
+                            assert_eq!(
+                                parsed["item"]["@microsoft.graph.conflictBehavior"],
+                                json!("fail")
+                            );
+                            let bytes = {
+                                let mut guard = state.lock().unwrap();
+                                let id = guard.next_session;
+                                guard.next_session += 1;
+                                guard.sessions.insert(
+                                    id,
+                                    StagedSession {
+                                        kind: StagedKind::Create {
+                                            parent_id: "root".into(),
+                                            name,
+                                        },
+                                        bytes: Vec::new(),
+                                    },
+                                );
+                                serde_json::to_vec(&json!({
+                                    "uploadUrl": format!("{origin}/session/{id}"),
+                                    "expirationDateTime": "2099-01-01T00:00:00Z",
+                                    "nextExpectedRanges": ["0-"],
+                                }))
+                                .unwrap()
+                            };
+                            write_http_response(&mut socket, 200, "OK", "", &bytes).await;
+                            return;
+                        }
+                        if method == "PUT"
+                            && let Some(raw_id) = path.strip_prefix("/session/")
+                            && let Ok(session_id) = raw_id.parse::<u64>()
+                        {
+                            assert!(headers.contains_key("content-range"));
+                            let outcome = {
+                                let mut guard = state.lock().unwrap();
+                                let staged = guard.sessions.get_mut(&session_id).unwrap();
+                                staged.bytes.extend_from_slice(&body);
+                                match &staged.kind {
+                                    StagedKind::DeferredReplace => (
+                                        202,
+                                        "Accepted",
+                                        serde_json::to_vec(&json!({
+                                            "expirationDateTime": "2099-01-01T00:00:00Z",
+                                            "nextExpectedRanges": [],
+                                        }))
+                                        .unwrap(),
+                                    ),
+                                    StagedKind::Create { parent_id, name } => {
+                                        let parent_id = parent_id.clone();
+                                        let name = name.clone();
+                                        let data = staged.bytes.clone();
+                                        let collision = guard.items.values().any(|existing| {
+                                            existing.parent_id == parent_id
+                                                && existing.name.eq_ignore_ascii_case(&name)
+                                        });
+                                        if collision {
+                                            (409, "Conflict", b"{}".to_vec())
+                                        } else {
+                                            guard.sessions.remove(&session_id);
+                                            guard.generation += 1;
+                                            let created = PersonalItem {
+                                                id: "conflict-copy-item".into(),
+                                                name,
+                                                parent_id,
+                                                e_tag: "\"a1b2c3d4.copy1\"".into(),
+                                                c_tag: "\"ad:a1b2c3d4.copy1\"".into(),
+                                                bytes: data,
+                                            };
+                                            let reply =
+                                                serde_json::to_vec(&item_json(&origin, &created))
+                                                    .unwrap();
+                                            guard.items.insert(created.id.clone(), created);
+                                            (201, "Created", reply)
+                                        }
+                                    }
+                                }
+                            };
+                            write_http_response(&mut socket, outcome.0, outcome.1, "", &outcome.2)
+                                .await;
+                            return;
+                        }
+                        if method == "PUT" && path == "/v1.0/drives/personal/items/root:/Report.txt"
+                        {
+                            let parsed: Value = serde_json::from_slice(&body).unwrap();
+                            assert_eq!(parsed["name"], json!("Report.txt"));
+                            assert_eq!(
+                                parsed["@microsoft.graph.conflictBehavior"],
+                                json!("replace")
+                            );
+                            let source_url = parsed["@microsoft.graph.sourceUrl"]
+                                .as_str()
+                                .expect("Personal commit requires @microsoft.graph.sourceUrl");
+                            assert!(source_url.starts_with(&format!("{origin}/session/")));
+
+                            let response = {
+                                let mut guard = state.lock().unwrap();
+                                if let Some((new_etag, new_ctag, new_bytes)) =
+                                    guard.competing_on_commit.take()
+                                {
+                                    let current = guard.items.get_mut("report-item").unwrap();
+                                    current.e_tag = new_etag;
+                                    current.c_tag = new_ctag;
+                                    current.bytes = new_bytes;
+                                    guard.generation += 1;
+                                }
+                                let current = guard.items.get("report-item").unwrap();
+                                if headers.get("if-match").map(String::as_str)
+                                    != Some(current.e_tag.as_str())
+                                {
+                                    None
+                                } else {
+                                    let session_id = source_url
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap()
+                                        .parse::<u64>()
+                                        .unwrap();
+                                    let staged = guard.sessions.remove(&session_id).unwrap();
+                                    guard.generation += 1;
+                                    let current = guard.items.get_mut("report-item").unwrap();
+                                    current.bytes = staged.bytes;
+                                    current.e_tag = "\"a1b2c3d4.local\"".into();
+                                    current.c_tag = "\"ad:a1b2c3d4.local\"".into();
+                                    Some(serde_json::to_vec(&item_json(&origin, current)).unwrap())
+                                }
+                            };
+                            match response {
+                                Some(bytes) => {
+                                    write_http_response(&mut socket, 200, "OK", "", &bytes).await;
+                                }
+                                None => {
+                                    conflicts.fetch_add(1, Ordering::SeqCst);
+                                    write_http_response(
+                                        &mut socket,
+                                        412,
+                                        "Precondition Failed",
+                                        "",
+                                        b"{\"error\":{\"code\":\"notAllowed\"}}",
+                                    )
+                                    .await;
+                                }
+                            }
+                            return;
+                        }
+                        panic!("unexpected Personal Graph request: {method} {target}");
+                    });
+                }
+            });
+
+            Self {
+                origin,
+                state,
+                offline,
+                hold_replacement_check,
+                replacement_check_entered,
+                replacement_check_release,
+                refuse_create_parent_check,
+                content_downloads,
+                commit_412_conflicts,
+                task,
+            }
+        }
+
+        pub fn stage_competing_remote_edit_b(&self) {
+            self.state.lock().unwrap().competing_on_commit = Some((
+                "\"a1b2c3d4.2\"".into(),
+                "\"ad:a1b2c3d4.2\"".into(),
+                EDIT_B.to_vec(),
+            ));
+        }
+
+        pub fn remote_bytes(&self, item_id: &str) -> Vec<u8> {
+            self.state.lock().unwrap().items[item_id].bytes.clone()
+        }
+
+        pub fn remote_tags(&self, item_id: &str) -> (String, String) {
+            let guard = self.state.lock().unwrap();
+            let item = &guard.items[item_id];
+            (item.e_tag.clone(), item.c_tag.clone())
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE; OneDrive Personal conflict, offline export and keep-both across restart"]
+async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_size_conflict_across_restart()
+ {
+    use cirrove_service::{
+        accounts::Settings,
+        manager::{Manager, ProviderFactory, WriteFactory},
+    };
+    use personal_conflict_journey::{
+        BASELINE, EDIT_A, EDIT_B, PERSONAL_TENANT, PersonalGraphServer,
+    };
+
+    assert_eq!(BASELINE.len(), EDIT_A.len());
+    assert_eq!(EDIT_A.len(), EDIT_B.len());
+
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let export_dir = temp.path().join("exports");
+    std::fs::create_dir(&export_dir).unwrap();
+
+    let mut config = account(&mount);
+    config.id = "00000000-0000-4000-8000-000000000041".into();
+    config.label = "personal-fixture".into();
+    config.enabled = true;
+    config.access = AccessMode::ReadWrite;
+    config.cache_bytes = 128 * 1024 * 1024;
+    config.registration = AppRegistration::Microsoft {
+        client_id: "00000000-0000-4000-8000-000000000042".into(),
+        authority: "consumers".into(),
+    };
+    config.identity = Identity {
+        tenant_id: PERSONAL_TENANT.into(),
+        subject: "personal-subject".into(),
+        username: "personal@example.invalid".into(),
+        graph_user_id: "personal-user".into(),
+        display_name: "Personal Fixture".into(),
+    };
+    config.drive = DriveInfo {
+        id: "personal".into(),
+        name: "OneDrive".into(),
+        drive_type: "personal".into(),
+        web_url: "https://onedrive.live.com".into(),
+    };
+
+    let server = PersonalGraphServer::start().await;
+    let endpoint = format!("{}/v1.0/", server.origin);
+    let make_graph = || {
+        Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback(config.id.clone(), &endpoint)
+                .unwrap()
+                .with_mounted_drive("personal")
+                .with_checkout_identity("personal-user", PERSONAL_TENANT),
+        )
+    };
+    let journal_dir = state.join("accounts").join(&config.id).join("journal");
+    let vault = Arc::new(Vault::default());
+
+    // Step 1: Personal consumers identity + driveType="personal" mount reads baseline
+    // bytes through kernel FUSE and pins the file offline.
+    let engine = Engine::new(config.clone(), make_graph(), state.clone())
+        .await
+        .unwrap();
+    cirrove_service::refresh(
+        make_graph().as_ref(),
+        &engine.scope("personal"),
+        &engine.db,
+        false,
+        &engine.cancel,
+        None,
+    )
+    .await
+    .unwrap();
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&journal_dir, &config.id, config.cache_bytes).unwrap(),
+    ));
+    let session =
+        WritableSession::mount(engine.clone(), journal.clone(), make_graph(), vault.clone())
+            .await
+            .unwrap();
+
+    let read_baseline = tokio::task::spawn_blocking({
+        let path = mount.join("Report.txt");
+        move || std::fs::read(path).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(read_baseline, BASELINE);
+
+    let pin_reply = engine
+        .apply_pin_request(&cirrove_service::PinRequest {
+            label: config.label.clone(),
+            path: Some("Report.txt".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(pin_reply.accepted, "{:?}", pin_reply.refusal);
+    if let Some(job_id) = pin_reply.job {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine
+                .jobs
+                .list()
+                .iter()
+                .any(|j| j.id == job_id && j.running())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let pins = engine.pin_status().await.unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].path.as_deref(), Some("Report.txt"));
+    assert_eq!(pins[0].resident, pin_reply.reserved);
+    assert_eq!(pins[0].blocks, 1);
+
+    // Go offline and prove pinned baseline bytes remain readable without network fetches.
+    let downloads_before_offline = server.content_downloads.load(Ordering::SeqCst);
+    server.hold_replacement_check.store(true, Ordering::SeqCst);
+    server.offline.store(true, Ordering::SeqCst);
+    let offline_pinned_read = tokio::task::spawn_blocking({
+        let path = mount.join("Report.txt");
+        move || std::fs::read(path).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(offline_pinned_read, BASELINE);
+    assert_eq!(
+        server.content_downloads.load(Ordering::SeqCst),
+        downloads_before_offline
+    );
+
+    // Step 2: Offline save of edit_a (exact same byte length as baseline and edit_b)
+    // through the FUSE mount + active export verification while disconnected.
+    tokio::task::spawn_blocking({
+        let path = mount.join("Report.txt");
+        move || {
+            std::fs::write(&path, EDIT_A).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), EDIT_A);
+        }
+    })
+    .await
+    .unwrap();
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.replacement_check_entered.notified(),
+    )
+    .await
+    .unwrap();
+    let offline_rows = session.uploads(0, 10).await.unwrap();
+    assert_eq!(offline_rows.len(), 1);
+    let conflict_op_id = offline_rows[0].id;
+    assert_eq!(offline_rows[0].size, EDIT_A.len() as u64);
+    assert_eq!(offline_rows[0].sha256, hex::encode(Sha256::digest(EDIT_A)));
+
+    let offline_export = export_dir.join("step2-offline-edit-a.txt");
+    {
+        let source = journal
+            .lock()
+            .unwrap()
+            .local_export_source(conflict_op_id)
+            .unwrap();
+        source
+            .copy_to(&offline_export, &CancellationToken::new(), |_| {})
+            .unwrap();
+    }
+    assert_eq!(std::fs::read(&offline_export).unwrap(), EDIT_A);
+    assert_eq!(server.remote_bytes("report-item"), BASELINE);
+
+    // Step 3: Stage competing remote replacement edit_b (same byte length, new Personal
+    // eTag/cTag) while offline, then reconnect -> Personal deferred commit hits HTTP 412
+    // Precondition Failed -> UploadState::Conflict (no overwrite of edit_b, edit_a exportable).
+    server.stage_competing_remote_edit_b();
+    server.offline.store(false, Ordering::SeqCst);
+    server.replacement_check_release.notify_one();
+
+    let conflicted = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = session.uploads(0, 10).await.unwrap();
+            if let Some(row) = rows.into_iter().find(|r| r.id == conflict_op_id)
+                && row.state == UploadState::Conflict
+            {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(conflicted.state, UploadState::Conflict);
+    assert_eq!(server.commit_412_conflicts.load(Ordering::SeqCst), 1);
+    assert_eq!(server.remote_bytes("report-item"), EDIT_B);
+    assert_eq!(
+        server.remote_tags("report-item"),
+        ("\"a1b2c3d4.2\"".into(), "\"ad:a1b2c3d4.2\"".into())
+    );
+
+    // Shut down WritableSession and start Manager + control socket on the same state
+    // directory to exercise active `export-save`, `keep-both --check`, and `keep-both`
+    // over the real daemon control socket and CLI.
+    session.shutdown().await.unwrap();
+    drop(journal);
+    drop(engine);
+
+    std::fs::write(
+        state.join("accounts.json"),
+        serde_json::to_vec(&Settings {
+            version: 2,
+            accounts: vec![config.clone()],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let read_graph = make_graph();
+    let write_graph = make_graph();
+    let read_factory: ProviderFactory = Arc::new(move |_| Ok(read_graph.clone()));
+    let write_factory: WriteFactory = Arc::new(move |_, _| Ok(write_graph.clone()));
+    let manager_cancel = CancellationToken::new();
+    let (manager, manager_worker) = Manager::start_with_providers(
+        state.clone(),
+        manager_cancel.clone(),
+        read_factory,
+        Some(write_factory),
+    );
+    let socket = temp.path().join("runtime/control.sock");
+    let server_socket = socket.clone();
+    let server_cancel = manager_cancel.clone();
+    let server_manager = manager.clone();
+    let status_db = state.join("status.sqlite");
+    let control_server = tokio::spawn(async move {
+        cirrove_service::serve_managed(
+            status_db,
+            server_socket,
+            server_cancel,
+            Some(server_manager),
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if socket.exists()
+                && manager
+                    .status
+                    .read()
+                    .await
+                    .iter()
+                    .any(|row| row.mounted && row.state == "ready")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let daemon_status = cirrove_service::status(&socket).await.unwrap();
+    assert_eq!(daemon_status.accounts.len(), 1);
+    assert_eq!(daemon_status.accounts[0].writable_mount, Some(true));
+    assert_eq!(daemon_status.accounts[0].failed_uploads, 1);
+
+    let recent = cirrove_service::recent(
+        &socket,
+        &cirrove_service::RecentRequest {
+            label: config.label.clone(),
+            limit: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(recent.failed.len(), 1);
+    assert_eq!(recent.failed[0].operation, Some(conflict_op_id));
+    assert_eq!(recent.failed[0].state, "conflict");
+
+    // Active `cirrove export-save` over the daemon socket verifies edit_a remains
+    // byte-for-byte exportable after the 412 conflict.
+    let active_cli_export = export_dir.join("step3-active-cli-edit-a.txt");
+    let export_cli = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+            .args([
+                "export-save",
+                "--label",
+                &config.label,
+                "--operation",
+                &conflict_op_id.to_string(),
+                "--destination",
+            ])
+            .arg(&active_cli_export)
+            .arg("--socket")
+            .arg(&socket)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        export_cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export_cli.stderr)
+    );
+    assert_eq!(std::fs::read(&active_cli_export).unwrap(), EDIT_A);
+
+    // Step 4: `keep-both --check` preview on a Personal drive reports that SharePoint
+    // folder rights checks apply only to work/school drives and leaves the conflict
+    // untouched and exportable; then `keep-both` queues the conflict copy.
+    let check_cli = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+            .args(["keep-both", "--check", "--label", &config.label, "--socket"])
+            .arg(&socket)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!check_cli.status.success());
+    let check_stderr = String::from_utf8_lossy(&check_cli.stderr);
+    assert!(
+        check_stderr.contains("work or school"),
+        "unexpected Personal keep-both --check message: {check_stderr}"
+    );
+    let post_check_export = export_dir.join("step4-after-preview-edit-a.txt");
+    let post_check_reply = cirrove_service::export_save(
+        &socket,
+        &cirrove_service::ExportSaveRequest {
+            label: config.label.clone(),
+            operation: conflict_op_id,
+            destination: post_check_export.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(post_check_reply.refusal.is_none());
+    let export_job = post_check_reply.job.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let cur = cirrove_service::status(&socket).await.unwrap();
+            if cur
+                .accounts
+                .iter()
+                .flat_map(|a| &a.jobs)
+                .any(|j| j.id == export_job.id && !j.running())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(&post_check_export).unwrap(), EDIT_A);
+
+    // Defer the newly queued Create's read-only parent check while Manager is running
+    // so upload session checkpointing runs under our isolated in-memory Vault after restart.
+    server
+        .refuse_create_parent_check
+        .store(true, Ordering::SeqCst);
+    let keep_both_cli = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+            .args(["keep-both", "--label", &config.label, "--socket"])
+            .arg(&socket)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        keep_both_cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keep_both_cli.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&keep_both_cli.stdout)
+            .contains("1 refused save(s) now have a copy queued")
+    );
+
+    // Once resolved by keep-both, the original conflict UUID ceases to be exportable.
+    let resolved_export = cirrove_service::export_save(
+        &socket,
+        &cirrove_service::ExportSaveRequest {
+            label: config.label.clone(),
+            operation: conflict_op_id,
+            destination: export_dir.join("must-not-export.txt"),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(resolved_export.refusal.is_some());
+
+    // Restart the daemon cleanly, deliver the conflict-copy upload, restart once more,
+    // and verify mounted readback of both copies byte-for-byte.
+    manager_cancel.cancel();
+    manager_worker.await.unwrap();
+    control_server.await.unwrap().unwrap();
+    server
+        .refuse_create_parent_check
+        .store(false, Ordering::SeqCst);
+
+    let engine = Engine::new(config.clone(), make_graph(), state.clone())
+        .await
+        .unwrap();
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&journal_dir, &config.id, config.cache_bytes).unwrap(),
+    ));
+    let session =
+        WritableSession::mount(engine.clone(), journal.clone(), make_graph(), vault.clone())
+            .await
+            .unwrap();
+
+    let copy_name = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let rows = session.uploads(0, 10).await.unwrap();
+            let resolved_ok = rows
+                .iter()
+                .any(|r| r.id == conflict_op_id && r.state == UploadState::Resolved);
+            let uploaded_copy = rows.iter().find_map(|r| match (&r.intent, r.state) {
+                (UploadIntent::Create { name, parent }, UploadState::Uploaded)
+                    if parent == "root"
+                        && name.starts_with("Report (conflicted copy ")
+                        && name.ends_with(").txt") =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            });
+            if resolved_ok && let Some(name) = uploaded_copy {
+                break name;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    cirrove_service::refresh(
+        make_graph().as_ref(),
+        &engine.scope("personal"),
+        &engine.db,
+        false,
+        &engine.cancel,
+        None,
+    )
+    .await
+    .unwrap();
+    handed_off(&journal).await;
+    session.shutdown().await.unwrap();
+    drop(journal);
+    drop(engine);
+
+    // Final restart: remount from durable state and read both files through kernel FUSE.
+    let engine = Engine::new(config.clone(), make_graph(), state.clone())
+        .await
+        .unwrap();
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&journal_dir, &config.id, config.cache_bytes).unwrap(),
+    ));
+    let session = WritableSession::mount(engine, journal, make_graph(), vault)
+        .await
+        .unwrap();
+
+    let (mounted_names, mounted_original, mounted_conflict_copy) = tokio::task::spawn_blocking({
+        let mount = mount.clone();
+        let copy_name = copy_name.clone();
+        move || {
+            let mut names: Vec<String> = std::fs::read_dir(&mount)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            let original = std::fs::read(mount.join("Report.txt")).unwrap();
+            let copy = std::fs::read(mount.join(&copy_name)).unwrap();
+            (names, original, copy)
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut expected_names = vec!["Report.txt".to_owned(), copy_name.clone()];
+    expected_names.sort();
+    assert_eq!(mounted_names, expected_names);
+    assert_eq!(mounted_original, EDIT_B);
+    assert_eq!(mounted_conflict_copy, EDIT_A);
+    assert_eq!(server.remote_bytes("report-item"), EDIT_B);
+    assert_eq!(server.remote_bytes("conflict-copy-item"), EDIT_A);
+
+    session.shutdown().await.unwrap();
+}
