@@ -73,16 +73,16 @@ fn enabling_the_unit_wires_it_into_the_login_session() {
 }
 
 /// The live run proves this unit works for the user who ran it. Specifiers are what
-/// make that evidence transfer: `%h` and `%t` resolve per user at start. An absolute
-/// path under one developer's home would pass a reboot on that machine and start
-/// nothing anywhere else.
+/// make that evidence transfer: `%h`, `%S` and `%t` resolve per user at start. An
+/// absolute path under one developer's home would pass a reboot on that machine and
+/// start nothing anywhere else.
 #[test]
 fn the_service_paths_are_user_relative_rather_than_one_developers_home() {
     let unit = unit();
     let exec = value(&unit, "Service", "ExecStart").expect("ExecStart");
     for expected in [
         "%h/.local/bin/cirroved",
-        "--state-dir %h/.local/state/cirrove",
+        "--state-dir %S/cirrove",
         "--socket %t/cirrove/control.sock",
     ] {
         assert!(
@@ -105,6 +105,25 @@ fn the_service_paths_are_user_relative_rather_than_one_developers_home() {
         value(&unit, "Service", "RuntimeDirectoryMode").as_deref(),
         Some("0700"),
         "the control socket's directory must not be readable by other users"
+    );
+}
+
+/// `cirrove_service::state_dir()` resolves `$XDG_STATE_HOME/cirrove` and falls back to
+/// `$HOME/.local/state/cirrove` when unset. In systemd user units `%S` resolves the same
+/// way (`$XDG_STATE_HOME`, falling back to `%h/.local/state`), whereas hardcoding
+/// `%h/.local/state/cirrove` caused the service and CLI/desktop window to act on
+/// different directories whenever `XDG_STATE_HOME` was customized.
+#[test]
+fn the_service_state_dir_follows_xdg_state_home_via_systemd_specifier() {
+    let unit = unit();
+    let exec = value(&unit, "Service", "ExecStart").expect("ExecStart");
+    assert!(
+        exec.contains("--state-dir %S/cirrove"),
+        "ExecStart must route --state-dir through %S/cirrove to match XDG_STATE_HOME: {exec:?}"
+    );
+    assert!(
+        !exec.contains("%h/.local/state/cirrove"),
+        "ExecStart must not hardcode %h/.local/state/cirrove and ignore XDG_STATE_HOME: {exec:?}"
     );
 }
 

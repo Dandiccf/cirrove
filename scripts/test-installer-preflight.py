@@ -196,6 +196,22 @@ print(json.dumps(result))
     def test_stopped_shipped_home_retained_empty_ambient_xdg(self):
         self.remember(self.state / "metadata.db"); self.refused()
 
+    def test_held_custom_xdg_state_home_retained_refused(self):
+        xdg_state = Path(self.env["XDG_STATE_HOME"]) / "cirrove"
+        self.remember(xdg_state / "metadata.db")
+        self.refused()
+
+    def test_legacy_home_state_template_still_accepted_for_upgrade_preflight(self):
+        path = self.repo / "packaging/systemd/cirroved.service"
+        text = path.read_text()
+        legacy = text.replace("--state-dir %S/cirrove", "--state-dir %h/.local/state/cirrove", 1)
+        path.write_text(legacy)
+        self.assertIn("--state-dir %h/.local/state/cirrove", path.read_text())
+        self.remember(self.state / "metadata.db")
+        self.refused()
+        self.policy("released")
+        self.boundary(True)
+
     def test_stopped_custom_effective_route_retained(self):
         custom = self.fixture / "old-custom-state"
         self.accounts(custom); self.query_config([self.snapshot(route=custom)]); self.refused()
@@ -284,8 +300,8 @@ print(json.dumps(result))
     def test_future_template_changed_state_refused(self):
         path = self.repo / "packaging/systemd/cirroved.service"
         text = path.read_text()
-        self.assertIn("--state-dir %h/.local/state/cirrove", text)
-        path.write_text(text.replace("--state-dir %h/.local/state/cirrove", "--state-dir %h/.local/state/changed", 1))
+        self.assertIn("--state-dir %S/cirrove", text)
+        path.write_text(text.replace("--state-dir %S/cirrove", "--state-dir %S/changed", 1))
         self.refused()
 
     def test_future_template_reset_execstart_refused(self):

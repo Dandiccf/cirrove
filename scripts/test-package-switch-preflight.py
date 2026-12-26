@@ -356,6 +356,37 @@ class PackageSwitchPortable(unittest.TestCase):
                 self.policy["state"] = "released"
                 self.guard_call()
 
+    def test_xdg_and_legacy_packaged_unit_state_specifiers_are_compatible(self):
+        legacy_template = self.template.replace(
+            b"--state-dir %S/cirrove", b"--state-dir %h/.local/state/cirrove"
+        )
+        xdg_template = legacy_template.replace(
+            b"--state-dir %h/.local/state/cirrove", b"--state-dir %S/cirrove"
+        )
+        for source_tpl, pkg_tpl in [
+            (xdg_template, xdg_template),
+            (xdg_template, legacy_template),
+            (legacy_template, xdg_template),
+            (legacy_template, legacy_template),
+        ]:
+            self.files[str(ROOT / "packaging/systemd/cirroved.service")] = source_tpl
+            self.files[str(self.target)] = pkg_tpl.replace(
+                b"%h/.local/bin/cirroved", b"/usr/bin/cirroved"
+            )
+            self.guard_call()
+        # Under %S/cirrove, custom XDG_STATE_HOME retained state must also follow policy.
+        self.files[str(ROOT / "packaging/systemd/cirroved.service")] = xdg_template
+        self.files[str(self.target)] = xdg_template.replace(
+            b"%h/.local/bin/cirroved", b"/usr/bin/cirroved"
+        )
+        custom_xdg = "/var/lib/custom-xdg-state"
+        with patch.dict(os.environ, {"XDG_STATE_HOME": custom_xdg}):
+            self.retained = {custom_xdg + "/cirrove"}
+            self.policy["state"] = "held"
+            self.refusal("holds upgrades of retained local state")
+            self.policy["state"] = "released"
+            self.guard_call()
+
     def test_released_retained_state_still_checks_package_storage_format(self):
         self.policy["state"] = "released"
         self.retained = {str(self.home / ".local/state/cirrove")}

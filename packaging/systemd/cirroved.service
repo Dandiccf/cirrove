@@ -6,7 +6,7 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
-ExecStart=%h/.local/bin/cirroved --state-dir %h/.local/state/cirrove --socket %t/cirrove/control.sock
+ExecStart=%h/.local/bin/cirroved --state-dir %S/cirrove --socket %t/cirrove/control.sock
 # One malloc arena. Measured both halves of the trade before choosing, in
 # docs/benchmarks/allocator-arena-cost.json: the same workload rests at 43.9 to
 # 44.6 MiB of growth capped against 103.0 to 158.1 MiB with the default -- and
