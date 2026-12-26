@@ -93,10 +93,26 @@ def serve(listener, closed, errors, root):
 
 def exercise(binary, root):
     import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
 
+    DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     if bus.name_has_owner(NAME):
         raise RuntimeError("expected an empty private bus")
+    observed_new_status = []
+
+    def capture_sni_signals(connection, message):
+        if (
+            message.get_type() == dbus.lowlevel.MESSAGE_TYPE_SIGNAL
+            and message.get_interface() == "org.kde.StatusNotifierItem"
+            and message.get_member() == "NewStatus"
+        ):
+            observed_new_status.append((message.get_signature(), list(message.get_args_list())))
+        return dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED
+
+    bus.add_match_string("type='signal',interface='org.kde.StatusNotifierItem',member='NewStatus'")
+    bus.add_message_filter(capture_sni_signals)
     marker = root / "hide-recent-activity"
     control = root / "fixture.sock"
     closed = threading.Event()
@@ -126,7 +142,25 @@ def exercise(binary, root):
                     for path in ("/MenuBar", "/StatusNotifierItem"):
                         proxy = bus.get_object(NAME, path, introspect=False)
                         xml = dbus.Interface(proxy, "org.freedesktop.DBus.Introspectable").Introspect()
-                        ET.fromstring(xml)
+                        tree = ET.fromstring(xml)
+                        if path == "/StatusNotifierItem":
+                            sni_iface = next(
+                                (el for el in tree.findall("interface")
+                                 if el.get("name") == "org.kde.StatusNotifierItem"),
+                                None,
+                            )
+                            new_status_sig = None if sni_iface is None else next(
+                                (el for el in sni_iface.findall("signal")
+                                 if el.get("name") == "NewStatus"),
+                                None,
+                            )
+                            args = [] if new_status_sig is None else [
+                                a.get("type") for a in new_status_sig.findall("arg")
+                            ]
+                            if args != ["s"]:
+                                raise RuntimeError(
+                                    f"StatusNotifierItem.NewStatus must introspect signature ['s'], got {args!r}"
+                                )
                     menu = dbus.Interface(bus.get_object(NAME, "/MenuBar"), "com.canonical.dbusmenu")
                     props = dbus.Interface(bus.get_object(NAME, "/StatusNotifierItem"),
                                            "org.freedesktop.DBus.Properties")
@@ -160,6 +194,21 @@ def exercise(binary, root):
                                 raise RuntimeError(f"tray did not refresh on run {run}, step {step}")
                             time.sleep(0.05)
                         previous = revision
+                    ctx = GLib.MainContext.default()
+                    while ctx.iteration(False):
+                        pass
+                    if not observed_new_status:
+                        raise RuntimeError("expected NewStatus(s) signals on org.kde.StatusNotifierItem")
+                    bad_sigs = [item for item in observed_new_status if item[0] != "s"]
+                    if bad_sigs:
+                        raise RuntimeError(
+                            f"NewStatus emitted invalid D-Bus signature(s) instead of 's': {bad_sigs[:3]!r}"
+                        )
+                    if not any(args == ["NeedsAttention"] for _, args in observed_new_status):
+                        raise RuntimeError(
+                            f"NewStatus never announced 'NeedsAttention': {observed_new_status[:5]!r}"
+                        )
+                    observed_new_status.clear()
                     print(f"session {run + 1}: startup and 12 visibility transitions passed", flush=True)
                 finally:
                     tray.terminate()

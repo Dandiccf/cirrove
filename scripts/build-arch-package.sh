@@ -87,6 +87,14 @@ expect "$desktop" \
   "usr/share/icons/hicolor/symbolic/apps/$id-symbolic.svg" \
   "usr/share/metainfo/$id.metainfo.xml" \
   usr/share/nautilus-python/extensions/cirrove.py \
+  usr/lib/cirrove/cirrove-omarchy-panel \
+  usr/share/cirrove/omarchy/cirrove.tray/manifest.json \
+  usr/share/cirrove/omarchy/cirrove.tray/Widget.qml \
+  usr/share/cirrove/omarchy/cirrove.tray/CirroveIcon.qml \
+  usr/share/cirrove/omarchy/cirrove.tray/Model.js \
+  usr/share/cirrove/omarchy/cirrove.tray/cirrove-symbolic.svg \
+  usr/share/cirrove/omarchy/cirrove.tray/i18n/en.json \
+  usr/share/cirrove/omarchy/cirrove.tray/i18n/de.json \
   usr/share/licenses/cirrove-desktop/LICENSE
 expect "$dolphin" \
   usr/lib/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so \
