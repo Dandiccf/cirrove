@@ -54,6 +54,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.6.0" date="2026-12-26" type="stable">
+      <description>
+        <p>Automatically switch to newly installed updates when drives are idle, show live phase progress and smooth spinner feedback during two-step iCloud sign-in, fix StatusNotifierItem tray updates and add an optional native Omarchy bar panel, accept IPv4 and IPv6 browser sign-in callbacks, and harden systemd state routing and local data permissions.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-26" type="stable">
       <description>
         <p>Find updates and provider guides in the redesigned header, opt in to daily update notifications, hide recent activity, inspect OneDrive item access, connect SharePoint libraries by drive ID, and get stronger local-recovery safeguards, keyboard accessibility and German translations.</p>
