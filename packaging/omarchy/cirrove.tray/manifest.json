@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "cirrove.tray",
+  "name": "Cirrove",
+  "version": "1.0.0",
+  "author": "Cirrove",
+  "license": "Apache-2.0",
+  "description": "Native Cirrove cloud drives panel for Omarchy",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Widget.qml"
+  },
+  "barWidget": {
+    "displayName": "Cirrove",
+    "description": "Cloud drives, transfers and recent activity",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

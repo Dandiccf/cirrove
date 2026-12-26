@@ -1,0 +1,235 @@
+#!/usr/bin/python3
+"""Enable or disable Cirrove's native Omarchy bar panel without duplicating tray icons."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SNI_ID = "cirrove"
+PLUGIN = "cirrove.tray"
+
+
+def run(*args: str) -> str:
+    return subprocess.check_output(args, text=True).strip()
+
+
+def resolve_payload(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        return explicit
+    repo_candidate = Path(__file__).resolve().parent / PLUGIN
+    if repo_candidate.is_dir():
+        return repo_candidate
+    repo_from_scripts = Path(__file__).resolve().parents[1] / "packaging/omarchy" / PLUGIN
+    if repo_from_scripts.is_dir():
+        return repo_from_scripts
+    return Path("/usr/share/cirrove/omarchy") / PLUGIN
+
+
+def hidden_items() -> list[str]:
+    result = subprocess.run(
+        ["omarchy", "bar", "get", "omarchy.tray", "hidden"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    # `omarchy bar get` uses jq -e: an unset optional key exits 1 with no output.
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return []
+    result.check_returncode()
+    value = json.loads(result.stdout)
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise RuntimeError("The current tray visibility setting is invalid; nothing was changed.")
+    return value
+
+
+def preferred_anchor(shell_config: Path) -> dict[str, str]:
+    """Place beside lumi.tray when present in `right`, otherwise right after omarchy.tray."""
+    if shell_config.is_file():
+        try:
+            doc = json.loads(shell_config.read_text(encoding="utf-8"))
+            right = doc.get("bar", {}).get("layout", {}).get("right", [])
+            ids = [
+                (x.get("id") if isinstance(x, dict) else x)
+                for x in (right if isinstance(right, list) else [])
+            ]
+            if "lumi.tray" in ids:
+                return {"after": "lumi.tray"}
+            if "omarchy.tray" in ids:
+                return {"after": "omarchy.tray"}
+        except (OSError, ValueError):
+            pass
+    return {"after": "omarchy.tray"}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("enable", "disable", "status"))
+    parser.add_argument("--payload", type=Path, default=None, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    # Keep panel backup/receipt state outside ~/.local/state/cirrove so
+    # install-preflight.py's daemon state directory inspection remains untouched.
+    state = (
+        Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state"))
+        / "cirrove-omarchy-panel"
+    )
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(state, 0o700)
+    receipt = state / "installation.json"
+    destination = config / "omarchy/plugins" / PLUGIN
+
+    if args.action == "status":
+        hidden = hidden_items()
+        installed = (destination / "manifest.json").is_file()
+        print(
+            json.dumps(
+                {
+                    "plugin": PLUGIN,
+                    "installed": installed,
+                    "sni_hidden_in_generic_tray": SNI_ID in hidden,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    hidden = hidden_items()
+    prior = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
+
+    if args.action == "disable":
+        run("omarchy", "plugin", "disable", PLUGIN)
+        if prior.get("hid_cirrove") and SNI_ID in hidden:
+            run(
+                "omarchy",
+                "bar",
+                "set",
+                "omarchy.tray",
+                "hidden",
+                json.dumps([x for x in hidden if x != SNI_ID]),
+                "--json",
+            )
+        print("Cirrove Omarchy panel disabled; the standard system tray icon is available again.")
+        return 0
+
+    payload = resolve_payload(args.payload)
+    if not (payload / "manifest.json").is_file():
+        raise RuntimeError(f"Cirrove Omarchy plugin files were not found at {payload}")
+
+    run("omarchy", "plugin", "validate", str(payload))
+    backup = Path(
+        tempfile.mkdtemp(
+            prefix=datetime.datetime.now().strftime("%Y%m%d-%H%M%S-"),
+            dir=str(state),
+        )
+    )
+    os.chmod(backup, 0o700)
+    shell_config = config / "omarchy/shell.json"
+    if shell_config.is_file():
+        shutil.copy2(shell_config, backup / "shell.json")
+    if destination.exists():
+        shutil.copytree(destination, backup / PLUGIN)
+
+    destination.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    for path in sorted(payload.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(payload).as_posix().encode("utf-8"))
+            digest.update(path.read_bytes())
+    revision = digest.hexdigest()[:16]
+
+    # Content-addressed version path invalidates Qt's QML component cache across upgrades.
+    version_dir = destination / "versions" / revision
+    shutil.copytree(payload, version_dir, dirs_exist_ok=True)
+    manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+    manifest["entryPoints"]["barWidget"] = f"versions/{revision}/Widget.qml"
+    temporary = destination / ".manifest-new"
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(destination / "manifest.json")
+
+    run("omarchy-shell", "shell", "rescanPlugins")
+    anchor = preferred_anchor(shell_config)
+    for _ in range(30):
+        enabled = run(
+            "omarchy-shell",
+            "shell",
+            "putBarWidget",
+            PLUGIN,
+            json.dumps(anchor),
+        )
+        if enabled == "ok":
+            break
+        if enabled not in ("unknown", "not ready"):
+            raise RuntimeError(enabled)
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("Omarchy did not discover the Cirrove panel; keeping the standard tray.")
+
+    try:
+        for _ in range(30):
+            try:
+                probe = json.loads(run("omarchy-shell", PLUGIN, "probe"))
+                if isinstance(probe, dict) and "health" in probe:
+                    break
+            except (subprocess.CalledProcessError, json.JSONDecodeError):
+                pass
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("The native Cirrove panel did not load; keeping the standard tray.")
+
+        hid_cirrove = bool(prior.get("hid_cirrove", SNI_ID not in hidden))
+        if SNI_ID not in hidden:
+            run(
+                "omarchy",
+                "bar",
+                "set",
+                "omarchy.tray",
+                "hidden",
+                json.dumps([*hidden, SNI_ID]),
+                "--json",
+            )
+        receipt.write_text(
+            json.dumps(
+                {
+                    "hid_cirrove": hid_cirrove,
+                    "backup": str(backup),
+                    "payload_revision": revision,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(receipt, 0o600)
+    except Exception:
+        run("omarchy", "plugin", "disable", PLUGIN)
+        if SNI_ID not in hidden or prior.get("hid_cirrove"):
+            current = hidden_items()
+            if SNI_ID in current:
+                run(
+                    "omarchy",
+                    "bar",
+                    "set",
+                    "omarchy.tray",
+                    "hidden",
+                    json.dumps([x for x in current if x != SNI_ID]),
+                    "--json",
+                )
+        raise
+
+    print("Native Cirrove panel enabled in the Omarchy bar.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

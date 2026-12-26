@@ -1,0 +1,58 @@
+{
+  "tooltip.ready": {
+    "one": "Cirrove · %1 Laufwerk bereit",
+    "other": "Cirrove · %1 Laufwerke bereit"
+  },
+  "tooltip.working": "Cirrove · Synchronisiert Laufwerke…",
+  "tooltip.attention": "Cirrove · Aufmerksamkeit erforderlich",
+  "tooltip.idle": "Cirrove · Keine aktiven Laufwerke",
+  "tooltip.offline": "Cirrove · Dienst läuft nicht",
+  "panel.drivesSection": "Cloud-Laufwerke",
+  "panel.settings": "Cirrove öffnen",
+  "panel.refresh": "Status aktualisieren",
+  "panel.restartBanner": "Eine neuere Fassung von Cirrove ist installiert.",
+  "panel.restartNow": "Dienst neu starten",
+  "panel.serviceStopped": "Der Cirrove-Hintergrunddienst läuft derzeit nicht.",
+  "panel.startService": "Dienst starten",
+  "panel.empty": "Noch keine Cloud-Laufwerke verbunden.",
+  "panel.connectDrive": "Laufwerk verbinden…",
+  "summary.allReady": {
+    "one": "%1 Laufwerk bereit",
+    "other": "Alle %1 Laufwerke bereit"
+  },
+  "summary.attention": {
+    "one": "%1 Laufwerk erfordert Aufmerksamkeit",
+    "other": "%1 Laufwerke erfordern Aufmerksamkeit"
+  },
+  "summary.working": {
+    "one": "%1 Laufwerk synchronisiert…",
+    "other": "%1 Laufwerke synchronisieren…"
+  },
+  "summary.partial": "%1 von %2 Laufwerken eingebunden",
+  "state.ready": "Bereit",
+  "state.updating": "Aktualisiert oder offline",
+  "state.signIn": "Anmeldung erforderlich",
+  "state.linkedWarning": "Geteilter Stamm eingeschränkt",
+  "state.unmounted": "Nicht eingebunden",
+  "state.attention": "Prüfung erforderlich",
+  "drive.items": {
+    "one": "%1 indexierter Eintrag",
+    "other": "%1 indexierte Einträge"
+  },
+  "drive.failedUploads": {
+    "one": "%1 abgelehnte oder kollidierende Speicherung",
+    "other": "%1 abgelehnte oder kollidierende Speicherungen"
+  },
+  "drive.stuckChanges": {
+    "one": "%1 Änderung nicht angewendet",
+    "other": "%1 Änderungen nicht angewendet"
+  },
+  "drive.pendingTransfers": {
+    "one": "%1 Übertragung aktiv",
+    "other": "%1 Übertragungen aktiv"
+  },
+  "drive.openFolder": "Ordner öffnen",
+  "drive.mount": "Einbinden",
+  "drive.unmount": "Trennen",
+  "drive.review": "In Cirrove prüfen"
+}

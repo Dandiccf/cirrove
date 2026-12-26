@@ -716,6 +716,30 @@ impl StatusNotifierItem {
     }
 
     fn scroll(&self, _delta: i32, _orientation: &str) {}
+
+    #[zbus(signal)]
+    async fn new_title(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_icon(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_attention_icon(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_overlay_icon(emitter: &zbus::object_server::SignalEmitter<'_>)
+    -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_tool_tip(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_status(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        status: &str,
+    ) -> zbus::Result<()>;
 }
 
 impl StatusNotifierItem {
@@ -1170,16 +1194,24 @@ async fn notify(connection: &zbus::Connection, revision: &std::sync::atomic::Ato
     // moves the other. Emitting only the item's signals would leave a shell
     // showing a correct icon over a stale account list.
     menu::announce_change(connection, revision).await;
-    for signal in ["NewIcon", "NewAttentionIcon", "NewStatus", "NewToolTip"] {
-        let _ = connection
-            .emit_signal(
-                None::<&str>,
-                "/StatusNotifierItem",
-                "org.kde.StatusNotifierItem",
-                signal,
-                &(),
-            )
-            .await;
+    if let Ok(iface_ref) = connection
+        .object_server()
+        .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
+        .await
+    {
+        let emitter = iface_ref.signal_emitter();
+        let item = iface_ref.get().await;
+        let status = item.status().to_owned();
+        let _ = StatusNotifierItem::new_icon(emitter).await;
+        let _ = StatusNotifierItem::new_attention_icon(emitter).await;
+        let _ = StatusNotifierItem::new_title(emitter).await;
+        let _ = StatusNotifierItem::new_tool_tip(emitter).await;
+        let _ = StatusNotifierItem::new_status(emitter, &status).await;
+        let _ = item.status_changed(emitter).await;
+        let _ = item.icon_name_changed(emitter).await;
+        let _ = item.attention_icon_name_changed(emitter).await;
+        let _ = item.title_changed(emitter).await;
+        let _ = item.tool_tip_changed(emitter).await;
     }
 }
 

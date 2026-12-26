@@ -111,6 +111,7 @@ package_cirrove-desktop() {
     'gnome-shell-extension-appindicator: show the tray icon on GNOME'
     'nautilus-python: badges and Keep offline in Files'
     'cirrove-dolphin: badges and Keep offline in Dolphin'
+    'python: enable the optional native Omarchy bar widget'
   )
 
   cd "$pkgbase-$pkgver"
@@ -129,6 +130,14 @@ package_cirrove-desktop() {
   # Files loads every extension it finds here when nautilus-python is present;
   # without it the file is inert.
   install -Dm644 packaging/nautilus/cirrove.py -t "$pkgdir/usr/share/nautilus-python/extensions/"
+  # Optional native Omarchy Quickshell bar widget, enabled per user with
+  # `/usr/lib/cirrove/cirrove-omarchy-panel enable` so non-Omarchy desktops keep
+  # the standard StatusNotifierItem tray untouched.
+  install -Dm755 packaging/omarchy/cirrove-omarchy-panel -t "$pkgdir/usr/lib/cirrove/"
+  install -Dm644 packaging/omarchy/cirrove.tray/{manifest.json,Widget.qml,CirroveIcon.qml,Model.js,cirrove-symbolic.svg} \
+    -t "$pkgdir/usr/share/cirrove/omarchy/cirrove.tray/"
+  install -Dm644 packaging/omarchy/cirrove.tray/i18n/*.json \
+    -t "$pkgdir/usr/share/cirrove/omarchy/cirrove.tray/i18n/"
   # Translations. The window binds its catalogue relative to its own binary, so
   # /usr/bin/cirrove-desktop finds /usr/share/locale without being told.
   for po in po/*.po; do
