@@ -496,10 +496,13 @@ type MicrosoftIdToken = IdToken<
     CoreJwsSigningAlgorithm,
 >;
 
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(1800);
+
 pub struct PendingLogin {
     app: AppRegistration,
     access: AccessMode,
     listener: TcpListener,
+    listener_v6: Option<TcpListener>,
     url: Url,
     redirect: Url,
     state: CsrfToken,
@@ -507,6 +510,34 @@ pub struct PendingLogin {
     verifier: PkceCodeVerifier,
     client: Client,
     client_secret: Option<SecretString>,
+}
+async fn bind_callback_listeners(
+    app: &AppRegistration,
+) -> Result<(TcpListener, Option<TcpListener>)> {
+    if matches!(app, AppRegistration::Google { .. }) {
+        let v4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        return Ok((v4, None));
+    }
+    if matches!(app, AppRegistration::Dropbox { .. }) {
+        let v4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, dropbox::REDIRECT_PORT))
+            .await
+            .context("cannot open the Dropbox callback port; close another sign-in and retry")?;
+        let v6 = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, dropbox::REDIRECT_PORT))
+            .await
+            .ok();
+        return Ok((v4, v6));
+    }
+    for attempt in 0..8 {
+        let v4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let port = v4.local_addr()?.port();
+        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
+            Ok(v6) => return Ok((v4, Some(v6))),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && attempt < 7 => continue,
+            Err(_) => return Ok((v4, None)),
+        }
+    }
+    let v4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    Ok((v4, None))
 }
 impl PendingLogin {
     pub async fn new(app: AppRegistration) -> Result<Self> {
@@ -516,13 +547,7 @@ impl PendingLogin {
         app.validate()?;
         app.scopes(access)?;
         let dropbox = matches!(app, AppRegistration::Dropbox { .. });
-        let listener = if dropbox {
-            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, dropbox::REDIRECT_PORT))
-                .await
-                .context("cannot open the Dropbox callback port; close another sign-in and retry")?
-        } else {
-            TcpListener::bind("127.0.0.1:0").await?
-        };
+        let (listener, listener_v6) = bind_callback_listeners(&app).await?;
         // Microsoft ignores localhost redirect ports; register http://localhost.
         let redirect = Url::parse(&format!(
             "http://{}:{}/",
@@ -571,6 +596,7 @@ impl PendingLogin {
             app,
             access,
             listener,
+            listener_v6,
             url,
             redirect,
             state,
@@ -588,13 +614,24 @@ impl PendingLogin {
         &self.url
     }
     pub async fn finish(self) -> Result<(Identity, Credentials)> {
-        tokio::time::timeout(Duration::from_secs(600), self.finish_inner())
+        tokio::time::timeout(SIGN_IN_TIMEOUT, self.finish_inner())
             .await
             .context("sign-in timed out; try connecting again")?
     }
+    async fn accept_callback(
+        &self,
+    ) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+        match &self.listener_v6 {
+            Some(v6) => tokio::select! {
+                res = self.listener.accept() => res,
+                res = v6.accept() => res,
+            },
+            None => self.listener.accept().await,
+        }
+    }
     async fn finish_inner(self) -> Result<(Identity, Credentials)> {
         let code = loop {
-            let (mut socket, _) = self.listener.accept().await?;
+            let (mut socket, _) = self.accept_callback().await?;
             let request = tokio::time::timeout(Duration::from_secs(3), async {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -619,9 +656,11 @@ impl PendingLogin {
                 (_, Some(Ok(_))) => callback_page::Page::SelectDrive,
             };
             let reply = page.response(request.as_deref().unwrap_or_default());
-            let _ =
-                tokio::time::timeout(Duration::from_secs(2), socket.write_all(reply.as_bytes()))
-                    .await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                socket.write_all(reply.as_bytes()).await?;
+                socket.shutdown().await
+            })
+            .await;
             if let Some(outcome) = outcome {
                 break outcome?;
             }
@@ -1537,5 +1576,72 @@ mod tests {
         assert!(microsoft.access_token().await.is_err());
         server.abort();
         ms_server.abort();
+    }
+    #[tokio::test(start_paused = true)]
+    async fn callback_listener_stays_open_past_ten_minutes_and_accepts_ipv6_localhost() {
+        let pending = PendingLogin::new(AppRegistration::Microsoft {
+            client_id: uuid::Uuid::new_v4().to_string(),
+            authority: "consumers".into(),
+        })
+        .await
+        .unwrap();
+        let port = pending.redirect.port().unwrap();
+        let state = pending.state.secret().to_owned();
+        let login = tokio::spawn(async move { pending.finish().await });
+        tokio::task::yield_now().await;
+
+        // Interactive sign-in with password managers and 2FA can exceed 10 minutes;
+        // at 20 minutes the callback port must still serve the Cirrove HTML page.
+        tokio::time::advance(Duration::from_secs(1200)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !login.is_finished(),
+            "sign-in callback listener closed prematurely before 30 minutes"
+        );
+
+        let ipv6_available = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0))
+            .await
+            .is_ok();
+        let mut stream = if ipv6_available {
+            tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port))
+                .await
+                .expect("localhost callback must accept IPv6 [::1] connections")
+        } else {
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap()
+        };
+        let req = format!(
+            "GET /?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost:{port}\r\nAccept-Language: de-DE\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(reply.contains("<h1>Anmeldung nicht abgeschlossen</h1>"));
+        let Err(err) = login.await.unwrap() else {
+            panic!("expected cancelled sign-in error");
+        };
+        let err = err.to_string();
+        assert!(
+            err.contains("Sign-in was cancelled or denied"),
+            "unexpected login error: {err}"
+        );
+
+        // Past 30 minutes without a browser callback, sign-in still times out cleanly.
+        let expiring = PendingLogin::new(AppRegistration::Microsoft {
+            client_id: uuid::Uuid::new_v4().to_string(),
+            authority: "consumers".into(),
+        })
+        .await
+        .unwrap();
+        let expiring_login = tokio::spawn(async move { expiring.finish().await });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1801)).await;
+        let Err(timeout_err) = expiring_login.await.unwrap() else {
+            panic!("expected sign-in timeout after 30 minutes");
+        };
+        let timeout_err = format!("{timeout_err:#}");
+        assert!(timeout_err.contains("sign-in timed out; try connecting again"));
     }
 }

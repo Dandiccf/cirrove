@@ -7,9 +7,9 @@ source of truth for current acceptance status (`python3 scripts/acceptance-ledge
 Detailed per-criterion audit history lives in the ledger and the linked
 measurement reports; keep private account measurements local.
 
-## Reading progress on 25 December 2026
+## Reading progress on 26 December 2026
 
-**78 of 83 acceptance criteria met.** Each box counts once, when all
+**79 of 83 acceptance criteria met.** Each box counts once, when all
 required evidence is available. The ledger lists zero open release
 blockers. This describes the checklist only; it does not establish
 that a particular build has shipped or been installed.
@@ -19,37 +19,41 @@ that a particular build has shipped or been installed.
 | M1 Read-only foundation | 9/9 | None |
 | M2 Safe file changes | 9/9 | None |
 | M3 Offline availability | 5/5 | None |
-| M4 Complete OneDrive coverage | 15/18 | 3 live Microsoft account/sharing trials ([Personal](#microsoft-accounts), [denied-root folder share](#shortcuts-and-shared-folders), [effective item permissions](#item-permissions)) |
+| M4 Complete OneDrive coverage | 16/18 | 2 live Microsoft sharing/permission trials ([denied-root folder share](#shortcuts-and-shared-folders), [effective item permissions](#item-permissions)) |
 | M5 Polished desktop experience | 20/20 | None ([independent visual and keyboard review](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026) completed) |
 | M6 Installable OneDrive 1.0 | 14/16 | 2 out-of-agreed-scope public update repositories (signed APT, Fedora COPR); [guide](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) and [security](security-review-2026-12-25.md) reviews completed |
 | M7 Full iCloud release acceptance (separate experimental scope) | 6/6 | None within bounded scenarios; installed delivery remains on HOLD |
 
 All **62/62** OneDrive 1.0 release-scoped criteria and all **3/3** independent
 reviews (visual/keyboard accessibility, user guide/support policy/diagnostics
-and security) are complete. Closing the three remaining
-[live Microsoft trials](onedrive-live-validation.md#required-observations)
+and security) are complete, plus live OneDrive Personal (`consumers`) sign-in,
+mounted I/O and conflict recovery (**79/83**). Closing the two remaining
+[live Microsoft SharePoint trials](onedrive-live-validation.md#required-observations)
 would bring in-scope acceptance to **81/83**. The two public update channels
 (signed APT and Fedora COPR) sit outside the agreed initial release scope and
 require an operational hosting and key-custody decision before publication
 (**83/83**). If a tenant policy prevents a required Microsoft setup, keep that
 criterion open and record the constraint.
 
-### External requirements checked on 23 December 2026
+### External requirements checked on 26 December 2026
 
 On 24 December, [two licensed Business test users](validation.md#microsoft-test-account-readiness-24-december-2026)
 ran concurrently on separate read-only mounts and passed the
 [live file comparison](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026)
-and [offline keyring status check](benchmarks/microsoft-offline-status-2026-12-24.md#results-with-one-business-account).
+and [offline keyring status check](benchmarks/microsoft-offline-status-2026-12-24.md#results-with-one-business-account),
+and on 26 December an isolated
+[Microsoft Personal (`consumers`) trial](benchmarks/microsoft-personal-live-2026-12-26.md)
+verified live sign-in, mounted reads, offline writes, `export-save`, same-size
+`412` conflict detection and `keep-both` recovery across daemon restart.
 The [historical connections](validation.md#historical-microsoft-connections-23-december-2026)
 share one business identity and primary drive and must not be reused as
-isolated test accounts. Only the five criteria below remain open across the
+isolated test accounts. Only the four criteria below remain open across the
 entire checklist:
 
 | Open criterion | Verified so far | External input or evidence still required |
 | --- | --- | --- |
-| M4 Personal sign-in, mounted I/O and conflict recovery | [HTTP fixture and journal reopen](validation.md#onedrive-personal-lost-commit-response-22-december-2026) plus [synthetic conflict-copy readback](validation.md#personal-conflict-copy-readback-25-december-2026) | Separate Microsoft Personal account: live sign-in, mounted reads/writes and independent verification of both conflict copies |
-| M4 Folder-only share with denied drive root | [Private site, nested link and group folder grants](benchmarks/microsoft-folder-only-2026-12-24.md) all returned empty HTTP 200 roots after sharing; [simulated HTTP 403 root kernel tests](benchmarks/microsoft-folder-only-2026-12-24.md#kernel-results-with-a-denied-linked-root) passed | Live SharePoint/OneDrive grant that explicitly refuses root enumeration (`HTTP 403`) while permitting the shared subfolder |
-| M4 Effective item permissions before restricted actions | [Mounted SharePoint rights, checkout, list-identity, move/rename and preview-drift trials](benchmarks/microsoft-inherited-replace-2026-12-25.md) across two Business users | Resolve operation-specific prediction gaps across direct, group, named-link and root-without-mask grants ([matrix below](#item-permissions)) |
+| M4 Folder-only share with denied drive root | [Private site, nested link, group folder and `ViewFormPagesLockDown` broken-inheritance grants](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance) all returned empty HTTP 200 roots after sharing; [simulated HTTP 403 root kernel tests](benchmarks/microsoft-folder-only-2026-12-24.md#kernel-results-with-a-denied-linked-root) passed | Live SharePoint/OneDrive grant that explicitly refuses root enumeration (`HTTP 403`) while permitting the shared subfolder |
+| M4 Effective item permissions before restricted actions | [Mounted SharePoint rights, checkout, list-identity, nameless move/rename and root-signal trials](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-patch-move-and-file-versus-parent-edit-isolation) across two Business users | Resolve operation-specific prediction gaps across named-link and root-without-mask grants ([matrix below](#item-permissions)) |
 | M6 Signed APT update channel *(out of agreed scope)* | [Local signed-index, key-rotation and expiry tests](distribution.md#local-apt-channel-test) using disposable keys | Scope approval, public repository hosting, production signing-key custody and live client upgrade/rollback trial |
 | M6 Fedora COPR update channel *(out of agreed scope)* | [Offline Fedora 42 SRPM rebuild and 454-crate bundled source inventory](distribution.md#offline-fedora-source-rpm) | Scope approval, bundled licence review, public COPR project build and clean Fedora client install/upgrade trial |
 
@@ -135,8 +139,8 @@ metadata schema 9 ([overlapping pins](benchmarks/microsoft-overlapping-pins-2026
 
 ## 4. Complete OneDrive coverage
 
-**15 of 18 criteria accepted.** The **3** remaining open boxes require
-[live Microsoft account or sharing setups](onedrive-live-validation.md#required-observations)
+**16 of 18 criteria accepted.** The **2** remaining open boxes require
+[live Microsoft sharing or permission setups](onedrive-live-validation.md#required-observations)
 that cannot be substituted by synthetic HTTP fixtures. See
 [compatibility.md](compatibility.md#onedrive-selection-and-identity-checks) for
 the documented selection, shortcut and permission rules.
@@ -145,16 +149,19 @@ the documented selection, shortcut and permission rules.
 
 - [x] Use a Business account on a live mount and complete browser reauthentication from the window.
 - [x] Exercise the Personal replacement commit and conflict path in an HTTP fixture.
-- [ ] Verify Personal sign-in, mounted reads, writes and conflict recovery on a real account.
+- [x] Verify Personal sign-in, mounted reads, writes and conflict recovery on a real account.
 - [x] Run two Microsoft accounts concurrently and verify account isolation.
 
 [Two licensed Business accounts](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026)
 ran concurrently on separate mounts, rejected cross-account reauthentication
 and preserved isolated bytes, roles and pins across offline restarts. Personal
-lost-commit and same-size conflict recovery are verified in
-[local journal/HTTP fixtures](validation.md#onedrive-personal-lost-commit-response-22-december-2026)
-and [conflict-copy readback](validation.md#personal-conflict-copy-readback-25-december-2026);
-closing the third box still requires a real Microsoft Personal account.
+(`--tenant consumers`, `driveType: "personal"`) sign-in, mounted reads, offline
+pinning, offline writes, `export-save` before and after a same-size `HTTP 412`
+conflict, `keep-both` conflict-copy upload and post-restart readback passed on a
+[live Microsoft Personal account](benchmarks/microsoft-personal-live-2026-12-26.md),
+complementing the
+[lost-commit journal fixtures](validation.md#onedrive-personal-lost-commit-response-22-december-2026)
+and [kernel-FUSE Personal conflict suite](validation.md#personal-conflict-copy-readback-25-december-2026).
 
 ### Drive selection and SharePoint
 
@@ -180,8 +187,9 @@ moving and deleting shortcuts and targets, feed retirement, queued edits across
 link removal, refusal of permanent deletion when two aliases resolve to one
 target, and cycle bounding across restarts. Across
 [folder-only shares, private SharePoint libraries, personal view links and nested group grants](benchmarks/microsoft-folder-only-2026-12-24.md),
-Graph changed pre-share `HTTP 403` roots into empty `HTTP 200` filtered roots
-([nested refresh](benchmarks/microsoft-nested-refresh-2026-12-25.md)). Kernel
+[nested shortcut refresh](benchmarks/microsoft-nested-refresh-2026-12-25.md) and
+[broken-inheritance libraries under active SharePoint `ViewFormPagesLockDown`](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance),
+Graph changed pre-share `HTTP 403` roots into empty `HTTP 200` filtered roots. Kernel
 tests with [simulated `HTTP 403` root refusals](benchmarks/microsoft-folder-only-2026-12-24.md#kernel-results-with-a-denied-linked-root)
 pass warning display, dual-alias offline pinning and online recovery, leaving
 only a live `HTTP 403` denied-root observation open.
@@ -210,10 +218,10 @@ predict every write outcome across grant types:
 
 | Operation | Live Business observation | Remaining question |
 | --- | --- | --- |
-| Create | [Restricted subfolders](benchmarks/microsoft-move-rights-2026-12-24.md#local-creation-check-result) stopped locally (`EACCES`). At library roots that omit a rights mask, creation succeeded on a [team library](benchmarks/microsoft-recovery-rights-2026-12-24.md#team-library-result) and failed on a [restricted root](benchmarks/microsoft-creation-failure-2026-12-25.md#results) while keeping local exports. | Which preflight signal distinguishes SharePoint roots that omit `effectiveBasePermissions`? |
-| Keep both copies | [Owner](benchmarks/microsoft-recovery-rights-2026-12-24.md#owner-recovery-result) delivered both copies; [restricted recipient](benchmarks/microsoft-recovery-rights-2026-12-24.md#restricted-root-recovery-result) kept the original export UUID; [stale previews](benchmarks/microsoft-preview-drift-2026-12-25.md#results) refused dispatch. | Can a non-owner with Write verify `Add` when the library root omits its mask? |
+| Create | [Restricted subfolders](benchmarks/microsoft-move-rights-2026-12-24.md#local-creation-check-result) stopped locally (`EACCES`). At library roots that omit a rights mask, creation succeeded on a [team library](benchmarks/microsoft-recovery-rights-2026-12-24.md#team-library-result) and failed on a [restricted root](benchmarks/microsoft-creation-failure-2026-12-25.md#results) while keeping local exports. [Root probes](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals) confirmed Graph v1.0 exposes no list-root mask and SharePoint REST rejects Graph-audience tokens (`401`). | Requires a separate SharePoint-audience grant or post-dispatch handling when a library root omits `listItem`. |
+| Keep both copies | [Owner](benchmarks/microsoft-recovery-rights-2026-12-24.md#owner-recovery-result) delivered both copies; [restricted recipient](benchmarks/microsoft-recovery-rights-2026-12-24.md#restricted-root-recovery-result) kept the original export UUID; [stale previews](benchmarks/microsoft-preview-drift-2026-12-25.md#results) refused dispatch. | Non-owners granted access via SharePoint site groups at a mask-less library root remain `Add: Unknown` under Graph-only tokens ([root probes](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals)). |
 | Replace | [Conditional saves across direct, group and named-link grants](benchmarks/microsoft-conditional-content-2026-12-24.md#boundary-results) and [inherited folder comparisons](benchmarks/microsoft-inherited-replace-2026-12-25.md#results) succeeded; restricted opens stopped locally. | Why did [three earlier saves](benchmarks/microsoft-move-rights-2026-12-24.md#file-level-result-and-conflicting-observations) fail despite positive Edit flags ([archive check](benchmarks/microsoft-replacement-history-2026-12-25.md#archive-findings))? |
-| Rename or move a file | [Twenty conditional renames](benchmarks/microsoft-rename-bits-2026-12-24.md#conditional-request-results) and [cross-folder moves](benchmarks/microsoft-folder-relocation-2026-12-24.md#mounted-cross-parent-result) matched file `Edit + Delete` plus destination `Add`. | Do other tenants also require file `Edit` alongside `Delete` for cross-folder moves without rename? |
+| Rename or move a file | [Twenty conditional renames](benchmarks/microsoft-rename-bits-2026-12-24.md#conditional-request-results), [cross-folder moves](benchmarks/microsoft-folder-relocation-2026-12-24.md#mounted-cross-parent-result) and [nameless `PATCH` + read-only-parent isolation](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) matched file `Edit + Delete` plus destination `Add` (`Delete` without `Edit` returned `403` even omitting `"name"`). | Cross-tenant replication beyond the isolated M365 test tenant. |
 | Rename or move a folder | [Experimental folder rename/move](benchmarks/microsoft-folder-relocation-2026-12-24.md#separate-grants-result) matched source `Edit + Delete` plus destination `Add`. | Disabled in regular builds until folder-level recovery and tenant coverage are settled. |
 | Recycle | [Verified across direct, group and link grants](benchmarks/microsoft-move-rights-2026-12-24.md#independent-repeat-result); missing `Delete` blocked files and empty folders locally ([recycle check](benchmarks/microsoft-recycle-rights-2026-12-24.md#mounted-result)). | Live restrictive retention label behaviour when `Delete` is still reported (Business Basic lacked label creation). |
 | Permanently delete | [Checkout](benchmarks/microsoft-checkout-2026-12-24.md#mounted-result), duplicate alias paths and missing masks withheld confirmation; [group selection substitutions](benchmarks/microsoft-group-selection-2026-12-25.md#results) were all refused. | Live restrictive retention label withholding deletion confirmation for an owner. |
