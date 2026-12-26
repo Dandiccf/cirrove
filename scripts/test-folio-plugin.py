@@ -46,7 +46,7 @@ class SyntheticSocket(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="cirrove-folio-")
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
-        self.address = self.directory / "control.sock"
+        self.address = self.directory / "s"
         self.server = socketserver.UnixStreamServer(str(self.address), Handler)
         self.server.accounts = [ACCOUNT]
         self.server.capabilities = {"paths-cached-selected": 1}

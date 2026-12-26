@@ -2955,7 +2955,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap().keep().join("private");
             private_dir(&dir).unwrap();
-            let socket = dir.join("control.sock");
+            let socket = dir.join("control");
             let listener = UnixListener::bind(&socket).unwrap();
             let input = ReplaceNativePackageRequest {
                 label: "Owned".into(),

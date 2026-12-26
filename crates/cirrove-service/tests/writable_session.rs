@@ -5127,7 +5127,7 @@ async fn real_recovery_export_uses_the_service_without_replaying_a_failed_save()
     .unwrap();
     assert_eq!(manager.status.read().await[0].writable_mount, Some(true));
     let id = captured.lock().unwrap().as_ref().unwrap().0;
-    let socket = temp.path().join("runtime/control.sock");
+    let socket = temp.path().join("run/control");
     let server_socket = socket.clone();
     let server_cancel = cancel.clone();
     let server_manager = manager.clone();
@@ -5539,7 +5539,7 @@ async fn manager_readonly_downgrade_exports_retained_bytes(icloud: bool) -> anyh
         read_factory,
         Some(write_factory),
     );
-    let socket = root.join("runtime/control.sock");
+    let socket = root.join("run/control");
     let server_socket = socket.clone();
     let server_cancel = cancel.clone();
     let server_manager = manager.clone();
@@ -7139,13 +7139,167 @@ async fn real_onedrive_retention_blocks_recycle_before_staging() {
     .await;
 }
 
-mod personal_conflict_journey {
+#[path = "writable_session/sharepoint.rs"]
+mod sharepoint;
+
+struct GraphDaemon {
+    socket: std::path::PathBuf,
+    journal: Arc<Mutex<UploadJournal>>,
+    cancel: CancellationToken,
+    worker: tokio::task::JoinHandle<()>,
+    control: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl GraphDaemon {
+    async fn start(state: &Path, make_graph: impl Fn() -> Arc<cirrove_onedrive::OneDrive>) -> Self {
+        use cirrove_service::manager::{Manager, ProviderFactory, WriteFactory};
+        let read_graph = make_graph();
+        let write_graph = make_graph();
+        let read_factory: ProviderFactory = Arc::new(move |_| Ok(read_graph.clone()));
+        let journal = Arc::new(std::sync::OnceLock::new());
+        let mounted = journal.clone();
+        let write_factory: WriteFactory = Arc::new(move |_, context| {
+            mounted.get_or_init(|| context.journal());
+            Ok(write_graph.clone())
+        });
+        let manager_cancel = CancellationToken::new();
+        let (manager, manager_worker) = Manager::start_with_providers(
+            state.to_owned(),
+            manager_cancel.clone(),
+            read_factory,
+            Some(write_factory),
+        );
+        let socket = state.join("run/control");
+        let server_socket = socket.clone();
+        let server_cancel = manager_cancel.clone();
+        let server_manager = manager.clone();
+        let status_db = state.join("status.sqlite");
+        let control_server = tokio::spawn(async move {
+            cirrove_service::serve_managed(
+                status_db,
+                server_socket,
+                server_cancel,
+                Some(server_manager),
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                // Read the feed directly instead of waiting for the next five-second
+                // status snapshot after the initial mount.
+                if socket.exists()
+                    && let Ok(engine) = manager.engine("").await
+                    && engine
+                        .health()
+                        .await
+                        .iter()
+                        .any(|feed| feed.state == "ready")
+                    && manager
+                        .status
+                        .read()
+                        .await
+                        .iter()
+                        .any(|row| row.writable_mount == Some(true))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        Self {
+            socket,
+            journal: journal.get().unwrap().clone(),
+            cancel: manager_cancel,
+            worker: manager_worker,
+            control: control_server,
+        }
+    }
+
+    async fn shutdown(self) {
+        self.cancel.cancel();
+        self.worker.await.unwrap();
+        self.control.await.unwrap().unwrap();
+    }
+}
+
+mod graph_http {
     use super::*;
-    use serde_json::{Value, json};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
-        net::{TcpListener, TcpStream},
+        net::TcpStream,
     };
+
+    pub(super) async fn read_http_request(
+        socket: &mut TcpStream,
+    ) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 4096];
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            assert!(buf.len() <= 64 * 1024, "oversized synthetic HTTP header");
+        };
+        let head = String::from_utf8(buf[..header_end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n").filter(|line| !line.is_empty());
+        let request_line = lines.next()?;
+        let mut parts = request_line.split_ascii_whitespace();
+        let method = parts.next()?.to_owned();
+        let target = parts.next()?.to_owned();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let expected_len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < expected_len {
+            let mut chunk = [0u8; 4096];
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(expected_len);
+        Some((method, target, headers, body))
+    }
+
+    pub(super) async fn write_http_response(
+        socket: &mut TcpStream,
+        status: u16,
+        reason: &str,
+        extra_headers: &str,
+        body: &[u8],
+    ) {
+        let head = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n",
+            body.len()
+        );
+        if socket.write_all(head.as_bytes()).await.is_ok() {
+            let _ = socket.write_all(body).await;
+        }
+    }
+}
+
+mod personal_conflict_journey {
+    use super::*;
+    use graph_http::{read_http_request, write_http_response};
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
 
     pub const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
     pub const BASELINE: &[u8] = b"personal-onedrive-same-size-trial:baseline-v001\n";
@@ -7247,67 +7401,6 @@ mod personal_conflict_journey {
                 "driveType": "personal",
             },
         })
-    }
-
-    async fn read_http_request(
-        socket: &mut TcpStream,
-    ) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
-        let mut buf = Vec::new();
-        let header_end = loop {
-            let mut chunk = [0u8; 4096];
-            let n = socket.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-            assert!(buf.len() <= 64 * 1024, "oversized synthetic HTTP header");
-        };
-        let head = String::from_utf8(buf[..header_end].to_vec()).unwrap();
-        let mut lines = head.split("\r\n").filter(|line| !line.is_empty());
-        let request_line = lines.next()?;
-        let mut parts = request_line.split_ascii_whitespace();
-        let method = parts.next()?.to_owned();
-        let target = parts.next()?.to_owned();
-        let mut headers = HashMap::new();
-        for line in lines {
-            if let Some((name, value)) = line.split_once(':') {
-                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-            }
-        }
-        let expected_len = headers
-            .get("content-length")
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
-        let mut body = buf[header_end..].to_vec();
-        while body.len() < expected_len {
-            let mut chunk = [0u8; 4096];
-            let n = socket.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body.truncate(expected_len);
-        Some((method, target, headers, body))
-    }
-
-    async fn write_http_response(
-        socket: &mut TcpStream,
-        status: u16,
-        reason: &str,
-        extra_headers: &str,
-        body: &[u8],
-    ) {
-        let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n",
-            body.len()
-        );
-        if socket.write_all(head.as_bytes()).await.is_ok() {
-            let _ = socket.write_all(body).await;
-        }
     }
 
     impl PersonalGraphServer {
@@ -7791,10 +7884,7 @@ mod personal_conflict_journey {
 #[ignore = "requires synthetic kernel FUSE; OneDrive Personal conflict, offline export and keep-both across restart"]
 async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_size_conflict_across_restart()
  {
-    use cirrove_service::{
-        accounts::Settings,
-        manager::{Manager, ProviderFactory, WriteFactory},
-    };
+    use cirrove_service::accounts::Settings;
     use personal_conflict_journey::{
         BASELINE, EDIT_A, EDIT_B, PERSONAL_TENANT, PersonalGraphServer,
     };
@@ -8006,57 +8096,15 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
     )
     .unwrap();
 
-    let read_graph = make_graph();
-    let write_graph = make_graph();
-    let read_factory: ProviderFactory = Arc::new(move |_| Ok(read_graph.clone()));
-    let write_factory: WriteFactory = Arc::new(move |_, _| Ok(write_graph.clone()));
-    let manager_cancel = CancellationToken::new();
-    let (manager, manager_worker) = Manager::start_with_providers(
-        state.clone(),
-        manager_cancel.clone(),
-        read_factory,
-        Some(write_factory),
-    );
-    let socket = temp.path().join("runtime/control.sock");
-    let server_socket = socket.clone();
-    let server_cancel = manager_cancel.clone();
-    let server_manager = manager.clone();
-    let status_db = state.join("status.sqlite");
-    let control_server = tokio::spawn(async move {
-        cirrove_service::serve_managed(
-            status_db,
-            server_socket,
-            server_cancel,
-            Some(server_manager),
-        )
-        .await
-    });
-
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if socket.exists()
-                && manager
-                    .status
-                    .read()
-                    .await
-                    .iter()
-                    .any(|row| row.mounted && row.state == "ready")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-
-    let daemon_status = cirrove_service::status(&socket).await.unwrap();
+    let daemon = GraphDaemon::start(&state, make_graph).await;
+    let socket = &daemon.socket;
+    let daemon_status = cirrove_service::status(socket).await.unwrap();
     assert_eq!(daemon_status.accounts.len(), 1);
     assert_eq!(daemon_status.accounts[0].writable_mount, Some(true));
     assert_eq!(daemon_status.accounts[0].failed_uploads, 1);
 
     let recent = cirrove_service::recent(
-        &socket,
+        socket,
         &cirrove_service::RecentRequest {
             label: config.label.clone(),
             limit: 10,
@@ -8084,7 +8132,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
             ])
             .arg(&active_cli_export)
             .arg("--socket")
-            .arg(&socket)
+            .arg(socket)
             .kill_on_drop(true)
             .output(),
     )
@@ -8105,7 +8153,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
         Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
             .args(["keep-both", "--check", "--label", &config.label, "--socket"])
-            .arg(&socket)
+            .arg(socket)
             .kill_on_drop(true)
             .output(),
     )
@@ -8120,7 +8168,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
     );
     let post_check_export = export_dir.join("step4-after-preview-edit-a.txt");
     let post_check_reply = cirrove_service::export_save(
-        &socket,
+        socket,
         &cirrove_service::ExportSaveRequest {
             label: config.label.clone(),
             operation: conflict_op_id,
@@ -8133,7 +8181,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
     let export_job = post_check_reply.job.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let cur = cirrove_service::status(&socket).await.unwrap();
+            let cur = cirrove_service::status(socket).await.unwrap();
             if cur
                 .accounts
                 .iter()
@@ -8158,7 +8206,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
         Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
             .args(["keep-both", "--label", &config.label, "--socket"])
-            .arg(&socket)
+            .arg(socket)
             .kill_on_drop(true)
             .output(),
     )
@@ -8177,7 +8225,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
 
     // Once resolved by keep-both, the original conflict UUID ceases to be exportable.
     let resolved_export = cirrove_service::export_save(
-        &socket,
+        socket,
         &cirrove_service::ExportSaveRequest {
             label: config.label.clone(),
             operation: conflict_op_id,
@@ -8190,9 +8238,7 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
 
     // Restart the daemon cleanly, deliver the conflict-copy upload, restart once more,
     // and verify mounted readback of both copies byte-for-byte.
-    manager_cancel.cancel();
-    manager_worker.await.unwrap();
-    control_server.await.unwrap().unwrap();
+    daemon.shutdown().await;
     server
         .refuse_create_parent_check
         .store(false, Ordering::SeqCst);
