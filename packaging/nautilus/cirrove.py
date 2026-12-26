@@ -853,7 +853,15 @@ class Mounts:
 try:
     from gi import require_version
 
-    require_version("Nautilus", "4.1")
+    # GNOME 47+ ships Nautilus 4.1; Ubuntu 24.04 (GNOME 46) ships 4.0.
+    for _nautilus_api in ("4.1", "4.0"):
+        try:
+            require_version("Nautilus", _nautilus_api)
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError("Nautilus 4.1 or 4.0 typelib is required")
     require_version("Gtk", "4.0")
     require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Nautilus, Pango

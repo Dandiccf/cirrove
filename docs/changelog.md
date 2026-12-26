@@ -29,7 +29,8 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
   symlink on one saved drive no longer blocks other drives or `forget`.
 - Improved high-contrast, large-text and keyboard navigation across desktop
   dialogs and notifications, completed German desktop localization, fixed
-  AppStream icon preview and tray menu XML, translated iCloud sign-in HTTP
+  AppStream icon preview, tray menu XML and GNOME Files extension loading on
+  Ubuntu 24.04 (`Nautilus 4.0`), translated iCloud sign-in HTTP
   status errors, and expanded token and path redaction in `cirrove diagnose`.
 
 ## 0.5.0 — 2026-12-21

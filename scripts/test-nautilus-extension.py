@@ -1913,6 +1913,28 @@ class LettingGo(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertIsNone(alive(), "an ended event stream kept its callbacks alive")
 
+    @unittest.skipIf(ext.Nautilus is None, "requires Nautilus GI typelib")
+    def test_nautilus_4_0_typelib_fallback_for_ubuntu_24_04(self):
+        from unittest.mock import patch
+        import gi
+
+        real_require = gi.require_version
+        seen = []
+
+        def ubuntu_require(namespace, version):
+            seen.append((namespace, version))
+            if namespace == "Nautilus":
+                if version == "4.1":
+                    raise ValueError("Namespace Nautilus not available for version 4.1")
+                if version == "4.0":
+                    return None
+            return real_require(namespace, version)
+
+        with patch("gi.require_version", side_effect=ubuntu_require):
+            reloaded = load()
+        self.assertIsNotNone(reloaded.Nautilus, "Ubuntu 24.04 Nautilus 4.0 typelib must load")
+        self.assertIn(("Nautilus", "4.0"), seen)
+
 
 if __name__ == "__main__":
     if os.environ.get("CIRROVE_REQUIRE_NAUTILUS") == "1" and ext.Nautilus is None:
