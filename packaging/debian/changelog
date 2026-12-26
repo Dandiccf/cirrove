@@ -1,3 +1,10 @@
+cirrove (1.0.0~dev-1) unstable; urgency=medium
+
+  * Development build from the tree. scripts/build-deb-package.sh rewrites
+    this version with the commit it builds.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sat, 26 Dec 2026 23:50:00 +0100
+
 cirrove (0.6.0-1) unstable; urgency=medium
 
   * Automatically restart the idle service, tray and desktop window after package updates, and add a Restart now action when files or transfers are active.

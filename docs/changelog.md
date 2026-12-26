@@ -3,6 +3,8 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
+## Unreleased
+
 ## 0.6.0 — 2026-12-26
 
 - Package updates now switch to the newly installed version automatically when

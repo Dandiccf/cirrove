@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
-	pkgver = 0.6.0
+	pkgver = 1.0.0dev
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -15,8 +15,7 @@ pkgbase = cirrove
 	makedepends = kio
 	makedepends = ki18n
 	options = !lto
-	source = cirrove-0.6.0.tar.gz::https://github.com/Dandiccf/cirrove/archive/refs/tags/v0.6.0.tar.gz
-	sha256sums = 112d7f7c29edbffe1ca414b216b2385f6f48a2ba28faeb68ed0c1df05323f6fd
+	sha256sums = SKIP
 
 pkgname = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (service and command line)
