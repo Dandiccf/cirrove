@@ -3050,15 +3050,21 @@ fn assert_toast_fits_pill(window: &adw::ApplicationWindow, toast_label: &gtk::La
         let x_left = (rect.x().floor().max(0.0) as usize)
             .saturating_sub(2)
             .min(pw - 1);
+        let y_mid = (ph / 2).min(ph - 1);
         let y_top = ((rect.y().floor().max(0.0) as usize) + 2).min(ph - 1);
         let y_bot = ((rect.y() + rect.height()).ceil().max(0.0) as usize)
             .saturating_sub(3)
             .min(ph - 1);
+        // libadwaita 1.5 renders translucent toast fills at 70% alpha (179),
+        // while newer releases and HighContrast use higher alpha; compare top
+        // and bottom corners against the pill's own mid-height fill alpha.
+        let alpha_mid = rgba[y_mid * stride + x_left * 4 + 3];
         let alpha_top = rgba[y_top * stride + x_left * 4 + 3];
         let alpha_bot = rgba[y_bot * stride + x_left * 4 + 3];
+        let min_corner_alpha = ((u16::from(alpha_mid) * 4) / 5) as u8;
         assert!(
-            alpha_top >= 180 && alpha_bot >= 180,
-            "toast pill corner cuts across wrapped text (N11): rect={rect:?} pill={pw}x{ph} sample_x={x_left} y_top={y_top} (alpha={alpha_top}) y_bot={y_bot} (alpha={alpha_bot})"
+            alpha_mid >= 120 && alpha_top >= min_corner_alpha && alpha_bot >= min_corner_alpha,
+            "toast pill corner cuts across wrapped text (N11): rect={rect:?} pill={pw}x{ph} sample_x={x_left} mid={alpha_mid} y_top={y_top} (alpha={alpha_top}) y_bot={y_bot} (alpha={alpha_bot})"
         );
     }
 }
