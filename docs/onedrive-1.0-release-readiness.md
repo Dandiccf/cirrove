@@ -1,9 +1,10 @@
 # OneDrive 1.0 live-gate release-readiness runbook
 
-This runbook covers the execution procedure for closing the
+This runbook covers the execution procedure for the
 [Milestone 4](product-milestones.md#4-complete-onedrive-coverage) live Microsoft
-observations (`78/83` -> `81/83`; Gate 1 Personal closed on 26 December 2026 at
-`79/83`, see [microsoft-personal-live-2026-12-26.md](benchmarks/microsoft-personal-live-2026-12-26.md))
+observations. Gate 1 Personal [closed on 26 December 2026](benchmarks/microsoft-personal-live-2026-12-26.md),
+which brought the checklist to `79/83`. Gates 2 and 3 remain open, do not block
+OneDrive 1.0 and would bring it to `81/83`. Run the procedure
 on an isolated test profile without touching
 production state (`~/.local/state/cirrove`), production mounts
 (`~/Cloud/Cirrove-OneDrive`), or `/run/user/<uid>/cirrove`.
@@ -13,7 +14,7 @@ Synthetic and kernel-FUSE fixtures (including
 in `crates/cirrove-service/tests/writable_session.rs`) validate local protocol,
 journal, and FUSE mechanics, **not** live Microsoft account behavior. Only
 registered live observations with explicit account authorization close the
-three open M4 criteria in [product-milestones.md](product-milestones.md) and
+two open M4 criteria in [product-milestones.md](product-milestones.md) and
 [acceptance-ledger.json](acceptance-ledger.json).
 
 ## Prerequisites and safety fences
@@ -54,6 +55,8 @@ three open M4 criteria in [product-milestones.md](product-milestones.md) and
 ---
 
 ## Gate 1: OneDrive Personal (`consumers`) sign-in, mounted I/O & conflict recovery
+
+**Closed on 26 December 2026.** Keep these steps for a repeat trial.
 
 Target criterion:
 `Verify Personal sign-in, mounted reads, writes and conflict recovery on a real account.`
@@ -201,6 +204,9 @@ Target criterion:
 [prior filtered-root findings](benchmarks/microsoft-folder-only-2026-12-24.md),
 [pre-registered SharePoint lockdown trial](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1--folder-only-share-under-sharepoint-limited-access-user-permission-lockdown-mode-m4-denied-root-check))
 
+**Open.** The [SharePoint lockdown trial](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance)
+returned filtered `HTTP 200` roots, so step 1 did not hold and no mount was tried.
+
 1. **Confirm `HTTP 403` root denial before mounting:**
    Using a recipient Business identity granted access to one shared subfolder on
    a separate SharePoint/OneDrive library, confirm via Graph that root
@@ -250,6 +256,10 @@ Target criterion:
 ([procedure](onedrive-live-validation.md#effective-permissions),
 [remaining matrix](product-milestones.md#item-permissions),
 [pre-registered nameless-move and root-signal trials](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation-m4-effective-item-permissions))
+
+**Open.** The [move](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation)
+and [library-root](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals)
+trials ran on 26 December. The remaining questions are in the matrix linked above.
 
 1. **Preflight the isolated writable Business recipient profile:**
 

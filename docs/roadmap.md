@@ -6,17 +6,19 @@ The [product checklist](product-milestones.md) and [acceptance ledger](acceptanc
 track two release scopes. Run `python3 scripts/acceptance-ledger.py --blockers`
 for the decisions and reasons. The engineering stages below group work differently.
 
-The [acceptance breakdown](product-milestones.md#reading-progress-on-25-december-2026)
+The [acceptance breakdown](product-milestones.md#reading-progress-on-26-december-2026)
 separates the current release checklist from the work needed for all 83
 criteria. It also tracks locally verified progress on pending trials.
 
-The [external requirements](product-milestones.md#external-requirements-checked-on-23-december-2026)
-identify the missing reviews, publication decisions and trial evidence.
+The [external requirements](product-milestones.md#external-requirements-checked-on-26-december-2026)
+identify the remaining trial evidence and publication decisions.
 Historical validation grants share the active business drive.
 
 [Two Microsoft test users](validation.md#microsoft-test-account-readiness-24-december-2026)
 ran concurrently on separate read-only OneDrive mounts. The [live file comparison](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026)
 passed with each account pinned in turn, including offline restarts.
+A separate [Microsoft Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md) passed
+on 26 December in one disposable folder.
 
 Counts describe individual checks. A fixture verifies the stated code path.
 See the [compatibility matrix](compatibility.md) for real-account evidence and
@@ -28,24 +30,31 @@ criteria changes the denominator, so these counts do not measure feature complet
 | M1 Read-only foundation | 9/9 | [24-hour run](benchmarks/sustained-operation.json), outages and recovery. [Cached navigation](benchmarks/namespace-navigation-retest-2026-12-22.json) exceeded 500 ms once in the capacity suite. Three isolated repeats and a subsequent full check passed. |
 | M2 Safe changes | 9/9 | Observed-empty folder removal, [one power cut](benchmarks/journal-under-power-cut.json). Concurrent folder additions and torn writes remain limitations. |
 | M3 Offline availability | 5/5 | Recorded pin, restart and storage scenarios. [Pin limits](architecture.md#offline-pin-downloads) account for stream staging and one ordinary block in local tests. |
-| [M4 Microsoft accounts](product-milestones.md#microsoft-accounts) | 3/4 | Business live. [File manager status](validation.md#account-isolation-for-file-manager-status-22-december-2026) checks the selected mount in fixtures. [Recovery selection](validation.md#onedrive-recovery-selection-22-december-2026) covers stale desktop actions and denied or moved linked files locally. [Personal recovery](validation.md#onedrive-personal-lost-commit-response-22-december-2026) covers a lost response and same-size conflict after reopening a synthetic journal. Two engines with matching IDs and versions kept distinct roles, bytes and pins in [offline restart tests](validation.md#onedrive-account-isolation-across-offline-restarts-22-december-2026). [Adapter sharing](validation.md#onedrive-dispatch-and-shared-retry-intervals-22-december-2026) tested within each connection across writer reopens. [Offline menu tests](validation.md#offline-menus-and-account-changes-22-december-2026) cover stale and ambiguous mounts. New [desktop pins](validation.md#selected-mount-for-offline-files-22-december-2026) carry the selected account and mount. [Two live Business mounts](validation.md#microsoft-test-account-readiness-24-december-2026) passed concurrent empty listings. Both live file arms passed. Personal remains open. |
+| [M4 Microsoft accounts](product-milestones.md#microsoft-accounts) | 4/4 | Business live. [File manager status](validation.md#account-isolation-for-file-manager-status-22-december-2026) checks the selected mount in fixtures. [Recovery selection](validation.md#onedrive-recovery-selection-22-december-2026) covers stale desktop actions and denied or moved linked files locally. [Personal recovery](validation.md#onedrive-personal-lost-commit-response-22-december-2026) covers a lost response and same-size conflict after reopening a synthetic journal. Two engines with matching IDs and versions kept distinct roles, bytes and pins in [offline restart tests](validation.md#onedrive-account-isolation-across-offline-restarts-22-december-2026). [Adapter sharing](validation.md#onedrive-dispatch-and-shared-retry-intervals-22-december-2026) tested within each connection across writer reopens. [Offline menu tests](validation.md#offline-menus-and-account-changes-22-december-2026) cover stale and ambiguous mounts. New [desktop pins](validation.md#selected-mount-for-offline-files-22-december-2026) carry the selected account and mount. [Two live Business mounts](validation.md#microsoft-test-account-readiness-24-december-2026) passed concurrent empty listings. Both live file arms passed. A bounded [live Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#measured-results-26-december-2026) passed sign-in, mounted reads, an offline pin, an offline save with export, a same-size conflict, the uploaded recovery copy and a daemon restart. |
 | [M4 Drive selection and SharePoint](product-milestones.md#drive-selection-and-sharepoint) | 3/3 | The development window and CLI accept a library drive ID. Fixtures cover the form, direct lookup, paged selection, choosing between identically named libraries and checking the saved root on reauthentication. [Direct team library mounting](benchmarks/microsoft-drive-selection-2026-12-22.md#observations-from-the-direct-mount) passed with a collaborator update, a separate primary control and fresh Graph downloads. [Non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) passed with two identically named entries and reauthentication. |
-| [M4 Shortcuts and shared folders](product-milestones.md#shortcuts-and-shared-folders) | 4/5 | One linked library live. [Two synthetic shortcuts](validation.md#onedrive-shortcut-target-changes-22-december-2026) follow a moved folder and stop after target deletion while a pending edit stays on its original drive. Fixtures cover duplicate links, duplicate deletion targets, removal and relinking, a changed shortcut before deletion, late status reports, ancestor cycles, direct shortcut chains and folder-only reads through restart. [Live folder reads and offline pin](benchmarks/microsoft-folder-only-2026-12-24.md) passed with filtered root access. [Live moves and removals](benchmarks/microsoft-shortcuts-2026-12-24.md#source-and-recipient-results) covered both links and targets, including feed retirement. [Four queued edits](benchmarks/microsoft-shortcuts-2026-12-24.md#pending-edit-results) produced three verified uploads and one recoverable conflict. [Two real paths to one file](benchmarks/microsoft-shortcuts-2026-12-24.md#overlapping-share-result) were rejected together before deletion confirmation. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A [private SharePoint site](benchmarks/microsoft-folder-only-2026-12-24.md#private-library-result) also returned filtered root access. Denied root remains open. |
-| [M4 Item permissions](product-milestones.md#item-permissions) | 2/3 | [Local checks](#onedrive-permission-evidence) cover replacement, recycling and recovery. The [live sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) passed. [Pending edit withdrawal](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) passed. [Local refusals](benchmarks/microsoft-move-rights-2026-12-24.md#existing-item-results) and [nine acknowledged operations](benchmarks/microsoft-move-rights-2026-12-24.md#independent-repeat-result) passed. Three earlier replacements failed despite positive flags. |
+| [M4 Shortcuts and shared folders](product-milestones.md#shortcuts-and-shared-folders) | 4/5 | One linked library live. [Two synthetic shortcuts](validation.md#onedrive-shortcut-target-changes-22-december-2026) follow a moved folder and stop after target deletion while a pending edit stays on its original drive. Fixtures cover duplicate links, duplicate deletion targets, removal and relinking, a changed shortcut before deletion, late status reports, ancestor cycles, direct shortcut chains and folder-only reads through restart. [Live folder reads and offline pin](benchmarks/microsoft-folder-only-2026-12-24.md) passed with filtered root access. [Live moves and removals](benchmarks/microsoft-shortcuts-2026-12-24.md#source-and-recipient-results) covered both links and targets, including feed retirement. [Four queued edits](benchmarks/microsoft-shortcuts-2026-12-24.md#pending-edit-results) produced three verified uploads and one recoverable conflict. [Two real paths to one file](benchmarks/microsoft-shortcuts-2026-12-24.md#overlapping-share-result) were rejected together before deletion confirmation. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A [private SharePoint site](benchmarks/microsoft-folder-only-2026-12-24.md#private-library-result) also returned filtered root access. With [SharePoint lockdown active and root inheritance broken](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance), sharing one nested folder turned `HTTP 403` roots into empty `HTTP 200` ones. A live denied root alongside a readable share remains open. |
+| [M4 Item permissions](product-milestones.md#item-permissions) | 2/3 | [Local checks](#onedrive-permission-evidence) cover replacement, recycling and recovery. The [live sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) passed. [Pending edit withdrawal](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) passed. [Local refusals](benchmarks/microsoft-move-rights-2026-12-24.md#existing-item-results) and [nine acknowledged operations](benchmarks/microsoft-move-rights-2026-12-24.md#independent-repeat-result) passed. Three earlier replacements failed despite positive flags. [Nameless moves](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) still needed Edit with Delete, and files left a read-only parent when the destination allowed Add. [Library roots](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals) expose no rights mask to a Graph token. Predicting every restricted operation remains open. |
 | [M4 Mounted behavior](product-milestones.md#mounted-behavior) | 3/3 | Remote changes, naming and packages, deletion within the [documented limits](compatibility.md) |
 | M5 Desktop | 20/20 | [Long recovery filenames](desktop-visual-review-2026-12-22.md#recovery-versions-with-long-filenames) checked at 150% text in English and [German](desktop-visual-review-2026-12-22.md#german-recovery-picker). [Orca and icons checked](desktop.md#keyboard-and-icon-checks). [Large text and high contrast](benchmarks/desktop-linked-warning-2026-12-22.json) checked on the account warning. [Narrow retest](benchmarks/desktop-narrow-warning-2026-12-22.json) shows both warnings at 640 pixels. GTK focus traversal revealed all five activity rows. All 14 English demo labels fit in both narrow runs. [Simulated Tab and Shift+Tab](benchmarks/desktop-activity-keys-2026-12-22.json) traversed the activity list in both directions. [Account keyboard tests](benchmarks/desktop-account-keys-2026-12-22.json) reached three actions and closed the row. [Long drive IDs](desktop-visual-review-2026-12-22.md#drive-selection-with-long-ids) remained distinguishable in both modes. Simulated Tab and Return selected the second library in both. [Independent visual and keyboard review](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026) passed after seven re-check rounds plus follow-up `N15`/`N16` verification. |
 | M6 Installation | 14/16 | [Release instructions](guide-review-2026-12-22.md#release-instructions-follow-up) distinguish manual and daily updates. [Diagnostic instructions](user-guide.md#diagnostics) checked with a synthetic journal. A [status fixture](validation.md#integrated-development-check-and-diagnostic-follow-up-22-december-2026) verified masking of pin paths and job names. Local checks cover [APT snapshot and signer transitions, expiry and candidate selection](distribution.md#local-apt-channel-test) and [Fedora source packaging](distribution.md#offline-fedora-source-rpm) with [454 bundled sources and 361 external build inputs](distribution.md#reviewing-bundled-rpm-sources). [Independent guide, support policy and diagnostics review](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) passed across packaged 0.5.0-1 and development 0.5.1 builds. [Independent security review](security-review-2026-12-25.md) passed across all five required areas after four re-check rounds. [Reporting instructions](../SECURITY.md) match the support and diagnostic guidance. Public APT and COPR channels remain outside the agreed release scope. |
 | M7 iCloud (separate scope) | 6/6 | [Bounded acceptance](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) with experimental support |
 
-Of 83 criteria, 78 are accepted. All three independent reviews —
+Of 83 criteria, 79 are accepted. The ledger lists no open release blocker for
+OneDrive 1.0 or for the bounded iCloud scope. All three independent reviews
+closed on 25 December 2026:
 [visual and keyboard accessibility](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026),
 [user guide, support policy and diagnostics](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026),
-and [security](security-review-2026-12-25.md) — closed on 25 December 2026.
-Only the [three open M4 criteria](onedrive-live-validation.md#required-observations)
-remain in the agreed OneDrive 1.0 scope, and all three require live Microsoft
-account or tenant setups (Personal account, denied-root folder share and
-operation-specific effective permissions). The two public update channels
-(signed APT and Fedora COPR) remain outside the agreed initial release scope.
+and [security](security-review-2026-12-25.md).
+
+Four criteria remain open and none of them blocks OneDrive 1.0:
+
+- Two [live M4 observations](onedrive-live-validation.md#required-observations):
+  a folder-only share whose drive root is refused, and effective permissions
+  before every restricted operation. Both sit outside the agreed 1.0 account
+  and permission matrix. Passing both would bring the count to 81.
+- Two public update channels, signed APT and Fedora COPR. Both are outside the
+  agreed initial release scope and need a hosting and signing-key decision.
+
 The ledger groups open requirements by release separately from historical
 notes. The [compatibility matrix](compatibility.md) records provider boundaries,
 [distribution](distribution.md) tracks published packages and
@@ -53,12 +62,31 @@ notes. The [compatibility matrix](compatibility.md) records provider boundaries,
 
 [Isolated write validation](validation.md#isolated-write-validation-account-selection-22-december-2026)
 requires a disabled test connection. Local checks cover account selection
-and competing changes. The mounted Personal trial remains open.
+and competing changes. The mounted [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md)
+used its own isolated profile and passed.
+
+### What 1.0 covers
+
+OneDrive 1.0 is the scope of milestones 1–6. No open blocker means its agreed
+checklist is met. It does not mean that a 1.0 build has been released, or that
+every tenant, policy or long session has been tried. The other four providers
+ship in the same packages, but the OneDrive count says nothing about them.
+
+| Provider | Standing for 1.0 | Next evidence needed |
+| --- | --- | --- |
+| OneDrive | In scope, zero open blockers. Business has the broadest live use. Personal has one bounded trial. | The two M4 observations above, plus longer Personal use |
+| Google Drive | Preview outside the 1.0 count, under its own [release gate](google-release-gate.json) with five blocking items | Public OAuth verification, restricted roles, longer sessions |
+| Dropbox | Outside the 1.0 count. Home drive checked live. Mounted shares have fixture coverage only. | Real mounted shares, Business namespaces, production app review |
+| Nextcloud | Outside the 1.0 count. One server version checked live. | More server versions and account policies |
+| iCloud Drive | Experimental, separate 6/6 bounded scope on an undocumented transport | Natural session expiry, broader document fidelity |
+
+The [provider comparison](compatibility.md#provider-maturity-at-a-glance) lists
+what is implemented, what only fixtures cover and what is refused.
 
 ### OneDrive permission evidence
 
 The CLI reports [permission page counts](validation.md#onedrive-permission-page-counts-22-december-2026)
-for completed inquiries. These observations come from local tests. The [live trials](onedrive-live-validation.md#effective-permissions) remain open.
+for completed inquiries. These observations come from local tests. The [live matrix](onedrive-live-validation.md#effective-permissions) is only partly covered.
 
 The [Business comparison](benchmarks/microsoft-conditional-content-2026-12-24.md#mounted-rights-result)
 matched the caller's edit rights to eight earlier replacement outcomes.
@@ -66,11 +94,24 @@ The CLI and Files now distinguish reported rights from direct roles.
 A missing delete right blocks permanent deletion even after confirmation.
 The provider can still refuse an operation when the right is present.
 
+On 26 December, [ten synthetic files](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation)
+in one Business tenant isolated the rights a move needs. Leaving the name out of
+the request did not help a file with Delete but no Edit (`HTTP 403` twice).
+Files with direct Write left a folder that only allowed reading once the
+destination allowed Add. Renaming such a file in place failed because that
+folder lacked Add. At [document library roots](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals),
+Graph omitted the list item in all four user and library views, and SharePoint
+REST answered the Graph token with `HTTP 401`. Cirrove therefore reports the
+right to create there as unknown. Reading it would need a separate SharePoint
+consent, which Cirrove does not request.
+
 #### Retention and write checks
 
 [Rename and move checks](validation.md#onedrive-rename-and-move-policy-22-december-2026)
 cover metadata restrictions on files and folders, with a synthetic
-linked-drive rename after restart. Live rights remain unverified.
+linked-drive rename after restart. The live [rename](benchmarks/microsoft-rename-bits-2026-12-24.md#mounted-result)
+and [move](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) trials
+cover item rights in one tenant. A live metadata restriction remains unverified.
 
 [Recycle bin checks](validation.md#onedrive-recycle-bin-policy-22-december-2026)
 cover file and folder removal and retry after restart. [Replacement policy
@@ -155,7 +196,8 @@ checks](validation.md#onedrive-access-in-files-and-the-terminal-22-december-2026
 show checkout holds on demand without opening a deletion prompt. [Replacement
 summaries](validation.md#onedrive-replacement-and-deletion-summaries-22-december-2026)
 distinguish a missing direct grant from a read-only mount and separate content
-restrictions from deletion checks. Live policy and checkout checks remain open.
+restrictions from deletion checks. A [live checkout](benchmarks/microsoft-checkout-2026-12-24.md#mounted-result)
+held writable opens and withheld deletion confirmation. A live restrictive retention label remains open.
 
 #### Recovery and offline reads
 
@@ -242,7 +284,9 @@ currently bundled; another project's client ID is never substituted.
 - [x] Cached browsing, foreground cold-directory fetches and kernel invalidation.
 - [ ] Verify linked-library deletion, duplicates, cycles and revoked permissions
       across real OneDrive/SharePoint tenants, including folder-only sharing.
-      [Duplicate shortcuts and cycles](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed in one tenant. The denied-root case remains open.
+      [Duplicate shortcuts and cycles](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed in one tenant.
+      [SharePoint lockdown](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance)
+      did not produce a denied root beside a readable share. That case remains open.
 - [x] [24-hour real-account operation](benchmarks/sustained-operation.json), network loss and restart.
       [Credential expiry](benchmarks/deep-suspend-beyond-token-lifetime.json) was checked separately.
 
@@ -274,6 +318,8 @@ currently bundled; another project's client ID is never substituted.
 - [x] Persistent upload journal, fsync ordering and atomic cache publication.
 - [x] Conditional writes, resumable uploads, conflicts and idempotent retries.
 - [ ] Verify rename, deletion and content replacement with restricted permissions and revoked access. Ordinary saves are covered by M2.
+      [File moves and renames](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation)
+      matched the reported rights in one tenant. Other grants and tenants remain open.
 - [x] Pin/unpin policy, cache reservations and offline availability semantics.
 - [x] Fault injection at every journal transition; verify original and edited bytes.
 
@@ -306,6 +352,9 @@ These GitHub issues extend the desktop beyond the historical M5 checklist.
       grants need provider capability checks and explicit user confirmation.
 
 ## 6 — Additional providers
+
+Checked items passed within the stated scope. Unchecked items are plans or
+missing evidence, and nothing here promises them for 1.0.
 
 ### Dropbox
 
