@@ -56,13 +56,39 @@ pub fn page(
     if let Some(saved) = saved {
         ensure!(saved.refusal.is_none(), "saved versions unavailable");
         ensure!(saved.local.len() <= 200, "saved page exceeds its limit");
-        selections.extend(
-            saved
-                .local
-                .into_iter()
-                .filter(super::eligible)
-                .map(Selection::Saved),
-        );
+        ensure!(saved.failed.len() <= 200, "failed page exceeds its limit");
+        // The two lists have independent limits. Prefer the full local
+        // record, including its terminal state, over a second observation.
+        let mut seen = std::collections::HashSet::new();
+        for save in saved.local {
+            if let Some(id) = save.operation
+                && seen.insert(id)
+                && super::eligible(&save)
+            {
+                selections.push(Selection::Saved(save));
+            }
+        }
+        for failed in saved.failed {
+            let (Some(operation), Some(sequence), Some(size)) =
+                (failed.operation, failed.sequence, failed.size)
+            else {
+                continue;
+            };
+            if matches!(failed.state.as_str(), "failed" | "conflict") && seen.insert(operation) {
+                selections.push(Selection::Saved(cirrove_service::recent::LocalChange {
+                    operation: Some(operation),
+                    sequence,
+                    size,
+                    name: failed.name,
+                    state: failed.state,
+                    item: None,
+                    saved_at: None,
+                    replacement_failure: failed.replacement_failure,
+                    creation_failure: failed.creation_failure,
+                    transferred: 0,
+                }));
+            }
+        }
     }
     let Some(working) = working.filter(|reply| reply.refusal.is_none()) else {
         return Ok(Page {

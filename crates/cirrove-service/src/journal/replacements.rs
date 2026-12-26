@@ -472,6 +472,7 @@ pub(super) fn commit(
         base: plan.cleanup_base.clone(),
         working_file: None,
         prepared_item: None,
+        create_not_sent: false,
         local_ready: true,
     };
     cleanup.sequence = mutations::queue_insert(

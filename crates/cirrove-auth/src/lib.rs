@@ -949,8 +949,11 @@ impl TokenBroker {
             let encoded = self
                 .vault
                 .load(&self.key)
-                .await?
-                .context("Cirrove credential missing; sign in again")?;
+                .await
+                // A failed lookup cannot establish that the grant is missing.
+                // Keep memory empty so the next attempt consults the vault again.
+                .map_err(|_| ProviderError::Unavailable)?
+                .ok_or(ProviderError::Authentication)?;
             *state = Some(
                 serde_json::from_str(encoded.expose_secret())
                     .map_err(|_| anyhow::anyhow!("invalid Cirrove credential"))?,
@@ -1229,11 +1232,15 @@ mod tests {
     #[derive(Default)]
     pub(super) struct MemoryVault {
         value: Mutex<Option<SecretString>>,
+        fail_load: std::sync::atomic::AtomicBool,
         fail_save: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
     impl CredentialVault for MemoryVault {
         async fn load(&self, _: &str) -> Result<Option<SecretString>> {
+            if self.fail_load.load(std::sync::atomic::Ordering::SeqCst) {
+                bail!("synthetic keyring unavailable");
+            }
             Ok(self.value.lock().await.clone())
         }
         async fn save(&self, _: &str, value: SecretString) -> Result<()> {
@@ -1407,6 +1414,35 @@ mod tests {
         server.abort();
         let _ = server.await;
     }
+    #[tokio::test]
+    async fn unavailable_keyring_retries_without_requesting_another_sign_in() {
+        use std::sync::atomic::Ordering;
+        let (broker, vault, requests, server) = broker_fixture(AccessMode::ReadOnly).await;
+        vault.fail_load.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            broker.access_token().await,
+            Err(ProviderError::Unavailable)
+        ));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        vault.fail_load.store(false, Ordering::SeqCst);
+        assert!(broker.access_token().await.is_ok());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_keyring_entry_still_requires_sign_in() {
+        use std::sync::atomic::Ordering;
+        let (broker, vault, requests, server) = broker_fixture(AccessMode::ReadOnly).await;
+        vault.remove("key").await.unwrap();
+        assert!(matches!(
+            broker.access_token().await,
+            Err(ProviderError::Authentication)
+        ));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn credentials_are_not_used_when_rotation_cannot_be_persisted() {
         let (broker, vault, _, server) = broker_fixture(AccessMode::ReadOnly).await;

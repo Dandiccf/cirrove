@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "run": "cccc3080-ca53-4397-9498-1b4d83152b78",
+  "question": "Can the private normal-feature read-only observer compile against the tested safe diagnostic SDK without changing tracked product sources?",
+  "arms": [
+    "offline Linux metadata resolution",
+    "normal[] observer build",
+    "debug-strip guest copy"
+  ],
+  "endpoint": "exact CargoJSON private bin; features[]; all original processes closed; source pins unchanged",
+  "prediction": "Metadata registry remains a subset of seeded lock and one normal[] observer ELF builds. This is compilation only, with no provider or guest execution.",
+  "active": false,
+  "active_measurement": false,
+  "state": "closed_private_observer_build_pass",
+  "manifest": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/build-manifest-v2.json",
+    "size": 158008,
+    "sha256": "46918483909c0cc9338f83759c3db893ae1e931d38e5236e749957a92bb7e991"
+  },
+  "command": [
+    "python3",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/build_once_v2.py"
+  ],
+  "binary": {
+    "path": "/home/dandiccf/.local/share/mise/installs/python/3.14.8/bin/python3.14",
+    "size": 17688,
+    "sha256": "b94d53946ff12738210e33e1b333d0b2101eb2438aa57085ec5511fd6980f806"
+  },
+  "TMPDIR": "/home/dandiccf/Storage/ct/pld-cccc3080",
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/pld-cccc3080",
+  "filesystem": "ext4",
+  "expected_seconds": 300,
+  "max_seconds": 1200,
+  "provider_calls": 0,
+  "full490_closed": false,
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/build-actual-v2/terminal-v1.json",
+    "size": 159943,
+    "sha256": "318b832c3a1085b64a9e0e793762168f406331878303bc661b356bb4d3aa7870"
+  },
+  "correction": {
+    "previous": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/build-actual-v1/terminal-v1.json",
+      "size": 155541,
+      "sha256": "4a182a8e42008d618c95ada5e995664b1a500ababa1b0537a3ba77825a7e7c51"
+    },
+    "cause": "SDK-only seed omitted existing Root fs2 plus three winapi registry packages; Root seed contains all exact versions/checksums. No compilation/helper/provider occurred.",
+    "new_registry_dependencies": false
+  },
+  "export": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/export-v1.json",
+    "size": 6281,
+    "sha256": "d54f3fffc2ae4c21459c5199cdaf0a54db1e136e825ad2c00f487e9f12897dc1"
+  },
+  "build_scope": "normal[] helper compilation only; zero helper tests executed; SDK317/3 are separate prior evidence",
+  "guest_ELF": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/post-logout-read-diagnostic-preparation-v1/build-actual-v2/guest-observer",
+    "size": 32685768,
+    "sha256": "dac6eb3a883380563d0454fb5be897ba80ef3e1560c24a4f93c90e77dc268f54"
+  }
+}

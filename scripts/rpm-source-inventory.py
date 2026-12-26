@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""List third-party Cargo sources in a prepared Cirrove SRPM for human review.
+
+Includes build, test and target-specific sources. This inventory neither
+determines which code is linked nor selects or approves a license.
+"""
+import argparse
+import json
+from pathlib import Path
+import sys
+import tomllib
+
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def read_toml(path):
+    with path.open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def entry(root, directory, locked):
+    relative = directory.relative_to(root).as_posix()
+    manifest = read_toml(directory / "Cargo.toml")["package"]
+    if any(manifest[key] != locked[key] for key in ("name", "version")):
+        raise ValueError(f"{relative}: manifest does not match Cargo.lock")
+    if "source" in locked:
+        checksum = json.loads((directory / ".cargo-checksum.json").read_text())
+        if not locked.get("checksum") or checksum["package"] != locked["checksum"]:
+            raise ValueError(f"{relative}: package checksum differs from Cargo.lock")
+
+    license_id = manifest.get("license")
+    license_file = manifest.get("license-file")
+    if not (isinstance(license_id, str) and license_id.strip()) and not license_file:
+        raise ValueError(f"{relative}: missing license declaration")
+    if license_file:
+        path = directory / license_file
+        if (Path(license_file).is_absolute() or not path.is_file()
+                or not path.resolve().is_relative_to(directory.resolve())):
+            raise ValueError(f"{relative}: invalid license-file")
+
+    notices = sorted(
+        path.relative_to(directory).as_posix() for path in directory.rglob("*")
+        if path.is_file() and path.name.upper().startswith(
+            ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE")
+        )
+    )
+    return dict(name=locked["name"], version=locked["version"], source=relative,
+                license=license_id, license_file=license_file, notices=notices)
+
+
+def inventory(root):
+    # The workspace uses crates/* and carries local third-party code in vendor/.
+    members = {read_toml(p)["package"]["name"] for p in (root / "crates").glob("*/Cargo.toml")}
+    expected = {}
+    for package in read_toml(root / "Cargo.lock")["package"]:
+        name = package["name"]
+        if package.get("source") == REGISTRY:
+            directory = root / "vendor-crates" / f"{name}-{package['version']}"
+        elif "source" in package:
+            raise ValueError(f"{name}: unsupported Cargo source")
+        elif name in members:
+            continue
+        else:
+            directory = root / "vendor" / name
+        if directory in expected:
+            raise ValueError(f"duplicate source directory: {directory.name}")
+        expected[directory] = package
+
+    actual = {p for parent in ("vendor-crates", "vendor") for p in (root / parent).glob("*")}
+    if actual != expected.keys():
+        difference = sorted(str(p.relative_to(root)) for p in actual ^ expected.keys())
+        raise ValueError(f"source inventory differs from lockfile: {difference}")
+    if any(p.is_symlink() or not p.is_dir() for p in actual):
+        raise ValueError("expected unpacked source directories")
+    return {"packages": [entry(root, p, expected[p]) for p in sorted(actual)]}
+
+
+def mark_build_tree(report, graph, tree):
+    # cargo tree --prefix none --format '{p}' may repeat a package with
+    # a (*) suffix or append a checkout path. Keep only the name and version.
+    selected = set()
+    for line in tree.read_text().splitlines():
+        if not line.strip():
+            continue
+        fields = line.split(maxsplit=2)
+        if len(fields) < 2 or not fields[1].startswith("v"):
+            raise ValueError("unexpected cargo tree output")
+        selected.add((fields[0], fields[1][1:]))
+    members = set(graph["workspace_members"])
+    roots = {(p["name"], p["version"]) for p in graph["packages"] if p["id"] in members}
+    inventory_keys = {(p["name"], p["version"]) for p in report["packages"]}
+    if not roots or not roots <= selected or not selected <= roots | inventory_keys:
+        raise ValueError("cargo tree is missing workspace members or contains unknown packages")
+    if inventory_keys and not selected & inventory_keys:
+        raise ValueError("cargo tree contains no third-party dependencies for Cirrove")
+    for package in report["packages"]:
+        package["in_build_tree"] = (package["name"], package["version"]) in selected
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="SRPM source tree after rpmbuild -rp")
+    parser.add_argument("--metadata", type=Path, help="cross-check cargo metadata --format-version 1 --frozen JSON")
+    parser.add_argument("--build-tree", type=Path, help="target-specific cargo tree --prefix none output")
+    args = parser.parse_args()
+    if args.build_tree and not args.metadata:
+        parser.error("--build-tree requires --metadata")
+    try:
+        report = inventory(args.root)
+        if args.metadata:
+            graph = json.loads(args.metadata.read_text())
+            members = set(graph["workspace_members"])
+            resolved = {(p["name"], p["version"]) for p in graph["packages"]
+                        if p["id"] not in members}
+            listed = {(p["name"], p["version"]) for p in report["packages"]}
+            if resolved != listed:
+                raise ValueError(f"Cargo resolution differs from inventory: {sorted(resolved ^ listed)}")
+            if args.build_tree:
+                mark_build_tree(report, graph, args.build_tree)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        sys.exit(f"RPM inventory: {error}")
+    print(json.dumps(report, indent=2, sort_keys=True))

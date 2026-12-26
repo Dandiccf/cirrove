@@ -52,43 +52,28 @@ impl Window {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Recover local changes")),
             Some(&gettext(
-                "Saved versions are complete local saves. Working files may contain an interrupted write. Exporting does not upload or discard anything.",
+                "Working files may be incomplete. Exporting leaves the originals unchanged.",
             )),
         );
-        let names: Vec<String> = page
-            .selections
-            .iter()
-            .map(|s| match s {
-                Selection::Saved(save) => fill(
-                    &gettext("{} — saved version {}, {} bytes"),
-                    &[
-                        &save.name,
-                        &save.sequence.to_string(),
-                        &save.size.to_string(),
-                    ],
-                ),
-                Selection::Working(working) => fill(
-                    &gettext("{} — working file, {} bytes"),
-                    &[&working.name, &working.size.to_string()],
-                ),
-            })
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let choice = gtk::DropDown::from_strings(&names);
-        if names.is_empty() {
+        let (picker, choice) = super::recovery::version_picker(&page.selections);
+        if page.selections.is_empty() {
             dialog.set_extra_child(Some(&gtk::Label::new(Some(&gettext(
                 "No recoverable versions on this page.",
             )))));
         } else {
-            dialog.set_extra_child(Some(&choice));
+            dialog.set_extra_child(Some(&picker));
         }
         dialog.add_response("cancel", &gettext("Cancel"));
         if page.next.is_some() {
             dialog.add_response("next", &gettext("Next page"));
         }
         dialog.add_response("save", &gettext("Save a local copy…"));
-        dialog.set_response_enabled("save", !names.is_empty());
-        dialog.set_default_response(Some(if names.is_empty() { "cancel" } else { "save" }));
+        dialog.set_response_enabled("save", !page.selections.is_empty());
+        dialog.set_default_response(Some(if page.selections.is_empty() {
+            "cancel"
+        } else {
+            "save"
+        }));
         dialog.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
@@ -128,6 +113,7 @@ impl Window {
                 );
             }
         });
+        super::guard_alert_dialog(&dialog, &window, None);
         dialog.present(Some(&window));
     }
     pub fn export_offline_version(
@@ -163,10 +149,14 @@ impl Window {
             .margin_start(24)
             .margin_end(24)
             .build();
-        let message=gtk::Label::builder().label(gettext("Local recovery data stays in Cirrove. Existing destination files will not be replaced.")).wrap(true).build();
+        let message = super::recovery::export_message(
+            &content,
+            &gettext(
+                "Local recovery data stays in Cirrove. Existing destination files will not be replaced.",
+            ),
+        );
         let progress = gtk::ProgressBar::new();
         let stop = gtk::Button::with_label(&gettext("Stop"));
-        content.append(&message);
         content.append(&progress);
         content.append(&stop);
         toolbar.set_content(Some(&content));
@@ -236,14 +226,7 @@ impl Window {
             } else {
                 message.set_text(&gettext("Export was not confirmed. Inspect the destination before trying again. The original saved version was not discarded."));
             }
-            let close = gtk::Button::with_label(&gettext("Close"));
-            let weak_dialog = dialog.downgrade();
-            close.connect_clicked(move |_| {
-                if let Some(dialog) = weak_dialog.upgrade() {
-                    dialog.close();
-                }
-            });
-            content.append(&close);
+            super::recovery::finish_export(&dialog, &content, success);
         });
     }
 }

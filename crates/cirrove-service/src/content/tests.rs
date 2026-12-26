@@ -158,3 +158,39 @@ async fn eviction_never_reaches_outside_its_own_block_names() {
         "and the pass must still have removed a real block, or this proves nothing"
     );
 }
+
+#[tokio::test]
+async fn partial_pin_reservation_counts_resident_blocks_once_on_reclaim_and_restart() {
+    let mut observed = vec![];
+    for reopen in [false, true] {
+        let temp = tempfile::tempdir().expect("fixture");
+        let quota = 512 * MIB;
+        let cache = cache(&temp, quota);
+        let unit = cache.quota / 4;
+        let pinned = key('a');
+        let ordinary = key('b');
+        place(&cache, &pinned, unit);
+        place(&cache, &ordinary, 2 * unit);
+        let reservations = Reservations {
+            reserved: 2 * unit,
+            protected: [pinned.clone()].into(),
+        };
+        let cache = if reopen {
+            drop(cache);
+            ContentCache::new_reserving(
+                temp.path().join("cache"),
+                temp.path().join("db"),
+                quota,
+                reservations,
+            )
+            .expect("restart")
+        } else {
+            *cache.reservations().lock().expect("reservations") = reservations;
+            cache.reclaim().await.expect("reclaim");
+            cache
+        };
+        assert!(cache.path.join(&pinned).exists());
+        observed.push(cache.path.join(&ordinary).exists());
+    }
+    assert_eq!(observed, [true, true]);
+}

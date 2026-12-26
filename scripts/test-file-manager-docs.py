@@ -7,12 +7,13 @@ integration can do has to be reachable from the command line too, or a person
 using another manager loses something.
 
 This asserts the rule rather than the prose. Every user-facing daemon verb the
-Files and Dolphin integrations speak must also be a verb the CLI speaks.
+Files and Dolphin integrations speak must correspond to a CLI command.
 
 The lighter checks are that the decision and the published list still exist:
 a deferral nobody can find is indistinguishable from neglect.
 """
 
+import ast
 import re
 import subprocess
 import sys
@@ -21,29 +22,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSION = ROOT / "packaging/nautilus/cirrove.py"
-DOLPHIN = sorted((ROOT / "packaging/dolphin").glob("*.cpp"))
+DOLPHIN = [path for path in (ROOT / "packaging/dolphin").glob("*.cpp")
+           if not path.name.endswith("tests.cpp")]
 DESKTOP = ROOT / "docs/desktop.md"
 ADR = ROOT / "docs/adr/0010-file-managers-and-dolphin.md"
 CLI = ROOT / "crates/cirrove-service/src/bin/cirrove.rs"
 
-# The extension sends a verb as the first word of a line. Both the blocking and
-# the asynchronous path build that line the same way, so one pattern finds
-# every call site.
-VERB = re.compile(r'request(?:_async)?\(\s*(?:"(\w+)"|(\w+)\s+if\s+\w+\s+else\s+"(\w+)")')
-# A second form: the conditional above yields two verbs, both of which count.
-CONDITIONAL = re.compile(r'"(\w+)"\s+if\s+\w+\s+else\s+"(\w+)"')
-
-
 def extension_verbs():
-    text = EXTENSION.read_text()
+    """Include multiline calls and hyphenated verbs in both request helpers."""
     verbs = set()
-    for line in text.splitlines():
-        if "request(" not in line and "request_async(" not in line:
+    for call in ast.walk(ast.parse(EXTENSION.read_text())):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
-        for a, b in CONDITIONAL.findall(line):
-            verbs.update({a, b})
-        for match in re.findall(r'request(?:_async)?\(\s*"(\w+)"', line):
-            verbs.add(match)
+        if call.func.id not in {"request", "request_async"}:
+            continue
+        arg = call.args[0]
+        for verb in (arg.body, arg.orelse) if isinstance(arg, ast.IfExp) else (arg,):
+            if not isinstance(verb, ast.Constant) or not isinstance(verb.value, str):
+                raise AssertionError(f"unrecognised request verb at line {call.lineno}")
+            verbs.add(verb.value)
     return verbs
 
 
@@ -77,15 +74,30 @@ def dolphin_verbs():
     of its own, so it does not belong to this parity check.
     """
     source = "\n".join(path.read_text() for path in DOLPHIN)
-    return set(re.findall(r'QStringLiteral\("(status|paths|pin|unpin)"\)', source))
+    # The paths member of a selected request is a JSON key, not a verb.
+    source = re.sub(r'\{\s*QStringLiteral\("paths"\)\s*,', '{', source)
+    return set(re.findall(r'QStringLiteral\("(status|paths|paths-selected|pin|unpin|pin-selected|unpin-selected)"\)', source))
 
 
 class FileManagerPromise(unittest.TestCase):
+    def test_onedrive_access_and_checked_delete_are_included(self):
+        self.assertTrue({"item-access", "delete-checked", "delete-permanently"} <= extension_verbs())
+
+    def test_both_menus_bind_offline_actions_to_the_mount(self):
+        for verbs in (extension_verbs(), dolphin_verbs()):
+            self.assertTrue({"paths-selected", "pin-selected", "unpin-selected"} <= verbs)
+            self.assertFalse({"paths", "pin", "unpin"} & verbs)
+
     def test_the_extension_speaks_no_verb_the_command_line_lacks(self):
         extension = extension_verbs() | dolphin_verbs()
         self.assertTrue(extension, "found no verbs in the extension; the pattern has rotted")
         cli = cli_verbs()
-        only_in_files = sorted(extension - cli)
+        # The CLI selects the checked wire verb for OneDrive automatically.
+        # onedrive_delete_cli.rs exercises this branch against a private socket.
+        # The menus also send mount identity for the same two offline actions.
+        commands = {"paths-selected": "paths", "delete-checked": "delete-permanently",
+                    "pin-selected": "pin", "unpin-selected": "unpin"}
+        only_in_files = sorted({commands.get(verb, verb) for verb in extension} - cli)
         self.assertEqual(
             only_in_files, [],
             "these are reachable from Files but not from the command line, which "

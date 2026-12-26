@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config fuse3 libgtk-4-dev libadwaita-1-dev xvfb x11-utils desktop-file-utils gnome-keyring appstream
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config fuse3 libgtk-4-dev libadwaita-1-dev xvfb x11-utils desktop-file-utils gnome-keyring appstream python3-dbus python3-nautilus
       - name: Install pinned toolchain
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all -- --check
@@ -85,10 +85,12 @@ jobs:
       # compilation outside the native window's unchanged runtime deadline.
       - name: Build native desktop test
         run: cargo test -p cirrove-desktop --test window --locked --no-run
-      - name: Build native archive chooser filter test
+      - name: Build native desktop library tests
         run: cargo test -p cirrove-desktop --lib --locked --no-run
       - name: Native archive chooser accepts supported filename cases
         run: timeout 30s xvfb-run -a dbus-run-session -- cargo test -p cirrove-desktop --lib --locked ui::native_import::tests::native_import_chooser_filter_accepts_case_variants_only -- --ignored --exact --test-threads=1
+      - name: Same-name drive rows select the displayed library
+        run: timeout 30s xvfb-run -a dbus-run-session -- cargo test -p cirrove-desktop --lib --locked ui::connect::tests::same_name_library_rows_activate_the_displayed_drive -- --ignored --exact --test-threads=1
       # Keep the ten read-only receipt arms out of the original group budget.
       # Three groups retain 30 seconds and together select every window scenario.
       - name: Read-only recovery verifies exact saved and working receipts
@@ -104,6 +106,10 @@ jobs:
         run: cargo test -p cirrove-desktop --test tray --locked --no-run
       - name: Tray item offers a host every property it reads
         run: timeout 30s dbus-run-session -- cargo test -p cirrove-desktop --test tray --locked -- --ignored --test-threads=1
+      - name: Tray XML, activity privacy and recovery across restarts
+        run: |
+          cargo build -p cirrove-desktop --bin cirrove-tray --locked
+          timeout 180s /usr/bin/python3 scripts/test-tray-activity-session.py target/debug/cirrove-tray
       - run: desktop-file-validate packaging/desktop/io.github.Dandiccf.Cirrove.desktop
       # One application identity: both entries, the AppStream metainfo, and the
       # test below that ties them to the app id the window and tray register.
@@ -257,7 +263,7 @@ jobs:
       - name: Package switch refuses unsafe routing and unknown retained-state compatibility
         run: python3 scripts/test-package-switch-preflight.py
       - name: The Files extension holds to what it promises, against a daemon that is only a socket
-        run: python3 scripts/test-nautilus-extension.py
+        run: CIRROVE_REQUIRE_NAUTILUS=1 /usr/bin/python3 scripts/test-nautilus-extension.py
       - name: Folio plugin commands use Cirrove's local control socket
         run: python3 scripts/test-folio-plugin.py
       - name: Nothing is reachable only through one file manager
@@ -417,7 +423,7 @@ jobs:
           # The package version carries the commit count.
           fetch-depth: 0
       - name: Packaging tools, and the desktop libraries the desktop package builds against
-        run: sudo apt-get update && sudo apt-get install -y build-essential debhelper dpkg-dev cmake pkg-config libgtk-4-dev libadwaita-1-dev fuse3 desktop-file-utils appstream
+        run: sudo apt-get update && sudo apt-get install -y build-essential debhelper dpkg-dev gnupg cmake pkg-config libgtk-4-dev libadwaita-1-dev fuse3 desktop-file-utils appstream
       - name: Install pinned toolchain
         run: rustup toolchain install 1.98.1 --profile minimal
       - name: Build both packages from HEAD
@@ -428,6 +434,10 @@ jobs:
             test -n "$CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET" || { echo 'missing Cirrove Google Desktop OAuth build input'; exit 1; }
           fi
           scripts/build-deb-package.sh
+      - name: Verify local APT upgrades, signing key transition and metadata expiry
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/cirrove-apt.XXXXXXXX")
+          scripts/test-apt-channel.sh all "$work" target/deb/cirrove_*.deb target/deb/cirrove-desktop_*.deb
       # The packages are the artefact a release takes and a VM installs; every
       # push leaves a set to download.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -475,7 +485,7 @@ jobs:
       attestations: write
     steps:
       - name: Packaging tools, and the desktop libraries the desktop packages build against
-        run: dnf install -y git rpm-build gcc cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
+        run: dnf install -y git python3 rpm-build gcc cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
       - name: Install pinned toolchain
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.1
@@ -493,6 +503,26 @@ jobs:
           fi
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           scripts/build-rpm-package.sh
+      - name: Check the offline source RPM with an empty Cargo cache
+        run: |
+          work=$(mktemp -d)
+          scripts/build-rpm-package.sh --offline-srpm "$work/source"
+          # Rust comes from rustup here. Check the packaged sources through
+          # %prep without requiring the distribution's Rust packages.
+          rpmbuild -rp --nodeps --define "_topdir $work/check" "$work"/source/*.src.rpm
+          cd "$work"/check/BUILD/cirrove-*-build/cirrove-*
+          export CARGO_HOME="$work/empty-cargo"
+          cargo metadata --format-version 1 --frozen > "$work/metadata.json"
+          cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+            --edges normal,build --prefix none --format '{p}' > "$work/build-tree"
+          python3 scripts/test-rpm-source-inventory.py
+          python3 scripts/rpm-source-inventory.py . --metadata "$work/metadata.json" \
+            --build-tree "$work/build-tree" > "$GITHUB_WORKSPACE/target/rpm-source-inventory.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-source-review
+          path: target/rpm-source-inventory.json
+          if-no-files-found: error
       # The packages are the artefact a release takes and a VM installs; every
       # push leaves a set to download.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

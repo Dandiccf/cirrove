@@ -5,7 +5,7 @@ import argparse
 import json
 import os
 
-from cirrove_provider import Provider, describe, exchange, valid_path
+from cirrove_provider import Provider, describe, exchange, locate, pin_identity, pin_request, valid_path
 
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
@@ -22,9 +22,8 @@ def socket_address():
 
 def mounted_accounts(provider):
     accounts, _ = provider.mounts()
-    return [account for account in accounts if account.get("mounted") is True
-            and account.get("account_id") and account.get("label")
-            and valid_path(account.get("mount_path")) and account["mount_path"].strip("/")]
+    return [account for account in accounts if isinstance(account, dict) and account.get("mounted") is True
+            and locate(accounts, account.get("mount_path"))]
 
 
 def details(state, language):
@@ -47,7 +46,8 @@ def details(state, language):
 
 def run(provider, command, path=None, language="en"):
     if command == "poll":
-        return {"actions": ["pin", "unpin"] if mounted_accounts(provider) else []}
+        eligible = any(pin_identity(account) for account in mounted_accounts(provider))
+        return {"actions": ["pin", "unpin"] if eligible else []}
     if not valid_path(path):
         return [] if command == "details" else {"error": "Choose an item in a mounted Cirrove drive."}
 
@@ -57,7 +57,8 @@ def run(provider, command, path=None, language="en"):
     _, account, relative, state = entries[0]
     if command == "details":
         return details(state, language)
-    if not relative:
+    body = pin_request(account, relative, state)
+    if not body:
         return {"error": "Choose an item in a mounted Cirrove drive."}
     if command == "unpin" and state.get("pinned") != "direct":
         return {"error": "This item has no direct offline pin. A folder pin applies from its original folder."}
@@ -65,8 +66,7 @@ def run(provider, command, path=None, language="en"):
         return {"error": "Cirrove cannot keep this item offline."}
 
     try:
-        response = exchange(provider.address, command, {"label": account["label"], "path": relative,
-                            "recursive": command == "pin" and state["kind"] == "folder"})
+        response = exchange(provider.address, command + "-selected", body)
     except CONTROL_ERRORS:
         return {"error": "Cirrove could not confirm the change. Check its status before trying again."}
     if response.get("accepted") is not True:

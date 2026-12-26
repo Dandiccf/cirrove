@@ -233,6 +233,64 @@ pub enum UploadState {
     Resolved,
 }
 
+/// Observations only. Retry safety still depends on create_not_sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreationFailure {
+    MissingAddRight,
+    PermissionBeforeDispatch,
+    Permission,
+}
+
+/// Bounded observations for failed OneDrive replacements. A stage may
+/// include metadata reads. It does not identify an HTTP request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementStage {
+    Begin,
+    Inspect,
+    Reconcile,
+    Restart,
+    Range,
+    Commit,
+}
+
+impl ReplacementStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Begin => "begin",
+            Self::Inspect => "inspect",
+            Self::Reconcile => "reconcile",
+            Self::Restart => "restart",
+            Self::Range => "range",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementReason {
+    Permission,
+    Authentication,
+    NotFound,
+    Checkout,
+    ContentRestricted,
+    RetentionUnavailable,
+    Quota,
+    InsufficientStorage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementFailure {
+    pub stage: ReplacementStage,
+    pub reason: ReplacementReason,
+    /// Positive evidence of a local rights check stopping this step.
+    /// Older rows cannot distinguish that from a generic permission failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing_edit_right: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UploadRecord {
     #[serde(default, skip_serializing_if = "UploadRepresentation::is_file_bytes")]
@@ -261,6 +319,10 @@ pub struct UploadRecord {
     /// Reference to an opaque checkpoint stored in the credential vault.
     #[serde(default)]
     pub session_key: Option<Uuid>,
+    /// A create stopped before dispatch, never inferred from an absent
+    /// checkpoint. Older and interrupted attempts require verification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) create_not_sent: bool,
     /// Contiguous prefix acknowledged by the remote session, not a committed file.
     #[serde(default)]
     pub transferred_bytes: u64,
@@ -268,6 +330,10 @@ pub struct UploadRecord {
     pub retry_at: u64,
     #[serde(default)]
     pub failed_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_failure: Option<ReplacementFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_failure: Option<CreationFailure>,
     /// When the save was made, in unix seconds.
     ///
     /// The journal had no time at all, so the window could list what a person
@@ -277,6 +343,16 @@ pub struct UploadRecord {
     /// existed, which reads as "no time known" rather than as 1970.
     #[serde(default)]
     pub saved_at: u64,
+}
+impl UploadRecord {
+    pub(crate) fn is_fresh_create(&self) -> bool {
+        matches!(self.intent, UploadIntent::Create { .. })
+            && self.representation.is_file_bytes()
+            && self.session_key.is_none()
+            && self.transferred_bytes == 0
+            && self.remote.is_none()
+            && self.identity_handoff.is_none()
+    }
 }
 impl std::fmt::Debug for UploadRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -656,10 +732,13 @@ impl UploadJournal {
             base: order.base,
             working_file: working.as_ref().and_then(GenerationCommit::working_id),
             session_key: None,
+            create_not_sent: false,
             transferred_bytes: 0,
             retry_at: 0,
             saved_at: now_seconds(),
             failed_attempts: 0,
+            replacement_failure: None,
+            creation_failure: None,
         };
         // Cancellation before this publication boundary leaves no durable object
         // or row. Once publication starts, finish the existing durable enqueue.
@@ -755,6 +834,19 @@ impl UploadJournal {
         )?;
         Ok(count.max(0) as u64)
     }
+    /// Every local change that has not reached the cloud or been locally
+    /// superseded: pending, in-flight, unconfirmed, conflicted or failed
+    /// saves, unapplied namespace mutations, and dirty unsealed working files.
+    pub fn unsent_work(&self) -> Result<usize> {
+        let count: i64 = self.db.query_row(
+            "SELECT (SELECT count(*) FROM uploads WHERE state NOT IN ('uploaded','resolved'))
+                  + (SELECT count(*) FROM mutations WHERE state NOT IN ('applied','resolved'))
+                  + (SELECT count(*) FROM working_files WHERE coalesce(json_extract(body,'$.dirty'),0)=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX))
+    }
     /// Saves that will not reach the cloud without help: uploads the provider
     /// refused (conflict) or that ended in failure. Distinct from
     /// `stuck_mutations`, which counts namespace operations; a file's content
@@ -768,6 +860,24 @@ impl UploadJournal {
             |r| r.get(0),
         )?;
         Ok(count.max(0) as u64)
+    }
+    /// A failed create is historical evidence only. Never infer Add from it.
+    pub(crate) fn failed_creation_permission(&self, scope: &Scope, parent: &str) -> Result<bool> {
+        if scope.account != self.account {
+            return Err(JournalError::Account);
+        }
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM uploads WHERE state='failed'
+             AND json_extract(body,'$.scope.account')=?1
+             AND json_extract(body,'$.scope.provider')=?4
+             AND json_extract(body,'$.scope.collection')=?2
+             AND json_extract(body,'$.intent.kind')='create'
+             AND json_extract(body,'$.intent.parent')=?3
+             AND json_extract(body,'$.creation_failure') IN
+                 ('permission','permission_before_dispatch','missing_add_right'))",
+            params![scope.account, scope.collection, parent, scope.provider],
+            |row| row.get(0),
+        )?)
     }
     /// The saves the daemon has given up on, newest first.
     ///
@@ -962,6 +1072,32 @@ impl UploadJournal {
         record.state = UploadState::Uploading;
         self.save(&record)
     }
+    pub(crate) fn defer_unsent_create(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        delay: Option<std::time::Duration>,
+        failure: Option<CreationFailure>,
+    ) -> Result<UploadState> {
+        let mut record = self.active_attempt(id, attempt)?;
+        if record.state != UploadState::Uploading || !record.is_fresh_create() {
+            return Err(JournalError::Stale);
+        }
+        record.attempt = None;
+        record.failed_attempts = record.failed_attempts.saturating_add(1);
+        record.state = if let Some(delay) = delay {
+            record.retry_at = now_seconds()
+                .saturating_add(delay.as_secs())
+                .min(i64::MAX as u64);
+            UploadState::Pending
+        } else {
+            record.create_not_sent = true;
+            record.creation_failure = failure.filter(|_| record.scope.provider == "onedrive");
+            UploadState::Failed
+        };
+        self.save(&record)?;
+        Ok(record.state)
+    }
     /// Use VerifyRequired for an ambiguous network result. Conflict and Failed
     /// retain bytes and never silently retry or turn into upload success.
     pub fn stop_attempt(&mut self, id: Uuid, attempt: Uuid, state: UploadState) -> Result<()> {
@@ -974,6 +1110,17 @@ impl UploadJournal {
         state: UploadState,
         delay: std::time::Duration,
     ) -> Result<()> {
+        self.defer_with_failure(id, attempt, state, delay, None, None)
+    }
+    pub(crate) fn defer_with_failure(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        state: UploadState,
+        delay: std::time::Duration,
+        failure: Option<ReplacementFailure>,
+        creation_failure: Option<CreationFailure>,
+    ) -> Result<()> {
         if !matches!(
             state,
             UploadState::VerifyRequired | UploadState::Conflict | UploadState::Failed
@@ -981,6 +1128,16 @@ impl UploadJournal {
             return Err(JournalError::Stale);
         }
         let mut record = self.active_attempt(id, attempt)?;
+        record.creation_failure = creation_failure.filter(|_| {
+            state == UploadState::Failed
+                && record.scope.provider == "onedrive"
+                && matches!(record.intent, UploadIntent::Create { .. })
+        });
+        record.replacement_failure = failure.filter(|_| {
+            state == UploadState::Failed
+                && record.scope.provider == "onedrive"
+                && matches!(record.intent, UploadIntent::Replace { .. })
+        });
         record.state = state;
         record.attempt = None;
         record.retry_at = now_seconds()
@@ -1001,6 +1158,9 @@ impl UploadJournal {
         }
         self.payload(id)?;
         record.state = UploadState::Pending;
+        record.replacement_failure = None;
+        record.creation_failure = None;
+        record.create_not_sent = false;
         record.attempt = None;
         record.retry_at = 0;
         record.session_key = None;
@@ -1020,7 +1180,19 @@ impl UploadJournal {
         ) {
             return Err(JournalError::Stale);
         }
-        record.state = UploadState::VerifyRequired;
+        // Consume proof in the same transaction that enables the retry.
+        // If that attempt is interrupted it must use normal recovery.
+        record.state = if record.create_not_sent
+            && record.state == UploadState::Failed
+            && record.is_fresh_create()
+        {
+            UploadState::Pending
+        } else {
+            UploadState::VerifyRequired
+        };
+        record.replacement_failure = None;
+        record.creation_failure = None;
+        record.create_not_sent = false;
         record.retry_at = 0;
         self.save(&record)
     }

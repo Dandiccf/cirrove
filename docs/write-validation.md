@@ -1,9 +1,11 @@
 # Isolated OneDrive upload validation
 
-This is a developer workflow, not a writable filesystem release. The ordinary
-Cirrove mount remains read-only. These checks use real Microsoft Graph writes,
-but accept no existing cloud filename or item as a mutation target: each run creates
-a unique `Cirrove-Write-Validation-<UUID>` folder and synthetic files inside it.
+These developer checks make **real cloud changes**. Use only a disposable
+test account on an isolated desktop with approval for the specific operations
+in the chosen check. Follow the [live trial prerequisites](onedrive-live-validation.md#before-a-trial).
+A separate state directory alone does not isolate cloud data. Each check
+creates its own uniquely named folder and synthetic files. The ordinary
+mount supports both read-only and writable connections.
 
 ## Connect a separate test grant
 
@@ -13,16 +15,24 @@ redirect and PKCE setup from [OneDrive setup](onedrive-setup.md). No client secr
 or application permission is required. Tenant consent policy can still require an
 administrator. Changing the registration alone does not update an existing grant.
 
-Build the current development CLI, then use a separate private state directory:
+Run from a local checkout on the isolated test desktop, outside cloud
+mounts. Use the same shell for this procedure. The setup creates a
+private directory for this trial. Record its absolute path privately.
+Keep all daemons away from this state. Stop if any command fails.
+Never substitute an old validation directory. Separate grants can
+[point to the same live drive](validation.md#historical-microsoft-connections-23-december-2026).
 
 ```sh
-cargo build --workspace --locked
-mkdir -p -m 700 .local-state/write-validation
+unset trial_state
+cargo build --workspace --locked &&
+mkdir -p -m 700 .local-state &&
+trial_state=$(mktemp -d "$PWD/.local-state/write-validation.XXXXXXXX") &&
+printf '%s\n' "$trial_state" &&
 ./target/debug/cirrove connect \
   --label upload-validation \
   --client-id YOUR_APPLICATION_CLIENT_ID \
-  --mount-path "$PWD/.local-state/write-validation/mount" \
-  --state-dir "$PWD/.local-state/write-validation" \
+  --mount-path "${trial_state:?}/mount" \
+  --state-dir "${trial_state:?}" \
   --write-access
 ```
 
@@ -31,23 +41,36 @@ choose the intended Documents drive in the CLI. An explicit `--drive-id` can ski
 the drive picker when you already know the selected ID. Check the displayed account
 and tenant before running the write command.
 
-`--write-access` is opt-in and requires an explicit state path. Such connections
-start disabled, so a daemon will not mount them automatically. Existing accounts
-and credential records default to read-only. Token refresh preserves the originally
-requested permission mode; it cannot turn a read-only connection into a write
-connection. Reauthentication preserves the account's explicit mode.
+### Disable the test connection before validation
+
+`connect --write-access` requires an explicit state path and saves the
+connection **enabled**. A daemon managing that state could mount it.
+After a successful sign-in, disable only this test connection. Always
+pass the same absolute state path, including to `disable` and `accounts`.
+
+```sh
+./target/debug/cirrove disable upload-validation --state-dir "${trial_state:?}"
+./target/debug/cirrove accounts --state-dir "${trial_state:?}"
+```
+
+Check privately that the intended test identity and drive appear, the
+mount path matches and the status reads **disabled**. Stop on any mismatch
+or command failure. Disabling automatic mounting preserves the write grant.
+A disabled read-only account cannot run these checks. If another operation
+owns the connection, wait for it to finish and recheck the account.
 
 ## Run the basic provider checks
 
 ```sh
 ./target/debug/cirrove validate-onedrive-uploads \
   --label upload-validation \
-  --state-dir "$PWD/.local-state/write-validation"
+  --state-dir "${trial_state:?}"
 ```
 
 The command requires an idle, disabled account with explicit write consent. It
 acquires the account's operation and ownership locks before using its credentials.
-Your ordinary mount can continue using its separate connection.
+The dedicated state and operation locks do not prevent writes to the same
+cloud drive from another connection.
 
 Checks currently cover:
 
@@ -58,7 +81,11 @@ Checks currently cover:
 - Deferred, conditional replacement of this run's own file.
 - Rejection of the previous revision and verification of the replacement bytes.
 - A competing edit after a replacement has staged all bytes, but before its final
-  commit; the competing content must remain intact and the upload must report conflict.
+  commit. The competing content must remain intact and the upload must report conflict.
+  Development builds check the item again after the competing edit. A
+  conflict here can occur before any final commit reaches the provider.
+  This scenario alone cannot demonstrate that the provider enforced
+  the final If-Match header.
 
 The folder name is persisted locally before creation. A lost folder-creation
 response stops that run rather than reusing an existing directory. Local events,
@@ -78,7 +105,7 @@ Use the same separate disabled account and write grant:
 ```sh
 ./target/debug/cirrove validate-onedrive-mutations \
   --label upload-validation \
-  --state-dir "$PWD/.local-state/write-validation"
+  --state-dir "${trial_state:?}"
 ```
 
 Each run creates `Cirrove-Namespace-Validation-<UUID>` and accepts no existing cloud
@@ -101,7 +128,7 @@ interval, without accelerating its clock:
 ```sh
 ./target/debug/cirrove validate-onedrive-notifications \
   --label upload-validation \
-  --state-dir "$PWD/.local-state/write-validation" \
+  --state-dir "${trial_state:?}" \
   --check-renewal
 ```
 
@@ -127,7 +154,7 @@ session with `/dev/fuse`, `fusermount3` and an unlocked Secret Service keyring:
 ```sh
 ./target/debug/cirrove validate-onedrive-freshness \
   --label upload-validation \
-  --state-dir "$PWD/.local-state/write-validation"
+  --state-dir "${trial_state:?}"
 ```
 
 The command creates `Cirrove-Freshness-Validation-<UUID>` and temporarily mounts
@@ -156,7 +183,7 @@ an existing cloud folder as a mutation target.
 ```sh
 ./target/debug/cirrove validate-onedrive-writable \
   --label upload-validation \
-  --state-dir "$PWD/.local-state/write-validation"
+  --state-dir "${trial_state:?}"
 ```
 
 This developer-only command requires `python3` for a separate application process,
@@ -189,12 +216,12 @@ and performance are outside this check. Events, working bytes and immutable save
 remain in `mounted-write-checks/<UUID>/`. The cloud fixture and final document are
 retained, including on failure; only disposable source files created by this run
 are conditionally deleted as part of the tested replacement. The installed service
-and ordinary read-only mounts are not reconfigured. This does not establish
+and ordinary mounts are not reconfigured. This does not establish
 ordinary editor/office compatibility, writable folder hierarchies, physical power
 loss recovery or broad personal/business provider coverage. A remount in this
 validator is not a complete-machine restart or an OAuth reauthentication test.
 
-## Remaining release gates
+## Limits of these checks
 
 A passing check covers only its selected account and tested operations. Broader
 concurrent changes (rename, move, delete), actual process interruption, personal and

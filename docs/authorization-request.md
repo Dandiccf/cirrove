@@ -1,4 +1,13 @@
-# What is left, and what it needs from you
+# Historical validation plan for milestones 1–3
+
+These requests predate completion of milestones 1–3. For current work see
+the [roadmap](roadmap.md) and run `python3 scripts/acceptance-ledger.py --blockers`.
+The commands below document earlier trials and carry no standing authorization.
+
+The [current requirements](product-milestones.md#external-requirements-checked-on-23-december-2026)
+supersede these requests. The [historical test connections](validation.md#historical-microsoft-connections-23-december-2026)
+point to the active business drive. Do not use the commands below to
+set up new trials.
 
 Everything in milestones 1 to 3 that can be finished without a person at the
 keyboard has been. Milestone 3 is complete as of 2026-09-11; milestone 2 has one
@@ -164,7 +173,7 @@ rather than a substitution.
 startup means logging out and back in. Neither is something to do to a machine
 while working on it.
 
-## The twenty-four hour run — prepared, deliberately not started
+## Original plan for the [completed 24-hour run](benchmarks/sustained-operation.json)
 
 `scripts/sustained-run.py` is ready. Run the pilot first; the full profile refuses
 to start without an explicit `--tolerance`, because the only sustained datum that
@@ -180,13 +189,9 @@ unable to sustain the required rate, and the two remaining directions are larger
 than shedding was. A day of exclusive machine time spent on a core that is about
 to change buys nothing.
 
-## What this list is not
+## Subsequent evidence
 
-It is not a claim that the remaining work is small. Eight boxes in milestones 1
-and 2 are still open: four need the live account, two an exclusive machine window,
-one needs a deeper and longer suspend than the cycle this hardware has produced,
-and one needs a power cut. The evidence clause of milestone 1 asks for
-provider-backed reads and ordinary desktop applications, so even a perfect
-synthetic result leaves its boxes open -- which is why "responsive navigation"
-is on this list rather than closed by its 500 ms assertion. What the list does
-claim is that nothing here is waiting on analysis.
+The [24-hour trial](benchmarks/sustained-operation.json), [deep suspend](benchmarks/deep-suspend-beyond-token-lifetime.json)
+and [physical power cut](benchmarks/journal-under-power-cut.json) supersede the
+pending requests above. Their limits remain part of the results. Consult the
+[product checklist](product-milestones.md) before planning additional work.

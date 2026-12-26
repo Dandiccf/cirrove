@@ -311,6 +311,8 @@ pub(super) fn commit(
         };
         let mut resolved = before.clone();
         resolved.state = UploadState::Resolved;
+        resolved.replacement_failure = None;
+        resolved.creation_failure = None;
         if tx.execute(
             "UPDATE uploads SET state='resolved',body=?2 WHERE id=?1 AND state=?3",
             params![

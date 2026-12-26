@@ -1,0 +1,33 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "automatic_retries": 0,
+  "cleanup_seconds": 10,
+  "endpoint": "One original compiler exits successfully, frozen private ELF500, all309 dependency pins and source573/installed19 unchanged, original Popen/pidfd/group closure.",
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-current-content-6e90476d-4c16-40f7-befd-5c6d3ffef7d9-preparation-private-v1/root-build-execution-v1/preregistration-initial.json",
+    "sha256": "c6fe9e6e037d0ea2db543d849b87d83c3a6a14f36f75e48ce1db1023d213bb71",
+    "size": 1518
+  },
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-current-content-6e90476d-4c16-40f7-befd-5c6d3ffef7d9-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "d339bc1c2fb9c9140ee6040f4c480f1153ad1d077cf9133fee7554845dd7eda9",
+    "size": 8137
+  },
+  "prediction": "The normal feature-free core/iCloud and exact sha2@0.10.9, serde_json and tokio externs will link without a workspace build or helper execution.",
+  "provider_calls": false,
+  "question": "Can one isolated rustc link construct the private exact-current DATA reader from the captured normal573 CargoJSON dependencies?",
+  "ready": false,
+  "registered_utc": "2026-10-08T15:04:57.507484+00:00",
+  "run": "6e90476d-4c16-40f7-befd-5c6d3ffef7d9",
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-current-content-6e90476d-4c16-40f7-befd-5c6d3ffef7d9-preparation-private-v1/audit-independent-current-content-source-v1.json",
+    "sha256": "47189d1138360bf33080110f13b53d18c345222a2665e72ddbfcdb9e3a7f900d",
+    "size": 5634
+  },
+  "status": "closed_offline_link_success",
+  "version": 1,
+  "window": null,
+  "work_seconds": 600
+}

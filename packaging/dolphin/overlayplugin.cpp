@@ -90,15 +90,8 @@ private:
     reconnectDelayMs_ = 2000;
     const auto kind = event.value(QStringLiteral("event")).toString();
     if (kind == QLatin1String("mount")) {
-      const auto id = event.value(QStringLiteral("account_id")).toString();
-      mounts_.removeIf(
-          [&id](const Mount &mount) { return mount.accountId == id; });
-      if (event.value(QStringLiteral("mounted")).toBool()) {
-        mounts_.push_back(
-            {id, event.value(QStringLiteral("label")).toString(),
-             event.value(QStringLiteral("mount_path")).toString()});
-      }
-      invalidate(QString());
+      if (!priming_)
+        refreshMounts();
     } else if (kind == QLatin1String("account")) {
       const auto id = event.value(QStringLiteral("account_id")).toString();
       const auto label = event.value(QStringLiteral("label")).toString();
@@ -111,17 +104,36 @@ private:
       }
     } else if (kind == QLatin1String("account_removed")) {
       const auto id = event.value(QStringLiteral("account_id")).toString();
-      mounts_.removeIf(
-          [&id](const Mount &mount) { return mount.accountId == id; });
       generations_.remove(id);
-      invalidate(QString());
+      if (!priming_)
+        refreshMounts();
     } else if (kind == QLatin1String("lagged")) {
       priming_ = true;
       invalidate(QString());
     } else if (kind == QLatin1String("ready")) {
       priming_ = false;
-      dispatch();
+      refreshMounts();
     }
+  }
+
+  // Mount events carry no drive or root. Take a single status snapshot
+  // per refresh and discard both stale snapshots and old path replies.
+  void refreshMounts() {
+    const auto revision = ++mountRevision_;
+    loadingMounts_ = true;
+    invalidate(QString());
+    requestAsync(this, QStringLiteral("status"), {},
+                 [this, revision](std::optional<QJsonObject> reply) {
+                   if (revision != mountRevision_ || priming_)
+                     return;
+                   if (!reply || !reply->value("accounts").isArray()) {
+                     retry();
+                     return;
+                   }
+                   mounts_ = mountsFromStatus(*reply);
+                   loadingMounts_ = false;
+                   dispatch();
+                 });
   }
 
   void remember(const QUrl &url) {
@@ -139,7 +151,7 @@ private:
   }
 
   void dispatch() {
-    if (priming_) {
+    if (priming_ || loadingMounts_) {
       return;
     }
     const auto waiting = pending_;
@@ -151,7 +163,7 @@ private:
       }
       const auto url = shown_.value(key);
       const auto found = locate(mounts_, url.toLocalFile());
-      if (!found) {
+      if (!found || found->identity.isEmpty()) {
         overlays_.insert(key, {});
         continue;
       }
@@ -161,15 +173,17 @@ private:
       QJsonArray paths;
       paths.append(found->relative);
       requestAsync(
-          this, QStringLiteral("paths"),
-          {{QStringLiteral("label"), found->label},
+          this, QStringLiteral("paths-selected"),
+          {{QStringLiteral("selection"), found->identity},
            {QStringLiteral("paths"), paths}},
-          [this, key, url, revision](std::optional<QJsonObject> reply) {
+          [this, key, url, revision, mountRevision = mountRevision_,
+           relative = found->relative](std::optional<QJsonObject> reply) {
             inFlight_.remove(key);
             if (!shown_.contains(key)) {
               return;
             }
-            if (revision != revisions_.value(key, 0)) {
+            if (mountRevision != mountRevision_ ||
+                revision != revisions_.value(key, 0)) {
               dispatch();
               return;
             }
@@ -179,7 +193,7 @@ private:
             }
             QStringList value;
             const auto states = statesFromReply(*reply);
-            if (!states.isEmpty()) {
+            if (states.size() == 1 && states.first().path == relative) {
               const auto overlay = overlayFor(states.first());
               if (!overlay.isEmpty()) {
                 value.push_back(overlay);
@@ -209,6 +223,8 @@ private:
   QTimer reconnect_;
   int reconnectDelayMs_ = 2000;
   bool priming_ = true;
+  bool loadingMounts_ = false;
+  quint64 mountRevision_ = 0;
   QList<Mount> mounts_;
   QHash<QString, qint64> generations_;
   QHash<QString, QUrl> shown_;

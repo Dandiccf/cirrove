@@ -1,5 +1,1973 @@
 # Validation record
 
+## Malformed SharePoint rights, 25 December 2026
+
+A loopback Graph fixture supplied an array in place of the destination
+folder’s `listItem`. Before correction the fixture received a GET followed
+by a POST, which it refused. A separate replacement test also failed to
+report a protocol error when `fields` was an array.
+
+The provider now rejects malformed containers before using the fallback
+for unavailable rights. `malformed_rights_containers_stop_creation_before_dispatch`
+checked a list item array, a fields array and a boolean fields value.
+Each case returned a protocol error marked as unsent after one metadata
+read. `replacement_rechecks_access_before_resumed_bytes_and_final_commit`
+checked a fields array before a resumed range and before finalization for
+three simulated drive types. Each stopped with a protocol error. Absent
+or null expansions and an object without a mask still convey unknown
+rights. A reported mask still requires a matching file name and list
+item ID. No real Microsoft account participated in these tests.
+
+## OneDrive mount write status, 24 December 2026
+
+Before the change, a synthetic read-only status still exposed the Files
+deletion check and let the CLI proceed to the item inquiry. The desktop
+model also allowed deletion with a saved write grant. The regressions
+now pass, including changes during selection and confirmation. Older
+status replies still require the file inquiry. The status flag alone
+cannot authorize deletion.
+
+Two explicit kernel FUSE tests used synthetic providers.
+`real_manager_remounts_enabled_drives_and_keeps_disabled_drives_unmounted`
+reported false on read-only, disabled and obstructed mounts and after
+restart. `real_recovery_export_uses_the_service_without_replaying_a_failed_save`
+reported true with an active writer. Neither test establishes effective
+Microsoft rights or performs permanent cloud deletion.
+
+## SharePoint cross-folder moves, 24 December 2026
+
+[Two library trials](benchmarks/microsoft-folder-relocation-2026-12-24.md#cross-parent-results)
+found that Delete without Edit failed even for a move preserving the
+name. Before the correction a kernel test moved a file locally with
+these rights. The worker test failed to stop at the source, and both
+the CLI and Files pointed to destination Add despite missing source
+Edit. All four regressions now pass. The kernel fixture checks both
+names, original bytes and absence of queued work. In a [separate mounted
+comparison](benchmarks/microsoft-folder-relocation-2026-12-24.md#mounted-cross-parent-result)
+two local refusals left the journal empty. Two deliveries matched the
+owner's independent Graph check and both mounts after restart.
+
+## OneDrive folder actions in access inquiries, 24 December 2026
+
+The OneDrive adapter leaves both folder relocation capabilities off.
+The CLI and Files tests first reproduced generic permission advice
+for an operation the mount cannot start. Both clients now report this
+limit on ordinary folders, independently of creation and recycling.
+The adapter test checks both capability flags. No new folder mutation
+was enabled.
+
+## SharePoint file rename checks, 24 December 2026
+
+The [library comparison](benchmarks/microsoft-rename-bits-2026-12-24.md#conditional-request-results)
+isolated parent Add across ten directly writable files. A separate
+[mounted trial](benchmarks/microsoft-rename-bits-2026-12-24.md#mounted-result)
+confirmed three local refusals and one delivered rename. The FUSE
+fixture previously allowed a same-folder file rename without Delete.
+The adapter test missed the pre-dispatch veto. The CLI and Files
+checks initially failed to distinguish the new restrictions. The
+updated tests check file Delete independently of content editing,
+parent Add and the continued use of retention and conditional PATCH.
+These checks cover ordinary file renames to unused names. They do
+not establish the behaviour of folder renames or replacement by rename.
+
+## OneDrive local Edit refusal, 24 December 2026
+
+A loopback transfer originally persisted the same permission failure
+for a missing Edit right and for a refused request. The CLI test also
+failed to distinguish the two. The revised tests check the separate
+diagnostic after reopening the journal, byte-exact export, no automatic
+retry, a second hold and eventual completion after explicit retry.
+Adapter checks cover empty and direct PUT, session start, range and
+commit. An HTTP refusal and a tenant mismatch stay generic.
+
+The [original files](benchmarks/microsoft-move-rights-2026-12-24.md#original-eight-files-with-read-access--result)
+still matched their original versions and contents. The recipient
+reported the same rights in [both connection modes](benchmarks/microsoft-move-rights-2026-12-24.md#writable-connection-comparison-result).
+No new upload was attempted on those eight files.
+
+A [fresh Business file](benchmarks/microsoft-move-rights-2026-12-24.md#local-edit-hold-and-restoration-result)
+confirmed the local Edit diagnostic in the live worker and CLI. The
+owner independently verified 45 bytes during the hold and 53 bytes
+after restoration and retry. The two CLI sections described the same
+failed operation.
+
+## Desktop replacement warnings, 24 December 2026
+
+The activity model test initially showed the generic upload failure
+for all four known holds. The window and tray now share the failure
+label. The model distinguishes missing Edit, checkout, a content
+restriction and an unavailable retention check. An unclassified refusal
+retains the generic label. A stale failure cannot override an uploaded
+state. All 82 non-display desktop tests passed. The separate English and German
+[window tests](desktop-visual-review-2026-12-22.md#replacement-warning)
+used synthetic data. No live desktop or tray sign-off is implied.
+
+## OneDrive retention response identity, 24 December 2026
+
+[Both accounts](benchmarks/microsoft-retention-2026-12-24.md#read-only-result)
+observed context alone for the same two files and folder. All four
+policy flags stayed unknown. Synthetic checks reject a conflicting
+resource even with populated settings, including a change between
+confirmation and deletion. A live restrictive label remains untested.
+
+## OneDrive worker restart with a partial upload, 24 December 2026
+
+The [live restart comparison](benchmarks/microsoft-checkout-2026-12-24.md#worker-process-restart-result)
+used the desktop vault and a fresh worker process for each resume.
+The [transfer suite](../crates/cirrove-service/tests/transfers.rs)
+passed all 62 tests. The new interrupted replacement case drops the
+worker before the second part, reopens the journal, requires session
+inspection and checks the exact tail range and bytes. A second arm
+reports a published file with a checkout holder at that probe. It
+requires a checkout failure at range, unchanged acknowledged length,
+no automatic retry and an exact local export. The fixture uses a
+320 KiB first fragment and an in-memory vault. The live comparison
+used 5 MiB and kept the isolated Secret Service running.
+
+## OneDrive late checkout and conflict recovery, 24 December 2026
+
+The [mounted trial](benchmarks/microsoft-checkout-2026-12-24.md#late-checkout-result)
+verified local preservation across daemon restart, an explicit retry
+during checkout, a version conflict after check-in and a separate
+recovered copy. The [worker trials](benchmarks/microsoft-checkout-2026-12-24.md#in-flight-checkout-result)
+verified checkout failures at range and commit with exact exports.
+The [transfer suite](../crates/cirrove-service/tests/transfers.rs)
+passed all 61 cases. Its new staged checkout scenario reopens the
+journal, checks the complete acknowledged length without a receipt,
+rechecks the holder on explicit retry and expects a conflict on the
+changed version. It verifies the local edit again after that conflict.
+Session resumption in this last scenario uses synthetic responses.
+
+## OneDrive checkout before local changes, 24 December 2026
+
+A [Business checkout comparison](benchmarks/microsoft-checkout-2026-12-24.md)
+reproduced a failed recipient inquiry and EIO on writable open. The
+recipient saw Published with a checkout user. With that combination,
+the new inquiry fixture first failed on metadata. A separate kernel
+test with explicit foreign checkout admitted a writable handle and the
+namespace adapter test failed to stop a queued rename at the first
+probe. The CLI and Files tests missed the namespace hold.
+
+The revised checks passed 147 adapter tests, 50 service scope tests,
+three OneDrive kernel cases, 12 CLI comparisons, 64 Files tests and
+four translation checks. Further controls verified refusal at permanent
+deletion dispatch, empty and nonempty replacements, and that matching
+checkout does not override missing Edit. The live recipient saw EACCES
+during checkout and a successful writable open after check-in. No file
+contents were changed in the mounted comparison.
+
+## Files current folder check, 24 December 2026
+
+Before adding the folder action, twelve cases failed on the missing
+button. The new test exercises sixteen cases including root and linked
+paths, stale selection, changed identity, mismatched route, refusal
+and unknown Add. All 64 extension tests and four translation tests
+passed. The [live GTK comparison](benchmarks/microsoft-move-rights-2026-12-24.md#files-current-folder-result)
+confirmed the warning across eight files. The check is optional.
+It does not authorize or queue an operation.
+
+## OneDrive rename and move summaries, 24 December 2026
+
+The CLI and GNOME Files previously used Edit for a combined rename
+and move summary. Eight file and folder cases in the Files test
+failed to distinguish Edit from Delete. The CLI comparison failed
+on separate rights and treated the current folder as a new destination.
+After splitting the summaries, the CLI still missed the parent
+warning in a test based on the [live rename comparison](benchmarks/microsoft-move-rights-2026-12-24.md#conditional-rename-result).
+With the warning in place, all 12 CLI comparisons, 63 extension tests
+and four translation checks passed. The permission display changes
+neither queue admission nor the conditional request.
+A [separate four-file control](benchmarks/microsoft-move-rights-2026-12-24.md#rename-with-fixed-file-grants-result)
+preserved direct grant IDs while changing the folder role. The owner
+confirmed both refusals and both successes by ID, name and content.
+
+## OneDrive recovery destination, 24 December 2026
+
+Two [manager tests](../crates/cirrove-service/src/manager/recovery_tests.rs)
+reproduced a queued copy despite a missing Add right on the linked
+parent. One used a failed creation with a known parent, the other a
+failed replacement with an indexed source. Each returned one queued
+out of one considered before the change. Both now leave the original
+save exportable and queue zero until the folder reports Add. The new
+file case also covers a refused read and a file in place of the folder.
+All 20 recovery manager tests passed.
+
+## OneDrive dispatch rights, 24 December 2026
+
+Four adapter checks failed before the worker requested list item
+rights on its existing metadata reads. With the change all 146 adapter
+tests passed, as did 60 service transfer tests. The synthetic checks
+cover a negative Edit bit before a direct PUT, empty PUT, session
+creation, resumed range and commit. They also cover missing Add on
+creation or a move destination, missing Delete for a move source or
+recycle, and missing Edit for a same-parent rename. An Edit-only
+positive control reached its conditional PUT. The earlier live
+downgrade predates this dispatch check.
+
+## OneDrive replacement failure details, 24 December 2026
+
+Three [earlier failed replacements](benchmarks/microsoft-move-rights-2026-12-24.md#file-level-result-and-conflicting-observations)
+had no recorded cause. In synthetic tests, reopening the journal lost
+the reason and stage, and the CLI omitted the diagnostic from both the
+recent list and the separate refused saves list. Each check failed
+before its corresponding change. All 60 transfer tests and both local
+export CLI tests then passed. They cover reopening, exact export,
+explicit retry with a new classification, older saves and legacy rows.
+
+The journal stores two fixed categories for recognised OneDrive
+replacement failures. The offline `recovery-saves` listing exposes them
+as `replacement_failure.reason` and `replacement_failure.stage`.
+A stage can include metadata checks. It does not identify a particular
+HTTP request. The earlier failures remain unexplained.
+
+## OneDrive sibling replacement, 24 December 2026
+
+The [label comparison](benchmarks/microsoft-folder-only-2026-12-24.md#label-endpoint-comparison)
+found an HTTP 200 response containing only the resource context.
+The context-only adapter test failed with an invalid resource and
+the replacement fixture timed out awaiting the conditional write.
+After correction all 136 adapter tests passed. A fresh profile read
+the retained replacement from Microsoft. The [sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result)
+then verified a failed restricted save, recovery and an independent
+successful replacement in the same folder.
+
+## OneDrive writable control, 24 December 2026
+
+A [Business recipient](benchmarks/microsoft-folder-only-2026-12-24.md#writable-recipient-retry-24-december-2026)
+created a 43-byte file. Separate cold profiles verified the original
+before and after a failed 50-byte replacement. The replacement remained
+exportable after restart. A diagnostic retry isolated an unavailable
+retention policy. The same file reported Owner. A linked view-only
+child remained readable with Unknown role. Effective permission by operation remains open.
+
+## OneDrive path tenant checks, 24 December 2026
+
+Before correction, a shortcut with an unchanged target but a conflicting
+SharePoint tenant reached the simulated deletion provider in
+`retargeted_shortcut_invalidates_item_inquiry_and_confirmed_delete`.
+The target file omitted its tenant. The same test now rejects a mismatch
+on either the shortcut or its target folder during inquiry and dispatch.
+A stable path still reaches the simulated provider.
+
+`ordinary_ancestor_changes_stop_inquiry_and_dispatch_even_if_the_file_is_unchanged`
+also covers a grandparent that reports a matching or different tenant.
+Both source and destination inquiries reject the mismatch. The simulated
+provider receives no deletion. A matching or absent tenant passes with
+the other checks intact. The fixtures require the existing path reads
+to request SharePoint IDs, including both concurrent folder requests.
+
+All 48 service tests in `engine::onedrive_scope` passed. This is synthetic
+coverage. It does not establish a guest's effective access in Microsoft 365.
+
+## Individual OneDrive access withdrawal, 24 December 2026
+
+The [two-user trial](benchmarks/microsoft-item-revocation-2026-12-24.md) verified each withdrawal independently
+before reconnecting Cirrove. Neither withdrawn path could be opened
+after refresh or restart. The previously opened file's cached bytes
+remained on disk. A separate control remained accessible throughout.
+The [writable trial](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) verified an offline edit, independent withdrawal and exact exports before reconnection, after conflict and after restart.
+
+## Inheritance in Files, 24 December 2026
+
+The OneDrive role inquiry already returned an inheritance marker, but
+the Files access dialog omitted it. All twelve cases in
+`test_inheritance_requires_positive_evidence_for_the_reported_role`
+failed before the change. The file and shortcut-folder summaries now
+report inheritance only for an identified role with an explicit true
+marker. An absent, false or malformed marker leaves the origin unknown.
+An optional group writer cannot change the displayed direct role or
+enable a deletion prompt.
+
+All 59 Files extension tests, five file manager documentation checks,
+four translation tests and the provider test
+`permission_inquiry_reports_only_current_inheritance_for_the_winning_role`
+passed. Both German messages were checked using the compiled catalogue.
+This tests the summary function. No installed window or new live grant
+was used to verify an inherited permission.
+
+## SharePoint site selection, 24 December 2026
+
+The [CLI list trial](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026)
+passed on a test tenant. The optional site URL adds libraries to the
+personal drive choices using the existing Graph connection. The CLI
+rejects combining this option with a direct drive ID. The adapter test
+`selection_sharepoint_site_adds_libraries_after_personal_drives`
+first failed with only the primary drive. It now covers deduplication
+and a second page of site libraries. A separate test rejects a next
+page belonging to another site. All 134 OneDrive adapter tests passed.
+
+## Independent SharePoint library, 24 December 2026
+
+The [direct library trial](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) passed with two live read-only mounts, a browser update by a second user and independent Graph downloads. The [role observations](benchmarks/microsoft-drive-selection-2026-12-22.md#role-observations) cover an owner and an unknown team role. Effective rights remain open.
+
+## Microsoft test account readiness, 24 December 2026
+
+The Microsoft 365 admin center for a separate test tenant confirmed two
+new ordinary users with Business Basic and SharePoint Plan 1 enabled.
+Neither had administrator access. The separate global administrator
+retained its role without a product license. The license overview showed
+two assignments. Neither user's OneDrive settings were available at the
+initial inspection. Later that day, each test user signed in separately
+in the browser. OneDrive reported readiness and loaded the My files
+grid under the expected identity for each user. The first user signed
+out before the second signed in.
+
+The tenant now has a single-tenant public desktop registration configured
+for localhost. Entra listed delegated User.Read and Files.Read.All.
+Both initial Cirrove sign-ins required administrator approval. With
+explicit approval, the test tenant administrator granted these two
+delegated permissions tenant-wide for this registration. No application
+permission or write scope was added.
+
+A local offline build produced matching 0.5.1 development binaries.
+A separate session bus, state directory and socket returned zero accounts,
+mounts, feeds and items before a clean test shutdown. A separate disposable
+keyring passed synthetic write, read and removal. A private settings check
+accepted a synthetic read-only pair and rejected six substitutions involving
+write mode, duplicate drive, duplicate user, authority, mount and tenant.
+None of these checks signed in to a Microsoft account.
+
+The [read-only readiness check](benchmarks/microsoft-account-isolation-2026-12-22.md#read-only-readiness-check-24-december-2026)
+then used both real accounts. Each CLI sign-in offered one Business drive.
+The isolated service mounted both concurrently. The saved users, drives
+and roots were distinct. Both empty roots could be listed concurrently
+after sign-in, same-account reauthentication, an online service restart
+and rejection of a different account in the sign-in picker.
+
+After upload approval, both arms of the [live file trial](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026)
+passed. Equal-length files at identical paths retained different bytes
+and independent pins. Both users owned their own files. Offline mounts
+reported sign-in required but served the expected bytes. Reconnection
+restored both accounts without interactive sign-in.
+A later [single-account comparison](benchmarks/microsoft-offline-status-2026-12-24.md#results-with-one-business-account)
+reproduced the prompt with an unreachable keyring. After correction both
+feeds reported offline in that case and still required sign-in with an
+empty keyring. IP isolation alone gave offline status in both builds.
+
+The same checkout passed 48 service tests in `engine::onedrive_scope`,
+four account tests covering drive choice and reauthentication, and all
+131 OneDrive adapter library tests. These used synthetic data, including
+the same-path byte, role and pin comparisons after reopening. A separate
+[kernel comparison](benchmarks/microsoft-account-isolation-2026-12-22.md#kernel-observations)
+checked simultaneous FUSE reads with alternating pins and two offline
+providers after engine restart.
+
+## Historical Microsoft connections, 23 December 2026
+
+A local comparison of the active settings and the two historical
+validation locations found four connection records for one Microsoft
+business identity and one primary drive. The comparison used the tenant,
+signed-in user and drive together. Legacy settings use the Microsoft
+registration described in [Settings::load](../crates/cirrove-service/src/accounts.rs).
+No credentials, provider requests or mounts were needed. Separate state
+directories provide no second identity or disposable cloud storage.
+This check says nothing about other machines or access to other libraries.
+
+The [write setup](write-validation.md#connect-a-separate-test-grant) now
+creates a fresh directory per trial. Two isolated Bash runs with the
+build and sign-in stubbed left an existing directory untouched, created
+distinct mode 0700 directories and passed the same state path to all
+eight commands within each run. Each command stopped before invocation
+with the variable unset or empty. The development CLI then repeated
+the five refusal checks below with synthetic settings and a held account
+operation lock. No sign-in or live acceptance is claimed.
+
+## Isolated write validation account selection, 22 December 2026
+
+The [connection code](../crates/cirrove-service/src/accounts.rs) saves
+new Microsoft connections enabled. The earlier [validation instructions](write-validation.md#disable-the-test-connection-before-validation)
+assumed they started disabled. The corrected procedure disables only
+the new test label in its separate state directory.
+
+A synthetic Personal configuration with no credentials exercised the
+development CLI. The five documented OneDrive validators for uploads,
+namespace changes, notifications, freshness and mounted writes all
+refused the enabled account. After the documented disable command,
+only the enabled flag changed. With a competing operation lock held,
+all five reached that lock and stopped before fixture creation. The
+test used a private directory and no desktop bus. It did not perform
+browser sign-in, contact Microsoft or test the mounted workflow.
+
+The [service test](../crates/cirrove-service/src/validation.rs)
+`validation_refuses_legacy_grants_enabled_accounts_and_competing_owners`
+initially accepted a selection while another settings operation held
+the lock. Selection now holds settings through acquisition of the
+account operation lock. The test verifies that settings are available
+again while re-enabling the selected account and competing validation
+remain excluded. The same helper serves Google write checks.
+
+## OneDrive pending content updates, 22 December 2026
+
+The [service regression](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`pending_content_update_stops_confirmation_and_dispatch` failed twice
+before the correction. With the inquiry first, the caller could ask to
+delete the file. With dispatch first, the synthetic deletion provider
+received a request. Both arms use a published file with a current
+Write grant, unchanged version and a simulated pending content update.
+
+The fresh metadata request now includes `pendingOperations`. Both arms
+pass. The inquiry preserves the role and source for destination comparison,
+omits the deletion target and returns only a boolean for the pending
+update. The dispatch check independently refuses deletion. It cannot
+exclude a later change after that observation.
+
+The [Files tests](../scripts/test-nautilus-extension.py) initially showed
+local checks passing and a mixed selection reaching confirmation. The
+extension now refuses both cases. The CLI fixtures cover a destination
+comparison and an inconsistent reply containing both a pending update
+and a deletion target. The GTK warning shares the translated wording
+with Files. The [live comparison](onedrive-live-validation.md#effective-permissions)
+remains open. No Microsoft operation was performed.
+
+## OneDrive permission page counts, 22 December 2026
+
+The [service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`writable_mount_keeps_shared_folder_role_separate_from_source_file`
+first failed because the reply omitted both counts. A synthetic listing
+now reports two pages followed by one page with the same grants in
+reverse order. The selected user still has Read despite another user's
+Owner grant. The writable control reports one page without a repeat.
+Removing the optional field reproduces the older reply format and
+preserves the existing expiry checks.
+
+The [CLI test](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+uses a private synthetic socket. It checks separate source and destination
+counts, no counts for older replies and empty output on a connection
+mismatch. Counts come from completed Graph page traversals already used
+for the role check. They exclude membership queries and convey neither
+the number of grants nor the number of HTTP attempts. Interrupted
+inquiries provide no partial counts. The [live comparison](onedrive-live-validation.md#effective-permissions)
+remains open.
+
+## OneDrive pending saves and permanent deletion, 22 December 2026
+
+Two [service tests](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+failed for both a dirty working file and a sealed upload before the fix.
+`pending_local_saves_withhold_deletion_but_preserve_the_role` observed
+confirmation eligibility. In `pending_local_saves_stop_checked_dispatch`
+the simulated provider received the deletion request. The edits arrived
+during the last metadata read. The remote version and path stayed fixed.
+
+After the fix, the direct Write role and location for comparing moves
+remained available. The response omitted the checked target and the
+simulated provider received no deletion. Both tests read back the local
+edit. A clean working file and an edit to a sibling left the selection
+eligible. A separate journal test reopened a failed replacement on a
+linked drive, checked the hold through verification and cleared it with
+a synthetic receipt. An identical item ID on the primary drive remained
+unaffected.
+
+The CLI and Files tests first lacked the local change warning. The
+updated tests cover a pending flag alongside an otherwise eligible
+target, a Files selection of two items and a CLI comparison without a
+deletion target. The GTK window uses the same warning. No display trial
+or real provider operation is claimed. The [live plan](onedrive-live-validation.md#effective-permissions)
+requires a separate comparison and cancellation of all prompts.
+
+## OneDrive local renames during access checks, 22 December 2026
+
+Two [service tests](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+failed before the fix. In `local_rename_during_role_check_withholds_the_old_paths_role`
+the manager returned a Write role eligible for confirmation at a path
+already hidden by a local rename. In
+`local_rename_during_delete_preflight_withholds_dispatch` the simulated
+provider received a permanent deletion request for the original item.
+
+The fixture publishes the journal rename while the loopback server holds
+the final metadata reply. The remote ID, name and version stay unchanged.
+Both tests passed after the manager began checking the writable view
+again. They also pass when a second file with the same ETag takes the old
+name. Renaming a sibling alone leaves the original selection usable.
+No real provider, mounted user directory or cloud deletion was involved.
+
+This covers a change already visible during the check. It cannot exclude
+a later change after the final comparison. The [live trial](onedrive-live-validation.md#effective-permissions)
+stops before confirming any deletion.
+
+## OneDrive inheritance source recheck, 24 December 2026
+
+The [adapter regression](../crates/cirrove-onedrive/src/lib.rs)
+`permission_recheck_compares_inheritance_source` initially accepted
+a different parent on the second traversal. The permission ID, user,
+role and inheritance marker had stayed the same. Comparing just the
+marker lost the change of source.
+
+The adapter now checks the reported ancestor drive and item within
+the same account. The test exercises direct and group grants, changing
+either identifier separately. A renamed parent is accepted when the
+first response omits the drive and the second names the current one.
+The source IDs do not appear in client replies. All 135 adapter tests
+passed. This is a local Graph simulation. It cannot supply an origin
+that Microsoft omits or establish effective write access.
+
+With the source comparison disabled, the extended [service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`permanent_delete_checks_the_current_role_even_after_a_write_grant`
+continued past the grant check and made an unexpected request. With the
+comparison enabled it refused the changed source before the retention
+lookup. The simulated deletion provider received no request in that
+case. The final stable control still reached it. All 48 tests in
+`engine::onedrive_scope` passed.
+
+## OneDrive paged role recheck, 22 December 2026
+
+The [adapter test](../crates/cirrove-onedrive/src/lib.rs)
+`permission_inquiry_rechecks_paged_grants_before_returning_roles`
+initially returned Write after a simulated removal on page one. The
+original listing contained no duplicate. The [service test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`permanent_delete_checks_the_current_role_even_after_a_write_grant`
+advanced past the role check when the fixture expected a fresh listing.
+
+Both checks passed with a second traversal for paged results. The
+adapter rejects a missing grant, downgrade, changed inheritance marker,
+changed expiry, reassigned group, duplicate or absent ID and a refusal
+on either the first or final page of the second traversal. The final
+refusal matters even when all expected rows already matched. Reordered
+grants distributed over fewer pages still return the direct role and
+a pending group lookup. In the service fixture the simulated deletion
+provider received no request after the grant disappeared.
+
+This updates the [combined role inquiry](#onedrive-combined-role-inquiry-22-december-2026).
+Both roles still use the same evidence. Only a paged result requires a
+second traversal. Two consistent observations cannot prove continuous
+access. Real grant changes and the additional request cost remain
+[untested on Microsoft accounts](onedrive-live-validation.md#effective-permissions).
+
+## OneDrive rename and move policy, 22 December 2026
+
+Before the change the [adapter test](../crates/cirrove-onedrive/src/upload/tests.rs)
+`relocation_checks_metadata_policy_for_files_and_folders` observed a
+request other than the expected source label lookup. The [worker test](../crates/cirrove-service/tests/mutations.rs)
+`onedrive_rename_rechecks_retention_after_restart_and_explicit_retry`
+observed an unexpected request and a result requiring verification.
+
+With the change, a synthetic metadata prohibition, a refused policy read
+and a malformed flag stopped the request before PATCH for files and
+folders, both within one directory and across directories. A missing
+label or a metadata flag permitting updates left the conditional PATCH
+subject to provider refusal. Content and deletion flags were independent.
+On a linked drive, the worker retained the failed rename across restart,
+waited for explicit retry, stopped on a policy read refusal and applied
+the rename only on a further retry with a fresh policy and receipt.
+
+Three CLI tests and eight Files subcases initially failed to find the
+operation summary. Both clients now report the mount or metadata
+restriction separately from recycling and replacement. They omit the
+summary for the mount root and selected shortcuts. These checks cover
+Cirrove's conservative policy for queued changes. They do not prove
+which moves Microsoft would accept, or prevent a file manager from
+offering an action before the worker runs. The [live comparison](onedrive-live-validation.md#effective-permissions)
+remains pending.
+
+## Account isolation for file manager status, 22 December 2026
+
+Three synthetic service checks failed before the change. A loopback
+OneDrive request returned state after a drive change, the event stream
+missed that change under a stable label, and the control socket refused
+the new request. All three passed with the selected lookup. The private
+socket test covers ordinary and cached lookups, malformed relative paths,
+mismatched identities and a child mount covering the selected file.
+
+Files and Dolphin now request status with the selected mount. The
+Dolphin plugin test holds back the first account's reply while switching
+the same path to another account. Only the second badge appears. The
+test also exposed Qt reporting peer closure before the client consumed
+a complete reply. The client now drains the socket on disconnect.
+Strata and Folio require the cached variant, including for availability
+on recovery-only mounts. Older daemons lack these lookups and the new
+integrations omit those results.
+
+These fixtures do not establish [live isolation](benchmarks/microsoft-account-isolation-2026-12-22.md).
+Two distinct Microsoft identities must still be mounted together.
+
+## OneDrive recycle bin policy, 22 December 2026
+
+Before the change the [adapter test](../crates/cirrove-onedrive/src/upload/tests.rs)
+`recycle_checks_deletion_policy_before_file_or_empty_folder_removal`
+observed a request other than the expected label lookup. The
+[worker test](../crates/cirrove-service/tests/mutations.rs)
+`onedrive_recycling_rechecks_retention_after_restart_and_explicit_retry`
+also failed when the simulated provider received the unexpected request.
+
+The adapter now checks the resolved drive and item before recycling.
+The folder emptiness check remains the final read. A content restriction
+alone still allows the original conditional DELETE in the fixture.
+The linked-drive worker test starts with deletion prohibited. The journal
+reopens with no receipt and no automatic replay. On explicit retry the
+worker verifies the unchanged file and stops again on a refused label read.
+On a second retry, only an allowed deletion followed by HTTP 204 produces
+a removal receipt. Parent and version checks still apply.
+
+The folder inquiry, CLI and Files tests first failed without the policy
+observation or summary. A folder restriction leaves the creation role
+visible and cannot produce a permanent deletion target. The German GTK
+dialog in isolated Xvfb showed a blocked recycle action and unverified
+creation together and closed without dispatch. All replies were synthetic.
+
+Passed 129 OneDrive adapter tests, 27 namespace tests (one child entry
+point ignored by the parent), 59 transfers, 41 service scope tests, 20
+CLI tests, 55 Files tests and four translation tests. The earlier real
+recycle-bin observation predates these checks. [Live trials](onedrive-live-validation.md#effective-permissions)
+still need to establish label access and actual outcomes for files and
+folders with the current delegated grant.
+
+## OneDrive retention before replacement, 22 December 2026
+
+Two [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs)
+first observed a write where the simulated provider expected a label
+lookup. After the change, `replacement_checks_retention_before_empty_put_or_session_creation`
+distinguishes an explicit content restriction from a denied or malformed
+policy lookup. `replacement_rechecks_access_before_resumed_bytes_and_final_commit`
+checks the next range and each commit route under a configured work
+identity. A separate control verifies the Personal tenant bypass,
+an invalid tenant, a missing label, unrelated restrictions and throttling.
+The worker uses its existing request budget and cancellation deadline.
+
+In [the transfer fixture](../crates/cirrove-service/tests/transfers.rs),
+`onedrive_retention_after_session_creation_keeps_export_across_resume`
+changes the response after allocating a session on a linked drive.
+Both a content restriction and HTTP 403 on the label request stop the
+next range. After journal reopen there is no automatic replay. Export
+preserves the exact edit. The first explicit retry still fails and a
+second resumes once the content rule permits the edit, even though
+deletion remains prohibited.
+
+Passed locally with 128 adapter tests, 59 transfer tests, 40 service
+scope tests and 20 CLI tests. [Live verification](onedrive-live-validation.md#effective-permissions)
+still needs policy access under the existing grant, observed write
+outcomes and request overhead. No real account or policy was changed.
+
+## OneDrive tenant checks before writes, 22 December 2026
+
+Three synthetic adapter tests initially failed to get a permission
+refusal for conflicting SharePoint tenant metadata. A connection with a
+configured identity now checks the reported tenant even without checkout.
+The metadata read already needed before a move or recycle explicitly asks
+for SharePoint IDs. The write URL remains unchanged. Destination checks
+still address only the selected folder. Missing tenant information is
+inconclusive. A missing field differs from a present null or malformed ID.
+
+The [adapter suite](../crates/cirrove-onedrive/src/upload/tests.rs)
+passed 126 tests. The two `tenant_change_stops_` tests exercise source
+and destination mismatches, recycling, empty and nonempty replacements
+and new files. A refused fresh create reports that nothing was sent.
+`replacement_rechecks_access_before_resumed_bytes_and_final_commit`
+covers the next range and Personal, Business and library commits.
+
+The [transfer suite](../crates/cirrove-service/tests/transfers.rs)
+passed 58 tests. In
+`onedrive_changed_tenant_after_session_creation_keeps_export_across_resume`
+a matching tenant changed after session creation. The failed edit
+remained exportable byte for byte after reopening the journal. An
+explicit retry still failed while the mismatch persisted. A later
+retry with matching metadata resumed the upload. The namespace suite
+passed 26 tests with the child-process entry point ignored in the
+parent. These tests use local responses. Legitimate guest access may
+also be stopped. No real guest rights or provider outcomes were verified.
+
+## OneDrive folder creation inquiry, 22 December 2026
+
+Synthetic socket and Files tests first reproduced missing creation guidance
+and ambiguous file and folder replies that could offer confirmation.
+The CLI now separates creation at the root, in linked folders and at a
+proposed move destination from replacement of a file. Files reports the
+same folder distinction. A direct writer or owner on a writable mount
+still sees unverified creation rights. A group role alone supplies no
+direct grant. Both clients reject conflicting file and folder identities.
+Files also suppresses the result when the returned type contradicts the
+selection, covered by two initially failing same-path scenarios.
+
+The CLI move/access and delete suites passed (11 and 9 tests), as did
+54 Files tests and four translation tests. An isolated German GTK dialog
+showed the unverified creation message for a linked folder and closed
+after two status checks and one simulated inquiry. No provider operation
+was attempted. [Live comparisons](onedrive-live-validation.md#required-observations)
+with owner-configured grants and actual outcomes remain outstanding.
+
+## OneDrive refused copy export, 22 December 2026
+
+The [transfer test](../crates/cirrove-service/tests/transfers.rs)
+`onedrive_denied_conflict_copy_exports_under_its_own_id_after_restart`
+exercised the existing journal and OneDrive adapter. A synthetic
+replacement conflict on a linked drive was resolved into a new file.
+The loopback server returned folder metadata but refused session
+creation with HTTP 403. The POST requested failure on name collision.
+After reopening the journal, the worker issued no automatic retry.
+Only the new operation was listed as failed. It exported the exact
+original edit. The resolved UUID could no longer be exported.
+
+Four regression cases failed before the history change and passed after it.
+
+- The writable manager returned the newer same-name save in a one-entry
+  history but omitted the older failed save’s ID from the refusal list.
+  The read-only manager also lacked IDs for retained failures. Both now
+  include operation, sequence and byte count for failed saves.
+- The [CLI](../crates/cirrove-service/tests/local_export_cli.rs) prints
+  the failed operation's own ID and byte count. Older rows still display
+  without an invented identifier.
+- The [active picker](../crates/cirrove-desktop/tests/recovery.rs) now
+  includes the older zero-byte failure and shows an overlapping operation
+  only once. The limit is 200 per list. The test rejects 201 failure rows.
+
+These cases cover local retrieval and a simulated refusal. They do not
+establish how a specific Microsoft tenant grants create access.
+
+## OneDrive recovery selection, 22 December 2026
+
+The [manager tests](../crates/cirrove-service/src/manager/recovery_tests.rs)
+reproduced two incorrect queue decisions before the fixes. A changed
+mount root passed the label check. A cached linked item could also
+cause a copy to be queued without asking the server about that item.
+
+- `refused_linked_save_keeps_its_drive_in_history_and_keep_both` checks
+  all six selection fields for Keep both, Retry and Discard. OneDrive
+  returned 403, then a different parent, then the original location on
+  the linked drive. Only the last request queued a copy. Both refusals
+  left the original exportable. The primary drive held the same item ID.
+- `recovery_verbs_require_the_complete_selected_mount` exercises the
+  control socket with missing and extra fields and no account manager.
+- The [window tests](../crates/cirrove-desktop/tests/window.rs) reproduced
+  a label-only request and a visible Discard action in recovery mode.
+  The three actions now send the displayed mount and never retry by
+  label after a refusal. A stored write grant cannot override recovery.
+- The [tray tests](../crates/cirrove-desktop/src/tray/menu.rs) reproduced
+  a stale Discard click following a menu position. Replacement, reordering
+  and disconnect invalidate the old selection.
+
+These are isolated desktop, journal and loopback tests. The item check
+compares current metadata with the index at queue time. It cannot
+establish folder write access or exclude changes after the check.
+The [two-user withdrawal trial](benchmarks/microsoft-item-revocation-2026-12-24.md) covered read-only paths. [Recovery of a pending save](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) passed separately.
+
+## OneDrive Personal lost commit response, 22 December 2026
+
+The [transfer test](../crates/cirrove-service/tests/transfers.rs)
+`onedrive_personal_lost_commit_rechecks_bytes_after_journal_reopen`
+exercised existing behavior. A loopback server received the complete
+conditional Personal PUT and closed the connection without replying.
+Both saves entered `VerifyRequired`. After reopening the journal with
+a fresh adapter and the same test vault, the test requested verification.
+The upload session returned 404. The worker checked the new version and
+read the ten remote bytes back. Neither case sent a second PUT or
+opened another upload session.
+
+- Matching bytes led to `Uploaded` with the new ETag.
+- A one-byte difference at the same size led to `Conflict`. Exporting
+  the original save recovered the local bytes. The local keep-both
+  operation queued a new file in the same drive, preserving those bytes.
+  The original UUID was then resolved and unavailable for a new export.
+  The original 22 December run stopped before uploading that copy.
+
+This used synthetic HTTP, a temporary journal and a test vault. No process
+or system restart, real sign-in, mounted Personal drive or live conflict
+was tested. The [live procedure](onedrive-live-validation.md#personal-conflict-recovery)
+requires an independent online check of both versions.
+
+### Personal conflict copy readback, 25 December 2026
+
+The extended loopback scenario reopens the journal before delivering
+the pending copy. The server requires a new upload session with the
+conflict behaviour set to fail, a checked parent and the complete ten
+bytes. After reopening again, a fresh adapter reads each item by ID,
+checks its parent, name, size and version, and compares its full contents.
+
+- HTTP 201 left the original operation resolved and the new operation
+  uploaded. The original contained the second edit. The copy returned
+  the bytes actually received from the upload worker. The completed
+  checkpoint was absent from the test vault. The journal can retain
+  its reference, so an empty reference would be the wrong assertion.
+- HTTP 409 on the final range simulated another file taking the intended
+  name after session creation. The new operation remained in conflict.
+  Its own export reproduced the local edit. The original and competing
+  file returned their distinct expected contents.
+
+Neither branch replayed an upload after reopening. All 63 transfer tests
+passed. The real Microsoft 365 test connections are Business drives or
+document libraries. No consumer sign-in or live Personal readback occurred.
+
+The full `scripts/check.sh` run passed for the destination inquiry changes,
+including kernel mounts. The Personal test was added after the transfer
+suite ran. The updated suite passed all 56 tests and its Clippy check.
+Two chooser tests and 24 window scenarios passed on an isolated display.
+
+## OneDrive destination inquiry on the source connection, 22 December 2026
+
+The [CLI socket test](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+first accepted a different destination path on the same connection.
+A separate case accepted a destination reported as both a folder and
+a versioned file. A source file with a different connection ID also
+reached the second lookup. The CLI now checks both returned inquiries,
+including the group option. Once the service confirms the source inquiry,
+the CLI sends its engine ID with the destination path and requires a
+matching response. No IDs are printed. Older services that omit both
+inquiries get a warning. A missing second confirmation stops the comparison.
+
+The [service test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+initially rejected the new request even for the correct connection.
+The loopback fixture now accepts a matching request for the drive root.
+A stale or all-zero ID is refused before lookup. The fixture checks
+the order of Graph requests and that the following valid inquiry works.
+All 40 service scope and 17 CLI tests passed. These checks cover separate
+observations of two paths. They cannot establish simultaneous permissions
+or demonstrate a successful move on a real account.
+
+## OneDrive permission changes between pages, 22 December 2026
+
+A [loopback Graph test](../crates/cirrove-onedrive/src/lib.rs) first
+returned Write and then Read for the same permission ID. The adapter
+accepted that listing. The [service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+advanced past the role check during a simulated permanent deletion.
+A [group test](../crates/cirrove-onedrive/src/group_tests.rs) also
+observed an unexpected membership request for two groups sharing one
+permission ID on a single page.
+
+The adapter now checks permission IDs before filtering. The repeated
+ID stops all three paths. The simulated deletion never reaches the
+provider, and a fresh consistent inquiry can still succeed. Distinct
+permissions for the same user remain valid. All 124 adapter tests and
+40 service scope tests passed. A further run of nine permission tests
+also covered a second page returning 403 or 404 after a Write grant.
+These tests cannot detect every concurrent change, including withdrawal
+without a repeated row or error. Live revocation remains unverified.
+
+The full `scripts/check.sh` run passed, including kernel mounts. Both GTK
+chooser tests and 24 window scenarios passed on a separate isolated
+display. Those UI tests use synthetic services and do not exercise Graph
+pagination themselves.
+
+## OneDrive replacement and deletion summaries, 22 December 2026
+
+Ten [Files cases](../scripts/test-nautilus-extension.py) and two
+[CLI tests](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+first failed because the replacement summary was missing. The tests now
+distinguish a direct Read grant on a writable mount from a Write grant
+on a read-only mount. Even an Owner grant leaves the upload decision
+unverified. A policy can block content updates while the local checks
+for a deletion prompt pass, or block deletion alone. Files separately
+reports a locked record. A group Write result does not substitute for
+the direct role required by the deletion prompt.
+
+All 53 extension tests, 16 CLI tests and four translation tests passed.
+A German GTK dialog on an isolated display showed the content restriction
+and unavailable confirmation. Closing the separate deletion dialog sent
+no request. These synthetic replies test presentation. No provider write
+was attempted and no live effective permission was established.
+
+## OneDrive selection before permanent deletion, 22 December 2026
+
+The [Files tests](../scripts/test-nautilus-extension.py) reproduced a
+confirmation after an unbound reply. The [CLI fixture](../crates/cirrove-service/tests/onedrive_delete_cli.rs)
+saw the CLI proceed to the next status check after the same omission.
+Files, GTK and the CLI now send the selected mount with each OneDrive
+deletion inquiry. A successful response must identify that same inquiry.
+The linked file can still have a different collection from the mount.
+All nine deletion and seven role comparison CLI tests passed, including
+the refusal messages for retention, checkout and file shortcuts.
+
+Three further Files cases initially proceeded after a rename, a lost
+location or the disappearance of a remaining file during a batch.
+Checking the pending selection again stopped each case. The control
+completed both requests when only the first, successfully removed file
+disappeared. All 52 extension tests passed. An isolated German GTK
+dialog run with a mock service also closed without dispatch.
+
+The [native window scenario](../crates/cirrove-desktop/tests/window.rs)
+rejected a changed primary drive, then displayed a confirmation for a
+linked file on the original mount. The first refusal left the busy
+message visible until refresh. After redrawing on completion the same
+scenario passed, including cancellation of the valid prompt. These are
+local socket and UI checks. They cannot detect an unreported replacement
+before the first lookup or prove effective rights on a live account.
+
+The full `scripts/check.sh` run passed, including the kernel mount and
+script tests. Both separate GTK chooser tests and all 24 native window
+scenarios passed on the isolated display. No live account, installation
+or independent visual review was involved.
+
+## OneDrive shortcut target changes, 22 December 2026
+
+The [local Graph test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`unchanged_aliases_follow_a_moved_folder_and_stop_at_its_deletion`
+passed with existing behavior. Two shortcuts in the primary drive point
+to one folder in a shared drive. A delta moves and renames the target.
+Both paths still resolve to the shared file, and the old parent loses
+the folder. A second delta deletes only the target. Both shortcuts
+remain indexed, but cached status, writable cached lookup and online
+resolution can no longer reach the file. The online lookups receive
+404. A primary-drive file with identical IDs stays reachable with its
+own version. The pending replacement keeps its shared scope, expected
+version and original bytes throughout. No upload worker ran. The [live Business trial](benchmarks/microsoft-shortcuts-2026-12-24.md#source-and-recipient-results)
+confirmed the dangling shortcut behavior with one alias and no pending
+save. A second, unrelated alias remained readable. The [reverse trial](benchmarks/microsoft-shortcuts-2026-12-24.md#feed-result)
+confirmed retirement of the last linked feed across restart.
+In the [writable trial](benchmarks/microsoft-shortcuts-2026-12-24.md#pending-edit-results),
+three pending edits reached the original items. Removing a shortcut
+left its grant intact. Recycling the source left an exportable conflict.
+Fresh profiles initially missed the child of the moved folder. A
+completed filtered feed omitted the folder itself. The store now requests
+a directory listing for a folder seen only by ID before treating it as
+empty. [Both mount modes](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results)
+read the exact edit on first open after the change.
+
+## OneDrive selection before inquiry, 22 December 2026
+
+Three synthetic [Files cases](../scripts/test-nautilus-extension.py) initially
+displayed a role for another folder, another account on an unversioned
+file or an answer without the original selection. All 51 tests passed
+after requiring the service to confirm the same inquiry. An isolated
+GTK run with a mock service displayed the six expected German labels.
+Closing the separate deletion dialog dispatched nothing.
+
+The [mount root test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+initially failed because the service rejected a valid bound inquiry.
+It now rejects a changed account, drive, root or mount before the first
+Graph request, confirms the exact selection on success and still accepts
+the older request format. All 39 scope tests in that run passed.
+
+Two [CLI tests](../crates/cirrove-service/tests/onedrive_delete_cli.rs)
+initially observed a deletion request after the reported user or tenant
+changed. All nine passed after checking both values. The [desktop test](../crates/cirrove-desktop/src/ui.rs)
+reproduced a different selection problem. A filename ending in byte
+0xff became a valid filename ending in U+FFFD. The chooser now rejects
+invalid UTF-8 before inquiry or confirmation and keeps a literal U+FFFD.
+The desktop library run passed 33 tests with two ignored. These local
+checks establish neither live effective permissions nor stable item
+identity across replacement at the same path.
+
+With both changes above, `scripts/check.sh` passed including kernel
+mounts. A separate isolated display session passed both chooser tests
+and all 24 window scenarios. This was an automated run without an
+independent visual review or installation on a running desktop.
+
+## OneDrive access in Files and the terminal, 22 December 2026
+
+The [service test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`checkout_inquiry_explains_the_replacement_hold_without_exposing_the_holder`
+reproduced a missing decision on a checked-out file. It now distinguishes
+a matching user from a different, missing or inconsistent holder. The
+adapter uses the same checkout decision for replacement and inquiry.
+The serialized reply contains no holder details. Even a matching holder
+receives no deletion target. The [CLI test](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+initially showed only the publication state. It now covers a matching
+checkout, a held replacement and an older reply lacking the comparison.
+The targeted runs passed 122 adapter, 39 service scope, 14 CLI and
+55 transfer tests.
+
+The [Files tests](../scripts/test-nautilus-extension.py) reproduced a
+missing inquiry action and then stale results for a different account
+or path. The corrected action rejects these replies and changes of
+mount, selection or expiry. A Nautilus menu item activated against a
+private Unix socket sent only status, item-access and status. It released
+the selected object after the final response with garbage collection
+disabled. All 51 extension and four translation tests passed.
+
+An isolated X11 run exposed a missing Python binding for the variadic
+`Gtk.AlertDialog.new` constructor. The extension now uses the message
+property for access, confirmation and error dialogs. A second run with
+real GTK and simulated service replies verified six visible German
+strings, including the upload hold and content restriction. Closing the
+German deletion dialog sent no request. A follow-up with a GTK application
+window reproduced missing transient parents. After the fix, both dialogs
+used the active application window as their transient parent and the
+cancellation check passed again. No installed Files process, real
+provider, or independent visual review was involved.
+
+The full `scripts/check.sh` run passed, including the kernel mount suite.
+The separate X11 desktop run passed 24 window scenarios and two GTK
+library tests.
+
+## OneDrive replacement during checkout, 22 December 2026
+
+The [adapter test](../crates/cirrove-onedrive/src/upload/tests.rs)
+`replacement_requires_a_matching_checkout_holder_before_writing`
+initially observed a write after the metadata GET identified another
+checkout holder. It now covers empty and nonempty replacements. Missing,
+mixed and different holders, mismatched user and file tenants, and a
+holder on a published document stop before the write. A matching holder
+and a published control reach a simulated 412, preserving conflict handling.
+`replacement_rechecks_access_before_resumed_bytes_and_final_commit`
+also checks checkout before a resumed range and a Personal, Business
+or document library commit.
+
+In the [worker test](../crates/cirrove-service/tests/transfers.rs)
+`onedrive_checkout_after_session_creation_keeps_export_across_resume`
+a linked file became checked out after session creation. The original
+worker attempted a range and entered verification when the fixture
+refused the unexpected request. The corrected worker marks the transfer
+failed, retains the session and leaves the edit available for export
+after the journal reopens. The exported bytes match the original edit.
+The worker stays idle until an explicit retry. The first retry encounters
+the same checkout. The next retry sees an ordinary file again, sends
+the missing range and obtains a simulated commit receipt.
+
+All 122 OneDrive adapter tests and ten OneDrive transfer tests passed
+locally. The full `scripts/check.sh` run also passed, including kernel
+mounts. Desktop display checks are separate. The checkout tests use
+synthetic provider responses. They do not prove live checkout behavior or establish all effective rights before a local save.
+
+## OneDrive folder tenant and mount changes, 22 December 2026
+
+Two [loopback tests](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+reproduced a direct Write result despite a different SharePoint tenant
+on a destination folder and an unversioned file.
+`destination_role_requires_the_same_current_folder_location` now
+accepts a matching tenant and rejects the conflicting one.
+`role_only_items_require_current_location_without_becoming_deletion_targets`
+also rejects a null tenant on a package. These checks use the existing
+final metadata request. An omitted tenant still leaves the comparison
+unavailable. The tests do not establish guest permissions.
+
+`child_mount_hides_the_original_folder_during_a_role_inquiry` added a
+nested account during permission lookup. The service originally returned
+a role on the hidden folder. It now refuses the result and withholds the
+folder scope. `withdrawn_mount_stops_a_checked_delete_after_the_final_metadata_read`
+changed the mount status while the final metadata response was pending.
+Before the correction the synthetic writer received one deletion. After
+the correction the unchanged control gets one request and the withdrawn
+mount gets none. All 46 selected manager and OneDrive scope tests passed.
+The subsequent full `scripts/check.sh` run passed, including the kernel
+mount suite. Desktop display scenarios are separate.
+These tests change local status in memory. They do not measure detection
+latency for actual mount changes or cover events after provider handoff.
+
+## OneDrive file tenant and checked reads, 22 December 2026
+
+A [synthetic service](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+reported a direct Write grant without a user tenant and a different
+SharePoint tenant on the same versioned file. Before the fix,
+`versioned_file_role_checks_the_reported_sharepoint_tenant` accepted
+the inquiry and `changed_source_location_stops_dispatch_even_with_the_same_version`
+reached the simulated deletion provider. Both now refuse a different,
+null, malformed or all-zero file tenant. A matching tenant still allows
+a prompt and does not appear in the serialized reply. Existing fixtures
+also cover omitted tenant information. This comparison uses the final
+file metadata GET at inquiry and again at dispatch.
+
+The [adapter test](../crates/cirrove-onedrive/src/lib.rs)
+`checked_range_requires_an_ordinary_accessible_file_on_both_sides`
+reproduced a byte range returned despite an initial `file: false`.
+That case now stops before content transfer. A malformed file field,
+a package or a shortcut in the second response prevents returning the
+range even with the same size, ETag and content tag. A 403 after transfer
+already returned a permission error and remains a separate control.
+
+All 121 adapter tests and 36 OneDrive scope tests passed locally.
+The subsequent full `scripts/check.sh` run passed, including the kernel
+mount suite. This run excludes desktop display scenarios.
+These loopback trials do not establish guest permissions, live revocation,
+invalidation of existing disk blocks or immediate detection during a
+conditional read session.
+
+## Offline menus and account changes, 22 December 2026
+
+The [Files tests](../scripts/test-nautilus-extension.py) reproduced a
+request after a label changed hands. All 48 tests passed with Nautilus
+introspection, including simulated pin and release for five providers.
+The [Dolphin check](../scripts/check-dolphin.sh) reproduced a label-only
+request and actions on ambiguous selections. Both tests passed twice
+with the loaded KF6 plugin and a local test socket. The action test
+covers ten requests across five providers and 23 invalid selections.
+
+The Folio and Strata protocol tests use synthetic status and path
+responses. They reproduced label-only requests and now check the
+identity returned at activation. No live GUI run was performed for
+these changes. The account could have changed since menu opening.
+
+The [manager test](../crates/cirrove-service/src/manager.rs)
+`pin_after_a_confirmed_move_fetches_the_current_remote_revision`
+first accepted a withdrawn mount, then a path covered by a new child
+mount. Both actions now refuse those selections, a recovery mount,
+changed root or mount path and duplicate account IDs. A matching
+release succeeds offline without another provider lookup. The test
+calls the control handler directly. These checks cover mount identity,
+not replacement of a file at the same path or concurrent live accounts.
+
+The first full run stopped in the CLI parity check because it could
+not identify the new menu verbs. The check now reads production plugin
+sources separately from test code and verifies both menus use the
+mount-bound variants of CLI pin and unpin. All five parity cases and
+the complete repeat of `scripts/check.sh` passed, including kernel
+mounts. A separate isolated X11 run passed 24 window scenarios and
+two GTK library tests. No installed service was changed.
+
+## Selected mount for offline files, 22 December 2026
+
+The [window test](../crates/cirrove-desktop/tests/window.rs)
+`the_window_shows_what_is_kept_offline_and_can_release_it` originally
+saw a label-only pin request. With the new verb, two simulated accounts
+send the same relative path with their respective labels, account IDs,
+providers, drive IDs, roots and mount paths. Both receive the expected
+pin. This X11 test calls the selection handler with synthetic paths.
+It does not drive the native file chooser.
+
+The [manager test](../crates/cirrove-service/src/manager.rs)
+`pin_after_a_confirmed_move_fetches_the_current_remote_revision`
+checks eight mismatched or invalid selections. None reserves space
+or reaches the provider. A matching selection fetches the latest
+revision through the writable view. The existing CLI route reuses
+the same cached content offline. The test uses the control handler
+directly. The window uses a simulated socket service.
+
+The ambiguous-account test reproduced a suggestion to pass `--label`
+to a command taking a positional label. The [CLI test](../crates/cirrove-service/tests/cli_help.rs)
+`pin_help_explains_the_drive_boundary` reproduced missing guidance on
+linked libraries. Both tests now pass.
+
+The full `scripts/check.sh` run including kernel mounts passed after
+the engine isolation changes. After the subsequent desktop and service
+protocol update, `scripts/check.sh --fast` passed, all four CLI help
+tests passed, and `cargo test --workspace --lib --locked` reported
+1,340 passed and 33 ignored. A separate isolated X11 run passed 24
+window scenarios and two desktop library tests. The kernel suite
+preceded the new desktop request.
+
+## OneDrive account isolation across offline restarts, 22 December 2026
+
+Two [service tests](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+failed before the change. `cached_views_refuse_misplaced_account_and_provider_rows`
+read a foreign row through the internal cached status lookup.
+`offline_registry_rejects_foreign_reservations_and_releases` could
+record a pin for another account in the local registry. These cases
+inject a mismatched scope directly. They do not demonstrate a way to
+supply that scope through a client.
+
+The engine now checks ownership on cached lookups, subtree planning,
+path status, recovery names, pin reservation, materialisation and release.
+The tests also exercise a different provider under the same account.
+A foreign pin inserted directly into the store is omitted from status
+and preserved on disk. Existing reservations still count toward the
+store budget. No repair or deletion of old rows is attempted.
+
+`simultaneous_accounts_keep_same_path_bytes_pins_and_roles_separate_after_reopen`
+runs two Graph fixtures against the same state root. Both return the same
+path, drive ID, item ID, ETag, size and permission listing. Each returns
+different bytes. The two signed-in user IDs in the fixture select Read
+and Write respectively. Both connections are read-only. Only the first
+file is pinned. After both servers stop, each engine reopens while the
+other reads cached data. Both retain their respective bytes and pin state.
+Releasing the first pin leaves both cached versions readable. All 35
+OneDrive scope tests passed. No live sign-in, reauthentication or kernel
+mount was involved in this two-account scenario.
+
+## OneDrive inconsistent checkout metadata, 22 December 2026
+
+Before the fix, `inconsistent_checkout_stops_confirmation` returned a
+role and `changed_source_location_stops_dispatch_even_with_the_same_version`
+reached the simulated deletion provider when a checkout holder was
+present without a level. The [service fixtures](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+originally rejected a non-null holder paired with an absent, published
+or unrecognized level at both checks. A published document with an
+explicit null holder still reports Published. An explicit checkout
+prevents deletion even if the holder is absent.
+
+The [24 December comparison](benchmarks/microsoft-checkout-2026-12-24.md)
+identified a real recipient view that needs a specific diagnosis.
+A published ordinary file with a checkout user UUID now reports a
+hold and withholds the deletion target. Other inconsistent cases still
+stop the inquiry. The adapter compares holder information in memory.
+No holder identity goes into the reply or the index.
+
+## OneDrive group batches, 22 December 2026
+
+Before the change both lookup paths skipped membership for 21 groups.
+The single-batch fixture also returned Owner for a response carrying
+a continuation. The [loopback tests](../crates/cirrove-onedrive/src/group_tests.rs)
+now require the exact candidate IDs per request at 20, 21 and 100
+groups. The strongest role comes from the last batch in the latter
+two cases. Above 100 groups no membership request is sent. A missing
+result, continuation, duplicate or ID from another batch invalidates
+the group role.
+
+`combined_lookup_keeps_direct_read_and_discards_partial_group_results`
+confirms a first-batch Write after a single token refresh. A successful
+empty second batch preserves Write. A second-batch 401, 403, 429 or 503
+returns an error from the membership lookup. Direct Read remains
+available at the adapter. Throttling can still prevent the service from
+validating the final location. The 120 adapter tests passed. These
+fixtures cannot establish live tenant rights or a single snapshot
+across requests.
+
+## Account keyboard traversal and verification, 22 December 2026
+
+All 54 service transfer tests and the complete `scripts/check.sh` run
+passed after the OneDrive recovery and membership changes. After adding
+the optional [account action trial](benchmarks/desktop-account-keys-2026-12-22.json),
+both control and both expanded keyboard runs passed. The separate
+isolated display suite passed all 24 window scenarios and two library
+tests. Physical input and independent visual review remain open.
+
+## OneDrive replacement recovery and group membership, 22 December 2026
+
+Before the fix, `onedrive_lost_session_retains_original_replacement_target`
+returned Pending for a moved file after a denied range, restart, denied
+inspection and missing session. With the fix, moving or renaming the
+file with the same item ID and ETag yields Conflict. The test reopens
+the journal and exports the original edit. It also covers a move between
+reconciliation and opening a second session. The unchanged control
+uploads the edit to the new session and receives the new version.
+`expired_replacement_retains_location_but_never_reuses_transport` covers
+local expiry, incomplete and malformed checkpoints, missing credentials
+and an uncertain inspection.
+
+Before the group lookup fix,
+`membership_refreshes_once_only_after_unauthorized` missed the expected
+second query. A 401 now permits one token refresh and the same membership
+query. A second 401 stops. A 403, 429 or 503 gets no retry. A shared
+retry interval can still prevent the final location check and leave
+the combined inquiry unavailable. All 118 OneDrive library tests passed.
+These loopback fixtures establish neither live rights nor revocation.
+
+## Verification after the combined role changes, 22 December 2026
+
+The repeat of `scripts/check.sh` passed, including the kernel mount
+groups, script tests, acceptance ledger and workspace documentation.
+The initial capacity failure is recorded below. A separate network-isolated
+Xvfb session with Openbox and a private D-Bus ran the matching test
+binaries against synthetic data. All 24 window scenarios passed, as did
+the native import filter and same-name drive selection tests. These runs
+leave independent visual review and live Microsoft trials open.
+
+## Cached navigation during changes, 22 December 2026
+
+The [local FUSE test](benchmarks/namespace-navigation-retest-2026-12-22.json)
+took 618.75 ms in the third round of the capacity suite, over the 500 ms
+limit for cached navigation during changes. Three isolated runs of the
+same binary passed with maxima of 29.21–46.03 ms (spread 16.82 ms).
+All twelve capacity tests passed after rebuilding. The cause of the
+initial delay remains unknown. The live M1 trial measured first visits
+during indexing and competing downloads separately.
+
+The timer includes the tree update, cached lookups and waiting for the changed inode.
+
+## OneDrive combined role inquiry, 22 December 2026
+
+The [service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`role_comparison_never_combines_two_permission_listings` changes the
+grants between successive permission listings. The first gives the
+user Write and the group Read. The second removes the direct grant
+and gives the group Write. The original inquiry reported Write for
+both. It now makes one listing and one membership request and returns
+direct Write and group Read. A separate file fixture confirms that
+group Write cannot enable a deletion prompt.
+
+The [adapter fixture](../crates/cirrove-onedrive/src/lib.rs)
+`group_candidates_cannot_hide_a_later_direct_grant_or_start_early`
+places a direct Read on page two after 0, 1, 20, 21, 100 or 101 groups.
+Read survives every case. The original limit was 20. With the new
+batch limit, only 0 and 101 suppress the pending membership check. Cancelling it before its first poll sends no request.
+The service fixture
+`deferred_group_lookup_has_its_own_timeout_without_a_service_budget`
+stalls the tenant response and advances the test clock. The deferred
+lookup previously remained pending after nine seconds. It now shares
+the standalone eight-second limit. The [membership test](../crates/cirrove-onedrive/src/group_tests.rs)
+`membership_respects_cooldown_started_during_token_refresh` previously
+observed an extra request. The adapter now checks the shared retry
+interval again after token acquisition and stops before the POST.
+These synthetic checks cannot establish a consistent snapshot across
+pages or verify real tenant membership and effective rights.
+
+## Activity list keyboard traversal, 22 December 2026
+
+The [X11 trial](benchmarks/desktop-activity-keys-2026-12-22.json)
+passed twice with GTK focus movement and twice with simulated X11
+keys. The [review notes](desktop-visual-review-2026-12-22.md#what-remains-to-check)
+describe the route, text measurements and outstanding physical checks.
+
+## OneDrive dispatch and shared retry intervals, 22 December 2026
+
+The [manager test](../crates/cirrove-service/src/manager/write_budget.rs)
+`configured_onedrive_shares_one_adapter_per_engine_across_writer_reopens`
+initially found separate read and write adapters. It now checks the
+same allocation for the reader and two successive write contexts on
+each of two synthetic accounts. The accounts use different adapters.
+The test constructs configured providers without starting them, opening
+a cloud session or mounting a filesystem. Separate controls cover a
+read-only account, an absent write factory and injected providers.
+
+The [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs) use a
+local HTTP endpoint. Before the changes a move and a metadata query
+missed an account retry interval that began during token acquisition.
+The same check now covers file recycling, an empty replacement and upload
+session creation. When the interval begins during the last metadata
+response, a resumed range and the final replacement commit return
+Throttled. The commit cases include Personal, Business and document
+library fixtures. These tests do not establish live write rights.
+
+In `permanent_delete_deadline_covers_token_wait_and_retry_but_not_the_reply`
+the server originally saw a POST after the deadline. The test supplies
+a 400 ms dispatch window. A delayed first credential now yields zero
+requests. A delayed refresh after a 401 yields only the original request.
+A control sends one request in time and receives a successful 204 after
+the deadline. The [engine test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`permanent_delete_checks_the_current_role_even_after_a_write_grant`
+checks that the adapter receives the original deadline unchanged.
+A separate fixture got an uncertain result on 429 and 503. The next
+metadata call previously missed the retry interval and now reports
+Throttled. No live deletion was attempted.
+
+The complete `scripts/check.sh` run passed. The local kernel tests
+included recovery after a disconnected mount and remounting enabled
+drives with injected providers. The matching desktop binaries passed
+24 window scenarios and two individual dialog tests on isolated X11.
+Neither exercise verifies Microsoft account isolation on real mounts.
+
+## OneDrive item type checks, 22 December 2026
+
+The [service tests](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`changed_source_location_invalidates_role_even_with_the_same_version`
+and `changed_source_location_stops_dispatch_even_with_the_same_version`
+supplied a matching ID, parent, name and ETag, but a boolean `file`
+field. The first run returned a role and the simulated deletion provider
+received a request. The direct lookup now rejects that response before
+returning the role or dispatching deletion. The stored node stays unchanged.
+
+Four [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs) also
+failed before the type check. An array or boolean in the folder field now
+causes a conflict during creation or move checks. A boolean in the file
+field stops a resumed replacement at the range or commit check. A string
+in that field invalidates either observation during empty upload recovery.
+An ordinary item requires exactly one file or folder object. The tests
+accept empty objects and leave the separate shortcut, package and
+tombstone handling in place. These malformed responses were synthetic.
+
+After the item type and confirmation changes, `scripts/check.sh` passed
+including all twelve kernel capacity tests. The matching desktop binaries
+also passed the 24 window scenarios and two dialog tests on a private X11
+display without network access.
+
+## OneDrive expiry after confirmation, 22 December 2026
+
+Three synthetic clients previously sent a checked deletion request to
+a local test service after a reported direct role expired. The service
+also checks the current grant. No test establishes a remote deletion.
+
+- The [CLI tests](../crates/cirrove-service/tests/onedrive_delete_cli.rs)
+  delay the mount status response by 500 ms for a role with 400 ms
+  remaining. After an interactive yes, the listener receives no deletion.
+  With `--yes`, a delayed status check after the first simulated success
+  stops the second request and the CLI reports one removal.
+- The [Files test](../scripts/test-nautilus-extension.py)
+  advances the local clock to the second file's deadline at each status
+  reply. The extension sends zero or one request according to which
+  reply reaches the deadline. The control sends both.
+- The [GTK test](../crates/cirrove-desktop/tests/window.rs)
+  supplies an expired deadline to the confirmation dialog. Accepting
+  it no longer sends the request. The control without a deadline
+  still sends the checked linked file. All 24 window scenarios and both
+  separate dialog tests passed under isolated Xvfb.
+
+The selection uses the earliest reported direct deadline even if it
+belongs to an earlier file. The deadline stays local. A missing deadline
+does not guarantee the grant is current. Live permission testing remains open.
+
+## OneDrive expiry across inquiries, 22 December 2026
+
+A [loopback Graph inquiry](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+initially lost both deadlines before replying to the client. The
+[move inquiry](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+displayed an expired source role after waiting for the destination.
+The [deletion CLI](../crates/cirrove-service/tests/onedrive_delete_cli.rs)
+still asked for confirmation after the status check outlasted the grant.
+Both socket fixtures supply a 400 ms remaining lifetime and delay the
+second response by 500 ms. They exercise client handling of a short
+remaining lifetime independently of the service's 2.5 second filter.
+
+The service now reports separate finite deadlines for the chosen direct
+and group roles. A [membership test](../crates/cirrove-onedrive/src/group_tests.rs)
+reverses the order of two confirmed groups. The longer Write grant wins
+in both orders. An unconfirmed group and an unlimited Read do not extend
+its deadline. The move inquiry stops before printing stale results
+for either deadline. The CLI and [Files extension](../scripts/test-nautilus-extension.py)
+check the earliest direct deadline before the deletion question. The
+Files fixture also covers malformed deadlines, absent fields and
+multiple files. Neither deadline goes into the checked deletion request.
+The provider check before dispatch remains necessary for early revocation.
+These are synthetic checks. Live expiration and revocation remain open.
+
+## Integrated check follow-up, 22 December 2026
+
+The workspace tests passed. In the subsequent kernel tests,
+`real_keep_both_rescues_atomic_save_and_delays_temporary_cleanup`
+timed out waiting five seconds for the synthetic provider to enter
+the replacement upload. The preceding temporary file had reached
+Uploaded and the rename had returned. All ten isolated reruns of
+the same executable passed. The cause remains undetermined. The
+timeout and assertions are unchanged.
+
+After the additional early cancellation and cooldown checks below,
+a full rerun of `scripts/check.sh` passed, including this kernel
+case, the remaining writable tests, script tests, ledger and docs.
+The [narrow GTK activity checks](desktop-visual-review-2026-12-22.md#extended-automated-coverage)
+ran separately. This rerun does not explain the earlier timeout.
+
+## OneDrive link recipient lists, 22 December 2026
+
+A [synthetic direct grant](../crates/cirrove-onedrive/src/lib.rs)
+with a matching user and a populated link recipient list initially
+produced Owner instead of the separate Read grant. The
+[group fixture](../crates/cirrove-onedrive/src/group_tests.rs)
+also observed an unexpected membership request. The adapter now
+requests both recipient fields and ignores ambiguous grants for
+both inquiries. A separate direct Read with an empty list remains
+eligible. The [service test](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+`direct_grants_respect_user_tenant_at_inquiry_and_dispatch` sees
+only Read with mixed recipient records. It refuses both a permanent
+deletion prompt and the final permission check. The tests omit the
+link facet deliberately. They do not
+establish that a tenant will return this combination or that the
+user can exercise the permissions of a link.
+
+## OneDrive interrupted creation, 22 December 2026
+
+The [file worker](../crates/cirrove-service/tests/transfers.rs) and
+[folder worker](../crates/cirrove-service/tests/mutations.rs) initially
+recorded VerifyRequired on cancellation with only a destination GET
+on the loopback server. This could trigger a search for a file that
+Cirrove had never sent or require review of an unsent folder.
+
+The tests hold the connection open and cancel the real worker while
+it waits for a response. An interrupted GET now leaves a pending
+operation. After the server receives the empty file PUT, the upload
+session POST or the folder POST, cancellation still requires verification.
+The file tests reopen the journal and compare the retained bytes. They
+also advance the Tokio clock by 126 seconds with the socket open,
+checking both sides of the dispatch boundary. These tests cover
+cooperative interruption. A process crash cannot save a new observation
+about dispatch. No real account or installed service participated.
+
+The [adapter control](../crates/cirrove-onedrive/src/upload/tests.rs)
+`shared_cooldown_before_create_differs_from_throttled_write_response`
+simulates another request starting a cooldown during the folder read.
+An empty file initially missed that throttle. The adapter now checks
+the shared cooldown again before sending a create. For all three
+operations a cooldown before dispatch leaves only a GET in the trace.
+A 429 returned by the write itself never supplies evidence that the
+request was unsent.
+
+In two further worker tests, cancellation after a journal claim or
+folder preparation initially requested verification even though the
+worker had never polled the creation future. Both now preserve Pending.
+A separate adapter test sets a cooldown during authentication refresh
+after a 401. The adapter initially attempted another PUT. It now honors
+the cooldown and retains uncertainty about the dispatched operation.
+
+## OneDrive trash destinations, 22 December 2026
+
+The [CLI test](../crates/cirrove-service/tests/onedrive_move_access_cli.rs)
+`move_inquiry_checks_both_ends_and_rejects_reassigned_accounts` first
+missed the warning for `.Trash`. With two simulated Write roles, the
+inquiry now reports the local move restriction for `.Trash` and
+`.Trash-1000/files`. The mount root, `docs/.Trash-1000` and
+`.Trash-letters` do not trigger it. This checks the command against
+synthetic service replies. It performs no move and establishes no
+OneDrive grant.
+
+## OneDrive unsent file creation, 22 December 2026
+
+The [transfer test](../crates/cirrove-service/tests/transfers.rs)
+`onedrive_unsent_create_never_adopts_an_identical_file_after_restart`
+first reported Uploaded for an unrelated empty file after the initial
+parent read failed. No create had reached the server. With the fix,
+a 403 or 404 survives journal restart as a failed attempt. Explicit
+retry reads the folder again and requests creation with conflict
+handling set to fail. A 409 leaves the local bytes available for
+export and the journal has no remote receipt. A 500 on the first
+read delays the next attempt.
+
+The [adapter throttling test](../crates/cirrove-onedrive/src/upload/tests.rs)
+first observed an ordinary throttling error on a new file during an
+existing cooldown. That error would have triggered verification despite
+no write. Both empty and nonempty creates now report that dispatch never
+started. A replacement still returns the ordinary throttling error.
+The range request that triggered the cooldown remains distinct from
+these later attempts.
+
+In the control, the server accepts the retried PUT but drops its reply.
+The worker requires verification and reads the file by path and ID
+without sending another PUT. These loopback tests cannot establish
+who created an identical file after an ambiguous response or confirm
+real account permissions.
+
+## OneDrive creation under a restricted parent, 22 December 2026
+
+The [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs)
+initially saw a folder POST and a resumed range PUT before any parent
+check. New folders, empty files and session uploads now first read
+the parent in the selected drive. The loopback server tests 403, 404,
+a different folder or drive, a file, a shortcut, a package and a deleted
+item. A resumed range checks the linked parent without listing the root.
+A successful two-fragment upload checks the folder before opening the
+session and again before each fragment.
+
+In the [worker fixture](../crates/cirrove-service/tests/mutations.rs),
+an explicit retry after a refused parent read initially became NeedsReview
+even though no POST had been sent. The journal now distinguishes that
+case across restart. The worker remains idle until an explicit retry,
+then checks the folder again. A successful POST completes the operation.
+Losing the response instead requires review on retry. A separate 500
+during the parent read leaves the operation pending with a delay.
+These are synthetic checks. Live write-only shares and the latency of
+the extra metadata reads remain unverified.
+
+## OneDrive folder changes after refusal, 22 December 2026
+
+The [journal and worker tests](../crates/cirrove-service/tests/mutations.rs)
+use a loopback Graph server. It first rejects a move or an observed-empty
+folder removal with 403. Reopening the journal causes no automatic replay.
+The first explicit retry encounters a second 403 during verification.
+On the next retry, the server reports the same ID and ETag. Before the
+fix, a notebook at the requested destination was marked Applied.
+
+A package at either the old or the new location now yields Conflict.
+An ordinary folder still at its original location leaves the change
+Pending for a conditional attempt. Seeing the same ordinary folder
+at the requested destination completes the move without another PATCH.
+Neither a refused removal nor a change of folder type proves deletion.
+
+The [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs) also
+reproduced acceptance of a package in creation and move responses and
+acceptance of an item without its drive ID during reconciliation.
+A package or a simultaneous file and folder response now leaves the
+write outcome uncertain. Missing drive evidence on a later read requires
+review. The run covered 106 adapter tests, 23 mutation tests and 48 transfer
+tests. These are synthetic observations only.
+
+## OneDrive refused session writes, 22 December 2026
+
+The [transfer worker tests](../crates/cirrove-service/tests/transfers.rs)
+`onedrive_readable_file_with_refused_range_waits_for_explicit_retry` and
+`onedrive_readable_file_with_refused_commit_waits_for_explicit_retry`
+initially produced VerifyRequired after HTTP 403. The linked file remained
+readable. The server denied either the fragment PUT or the document
+library's final POST. Both cases now produce Failed and access denied.
+After reopening the journal, the worker finds no automatic work and the
+export matches the original local edit byte for byte.
+
+The first explicit retry gets 403 during session inspection. The worker
+keeps the edit and stops again. On the second explicit retry the loopback
+server reports the missing range or a fully staged session. The former
+receives the range again. The latter proceeds to commit without another
+fragment. Both record the simulated v2 receipt. The [adapter test](../crates/cirrove-onedrive/src/upload/tests.rs)
+`session_inspection_distinguishes_forbidden_from_missing` separately
+checks the 401, 403, 404 and 410 responses. These fixtures simulate
+refusal and recovery. They cannot identify the cause of a live denial
+or prove that a real session remains usable after access changes.
+
+## OneDrive replacement session access, 22 December 2026
+
+Before correction the [loopback adapter](../crates/cirrove-onedrive/src/upload/tests.rs)
+sent a resumed range and, in a separate Personal case, a final PUT
+without first checking current item access. The revised tests exercise
+a resumed range and Personal, Business and document library commits.
+A 403 or 404, changed ETag, rename, move, changed or absent drive ID
+or package conversion stops the request. Unchanged targets still reach
+conditional commit. A simulated 412 still produces a conflict.
+
+The [worker test](../crates/cirrove-service/tests/transfers.rs) opens
+a session on a linked drive, then denies the item read before the first
+fragment. The real journal reopens without automatic replay. On two
+explicit retries the session still requests bytes but the item reads
+return 403 and 404. The worker sends no file data and exports the same
+local edit before and after the retries.
+
+Each replacement fragment now costs one additional Graph read, plus
+one at commit. Live latency and throttling remain unmeasured. Changes
+after the last read can still race the request. Read access cannot
+establish write access, and already staged bytes are outside this check.
+These synthetic results do not establish live revocation or conditional
+commit behavior.
+
+## OneDrive move and recycle checks, 22 December 2026
+
+The loopback [adapter tests](../crates/cirrove-onedrive/src/upload/tests.rs)
+first reproduced a PATCH as the first request, an unverified destination
+and failure to reject a renamed source with an unchanged ETag before
+recycling. The revised worker checks current source metadata before
+rename, move and ordinary removal, plus the receiving folder for a move
+between folders. A 403 at either read now stops dispatch. Another fixture
+allows both reads and returns 403 at PATCH. The adapter reports that
+refusal. A same-folder rename needs only one metadata read. A lost
+PATCH response still requires reconciliation by identity and location.
+
+An empty first children page with a continuation also failed the initial
+folder test. It now produces a conflict, as does a listed child. Only a
+complete empty page in this fixture reaches conditional DELETE. A child
+added after the check can still race removal. No real account was used.
+These tests cover dispatch after local queueing. They do not prove
+effective write rights when a user selects an action.
+
+After these changes, 101 OneDrive adapter tests, 29 service OneDrive
+tests, 21 mutation tests, four file manager documentation tests and
+seven ledger tests passed. The mutation suite skips its subprocess
+entry point in the normal test list. Formatting and adapter Clippy
+passed. The full workspace run below predates these adapter changes.
+
+## OneDrive linked packages, 22 December 2026
+
+Before correction, a file with a direct Write grant and a stable version
+inside a linked package reached the simulated deletion provider. In
+`retargeted_shortcut_invalidates_item_inquiry_and_confirmed_delete`, the
+loopback Graph server now supplies metadata for the traversed folder
+in the linked drive. Both an existing package and an ordinary folder
+changing to a package stop the inquiry and dispatch. A stable ordinary
+folder still permits one simulated deletion. The writable overlay test
+`writable_mount_keeps_shared_folder_role_separate_from_source_file`
+also expects a fresh target folder lookup before the alias check.
+
+The Files fixture reproduced misleading role messages for an earlier
+development service and a connection restart between selected files.
+It now checks for update and reselection guidance respectively. GTK uses
+the same update message. These are local checks only.
+
+The full `scripts/check.sh` run passed. Rust reported 2,566 passing test
+executions across configurations, including 104 in the kernel mount phase.
+The Python suites reported 164 passing tests. Counts include repeated
+coverage across builds. The separate isolated X11 window run passed
+`permanent_delete_rechecks_capability_before_sending_a_request` with
+23 other window scenarios filtered out. It exercised the confirmation
+callback, not the appearance of the update notice.
+
+Seven ledger tests passed, including separation of independent reviews
+from live-account requirements and exclusion of completed work from the
+open counts. The release decisions and the 68 accepted criteria are unchanged.
+
+## OneDrive confirmation across an engine restart, 22 December 2026
+
+A local Graph fixture restarted the account engine with the same account,
+drive, indexed file, name and version. Before correction a confirmation
+from the first engine reached the simulated mutation provider. The new
+engine refused it and accepted exactly one freshly checked selection.
+The check compares engine IDs in addition to the file identity. It does
+not replace role, retention or metadata checks.
+
+The Files fixture initially combined replies from different connections.
+The revised Files and CLI tests reject that selection before confirmation,
+including the CLI's `--yes` case. A separate isolated GTK test verified
+that the request carries the original engine ID through the dialog.
+No cloud file was deleted and the installed service was not restarted.
+
+## OneDrive connection changes during inquiry, 22 December 2026
+
+A synthetic Unix socket initially let the CLI compare identical account,
+drive, shortcut route and write mode across two different engine instances.
+A separate loopback test removed the connection from the manager's status
+during a permission request. The service initially returned the direct role.
+Both cases now refuse the result. Restarting a local engine against the
+same saved account and index produced a different comparison ID while
+the root scope and role stayed equal. The CLI warns when both replies
+lack IDs and refuses a mixed pair. No comparison ID appears in the CLI
+output in the socket test.
+
+All 28 OneDrive service scope tests and 11 move and deletion CLI tests
+passed. Workspace formatting and all-target Clippy passed. These checks
+used synthetic connections and do not establish live account isolation.
+
+## Group inquiry timing and location, 22 December 2026
+
+A local Graph server renamed a file during the tenant lookup and refused
+that lookup. The service initially returned the previous direct role.
+After moving the location check after group diagnosis, the same sequence
+refused the inquiry. A second run held the directory response open and
+kept the file unchanged. The service returned direct Write and group
+Unknown within the inquiry deadline. The requests remain separate
+observations and a later change is still possible.
+
+The adapter initially reported Owner for a grant expiring in 30 seconds
+when the test required validity for a minute. It now reports the remaining
+Read grant and skips membership lookup entirely when only that temporary
+grant exists. The longer test interval avoids a sleep. The service uses
+its existing 2.5-second grant window for both roles.
+
+The targeted run passed 13 core, 96 OneDrive, 26 service scope and 11 CLI
+tests. Workspace formatting and all-target Clippy passed. These synthetic
+observations do not establish group access on a Microsoft tenant.
+
+## OneDrive roles without a usable file version, 22 December 2026
+
+A loopback Graph test reproduced a Write role at the old name after an
+unversioned file was renamed. The updated service checks fresh metadata
+even when the selection cannot supply a deletion target. Ten cases
+covered renames, moves, drive and type mismatches, HTTP 403 and 404,
+a package becoming an ordinary folder and unchanged controls.
+A separate read-only test observed a new version and then lost access
+to the item. The indexed node and completed cursor stayed unchanged.
+
+All 25 OneDrive service scope tests and 11 deletion and move CLI tests
+passed, along with workspace formatting and service Clippy. These tests
+did not use a Microsoft account or establish effective permissions.
+
+## OneDrive retention details and local confirmation, 22 December 2026
+
+A loopback Graph test initially received no record lock in the service
+reply. Five CLI scenarios also failed on the missing diagnostics. The
+updated service reports the record lock and metadata restriction from
+the same policy response. A synthetic metadata prohibition alone left
+the deletion flag unknown. The CLI showed unknown for the new fields
+when the simulated service omitted them. It reported the local prompt
+as unavailable for a read-only mount, a selected file shortcut, a
+checked-out document or a direct Read grant with group Write.
+
+The targeted run passed 13 core, 95 OneDrive, 23 service scope and 11
+CLI tests, plus 42 Files, six ledger and four file-manager documentation
+tests. Workspace formatting and all-target Clippy passed. The integrated
+run below predates these changes. No actual provider operation or
+independent policy review formed part of this follow-up.
+
+## OneDrive inheritance and retention, 22 December 2026
+
+After the integrated run below, two local tests reproduced a missing
+inheritance marker when the origin and file shared an item ID across
+different drives. A third reproduced deletion eligibility for a Write
+grant when the saved tenant ID was empty. The corrected service keeps
+the Write role visible but withholds the target and refuses an already
+confirmed selection for missing, malformed and all-zero tenant IDs.
+A synthetic Personal account with the same role reaches the mutation
+recorder once. These observations concern the local decision only.
+
+The follow-up passed 95 OneDrive adapter tests, 23 service tests in
+`engine::onedrive_scope`, four deletion CLI tests and seven move and
+access CLI tests. Workspace formatting and all-target Clippy for the
+adapter and service passed. No live inheritance or policy trial ran.
+
+## OneDrive selection across confirmation, 22 December 2026
+
+A local CLI socket reproduced a confirmation after the selected drive
+changed. The Files extension also accepted a changed root and dispatched
+with stale cached status. A simulated desktop service received a request
+after the mount path changed while the GTK question was open. After the
+corrections, the [CLI](../crates/cirrove-service/tests/onedrive_delete_cli.rs)
+and [Files](../scripts/test-nautilus-extension.py) tests refused the changed
+selection. They also stopped a duplicate file reached through two paths,
+including two different revisions. Equal item IDs on separate drives
+remained distinct.
+
+Two additional Files cases reproduced a confirmation and a simulated
+deletion request for a path hidden by a newly mounted child account.
+The extension checks which mount owns each selected path in both cached
+and refreshed status before prompting and before each request. Both
+cases now stop. This check is local to Files and cannot detect a change
+after the last status response.
+
+The [window test](../crates/cirrove-desktop/tests/window.rs) changed the
+path and root separately with the question open. Only the unchanged
+connection dispatched a request for the linked file. All 24 scenarios
+and the two standalone GTK checks passed under isolated X11 both at
+normal size and with 150% GTK text and high contrast. These checks used
+the workspace test executables and simulated services. Independent visual
+review remains open.
+
+The initial integrated run failed a deletion test whose positive control
+used a generic provider. The same test failed in isolation. Its
+[replacement](../crates/cirrove-service/src/engine/onedrive_scope.rs)
+uses a local Graph delta, Write grant, retention lookup and version check.
+It rejects changes to the account, provider, drive, item, path and indexed
+version. The mutation recorder receives exactly one unchanged file at v1.
+No provider account or installed service participated in these tests.
+
+The subsequent full `scripts/check.sh` run exited 0 on the uncommitted
+tree based on `52503d4144843879b5f1641b08ff43f0a83edc26`. The workspace
+and feature groups reported 2,454 passes across 87 invocations. The six
+kernel groups reported 24, 4, 1, 12, 6 and 56 passes (103 total, excluding
+one nested result). These are execution counts. The script tests, ledger
+and documentation build passed. The SHA-256 digest of the checksum list
+for sorted tracked and non-ignored untracked paths under `crates`, `scripts`,
+`packaging`, `Cargo.toml` and `Cargo.lock` was
+`37bbf157b43749a67fa93f0127a1cf379334873c6be680eaa9a4a361d4500210`
+during the workspace tests and again during the documentation build.
+
+## Integrated development check and diagnostic follow-up, 22 December 2026
+
+The full local `scripts/check.sh` run on the uncommitted tree based on
+`52503d4144843879b5f1641b08ff43f0a83edc26` exited 0. The workspace and
+feature groups reported 2,436 passes in 87 invocations. Six kernel mount
+groups passed 24, 4, 1, 12, 6 and 56 tests respectively, totalling 103
+after excluding a nested child result. These are execution counts.
+The script checks included 41 Files tests with introspection required,
+10 RPM inventory tests and two Dolphin tests. The SHA-256 digest of the
+sorted tracked and non-ignored untracked checksum list under `crates`,
+`scripts`, `packaging`, `Cargo.toml` and `Cargo.lock` was
+`0fd6937024588fcf4ff55f6fc309399bac11825486286d1bbfb09b58691b2534`
+before and after the run. The ledger passed after refreshing 56 line
+references. No acceptance decisions changed. The 24 window scenarios,
+import chooser and library selection were checked separately under
+[isolated X11](desktop-visual-review-2026-12-22.md).
+
+After that run, a synthetic Unix socket supplied status to the local
+`cirrove diagnose --stdout` with no system commands on its search path.
+Before correction the report included a relative pin path and a job
+filename. After correction both were absent while the connection label,
+resident bytes and job file count remained. The new
+`bundle_masks_pin_paths_job_names_and_nested_receipts` regression also
+failed before correction and passed afterwards. The follow-up included
+nine diagnostic tests, three CLI help tests, workspace formatting and
+service Clippy with all targets. The full run above predates this fix.
+No live accounts, production logs or installed packages were used for
+the diagnostic check. An independent packaged walkthrough remains open.
+
+## Move comparison during checkout, 22 December 2026
+
+The original CLI stopped before querying the destination when checkout
+suppressed the deletion target. The service test reproduced the missing
+source location. A separate path and scope now support the comparison
+without an item ID or version. The CLI test covers a linked destination,
+group roles, a stale path and a reassigned account. The earlier service
+response still stops the comparison. All 17 scope tests, six deletion
+tests and eight CLI tests passed. This is a local diagnostic check only.
+
+
+## OneDrive publication status, 22 December 2026
+
+Before the change a synthetic checkout with a direct Write role qualified
+for confirmation. The CLI did not report the status and Files accepted
+a checked-out item with a target. The updated loopback test checks the
+selected metadata fields, omission of the holder's identity, suppression
+of the target and refusal before a simulated deletion. Separate cases
+cover published, missing and unfamiliar states and a checkout without
+a named holder.
+
+Targeted runs passed 13 core and 92 OneDrive library tests, 17 service
+scope tests, six deletion tests, seven CLI tests, 41 Files tests with
+introspection required and four translation tests. Formatting and Clippy
+passed for the affected code. The full workspace and X11 runs below
+preceded this change. Live publication checks remain open.
+
+
+## OneDrive source location and integrated checks, 22 December 2026
+
+Both `changed_source_location` tests failed before the change. The service
+returned a role for an old path and passed the file to the simulated deletion
+provider. The loopback tests hold the ID and ETag fixed while changing the
+name or immediate parent or omitting the previously known parent. They cover
+Read and Write inquiries on both mount modes, unchanged indexed metadata
+and refusal before dispatch. They do not establish which changes affect
+an ETag in a real tenant.
+
+The full local `scripts/check.sh` run on the uncommitted tree based on
+`52503d4144843879b5f1641b08ff43f0a83edc26` exited 0. The workspace and
+feature tests reported 2,427 passes in 87 invocations. Six FUSE groups
+added 103 passes after excluding a nested child result. These are execution
+counts. The run included the pin identity, shortcut and source location
+changes, all 40 Files tests and both Dolphin tests. The SHA-256 digest of
+the sorted tracked and non-ignored untracked file checksum list under
+`crates`, `scripts`, `packaging` and the root Cargo manifest and lockfile was
+`343e43064b3498fca79856ec5085990a3644af8560138c309e3914aa9ffa72ba`
+before and after the run.
+
+Separately, the same build passed all 24 window scenarios and the native
+import chooser test with an isolated X11 display, local session bus and
+synthetic accounts. This normal-contrast run does not satisfy the independent
+visual review. No live Microsoft trial, installation or release took place.
+
+## Selected shortcut versus a linked parent, 22 December 2026
+
+A simulated direct Write grant previously qualified a selected file shortcut
+for the deletion prompt. The writable filesystem test now checks the
+absence of a checked target and refusal of a direct dispatch. The
+retargeting test now uses a file under a linked directory and includes
+an unchanged route as a positive control for both inquiry and dispatch.
+Only the simulated mutation provider receives the control call.
+Two CLI tests reproduced missing diagnostics for selected links, distinct
+routes to the same drive and a read-only mount. Both passed after the change.
+All 40 Files tests passed with Nautilus introspection enabled, including
+refusal of a shortcut marked as having a checked deletion target.
+
+## OneDrive shortcut identity during access checks, 22 December 2026
+
+Before the fix, `retargeted_shortcut_invalidates_item_inquiry_and_confirmed_delete`
+reached the simulated deletion provider for the old target. The target still
+had Write and the same ETag. Only the shortcut's destination drive changed.
+The fixed service rejects both the inquiry and the operation. The writable
+filesystem test also covers a 403 on an intermediate shortcut after the
+target file passed its role, policy and version checks. All 12 tests in
+`engine::onedrive_scope` passed against loopback responses. The filesystem
+test uses the writable overlay and journal without a kernel mount.
+No live Microsoft permission change was exercised.
+
+## Offline selection across drives, 22 December 2026
+
+Before the change an ambiguous item ID removed both test reservations and
+a linked file named by the primary root ID produced an empty path. Both CLI
+tests also failed. After the change 26 pin tests, four path tests and both
+CLI tests passed. The managed socket test
+`a_pin_from_the_command_line_reaches_the_daemon_and_keeps_the_bytes`
+checks the registry immediately after CLI release and waits for the periodic
+account snapshot separately. The isolated GTK tests
+`the_window_shows_what_is_kept_offline_and_can_release_it` and
+`a_fetch_in_flight_shows_its_progress_and_can_be_stopped` passed.
+These targeted tests use synthetic data. The full run below predates this
+change. Microsoft access revocation remains unverified.
+
+## OneDrive development tree check, 22 December 2026
+
+The full `scripts/check.sh` run after the group and retention changes
+exited 0. It recorded 2,417 workspace and feature passes across 86
+invocations and another 103 passes in six kernel groups. The scope tests
+included an owner with a deletion prohibition, a changed policy before
+dispatch, an unavailable policy and separate group evidence. The 40
+Files tests and four translation tests passed. The source inventory
+digest before and after the run was
+`872e8558fe1ab3517dcf81d3a5212c521823acdf0770efabf6cfc4e7e933dcd9`.
+The methods and exclusions below apply. The label endpoint still needs a
+[live trial](onedrive-live-validation.md#effective-permissions) with the
+existing Microsoft grants.
+
+### Before retention checks
+
+A second full local run of `scripts/check.sh` on the same base exited 0
+with 2,402 workspace and feature passes across 86 invocations and 103
+additional kernel passes across six groups. It included the inherited
+grant checks and all 40 Files tests. The ledger validator changed before
+the script phase and all six ledger tests passed. The post-run source
+inventory digest was
+`abba2d8fb8b0dbac035b5a802ef1958bbad092c3b768206d6684f3781cbb1fdb`.
+This run preceded the destination-folder and diagnostic help changes.
+The same exclusions and counting method below apply.
+
+After that run, three tests failed on the old behavior for a moved
+destination, the cross-drive move message and the diagnostic sharing
+warning. With the changes in place, eight `onedrive_scope` tests, three
+`cli_help` tests and both OneDrive CLI integration tests passed. Clippy
+passed for all `cirrove-service` targets with warnings denied.
+
+The subsequent optional Entra group inquiry passed all 89 OneDrive
+adapter tests, ten service scope tests and three OneDrive CLI tests.
+The adapter used synthetic responses, including group membership on
+the signed-in user's endpoint. No Microsoft account was queried. See
+the [narrow window trial](benchmarks/desktop-narrow-warning-2026-12-22.json)
+for the separate desktop checks after the header and wrapping changes.
+
+### Earlier run
+
+The full `scripts/check.sh` completed locally with exit code 0 on the
+uncommitted tree based on `52503d4144843879b5f1641b08ff43f0a83edc26`.
+The workspace and additional feature runs reported 2,401 passes across
+86 test targets and invocations, including repeated feature configurations.
+Six additional kernel groups reported 103 passes (24, 4, 1, 12, 6 and 56).
+These totals use the final result per invocation and exclude a nested
+child result. They count executions and do not imply unique tests.
+
+The run included the OneDrive permission expiry and stale confirmation
+regressions, library root checks, failed linked-save recovery, destination
+role comparisons and the denied replacement export. All 40 Files tests
+ran with Nautilus introspection required. Both Dolphin tests passed.
+Formatting, Clippy, the script checks, the acceptance ledger and rustdoc
+completed. The initial attempt used a substitute HOME and stopped at the
+package switch suite's system home assertion. The successful full rerun
+used the system home with private XDG runtime, data, configuration, state
+and cache directories. Both temporary directory settings used Btrfs.
+
+This is a local integration check. It excludes the separate desktop display
+scenarios, other ignored tests and [Microsoft live trials](onedrive-live-validation.md).
+It does not establish an installation, a CI result or independent review.
+
+The post-run source inventory digest was
+`13ec9862dfed1e1dd431724df9bafc68c5d0aafe15a33406bb2d42ae3ae9b2e0`.
+Reproduce the inventory from the repository root with GNU tools.
+
+```sh
+git ls-files -co --exclude-standard -z -- crates scripts packaging po Cargo.toml Cargo.lock rust-toolchain.toml |
+  LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+```
+
 ## Canary 2 release checkpoint — 10 October 2026
 
 [Canary 2](https://github.com/Dandiccf/cirrove/releases/tag/v0.2.0-canary.2)
@@ -2629,7 +4597,7 @@ compiler version.**
 ## A second provider through the same engine, 2026-09-19
 
 The read-only Google Drive implementation and exact acceptance boundary are in
-[Google Drive](google-drive.md#validation-and-boundary-findings-2026-09-19).
+[Google Drive](google-drive.md#validation-and-boundary-findings-2026-09-20).
 Synthetic HTTP scenarios exercise both real adapters in the same metadata store
 and content cache with deliberately identical IDs and version tags. The Google
 kernel scenario reads duplicate filenames, rejects a write open and remounts
@@ -2782,3 +4750,81 @@ reads and the mount. Its only shortcut target returned not found directly from
 Google, so the remaining `ENOENT` is a dangling target rather than an unexplained
 index omission. Comparison with a separate Google client, long sessions and live
 offline/restart acceptance remain open.
+
+### Rename without a file mask
+
+On 24 December 2026 a synthetic Business account returned metadata
+without file rights but reported no Add right on the current folder.
+The first fixture accidentally changed its provider ID and returned
+EIO. That result is excluded. With provider identity held constant,
+the old admission rule allowed the rename. The corrected kernel FUSE
+test in `writable_session` observed the source and parent inquiries in
+order, EACCES, intact bytes at the original path, and empty upload,
+mutation and working-file lists.
+
+In the Graph loopback test
+`relocation_checks_edit_delete_and_parent_add_for_files_and_folders`,
+the old rule skipped the expected parent GET. The corrected Business
+adapter checks the folder by ID even when the source mask is absent.
+The denial arm sent only GETs. The Add control reached the conditional
+PATCH after retention checks. The simulated move and folder variants
+also passed. Regular builds still disable folder relocation.
+
+The CLI previously reported an unverified rename for that denial and
+Files omitted the folder check. The CLI now describes the block and
+Files offers the opt-in inquiry. An omitted mask alone establishes no
+grant. These tests cover a successful source lookup with missing rights,
+not an offline lookup or a live Microsoft refusal.
+
+### Missing rights with unavailable retention settings
+
+Compare the CLI and Files using synthetic access replies before and after
+changing how they display a failed policy lookup. Predict that a failed
+lookup hides missing Edit, Delete or destination Add rights. Require the
+operation summary to retain each known refusal. A positive mask must still
+leave the policy unknown and permanent deletion unavailable. No provider
+requests or cloud changes are needed.
+
+On 25 December 2026 the original CLI returned “Source retention policy
+unknown” for a source without Delete. Files hid three combinations of
+missing Edit and Delete. A separate Files control found that the folder
+check was absent even when the file reported both rights.
+
+After correction, all 12 tests in `onedrive_move_access_cli` and 68 in
+`scripts/test-nautilus-extension.py` with system Python passed. Even for an owner,
+the reported refusal remains visible when the policy check fails.
+The CLI checks destination Add independently. Files can compare the
+parent after explicit selection and rechecks the source. Both retain the
+policy warning and withhold permanent deletion. This tests presentation
+with synthetic replies. It establishes no additional live permissions.
+
+### Rechecking a move source after the folder inquiry
+
+Compare the same simulated access inquiries before and after the change.
+Keep the account, collection, path and shortcut route constant. Change
+the source revision or revoke Edit during the folder check. Expect the
+original CLI to reuse the first result and Files to miss a replacement
+when only a location was returned. Require no combined result for a
+changed revision and the latest refusal for unchanged content. Verify
+that a withheld deletion target stays withheld.
+
+On 25 December 2026 the old CLI returned success for a changed source.
+Files displayed the folder comparison for a different file under the
+same path when the service withheld the deletion target. A separate
+control found that Files offered this check even with only a legacy
+location. The original service lacked a revision for comparison.
+
+The updated service reports a connection-specific digest of the scoped
+item and version. The location-only move source still carries neither
+the provider item ID nor the version. No write request accepts the digest.
+The CLI checks the source again with the same connection and group option
+when the service supplies this value. A replacement, changed route or
+revision change with no deletion target suppressed the comparison. A
+revoked Edit right appeared in the final report. Files rejected a changed
+revision and omitted the check with only a legacy location. Older CLI
+service replies without the digest retain the two-request diagnostic.
+
+Passed 68 Files tests, 13 move and 10 deletion CLI tests, 51 OneDrive
+scope tests and a separate identity test. This is a sequence of synthetic
+observations. It does not guarantee a consistent snapshot across Graph
+requests or establish the result of a live move.

@@ -1,0 +1,124 @@
+{
+  "question": "Can a person distinguish two failed saves with the same long name using the selected version and byte count in the recovery dialog?",
+  "arms": [
+    "original GTK dropdown",
+    "adjusted dropdown if needed"
+  ],
+  "modes": [
+    "normal Adwaita",
+    "high contrast with 150 percent GTK text"
+  ],
+  "prediction": "The original single-line dropdown may hide the sequence and size after a long unbroken filename, especially with larger text. A wrapped selection should retain both.",
+  "endpoint": "Two fresh isolated sessions per mode and arm. Request a 650 by 530 window, select each of two equal-name failures with different sequences and sizes, record window and selected label dimensions. Require full selected text without Pango ellipsis and within the window, with one pixel tolerance. Record refused actions and preserve a synthetic capture per mode.",
+  "environment": "Xvfb with Openbox, 1280 by 900, private D-Bus, GTK Cairo, English, no network. Fake service only. One session at a time after compilation. Check Btrfs before each run.",
+  "status": "completed locally",
+  "follow_up": {
+    "question": "Does an even longer 250-character filename cause text to spill out of the selected button?",
+    "prediction": "A wrapped but unconstrained label will overflow vertically. Limiting the number of lines should preserve the distinguishing suffix.",
+    "arms": [
+      "wrapped",
+      "bounded wrapping"
+    ],
+    "endpoint": "Two runs per mode as above. Require the button to contain the label, and the final suffix and version to be visible. Middle ellipsis allowed for this extra case only, with full text available on hover."
+  },
+  "command": "CIRROVE_VERSION_SNAPSHOT=version.png window --ignored --test-threads=1 --exact recovery_picker_uses_bounded_local_history_without_cloud_mutation --nocapture",
+  "options": "For 250 characters set CIRROVE_RECOVERY_MAX_NAME=1. For large mode set ADW_DEBUG_HIGH_CONTRAST=1 and :root { font-size: 150%; } in private GTK 4 settings. Each session has a private Btrfs directory for TMPDIR and SQLITE_TMPDIR, checked by findmnt. Manifests in .local-build/accessibility-dec22/versions-<mode>.<id>/manifest identify the binary and the script, timeout 45 seconds.",
+  "corrections": [
+    "First wrapping attempt passed the window and Pango checks but the screenshot showed overlap. Requiring containment inside the button and viewport failed twice per mode (normal label height 89 in 64 pixels, large 160 in 37).",
+    "A 32-character width alone still failed twice in large mode (107 in 49). Shortening the description fixed the 100-character case. The 250-character follow-up still overflowed twice at 150% (187 in 111). Pango alone shortened the final line, hiding the extension. The final code shortens only the filename before translation and keeps its complete form in the model, tooltip and accessible label."
+  ],
+  "samples": [
+    {
+      "mode": "normal",
+      "arm": "original-100",
+      "ids": [
+        "QMjsnq",
+        "iQ8gbz"
+      ],
+      "geometry": "982x24 outside window",
+      "capture": "desktop-recovery-original-100-normal-2026-12-22.png",
+      "sha256": [
+        "a0911d5e14fef47e681cb03893e8e3b1e75d8390605f904cb4f618ffab04f83b",
+        "a0911d5e14fef47e681cb03893e8e3b1e75d8390605f904cb4f618ffab04f83b"
+      ],
+      "executable_sha256": "bc50093578e35045cf84ad0a378adc8c38ef0194185c4e59c8ad1d32036f9dc8"
+    },
+    {
+      "mode": "large",
+      "arm": "original-100",
+      "ids": [
+        "WAW8wB",
+        "XMI8Oc"
+      ],
+      "geometry": "1461x27 outside window",
+      "capture": "desktop-recovery-original-100-large-2026-12-22.png",
+      "sha256": [
+        "8bf508191ae1a2de3bfbdc58b31ca09dda3e63dc094dba52142d3a3aa5a61cb8",
+        "8bf508191ae1a2de3bfbdc58b31ca09dda3e63dc094dba52142d3a3aa5a61cb8"
+      ],
+      "executable_sha256": "bc50093578e35045cf84ad0a378adc8c38ef0194185c4e59c8ad1d32036f9dc8"
+    },
+    {
+      "mode": "normal",
+      "arm": "adjusted-100",
+      "ids": [
+        "ODsjN6",
+        "WQeyHp"
+      ],
+      "geometry": "320x71 in 362x81",
+      "capture": "desktop-recovery-adjusted-100-normal-2026-12-22.png",
+      "sha256": [
+        "07a1c474af4d41ea211e972cb7648ace540b29caab2cf0841d8b04a681ee4fdd",
+        "07a1c474af4d41ea211e972cb7648ace540b29caab2cf0841d8b04a681ee4fdd"
+      ],
+      "executable_sha256": "75d6cadf8439890bb154eab7adc832d8167306f36e39ae14c05bf8704296aa0f"
+    },
+    {
+      "mode": "large",
+      "arm": "adjusted-100",
+      "ids": [
+        "J9SDcw",
+        "RISx0H"
+      ],
+      "geometry": "480x107 in 522x111",
+      "capture": "desktop-recovery-adjusted-100-large-2026-12-22.png",
+      "sha256": [
+        "67c6d7191a89dbcb96ca2ddaecb1942ec9deff74d4eba8398d10565eaf90af36",
+        "2d9522af8eade2a776d328d7790f7a2e2e29879a3369821e171a4d8f4676d321"
+      ],
+      "executable_sha256": "75d6cadf8439890bb154eab7adc832d8167306f36e39ae14c05bf8704296aa0f"
+    },
+    {
+      "mode": "normal",
+      "arm": "adjusted-250",
+      "ids": [
+        "fbk4TZ",
+        "5Fg6di"
+      ],
+      "geometry": "320x54 in 362x64",
+      "capture": "desktop-recovery-adjusted-250-normal-2026-12-22.png",
+      "sha256": [
+        "055411ccd58b3e194800d102e3ff979d6d4bd69e3088d7c36bd4f444b2bb5cb4",
+        "055411ccd58b3e194800d102e3ff979d6d4bd69e3088d7c36bd4f444b2bb5cb4"
+      ],
+      "executable_sha256": "75d6cadf8439890bb154eab7adc832d8167306f36e39ae14c05bf8704296aa0f"
+    },
+    {
+      "mode": "large",
+      "arm": "adjusted-250",
+      "ids": [
+        "mvg2Px",
+        "UEdYwh"
+      ],
+      "geometry": "480x80 in 522x90",
+      "capture": "desktop-recovery-adjusted-250-large-2026-12-22.png",
+      "sha256": [
+        "ffecdefa26a161735db8f4f0b4355f067d41461592dad1efe44ac04a8f0b9cd0",
+        "eaf06a962b83fbbca1fa6bb7618b1ff4622f1f160f406bd27ed7ff75b43fb476"
+      ],
+      "executable_sha256": "75d6cadf8439890bb154eab7adc832d8167306f36e39ae14c05bf8704296aa0f"
+    }
+  ],
+  "results": "Each pair used a 640 by 520 window. Observed spread in selected label width and height was zero pixels within each arm and mode. Both versions (3, 300 bytes and 2, 200 bytes) fit in every adjusted case. No export or keep-both request was sent. Normal mode captures matched within pairs. The adjusted high-contrast captures differ in pixel values, with matching measured geometry.",
+  "limits": "Programmatic selection, active synthetic account, English text and one font configuration. No physical input, assistive technology or independent visual review. Arbitrary names, translations, the open popup and other scale factors need separate checks."
+}

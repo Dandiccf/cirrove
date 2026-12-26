@@ -102,6 +102,7 @@ struct Remote {
 struct Provider {
     state: Mutex<Remote>,
     operation_begins: Mutex<Vec<String>>,
+    cancel_before_begin: Mutex<Option<CancellationToken>>,
     probe: Arc<LockProbe>,
     fail_offset_once: AtomicU64,
     lose_success: AtomicBool,
@@ -140,6 +141,7 @@ impl Provider {
         Self {
             state: Mutex::new(Remote::default()),
             operation_begins: Mutex::new(Vec::new()),
+            cancel_before_begin: Mutex::new(None),
             probe,
             fail_offset_once: AtomicU64::new(u64::MAX),
             lose_success: AtomicBool::new(false),
@@ -256,6 +258,9 @@ impl UploadProvider for Provider {
         operation: &str,
         request: &UploadRequest,
     ) -> Option<RecoveryLocation> {
+        if let Some(cancel) = self.cancel_before_begin.lock().unwrap().take() {
+            cancel.cancel();
+        }
         let name = self.staged_recovery_name(operation, request)?;
         if self.trash_handoff.load(Ordering::SeqCst) {
             Some(RecoveryLocation::Trash {
@@ -1635,4 +1640,1567 @@ async fn storage_refusal_keeps_checkpoint_and_exports_bytes_until_explicit_verif
         assert_eq!(state.offsets, [0, 4, 8]);
         assert_eq!(state.reconciliations, 1);
     }
+}
+
+async fn receive_graph_request(
+    listener: &tokio::net::TcpListener,
+    expected: &str,
+) -> (tokio::net::TcpStream, String, Vec<u8>) {
+    receive_bounded_graph_request(listener, expected, 8191).await
+}
+
+async fn receive_bounded_graph_request(
+    listener: &tokio::net::TcpListener,
+    expected: &str,
+    maximum: usize,
+) -> (tokio::net::TcpStream, String, Vec<u8>) {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            assert!(bytes.len() < 8192);
+            bytes.push(socket.read_u8().await.unwrap());
+        }
+        assert!(
+            bytes.starts_with(expected.as_bytes()),
+            "unexpected transfer request at {expected}"
+        );
+        let headers = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("content-length: ")
+                    .map(|v| v.parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        assert!(length <= maximum);
+        let mut payload = vec![0; length];
+        socket.read_exact(&mut payload).await.unwrap();
+        (socket, headers, payload)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn onedrive_personal_lost_commit_rechecks_bytes_after_journal_reopen() {
+    use tokio::io::AsyncWriteExt;
+    for (remote, expected, collision) in [
+        ("abcdefghij", UploadState::Uploaded, false),
+        ("abcdefghik", UploadState::Conflict, false),
+        ("abcdefghik", UploadState::Conflict, true),
+    ] {
+        assert_eq!(remote.len(), DATA.len());
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("journal");
+        let (probe, _, vault) = fixture();
+        let j = journal(&root, &probe);
+        let id = j
+            .lock()
+            .unwrap()
+            .enqueue(
+                Scope {
+                    account: "fixture".into(),
+                    provider: "onedrive".into(),
+                    collection: "personal".into(),
+                },
+                UploadIntent::Replace {
+                    item: "report".into(),
+                    expected_etag: "\"v1\"".into(),
+                },
+                DATA,
+            )
+            .unwrap()
+            .id;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let graph = || {
+            Arc::new(
+                cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+                    .unwrap(),
+            )
+        };
+        let server_endpoint = endpoint.clone();
+        let server = tokio::spawn(async move {
+            let item = "GET /v1.0/drives/personal/items/report ";
+            let check = "GET /v1.0/drives/personal/items/report?%24select=";
+            let session = format!("{server_endpoint}stage");
+            let metadata = |etag: &str| {
+                serde_json::json!({
+                    "id":"report", "name":"report.txt", "file":{}, "size":DATA.len(), "eTag":etag,
+                    "parentReference":{"driveId":"personal","id":"folder"},
+                    "@microsoft.graph.downloadUrl":format!("{server_endpoint}bytes")
+                })
+                .to_string()
+            };
+            let original = metadata("\"v1\"");
+            let updated = metadata("\"v2\"");
+            let opened = serde_json::json!({"uploadUrl":session,"expirationDateTime":"2099-01-01T00:00:00Z"}).to_string();
+            let staged = r#"{"expirationDateTime":"2099-01-01T00:00:00Z","nextExpectedRanges":[]}"#;
+            let drive = r#"{"id":"personal","name":"Documents","driveType":"personal"}"#;
+            let commit = "PUT /v1.0/drives/personal/items/folder:/report.txt ";
+            for (method, status, body) in [
+                (check, 200, original.as_str()),
+                (
+                    "POST /v1.0/drives/personal/items/report/createUploadSession ",
+                    200,
+                    opened.as_str(),
+                ),
+                (check, 200, &original),
+                ("PUT /v1.0/stage ", 202, staged),
+                ("GET /v1.0/drives/personal ", 200, drive),
+                (check, 200, &original),
+                (commit, 0, ""),
+                ("GET /v1.0/stage ", 404, "{}"),
+                (item, 200, &updated),
+                (item, 200, &updated),
+                ("GET /v1.0/bytes ", 206, remote),
+                (item, 200, &updated),
+                (item, 200, &updated),
+            ] {
+                let (mut socket, headers, payload) = receive_graph_request(&listener, method).await;
+                if method == commit {
+                    assert!(headers.contains("if-match: \"v1\""));
+                    let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                    assert!(request["@microsoft.graph.sourceUrl"] == session);
+                    // The server received the complete conditional PUT. Lose the response.
+                    drop(socket);
+                    continue;
+                }
+                if method == "PUT /v1.0/stage " {
+                    assert_eq!(payload, DATA);
+                }
+                if method.contains("/stage ") || status == 206 {
+                    assert!(!headers.contains("authorization:"));
+                }
+                let range = if status == 206 {
+                    assert!(headers.contains("range: bytes=0-9"));
+                    "Content-Range: bytes 0-9/10\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\n{range}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            listener
+        });
+        let worker =
+            TransferWorker::new(j.clone(), graph(), vault.clone(), CancellationToken::new());
+        assert_eq!(
+            worker.run_once().await.unwrap().unwrap().state,
+            UploadState::VerifyRequired
+        );
+        assert_local(&j, id);
+        drop(worker);
+        drop(j);
+        let reopened = journal(&root, &probe);
+        assert!(
+            reopened
+                .lock()
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .session_key
+                .is_some()
+        );
+        reopened.lock().unwrap().request_retry(id).unwrap();
+        let worker = TransferWorker::new(
+            reopened.clone(),
+            graph(),
+            vault.clone(),
+            CancellationToken::new(),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(10), worker.run_once())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.state, expected);
+        let listener = server.await.unwrap();
+        let record = reopened.lock().unwrap().get(id).unwrap();
+        assert_eq!(record.state, expected);
+        if expected == UploadState::Conflict {
+            let export = temp.path().join("recovered");
+            let source = reopened.lock().unwrap().local_export_source(id).unwrap();
+            source
+                .copy_to(&export, &CancellationToken::new(), |_| {})
+                .unwrap();
+            assert_eq!(std::fs::read(export).unwrap(), DATA);
+            assert!(record.remote.is_none());
+        } else {
+            assert_eq!(record.remote.unwrap().etag.as_deref(), Some("\"v2\""));
+        }
+        assert!(worker.run_once().await.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        if expected == UploadState::Conflict {
+            drop(worker);
+            let copy_id = {
+                let mut queue = reopened.lock().unwrap();
+                let copy = queue
+                    .keep_both(id, "folder".into(), "recovered.txt".into())
+                    .unwrap();
+                assert_eq!(copy.scope, record.scope);
+                assert_eq!(copy.state, UploadState::Pending);
+                assert_eq!(
+                    copy.intent,
+                    UploadIntent::Create {
+                        parent: "folder".into(),
+                        name: "recovered.txt".into()
+                    }
+                );
+                assert_eq!(queue.get(id).unwrap().state, UploadState::Resolved);
+                assert!(queue.local_export_source(id).is_err());
+                let mut bytes = vec![];
+                queue
+                    .payload(copy.id)
+                    .unwrap()
+                    .read_to_end(&mut bytes)
+                    .unwrap();
+                assert_eq!(bytes, DATA);
+                copy.id
+            };
+            drop(reopened);
+            let server = tokio::spawn(serve_personal_copy(
+                listener,
+                endpoint.clone(),
+                remote,
+                collision,
+            ));
+            let delivery = journal(&root, &probe);
+            let worker = TransferWorker::new(
+                delivery.clone(),
+                graph(),
+                vault.clone(),
+                CancellationToken::new(),
+            );
+            let sent = tokio::time::timeout(Duration::from_secs(10), worker.run_once())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let copy_state = if collision {
+                UploadState::Conflict
+            } else {
+                UploadState::Uploaded
+            };
+            assert_eq!(sent.state, copy_state);
+            drop(worker);
+            drop(delivery);
+
+            let final_queue = journal(&root, &probe);
+            let copy = final_queue.lock().unwrap().get(copy_id).unwrap();
+            assert_eq!(copy.state, copy_state);
+            assert_eq!(copy.scope, record.scope);
+            if collision {
+                assert!(copy.remote.is_none());
+                let export = temp.path().join("collision-export");
+                let source = final_queue
+                    .lock()
+                    .unwrap()
+                    .local_export_source(copy_id)
+                    .unwrap();
+                source
+                    .copy_to(&export, &CancellationToken::new(), |_| {})
+                    .unwrap();
+                assert_eq!(std::fs::read(export).unwrap(), DATA);
+            } else {
+                assert_eq!(copy.remote.unwrap().id, "rescued");
+                // The journal can retain a reference after the worker removes
+                // the completed checkpoint from the test vault.
+                assert!(
+                    vault
+                        .load(&format!("upload/{copy_id}"))
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(
+                final_queue.lock().unwrap().get(id).unwrap().state,
+                UploadState::Resolved
+            );
+            let worker = TransferWorker::new(final_queue, graph(), vault, CancellationToken::new());
+            assert!(worker.run_once().await.unwrap().is_none());
+
+            use cirrove_core::ReadProvider;
+            let reader = graph();
+            let cancel = CancellationToken::new();
+            for (item, name, etag, expected) in [
+                ("report", "report.txt", r#""v2""#, remote.as_bytes()),
+                (
+                    "rescued",
+                    "recovered.txt",
+                    r#""copy-v1""#,
+                    if collision { b"other-file" } else { DATA },
+                ),
+            ] {
+                let node = reader.node(&record.scope, item, &cancel).await.unwrap();
+                assert_eq!(node.id, item);
+                assert_eq!(node.name, name);
+                assert_eq!(node.etag.as_deref(), Some(etag));
+                assert_eq!(node.parent_id.as_deref(), Some("folder"));
+                assert_eq!(node.size, expected.len() as u64);
+                let bytes = reader
+                    .read_range(&record.scope, &node, 0, 10, &cancel)
+                    .await
+                    .unwrap();
+                assert_eq!(bytes, expected);
+            }
+            let listener = server.await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+// Read the copy back from the actual upload body. The remote edit remains
+// distinct even though both versions are ten bytes long.
+async fn serve_personal_copy(
+    listener: tokio::net::TcpListener,
+    endpoint: String,
+    remote: &'static str,
+    collision: bool,
+) -> tokio::net::TcpListener {
+    use tokio::io::AsyncWriteExt;
+    let metadata = |id: &str, name: &str, etag: &str| {
+        serde_json::json!({
+            "id":id,"name":name,"eTag":etag,"file":{},"size":10,
+            "parentReference":{"driveId":"personal","id":"folder"},
+            "@microsoft.graph.downloadUrl":format!("{endpoint}read-{id}")
+        })
+        .to_string()
+    };
+    let original = metadata("report", "report.txt", r#""v2""#);
+    let rescued = metadata("rescued", "recovered.txt", r#""copy-v1""#);
+    let opened = serde_json::json!({
+        "uploadUrl":format!("{endpoint}copy-stage"),
+        "expirationDateTime":"2099-01-01T00:00:00Z"
+    })
+    .to_string();
+    let folder = r#"{"id":"folder","folder":{},"parentReference":{"driveId":"personal"}}"#;
+    let parent = "GET /v1.0/drives/personal/items/folder?";
+    let create = "POST /v1.0/drives/personal/items/folder:/recovered.txt:/createUploadSession ";
+    let put = "PUT /v1.0/copy-stage ";
+    let first = "GET /v1.0/drives/personal/items/report ";
+    let second = "GET /v1.0/drives/personal/items/rescued ";
+    // A competing file takes the new name after session creation.
+    let mut stored = collision.then(|| b"other-file".to_vec());
+    for (method, status, body) in [
+        (parent, 200, folder),
+        (create, 200, &opened),
+        (parent, 200, folder),
+        if collision {
+            (put, 409, "{}")
+        } else {
+            (put, 201, &rescued)
+        },
+        (first, 200, &original),
+        (first, 200, &original),
+        ("GET /v1.0/read-report ", 206, remote),
+        (first, 200, &original),
+        (second, 200, &rescued),
+        (second, 200, &rescued),
+        ("GET /v1.0/read-rescued ", 206, ""),
+        (second, 200, &rescued),
+    ] {
+        let (mut socket, headers, payload) = receive_graph_request(&listener, method).await;
+        if method == create {
+            let post: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(post["item"]["@microsoft.graph.conflictBehavior"], "fail");
+            assert_eq!(post["item"]["name"], "recovered.txt");
+        }
+        if method == put {
+            assert!(headers.contains("content-range: bytes 0-9/10"));
+            assert!(!headers.contains("authorization:"));
+            assert_eq!(payload, DATA);
+            if !collision {
+                stored = Some(payload);
+            }
+        }
+        let body = if method == "GET /v1.0/read-rescued " {
+            stored.as_deref().unwrap()
+        } else {
+            body.as_bytes()
+        };
+        let range = if status == 206 {
+            assert!(headers.contains("range: bytes=0-9") && !headers.contains("authorization:"));
+            "Content-Range: bytes 0-9/10\r\n"
+        } else {
+            ""
+        };
+        let response = format!(
+            "HTTP/1.1 {status} Test\r\n{range}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    }
+    listener
+}
+
+#[tokio::test]
+async fn onedrive_denied_replacement_preserves_the_edit_across_restart_without_replay() {
+    denied_replacement(Denial::InitialRead).await;
+}
+
+#[tokio::test]
+async fn onedrive_retention_after_session_creation_keeps_export_across_resume() {
+    denied_replacement(Denial::ContentRestricted).await;
+    denied_replacement(Denial::RetentionUnavailable).await;
+}
+
+#[tokio::test]
+async fn onedrive_changed_tenant_after_session_creation_keeps_export_across_resume() {
+    denied_replacement(Denial::Tenant).await;
+}
+
+#[tokio::test]
+async fn onedrive_checkout_after_session_creation_keeps_export_across_resume() {
+    denied_replacement(Denial::Checkout).await;
+}
+
+#[tokio::test]
+async fn onedrive_published_holder_after_staging_preserves_export_and_checkin_conflicts() {
+    denied_replacement(Denial::CheckoutAtCommit).await;
+}
+
+#[tokio::test]
+async fn onedrive_revoked_after_session_creation_keeps_export_across_resume() {
+    denied_replacement(Denial::RangeRead).await;
+}
+
+#[tokio::test]
+async fn onedrive_readable_file_with_refused_range_waits_for_explicit_retry() {
+    denied_replacement(Denial::RangeWrite).await;
+}
+
+#[tokio::test]
+async fn onedrive_readable_file_with_refused_commit_waits_for_explicit_retry() {
+    denied_replacement(Denial::Commit).await;
+}
+
+#[tokio::test]
+async fn onedrive_lost_session_retains_original_replacement_target() {
+    for case in [
+        Denial::Moved,
+        Denial::Renamed,
+        Denial::LateMove,
+        Denial::Restored,
+    ] {
+        denied_replacement(case).await;
+    }
+}
+
+#[tokio::test]
+async fn missing_edit_right_survives_restart_and_retry_without_claiming_remote_refusal() {
+    denied_replacement(Denial::MissingEdit).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Denial {
+    MissingEdit,
+    Moved,
+    Renamed,
+    LateMove,
+    Restored,
+    InitialRead,
+    ContentRestricted,
+    RetentionUnavailable,
+    Tenant,
+    Checkout,
+    CheckoutAtCommit,
+    RangeRead,
+    RangeWrite,
+    Commit,
+}
+
+async fn denied_replacement(denial: Denial) {
+    let after_session = denial != Denial::InitialRead;
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let (probe, _, vault) = fixture();
+    let j = journal(&root, &probe);
+    let id = j
+        .lock()
+        .unwrap()
+        .enqueue(
+            Scope {
+                account: "fixture".into(),
+                provider: "onedrive".into(),
+                collection: "shared".into(),
+            },
+            UploadIntent::Replace {
+                item: "report".into(),
+                expected_etag: "v1".into(),
+            },
+            DATA,
+        )
+        .unwrap()
+        .id;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let graph = Arc::new(
+        cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+            .unwrap()
+            .with_checkout_identity("self", "00000000-0000-4000-8000-000000000018"),
+    );
+    let gone = matches!(
+        denial,
+        Denial::Moved | Denial::Renamed | Denial::LateMove | Denial::Restored
+    );
+    let checkout_at_commit = denial == Denial::CheckoutAtCommit;
+    let conflict = checkout_at_commit || (gone && denial != Denial::Restored);
+    let policy_hold = matches!(
+        denial,
+        Denial::ContentRestricted | Denial::RetentionUnavailable
+    );
+    let held = policy_hold
+        || checkout_at_commit
+        || matches!(
+            denial,
+            Denial::Checkout | Denial::Tenant | Denial::MissingEdit
+        );
+    let write_denied = gone || held || matches!(denial, Denial::RangeWrite | Denial::Commit);
+    let server = tokio::spawn(async move {
+        let item = "GET /v1.0/drives/shared/items/report";
+        let lookup = format!("{item}?%24select=");
+        let readable = (lookup.as_str(), "200 OK",
+            r#"{"id":"report","name":"report","file":{},"eTag":"v1","sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018"},"parentReference":{"driveId":"shared","id":"folder"}}"#.to_owned());
+        let policy = "GET /v1.0/drives/shared/items/report/retentionLabel ";
+        let writable = [
+            readable.clone(),
+            (
+                policy,
+                "200 OK",
+                r#"{"retentionSettings":{"isContentUpdateAllowed":true,"isDeleteAllowed":false}}"#
+                    .to_owned(),
+            ),
+        ];
+        let mut replies = Vec::new();
+        if after_session {
+            replies.extend(writable.clone());
+            replies.push(("POST /v1.0/drives/shared/items/report/createUploadSession ", "200 OK",
+                serde_json::json!({"uploadUrl":format!("{endpoint}stage"),"expirationDateTime":"2099-01-01T00:00:00Z"}).to_string()));
+        }
+        let needs_range =
+            r#"{"expirationDateTime":"2099-01-01T00:00:00Z","nextExpectedRanges":["0-"]}"#;
+        let staged = r#"{"expirationDateTime":"2099-01-01T00:00:00Z","nextExpectedRanges":[]}"#;
+        if write_denied {
+            let drive = (
+                "GET /v1.0/drives/shared ",
+                "200 OK",
+                r#"{"id":"shared","name":"Shared","driveType":"documentLibrary"}"#.to_owned(),
+            );
+            let accepted = ("PUT /v1.0/stage ", "202 Accepted", staged.to_owned());
+            let checked = || {
+                if policy_hold {
+                    let restriction = if denial == Denial::ContentRestricted {
+                        (
+                            policy,
+                            "200 OK",
+                            r#"{"retentionSettings":{"isContentUpdateAllowed":false}}"#.to_owned(),
+                        )
+                    } else {
+                        (policy, "403 Forbidden", "private".to_owned())
+                    };
+                    return vec![readable.clone(), restriction];
+                }
+                let mut metadata: serde_json::Value = serde_json::from_str(&readable.2).unwrap();
+                if denial == Denial::MissingEdit {
+                    metadata["sharepointIds"]["listItemId"] = serde_json::json!("17");
+                    metadata["listItem"] = serde_json::json!({"id":"17","fields":{"FileLeafRef":"report","PermMask":"0x01"}});
+                } else if denial == Denial::Tenant {
+                    metadata["sharepointIds"] =
+                        serde_json::json!({"tenantId":"00000000-0000-4000-8000-000000000019"});
+                } else if checkout_at_commit {
+                    // A recipient can see the published version and a holder together.
+                    metadata["publication"] = serde_json::json!({"level":"published","checkedOutBy":{"user":{"id":"fed17812-9ac7-4879-ab22-0bdf0b732331"}}});
+                } else {
+                    metadata["publication"] = serde_json::json!({"level":"checkout","checkedOutBy":{"user":{"id":"private-other"}}});
+                }
+                vec![(lookup.as_str(), "200 OK", metadata.to_string())]
+            };
+            if checkout_at_commit {
+                replies.extend(writable.clone());
+                replies.push(accepted.clone());
+                replies.push(drive.clone());
+                replies.extend(checked());
+            } else if held {
+                replies.extend(checked());
+            } else {
+                replies.extend(writable.clone());
+            }
+            if denial == Denial::Commit {
+                replies.push(accepted.clone());
+                replies.push(drive.clone());
+                replies.extend(writable.clone());
+                replies.push(("POST /v1.0/stage ", "403 Forbidden", "private".into()));
+            } else if !held {
+                replies.push(("PUT /v1.0/stage ", "403 Forbidden", "private".into()));
+            }
+            // First retry still denied. Once restored, only send missing bytes.
+            if checkout_at_commit {
+                replies.push(("GET /v1.0/stage ", "200 OK", staged.into()));
+                replies.push(drive.clone());
+                replies.extend(checked());
+            } else if held {
+                replies.push(("GET /v1.0/stage ", "200 OK", needs_range.into()));
+                replies.extend(checked());
+            } else {
+                replies.push(("GET /v1.0/stage ", "403 Forbidden", "private".into()));
+            }
+            if gone {
+                replies.push(("GET /v1.0/stage ", "404 Not Found", "private".into()));
+                let metadata = |parent: &str, name: &str| {
+                    serde_json::json!({
+                    "id":"report","name":name,"file":{},"size":DATA.len(),"eTag":"v1",
+                    "parentReference":{"driveId":"shared","id":parent}})
+                    .to_string()
+                };
+                replies.push((
+                    "GET /v1.0/drives/shared/items/report ",
+                    "200 OK",
+                    metadata(
+                        if denial == Denial::Moved {
+                            "other"
+                        } else {
+                            "folder"
+                        },
+                        if denial == Denial::Renamed {
+                            "other"
+                        } else {
+                            "report"
+                        },
+                    ),
+                ));
+                if denial == Denial::LateMove {
+                    replies.push((&lookup, "200 OK", metadata("other", "report")));
+                } else if denial == Denial::Restored {
+                    replies.extend(writable.clone());
+                    replies.push(("POST /v1.0/drives/shared/items/report/createUploadSession ", "200 OK",
+                        serde_json::json!({"uploadUrl":format!("{endpoint}stage2"),"expirationDateTime":"2099-01-01T00:00:00Z"}).to_string()));
+                    replies.extend(writable.clone());
+                    replies.push(("PUT /v1.0/stage2 ", "202 Accepted", staged.to_owned()));
+                }
+            } else if checkout_at_commit {
+                // Check-in changed the version. Never POST the staged bytes.
+                replies.push(("GET /v1.0/stage ", "200 OK", staged.into()));
+                replies.push(drive.clone());
+                let mut released: serde_json::Value = serde_json::from_str(&readable.2).unwrap();
+                released["eTag"] = serde_json::json!("after-checkin");
+                released["publication"] = serde_json::json!({"level":"published"});
+                replies.push((&lookup, "200 OK", released.to_string()));
+            } else if denial == Denial::Commit {
+                replies.push(("GET /v1.0/stage ", "200 OK", staged.into()));
+            } else {
+                replies.push(("GET /v1.0/stage ", "200 OK", needs_range.into()));
+                replies.extend(writable.clone());
+                replies.push(accepted);
+            }
+            if !conflict {
+                replies.push(drive);
+                replies.extend(writable);
+                replies.push((if gone {"POST /v1.0/stage2 "} else {"POST /v1.0/stage "}, "200 OK",
+                serde_json::json!({"id":"report","name":"report","file":{},"size":DATA.len(),"eTag":"v2",
+                    "parentReference":{"driveId":"shared","id":"folder"}}).to_string()));
+            }
+        } else {
+            replies.push((lookup.as_str(), "403 Forbidden", "private".into()));
+            for status in ["403 Forbidden", "404 Not Found"] {
+                if after_session {
+                    replies.push(("GET /v1.0/stage ", "200 OK", needs_range.into()));
+                }
+                replies.push((
+                    if after_session { &lookup } else { item },
+                    status,
+                    "private".into(),
+                ));
+            }
+        }
+        for (expected, status, body) in replies {
+            let (mut socket, _, payload) = receive_graph_request(&listener, expected).await;
+            if expected.starts_with("PUT ") {
+                assert_eq!(payload, DATA);
+            } else if expected.starts_with("POST ") {
+                assert!(payload.len() < 1024);
+            } else {
+                assert!(payload.is_empty());
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let worker = TransferWorker::new(
+        j.clone(),
+        graph.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    let issue = match denial {
+        Denial::Checkout | Denial::CheckoutAtCommit => UploadError::Checkout.to_string(),
+        Denial::MissingEdit => UploadError::MissingEditRight.to_string(),
+        Denial::ContentRestricted => UploadError::ContentRestricted.to_string(),
+        Denial::RetentionUnavailable => UploadError::RetentionUnavailable.to_string(),
+        _ => ProviderError::Permission.to_string(),
+    };
+    // The manager drops the transient worker issue. The service log must
+    // distinguish a failed lookup from an explicit policy restriction.
+    let log = temp.path().join("worker.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Mutex::new(std::fs::File::create(&log).unwrap()))
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let result = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(result.state, UploadState::Failed);
+    assert_eq!(result.issue, Some(issue.clone()));
+    drop(guard);
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert_eq!(
+        logged.contains("could not verify OneDrive retention policy for replacement"),
+        matches!(denial, Denial::RetentionUnavailable)
+    );
+    let stage = match denial {
+        Denial::MissingEdit => None,
+        Denial::InitialRead => Some("begin"),
+        Denial::Commit => Some("commit"),
+        Denial::ContentRestricted
+        | Denial::Checkout
+        | Denial::CheckoutAtCommit
+        | Denial::RetentionUnavailable => None,
+        _ => Some("range"),
+    };
+    assert_eq!(
+        logged.contains("OneDrive replacement stopped locally without Edit during range"),
+        denial == Denial::MissingEdit
+    );
+    for name in ["begin", "range", "commit", "inspect"] {
+        assert_eq!(
+            logged.contains(&format!(
+                "OneDrive replacement permission failure during {name}"
+            )),
+            stage == Some(name),
+            "{name}"
+        );
+    }
+    assert!(!logged.contains("private") && !logged.contains("report"));
+    assert!(!logged.contains(SECRET));
+    drop(worker);
+    drop(j);
+    let j = journal(&root, &probe);
+    let failure = || {
+        let row = j.lock().unwrap().get(id).unwrap();
+        serde_json::to_value(row).unwrap()["replacement_failure"].clone()
+    };
+    let reason = match denial {
+        Denial::Checkout | Denial::CheckoutAtCommit => "checkout",
+        Denial::ContentRestricted => "content_restricted",
+        Denial::RetentionUnavailable => "retention_unavailable",
+        _ => "permission",
+    };
+    let failure_stage = if checkout_at_commit {
+        let row = j.lock().unwrap().get(id).unwrap();
+        assert_eq!(row.transferred_bytes, DATA.len() as u64);
+        assert!(row.remote.is_none());
+        "commit"
+    } else {
+        stage.unwrap_or("range")
+    };
+    let expected_failure = |stage: &str| {
+        let mut detail = serde_json::json!({"stage":stage,"reason":reason});
+        if denial == Denial::MissingEdit {
+            detail["missing_edit_right"] = serde_json::json!(true);
+        }
+        detail
+    };
+    assert_eq!(failure(), expected_failure(failure_stage));
+    assert_local(&j, id);
+    let worker = TransferWorker::new(j.clone(), graph, vault, CancellationToken::new());
+    assert!(worker.run_once().await.unwrap().is_none());
+    let export = temp.path().join("report-recovered");
+    let source = j.lock().unwrap().local_export_source(id).unwrap();
+    source
+        .copy_to(&export, &CancellationToken::new(), |_| {})
+        .unwrap();
+    assert_eq!(std::fs::read(export).unwrap(), DATA);
+    assert_eq!(
+        j.lock().unwrap().get(id).unwrap().state,
+        UploadState::Failed
+    );
+
+    j.lock().unwrap().request_retry(id).unwrap();
+    assert!(failure().is_null());
+    let result = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(result.state, UploadState::Failed);
+    let retry_stage = if checkout_at_commit {
+        "commit"
+    } else if !after_session {
+        "reconcile"
+    } else if write_denied && !held {
+        "inspect"
+    } else {
+        "range"
+    };
+    assert_eq!(failure(), expected_failure(retry_stage));
+    assert_eq!(result.issue, Some(issue));
+    assert!(worker.run_once().await.unwrap().is_none());
+    assert_local(&j, id);
+
+    j.lock().unwrap().request_retry(id).unwrap();
+    let result = worker.run_once().await.unwrap().unwrap();
+    if conflict {
+        assert_eq!(result.state, UploadState::Conflict);
+    }
+    server.await.unwrap();
+    assert!(worker.run_once().await.unwrap().is_none());
+    if write_denied && !conflict {
+        assert_eq!(result.state, UploadState::Uploaded);
+        let receipt = j.lock().unwrap().get(id).unwrap().remote.unwrap();
+        assert_eq!(receipt.etag.as_deref(), Some("v2"));
+        return;
+    }
+    // A missing item during reconciliation conflicts with the original
+    // version. A missing item before a resumed range is a failed read.
+    let missing = if after_session && !conflict {
+        UploadState::Failed
+    } else {
+        UploadState::Conflict
+    };
+    assert_eq!(result.state, missing);
+    assert!(!result.issue.unwrap().contains("private"));
+    assert_local(&j, id);
+    drop(worker);
+    drop(j);
+    let reopened = journal(&root, &probe);
+    let source = reopened.lock().unwrap().local_export_source(id).unwrap();
+    let export = temp.path().join("report-after-disappearance");
+    source
+        .copy_to(&export, &CancellationToken::new(), |_| {})
+        .unwrap();
+    assert_eq!(std::fs::read(export).unwrap(), DATA);
+    assert_eq!(reopened.lock().unwrap().get(id).unwrap().state, missing);
+}
+
+#[tokio::test]
+async fn onedrive_create_cancelled_during_destination_get_stays_pending() {
+    for data in [b"".as_slice(), DATA] {
+        interrupted_onedrive_create(data, UploadState::Pending, false).await;
+    }
+}
+
+#[tokio::test]
+async fn onedrive_create_cancelled_after_put_or_post_requires_verification() {
+    for data in [b"".as_slice(), DATA] {
+        interrupted_onedrive_create(data, UploadState::VerifyRequired, false).await;
+    }
+}
+
+#[tokio::test]
+async fn onedrive_create_timeout_is_pending_only_before_dispatch() {
+    for data in [b"".as_slice(), DATA] {
+        for expected in [UploadState::Pending, UploadState::VerifyRequired] {
+            interrupted_onedrive_create(data, expected, true).await;
+        }
+    }
+}
+
+async fn interrupted_onedrive_create(data: &[u8], expected: UploadState, expire: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let (probe, _, vault) = fixture();
+    let j = journal(&root, &probe);
+    let id = enqueue_data(&j, "report.txt", data);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let graph = Arc::new(
+        cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint).unwrap(),
+    );
+    let cancel = CancellationToken::new();
+    let worker = TransferWorker::new(j.clone(), graph, vault, cancel.clone());
+    tokio::time::timeout(Duration::from_secs(if expire { 140 } else { 8 }), async {
+        let run = worker.run_once();
+        tokio::pin!(run);
+        let wait_for_request = async {
+            let mut parent = true;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    assert!(header.len() < 8192);
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                if parent {
+                    assert!(header.starts_with(b"GET /v1.0/drives/drive/items/root?"));
+                    if expected == UploadState::Pending {
+                        break socket;
+                    }
+                    let body = r#"{"id":"root","folder":{}}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    parent = false;
+                    continue;
+                }
+                if data.is_empty() {
+                    assert!(
+                        header.starts_with(
+                            b"PUT /v1.0/drives/drive/items/root:/report.txt:/content?"
+                        )
+                    );
+                } else {
+                    assert!(header.starts_with(
+                        b"POST /v1.0/drives/drive/items/root:/report.txt:/createUploadSession "
+                    ));
+                    let length = std::str::from_utf8(&header)
+                        .unwrap()
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .unwrap()
+                        .1
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!((1..8192).contains(&length));
+                    socket.read_exact(&mut vec![0; length]).await.unwrap();
+                }
+                break socket;
+            }
+        };
+        let socket = tokio::select! {
+            socket = wait_for_request => socket,
+            _ = &mut run => panic!("worker finished before the expected request"),
+        };
+        // Start virtual time only after the request is on the wire.
+        // Dropping the socket would exercise transport failure instead.
+        if expire {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(126)).await;
+            tokio::time::resume();
+        } else {
+            cancel.cancel();
+        }
+        let result = run.await.unwrap().unwrap();
+        drop(socket);
+        assert_eq!(result.id, id);
+        assert_eq!(result.state, expected, "create size {}", data.len());
+    })
+    .await
+    .expect("stalled OneDrive create did not stop in time");
+    drop(worker);
+    drop(j);
+    let reopened = journal(&root, &probe);
+    let record = reopened.lock().unwrap().get(id).unwrap();
+    assert_eq!(record.state, expected);
+    assert!(record.attempt.is_none() && record.remote.is_none());
+    let mut retained = Vec::new();
+    std::io::Read::read_to_end(
+        &mut reopened.lock().unwrap().payload(id).unwrap(),
+        &mut retained,
+    )
+    .unwrap();
+    assert_eq!(retained, data);
+}
+
+#[tokio::test]
+async fn onedrive_denied_conflict_copy_exports_under_its_own_id_after_restart() {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let (probe, _, vault) = fixture();
+    let j = journal(&root, &probe);
+    let scope = Scope {
+        account: "fixture".into(),
+        provider: "onedrive".into(),
+        collection: "linked".into(),
+    };
+    let (original, copy) = {
+        let mut queue = j.lock().unwrap();
+        let original = queue
+            .enqueue(
+                scope.clone(),
+                UploadIntent::Replace {
+                    item: "report".into(),
+                    expected_etag: "v1".into(),
+                },
+                DATA,
+            )
+            .unwrap()
+            .id;
+        let attempt = queue.claim_next().unwrap().unwrap();
+        queue
+            .stop_attempt(original, attempt.attempt.unwrap(), UploadState::Conflict)
+            .unwrap();
+        let copy = queue
+            .keep_both(original, "team".into(), "rescued.txt".into())
+            .unwrap();
+        assert_ne!(original, copy.id);
+        (original, copy.id)
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let graph = || {
+        Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint).unwrap(),
+        )
+    };
+    let server = tokio::spawn(async move {
+        for (request, status, body) in [
+            (
+                "GET /v1.0/drives/linked/items/team?",
+                200,
+                r#"{"id":"team","folder":{},"parentReference":{"driveId":"linked"}}"#,
+            ),
+            (
+                "POST /v1.0/drives/linked/items/team:/rescued.txt:/createUploadSession ",
+                403,
+                "{}",
+            ),
+        ] {
+            let (mut socket, _, payload) = receive_graph_request(&listener, request).await;
+            if status == 403 {
+                let post: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                assert_eq!(post["item"]["@microsoft.graph.conflictBehavior"], "fail");
+                assert_eq!(post["item"]["name"], "rescued.txt");
+            }
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+        listener
+    });
+    let worker = TransferWorker::new(j.clone(), graph(), vault.clone(), CancellationToken::new());
+    let result = tokio::time::timeout(Duration::from_secs(10), worker.run_once())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let listener = server.await.unwrap();
+    assert_eq!(result.state, UploadState::Failed);
+    drop(worker);
+    drop(j);
+
+    let reopened = journal(&root, &probe);
+    let worker = TransferWorker::new(reopened.clone(), graph(), vault, CancellationToken::new());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), worker.run_once())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+    let source = {
+        let queue = reopened.lock().unwrap();
+        assert_eq!(queue.get(original).unwrap().state, UploadState::Resolved);
+        assert!(queue.local_export_source(original).is_err());
+        let record = queue.get(copy).unwrap();
+        assert_eq!(record.scope, scope);
+        assert_eq!(record.state, UploadState::Failed);
+        assert!(record.remote.is_none() && record.session_key.is_none());
+        assert_eq!(
+            serde_json::to_value(&record).unwrap()["creation_failure"],
+            "permission"
+        );
+        let refused = queue.failed_upload_list(10).unwrap();
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].id, copy);
+        queue.local_export_source(copy).unwrap()
+    };
+    let destination = temp.path().join("export.txt");
+    source
+        .copy_to(&destination, &CancellationToken::new(), |_| {})
+        .unwrap();
+    assert_eq!(std::fs::read(destination).unwrap(), DATA);
+}
+
+#[tokio::test]
+async fn onedrive_unsent_create_never_adopts_an_identical_file_after_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (initial, lost_reply) in [(403, false), (404, false), (500, false), (403, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("journal");
+        let (probe, _, vault) = fixture();
+        let j = journal(&root, &probe);
+        let id = enqueue_data(&j, "empty.txt", b"");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let graph = Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint).unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let other = r#"{"id":"other","name":"empty.txt","file":{},"size":0,"eTag":"other-v1","parentReference":{"driveId":"drive","id":"root"}}"#;
+            for step in 0..if lost_reply { 5 } else { 3 } {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    assert!(header.len() < 8192);
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                let parent = header.starts_with(b"GET /v1.0/drives/drive/items/root?");
+                let (status, body) = if step == 0 {
+                    assert!(parent);
+                    (initial, "private")
+                } else if parent {
+                    assert_eq!(step, 1);
+                    (200, r#"{"id":"root","folder":{}}"#)
+                } else if header
+                    .starts_with(b"PUT /v1.0/drives/drive/items/root:/empty.txt:/content?")
+                {
+                    assert!(
+                        header
+                            .windows(b"conflictBehavior=fail".len())
+                            .any(|s| s == b"conflictBehavior=fail")
+                    );
+                    assert_eq!(step, 2, "unexpected second create");
+                    if lost_reply {
+                        // The server installed the file but the PUT reply was lost.
+                        continue;
+                    }
+                    (409, "private")
+                } else {
+                    assert!(
+                        header.starts_with(b"GET /v1.0/drives/drive/items/root:/empty.txt ")
+                            || header.starts_with(b"GET /v1.0/drives/drive/items/other ")
+                    );
+                    (200, other)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                if initial == 500 {
+                    return;
+                }
+            }
+        });
+        let worker = TransferWorker::new(
+            j.clone(),
+            graph.clone(),
+            vault.clone(),
+            CancellationToken::new(),
+        );
+        let first = worker.run_once().await.unwrap().unwrap();
+        if initial == 500 {
+            assert_eq!(first.state, UploadState::Pending);
+            assert!(worker.run_once().await.unwrap().is_none());
+            server.await.unwrap();
+            continue;
+        }
+        assert_eq!(first.state, UploadState::Failed);
+        drop(worker);
+        drop(j);
+        let reopened = journal(&root, &probe);
+        let worker = TransferWorker::new(reopened.clone(), graph, vault, CancellationToken::new());
+        assert!(worker.run_once().await.unwrap().is_none());
+        let detail = || {
+            serde_json::to_value(reopened.lock().unwrap().get(id).unwrap()).unwrap()["creation_failure"].clone()
+        };
+        if initial == 403 {
+            assert_eq!(detail(), "permission_before_dispatch");
+        } else {
+            assert!(detail().is_null());
+        }
+        reopened.lock().unwrap().request_retry(id).unwrap();
+        assert!(detail().is_null());
+        let retry = worker.run_once().await.unwrap().unwrap();
+        if lost_reply {
+            // The first refusal cannot authorize replay of a later PUT.
+            assert_eq!(retry.state, UploadState::VerifyRequired);
+            reopened.lock().unwrap().request_retry(id).unwrap();
+            let verified = worker.run_once().await.unwrap().unwrap();
+            assert_eq!(verified.state, UploadState::Uploaded);
+            let receipt = reopened.lock().unwrap().get(id).unwrap().remote.unwrap();
+            assert_eq!(receipt.id, "other");
+        } else {
+            assert_eq!(retry.state, UploadState::Conflict);
+            assert!(reopened.lock().unwrap().get(id).unwrap().remote.is_none());
+            assert!(reopened.lock().unwrap().local_export_source(id).is_ok());
+        }
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn create_cancelled_before_first_provider_poll_is_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, graph, vault) = fixture();
+    let j = journal(&temp.path().join("journal"), &probe);
+    let id = enqueue_data(&j, "report.txt", DATA);
+    let cancel = CancellationToken::new();
+    *graph.cancel_before_begin.lock().unwrap() = Some(cancel.clone());
+    let worker = TransferWorker::new(j.clone(), graph.clone(), vault, cancel);
+    let result = worker.run_once().await.unwrap().unwrap();
+    assert!(graph.operation_begins.lock().unwrap().is_empty());
+    assert_eq!(result.state, UploadState::Pending);
+    assert_eq!(
+        j.lock().unwrap().get(id).unwrap().state,
+        UploadState::Pending
+    );
+}
+
+#[tokio::test]
+async fn small_linked_business_replacement_uses_one_conditional_content_put() {
+    use tokio::io::AsyncWriteExt;
+    for (status, expected) in [
+        ("200 OK", UploadState::Uploaded),
+        ("412 Precondition Failed", UploadState::Conflict),
+        ("403 Forbidden", UploadState::Failed),
+        ("202 Accepted", UploadState::VerifyRequired),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (probe, _, vault) = fixture();
+        let j = journal(&temp.path().join("journal"), &probe);
+        let id = j
+            .lock()
+            .unwrap()
+            .enqueue(
+                Scope {
+                    account: "fixture".into(),
+                    provider: "onedrive".into(),
+                    collection: "shared".into(),
+                },
+                UploadIntent::Replace {
+                    item: "report".into(),
+                    expected_etag: "\"v1\"".into(),
+                },
+                DATA,
+            )
+            .unwrap()
+            .id;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let tenant = "00000000-0000-4000-8000-000000000018";
+        let graph = Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+                .unwrap()
+                .with_mounted_drive("home")
+                .with_checkout_identity("self", tenant),
+        );
+        let server = tokio::spawn(async move {
+            let item = |tag: &str| {
+                serde_json::json!({"id":"report","name":"report","file":{},"size":DATA.len(),"eTag":tag,
+                "sharepointIds":{"tenantId":tenant},"parentReference":{"driveType":"business","driveId":"shared","id":"folder"}}).to_string()
+            };
+            for (method, code, body) in [
+                (
+                    "GET /v1.0/drives/shared/items/report?",
+                    "200 OK",
+                    item("\"v1\""),
+                ),
+                (
+                    "GET /v1.0/drives/shared/items/report/retentionLabel ",
+                    "200 OK",
+                    r#"{"retentionSettings":{"isContentUpdateAllowed":true}}"#.to_owned(),
+                ),
+                (
+                    "PUT /v1.0/drives/shared/items/report/content ",
+                    status,
+                    item("\"v2\""),
+                ),
+            ] {
+                let (mut socket, headers, bytes) = receive_graph_request(&listener, method).await;
+                if method.starts_with("PUT") {
+                    assert!(headers.contains("if-match: \"v1\""));
+                    assert!(headers.contains("content-type: application/octet-stream"));
+                    assert_eq!(bytes, DATA);
+                } else {
+                    assert!(bytes.is_empty());
+                }
+                socket.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let worker = TransferWorker::new(j.clone(), graph, vault, CancellationToken::new());
+        let result = worker.run_once().await.unwrap().unwrap();
+        server.await.unwrap();
+        assert_eq!(result.state, expected);
+        if expected != UploadState::Uploaded {
+            assert_local(&j, id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn onedrive_interrupted_replacement_inspects_the_session_and_rechecks_checkout_before_the_tail()
+ {
+    use tokio::io::AsyncWriteExt;
+    // Use one aligned fragment and a distinguishable tail. End the first
+    // worker while Graph is reading metadata for that tail, after checkpointing.
+    const FIRST: usize = 320 * 1024;
+    const SIZE: usize = FIRST + 513;
+    const ITEM: &str = "GET /v1.0/drives/shared/items/report?%24select=";
+    const POLICY: &str = "GET /v1.0/drives/shared/items/report/retentionLabel ";
+    const STAGE: &str = "PUT /v1.0/stage ";
+    const EXPIRES: &str = "2099-01-01T00:00:00Z";
+    for checkout in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("journal");
+        let (probe, _, vault) = fixture();
+        let j = journal(&root, &probe);
+        let mut data = vec![b'a'; SIZE];
+        data[FIRST..].fill(b'b');
+        let id = j
+            .lock()
+            .unwrap()
+            .enqueue(
+                Scope {
+                    account: "fixture".into(),
+                    provider: "onedrive".into(),
+                    collection: "shared".into(),
+                },
+                UploadIntent::Replace {
+                    item: "report".into(),
+                    expected_etag: "v1".into(),
+                },
+                data.as_slice(),
+            )
+            .unwrap()
+            .id;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let provider = || {
+            Arc::new(
+                cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+                    .unwrap()
+                    .with_mounted_drive("home")
+                    .with_checkout_identity("self", "00000000-0000-4000-8000-000000000018"),
+            )
+        };
+        let metadata = serde_json::json!({"id":"report","name":"report","file":{},"eTag":"v1",
+            "parentReference":{"driveId":"shared","id":"folder"}});
+        let tail = serde_json::json!({"expirationDateTime":EXPIRES,"nextExpectedRanges":[format!("{FIRST}-")]});
+        let respond = async |request: &str, body: &serde_json::Value, part: Option<usize>| {
+            let (mut socket, headers, bytes) =
+                receive_bounded_graph_request(&listener, request, FIRST).await;
+            let status = if let Some(offset) = part {
+                let end = if offset == 0 { FIRST } else { SIZE };
+                assert_eq!(bytes.as_slice(), &data[offset..end]);
+                assert!(
+                    headers.contains(&format!("content-range: bytes {offset}-{}/{SIZE}", end - 1))
+                );
+                "202 Accepted"
+            } else {
+                "200 OK"
+            };
+            let body = body.to_string();
+            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        };
+        let preflight = async || {
+            respond(ITEM, &metadata, None).await;
+            respond(
+                POLICY,
+                &serde_json::json!({"retentionSettings":{"isContentUpdateAllowed":true}}),
+                None,
+            )
+            .await;
+        };
+        let before_interrupt = async {
+            preflight().await;
+            respond(
+                "POST /v1.0/drives/shared/items/report/createUploadSession ",
+                &serde_json::json!({
+                  "uploadUrl":format!("{endpoint}stage"),"expirationDateTime":EXPIRES,
+                  "nextExpectedRanges":[format!("0-{}",FIRST-1),format!("{FIRST}-")]
+                }),
+                None,
+            )
+            .await;
+            preflight().await;
+            respond(STAGE, &tail, Some(0)).await;
+            receive_graph_request(&listener, ITEM).await
+        };
+        let worker = TransferWorker::new(
+            j.clone(),
+            provider(),
+            vault.clone(),
+            CancellationToken::new(),
+        );
+        tokio::select! {
+            _ = before_interrupt => {},
+            _ = worker.run_once() => panic!("worker ended before interruption"),
+        }
+        drop(worker);
+        drop(j);
+        let reopened = journal(&root, &probe);
+        let record = reopened.lock().unwrap().get(id).unwrap();
+        assert_eq!(record.state, UploadState::VerifyRequired);
+        assert_eq!(record.transferred_bytes, FIRST as u64);
+        assert!(record.session_key.is_some());
+        let worker = TransferWorker::new(
+            reopened.clone(),
+            provider(),
+            vault.clone(),
+            CancellationToken::new(),
+        );
+        let after_interrupt = async {
+            respond("GET /v1.0/stage ", &tail, None).await;
+            if checkout {
+                let mut held = metadata.clone();
+                held["publication"] = serde_json::json!({"level":"published","checkedOutBy":{"user":{"id":"fed17812-9ac7-4879-ab22-0bdf0b732331"}}});
+                respond(ITEM, &held, None).await;
+            } else {
+                preflight().await;
+                respond(
+                    STAGE,
+                    &serde_json::json!({"expirationDateTime":EXPIRES,"nextExpectedRanges":[]}),
+                    Some(FIRST),
+                )
+                .await;
+                respond(
+                    "GET /v1.0/drives/shared ",
+                    &serde_json::json!({"id":"shared","name":"Shared","driveType":"business"}),
+                    None,
+                )
+                .await;
+                preflight().await;
+                let mut receipt = metadata.clone();
+                receipt["size"] = SIZE.into();
+                receipt["eTag"] = "v2".into();
+                respond("POST /v1.0/stage ", &receipt, None).await;
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+            tokio::join!(worker.run_once(), after_interrupt)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap().unwrap();
+        assert_eq!(result.id, id);
+        let record = reopened.lock().unwrap().get(id).unwrap();
+        if checkout {
+            assert_eq!(result.state, UploadState::Failed);
+            assert_eq!(record.transferred_bytes, FIRST as u64);
+            assert_eq!(
+                serde_json::to_value(record.replacement_failure).unwrap(),
+                serde_json::json!({"stage":"range","reason":"checkout"})
+            );
+            let export = temp.path().join("recover");
+            let source = reopened.lock().unwrap().local_export_source(id).unwrap();
+            source
+                .copy_to(&export, &CancellationToken::new(), |_| {})
+                .unwrap();
+            assert_eq!(std::fs::read(export).unwrap(), data);
+        } else {
+            assert_eq!(result.state, UploadState::Uploaded);
+            assert_eq!(record.transferred_bytes, SIZE as u64);
+            assert_eq!(record.remote.unwrap().etag.as_deref(), Some("v2"));
+            assert!(vault.values.lock().unwrap().is_empty());
+        }
+        assert!(worker.run_once().await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn onedrive_missing_add_is_not_a_generic_permission_failure() {
+    check_missing_add(false).await;
+    check_missing_add(true).await;
+}
+
+async fn check_missing_add(after_allocation: bool) {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let (probe, _, vault) = fixture();
+    let j = journal(&root, &probe);
+    let id = enqueue_data(&j, "report.txt", DATA);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let tenant = "00000000-0000-4000-8000-000000000018";
+    let graph = Arc::new(
+        cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+            .unwrap()
+            .with_checkout_identity("me", tenant),
+    );
+    let worker = TransferWorker::new(j.clone(), graph, vault, CancellationToken::new());
+    let serve = async {
+        let parent = "GET /v1.0/drives/drive/items/root?";
+        let mut responses = Vec::new();
+        if after_allocation {
+            responses.push((parent, serde_json::json!({"id":"root","folder":{}})));
+            responses.push(("POST /v1.0/drives/drive/items/root:/report.txt:/createUploadSession ",
+                serde_json::json!({"uploadUrl":format!("{endpoint}stage"),"expirationDateTime":"2099-01-01T00:00:00Z"})));
+        }
+        responses.push((parent, serde_json::json!({"id":"root","folder":{},"name":"Folder","parentReference":{"driveId":"drive"},
+            "sharepointIds":{"tenantId":tenant,"listItemId":"17"},
+            "listItem":{"id":"17","fields":{"PermMask":"0x0d","FileLeafRef":"Folder"}}})));
+        for (request, reply) in responses {
+            let (mut socket, _, _) = receive_graph_request(&listener, request).await;
+            let body = reply.to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(worker.run_once(), serve)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap().unwrap().state, UploadState::Failed);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+    drop(worker);
+    drop(j);
+    let reopened = journal(&root, &probe);
+    assert_local(&reopened, id);
+    let mut queue = reopened.lock().unwrap();
+    let record = queue.get(id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["creation_failure"],
+        "missing_add_right"
+    );
+    assert!(record.replacement_failure.is_none());
+    queue.request_retry(id).unwrap();
+    let retry = queue.get(id).unwrap();
+    assert_eq!(record.session_key.is_some(), after_allocation);
+    assert_eq!(
+        retry.state,
+        if after_allocation {
+            UploadState::VerifyRequired
+        } else {
+            UploadState::Pending
+        }
+    );
+    assert!(serde_json::to_value(retry).unwrap()["creation_failure"].is_null());
 }

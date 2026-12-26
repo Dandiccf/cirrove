@@ -1,0 +1,126 @@
+{
+  "question": "Can the linked warning and recovery notice fit a requested 650 by 530 GTK window at 150% text and high contrast?",
+  "arms": [
+    "current development window",
+    "layout adjustment if the original fails"
+  ],
+  "prediction": "The current window will exceed 650 logical pixels at 150% because the earlier default-size capture reached 763. Reducing the minimum width of the widest content should allow wrapping without hiding either message.",
+  "endpoint": "Two fresh isolated X11 sessions per arm. Record the GTK horizontal minimum and actual allocation. Require actual width at most 650, warning bounds inside the window and both messages without ellipsis or clipping. Height follows GTK. This is a layout check, not independent review.",
+  "command": "CIRROVE_LINKED_WARNING_NARROW=1 ADW_DEBUG_HIGH_CONTRAST=1 with a private GTK 4 CSS root font size of 150%, run the prebuilt window binary --ignored --exact linked_library_warning_and_recovery_fit_the_account_row. Use Xvfb 1280x900, Openbox, private D-Bus, GTK_A11Y=none, GSK_RENDERER=cairo, English and no network.",
+  "interim": "Both baseline runs measured a 773 minimum and 763 by 520 allocation. A widget trace attributed the minimum to the header. Replacing the guides label with an accessible icon reduced the minimum to 628, but both runs truncated the recovery notice. Before the third arm, predict that removing the line limit for warnings will retain that width and display both messages.",
+  "status": "completed",
+  "filesystem": "Btrfs, checked per arm, both temporary directories shared a private on-disk directory per arm",
+  "expected_duration": "under 60 seconds per arm",
+  "results": [
+    {
+      "arm": "baseline",
+      "repetitions": 2,
+      "binary_sha256": "f7928f7a4d0eb7eaeac2ad45c4d26c2aacd5fc1d5d68ff23bd5bb33154aa44c5",
+      "TMPDIR": ".local-build/accessibility-dec22/narrow.MtQddp/temp",
+      "SQLITE_TMPDIR": ".local-build/accessibility-dec22/narrow.MtQddp/temp",
+      "minimum_width": 773,
+      "window_px": [
+        763,
+        520
+      ],
+      "warning_px": [
+        348,
+        67
+      ],
+      "within_arm_spread_px": 0,
+      "outcome": "exceeded requested width",
+      "capture": "desktop-narrow-baseline-2026-12-22.png",
+      "both_png_sha256": "a4dae5fcb5786832a50c440267a080872c18c5ce691a9d115f4c183afe761ead"
+    },
+    {
+      "arm": "icon",
+      "repetitions": 2,
+      "binary_sha256": "421e955a4fb955ee09460eb31c5d2bf4c523ef4200feedb3564170c6fa21082b",
+      "TMPDIR": ".local-build/accessibility-dec22/narrow.6wRyiq/temp",
+      "SQLITE_TMPDIR": ".local-build/accessibility-dec22/narrow.6wRyiq/temp",
+      "minimum_width": 628,
+      "window_px": [
+        640,
+        520
+      ],
+      "warning_px": [
+        293,
+        67
+      ],
+      "within_arm_spread_px": 0,
+      "outcome": "recovery notice ellipsized",
+      "capture": "desktop-narrow-icon-2026-12-22.png",
+      "both_png_sha256": "c4e28255b4df29b1bf3a4292d36778309454dfda57ddd149fa693fda3831d09f"
+    },
+    {
+      "arm": "wrapped",
+      "repetitions": 2,
+      "binary_sha256": "dd3baeb6bba4892d554fd795848c87f5a3ff5e354821c4f7cc95893719d7e825",
+      "TMPDIR": ".local-build/accessibility-dec22/narrow.cwaIsK/temp",
+      "SQLITE_TMPDIR": ".local-build/accessibility-dec22/narrow.cwaIsK/temp",
+      "minimum_width": 628,
+      "window_px": [
+        640,
+        520
+      ],
+      "warning_px": [
+        293,
+        89
+      ],
+      "within_arm_spread_px": 0,
+      "outcome": "passed on four lines",
+      "capture": "desktop-narrow-wrapped-2026-12-22.png",
+      "both_png_sha256": "dc0cfc5b0a8ef2520e9fb6a7d2e41428e362ce2d1d2b2d07c6a9bb0c9596c6dd"
+    }
+  ],
+  "limits": "English X11 demo. The isolated desktop portal could not mount its document service. The test only uses rendered GTK widgets. At 640 by 520 the activity list starts below the visible area. See the keyboard follow-up for GTK traversal coverage. Independent review remains open.",
+  "additional_checks": "Default-size warning, focus acknowledgement and action-availability tests passed once each in normal and large modes after the fix. Both allocated 650 by 530. These six executions are separate from the narrow trial.",
+  "keyboard_followup": {
+    "question": "Does GTK Tab traversal from Unmount bring all five activity rows fully into the viewport in order and return to Budget.xlsx on Shift+Tab?",
+    "arms": [
+      "current narrow layout",
+      "focus adjustment if needed"
+    ],
+    "prediction": "Expect the rows to scroll when GTK assigns focus. A non-focusable row would break traversal.",
+    "endpoint": "Use the same isolated narrow command twice. Require each focused row's entire bounds inside the GTK viewport within one pixel. No physical input or human review.",
+    "status": "completed",
+    "binary_sha256": "6ae668252f737a667dc86f17de7c2561a799f8156ee9f75b8178b940c2ba538e",
+    "TMPDIR": ".local-build/accessibility-dec22/narrow.sm5ALQ/temp",
+    "SQLITE_TMPDIR": ".local-build/accessibility-dec22/narrow.sm5ALQ/temp",
+    "filesystem": "btrfs",
+    "expected_duration": "under 60 seconds",
+    "scope_correction": "The intended endpoint included entire bounds. The implemented check compares height and vertical position only. Horizontal bounds and text clipping were not assessed.",
+    "results": "Both runs passed the vertical check. Five of five activity rows received GTK focus in order and scrolled vertically into view. Reverse traversal returned to the fourth row. Both allocations were 640 by 520 with a 293 by 89 four-line warning, zero observed size spread. No adjustment needed.",
+    "limits": "Programmatic GTK move-focus actions with an initial focus on Unmount. Physical key delivery, focus-ring visibility, other locales and independent review remain open.",
+    "recheck_after_retention": {
+      "binary_sha256": "550efb83f2d6fef2da693b33967e96f85a3e96bc4f9bb3c85e12951981acaf2a",
+      "TMPDIR": ".local-build/accessibility-dec22/narrow.8dCrur/temp",
+      "SQLITE_TMPDIR": ".local-build/accessibility-dec22/narrow.8dCrur/temp",
+      "filesystem": "btrfs",
+      "results": "Two more narrow passes with the same four-line warning and GTK traversal, 640 by 520 each, zero observed size spread. All three default-size tests passed in both normal and large modes at 650 by 530."
+    }
+  },
+  "activity_text": {
+    "question": "Do all five focused activity rows show their titles, subtitles and timestamps in full at 150% text and high contrast?",
+    "arms": [
+      "current narrow layout",
+      "adjusted layout only if clipping is observed"
+    ],
+    "prediction": "The two-line progress subtitle may be truncated. File names should fit.",
+    "endpoint": "Repeat the isolated narrow X11 command twice per arm. Check the same five focused rows for horizontal and vertical bounds and Pango ellipses. Record visible dimensions and spread.",
+    "command": "Same isolated command as above with --nocapture. Two consecutive runs with a 30 second timeout each.",
+    "binary_sha256": "b329ed2ecb5ab4a5ee6567973552f0eb6dc7b0a6e43cd8f8a276031980281e19",
+    "TMPDIR": ".local-build/accessibility-dec22/activity.4ojXEm/temp",
+    "SQLITE_TMPDIR": ".local-build/accessibility-dec22/activity.4ojXEm/temp",
+    "filesystem": "btrfs",
+    "status": "completed",
+    "arm": "current narrow layout",
+    "repetitions": 2,
+    "window_px": [640, 520],
+    "row_width_px": 577,
+    "row_heights_in_focus_order_px": [70, 92, 70, 70, 69],
+    "within_arm_spread_px": 0,
+    "results": "Both runs passed on the unchanged UI. All five focused rows and all 14 mapped labels (five titles, five subtitles and four timestamps) fit the viewport within one pixel. No Pango ellipses or oversized layouts. The upload progress text used 382 by 45 of 407 by 45 pixels. Window, row and label dimensions matched across runs. No adjusted arm needed.",
+    "limits": "English demo data and programmatic GTK focus traversal. The isolated document portal could not mount. This check covers widget geometry and text layout only. Physical keyboard delivery, focus-ring visibility, longer names, other locales and independent review remain open."
+  }
+}

@@ -106,6 +106,9 @@ impl WriteWorkers {
             .stuck_changes_named(limit)
             .await
             .unwrap_or_default()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
     }
     pub(crate) async fn failed_uploads_named(
         &self,
@@ -115,12 +118,18 @@ impl WriteWorkers {
             .failed_uploads_named(limit)
             .await
             .unwrap_or_default()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
     }
     pub(crate) async fn keep_both_plans(&self, limit: usize) -> Vec<crate::recent::SavePlan> {
         self.control
             .keep_both_plans(limit)
             .await
             .unwrap_or_default()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
     }
     pub(crate) async fn keep_both(
         &self,
@@ -129,7 +138,13 @@ impl WriteWorkers {
         self.control.keep_both(plans).await
     }
     pub(crate) async fn recent_local(&self, limit: usize) -> Vec<crate::recent::LocalChange> {
-        self.control.recent_local(limit).await.unwrap_or_default()
+        self.control
+            .recent_local(limit)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
     }
     pub(crate) async fn discard_stuck(&self) -> std::io::Result<u64> {
         self.control.discard_stuck().await

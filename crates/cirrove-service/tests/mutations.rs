@@ -338,8 +338,12 @@ impl MutationProvider for Provider {
     async fn prepare_mutation(
         &self,
         _: &MutationRequest,
-        _: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<Option<String>> {
+        if self.mode == "cancel_before_apply" {
+            cancel.cancel();
+            return Ok(None);
+        }
         self.unlocked();
         if matches!(self.mode, "prepare_conflict" | "prepare_version_changed") {
             self.preparations.fetch_add(1, Ordering::SeqCst);
@@ -1152,4 +1156,521 @@ async fn preparation_conflict_stops_without_dispatch_and_survives_restart() {
         let other = j.lock().unwrap().enqueue_mutation(request()).unwrap();
         assert_eq!(worker.run_once().await.unwrap().unwrap().id, other.id);
     }
+}
+
+#[tokio::test]
+async fn onedrive_recycling_rechecks_retention_after_restart_and_explicit_retry() {
+    check_retention_retry(false).await;
+}
+
+#[tokio::test]
+async fn onedrive_rename_rechecks_retention_after_restart_and_explicit_retry() {
+    check_retention_retry(true).await;
+}
+
+async fn check_retention_retry(rename: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let j = Arc::new(Mutex::new(journal(&root)));
+    let mut change = if rename {
+        MutationRequest {
+            scope: scope(),
+            intent: MutationIntent::Relocate {
+                before: before(),
+                parent: "source".into(),
+                name: "new.txt".into(),
+            },
+        }
+    } else {
+        MutationRequest {
+            scope: scope(),
+            intent: MutationIntent::RemoveFile { before: before() },
+        }
+    };
+    change.scope.collection = "shared".into();
+    let id = j.lock().unwrap().enqueue_mutation(change).unwrap().id;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let graph = Arc::new(
+        cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+            .unwrap()
+            .with_checkout_identity("me", "00000000-0000-4000-8000-000000000018"),
+    );
+    let server = tokio::spawn(async move {
+        let file = r#"{"id":"file","name":"old.txt","file":{},"size":5,"eTag":"original","parentReference":{"driveId":"shared","id":"source"}}"#;
+        let probe = ("GET /v1.0/drives/shared/items/file?%24select=", 200, file);
+        let parent = (
+            "GET /v1.0/drives/shared/items/source?%24select=",
+            200,
+            r#"{"id":"source","name":"Folder","folder":{},"parentReference":{"driveId":"shared"}}"#,
+        );
+        let verify = ("GET /v1.0/drives/shared/items/file ", 200, file);
+        let policy = "GET /v1.0/drives/shared/items/file/retentionLabel ";
+        for (expected, status, body) in [
+            probe,
+            (
+                policy,
+                200,
+                r#"{"retentionSettings":{"isDeleteAllowed":false,"isMetadataUpdateAllowed":false}}"#,
+            ),
+            verify,
+            probe,
+            (policy, 403, "private"),
+            verify,
+            probe,
+            (
+                policy,
+                200,
+                r#"{"retentionSettings":{"isDeleteAllowed":true,"isMetadataUpdateAllowed":true,"isContentUpdateAllowed":false}}"#,
+            ),
+            if rename {
+                (
+                    "PATCH /v1.0/drives/shared/items/file ",
+                    200,
+                    r#"{"id":"file","name":"new.txt","file":{},"size":5,"eTag":"new","parentReference":{"driveId":"shared","id":"source"}}"#,
+                )
+            } else {
+                ("DELETE /v1.0/drives/shared/items/file ", 204, "")
+            },
+        ].into_iter().flat_map(|step| {
+            // Business renames recheck the current folder even without file rights.
+            std::iter::once(step).chain((rename && step == probe).then_some(parent))
+        }).collect::<Vec<_>>() {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                assert!(header.len() < 8192);
+                header.push(socket.read_u8().await.unwrap());
+            }
+            assert!(
+                header.starts_with(expected.as_bytes()),
+                "unexpected namespace request"
+            );
+            if expected.starts_with("PATCH ") {
+                let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                let length = header
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert!(length < 1024);
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+            }
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let worker = MutationWorker::new(j.clone(), graph.clone(), CancellationToken::new());
+    let first = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(first.state, MutationState::Failed);
+    assert!(first.issue.unwrap().contains(if rename {
+        "retention policy blocks metadata updates"
+    } else {
+        "retention policy blocks deletion"
+    }));
+    drop(worker);
+    drop(j);
+    let reopened = Arc::new(Mutex::new(journal(&root)));
+    let worker = MutationWorker::new(reopened.clone(), graph, CancellationToken::new());
+    for state in [MutationState::Failed, MutationState::Applied] {
+        assert!(worker.run_once().await.unwrap().is_none());
+        assert!(
+            reopened
+                .lock()
+                .unwrap()
+                .mutation(id)
+                .unwrap()
+                .receipt
+                .is_none()
+        );
+        reopened.lock().unwrap().request_mutation_retry(id).unwrap();
+        assert_eq!(
+            worker.run_once().await.unwrap().unwrap().state,
+            MutationState::Pending
+        );
+        let result = worker.run_once().await.unwrap().unwrap();
+        assert_eq!(result.state, state);
+        if state == MutationState::Failed {
+            let issue = result.issue.unwrap();
+            assert!(issue.contains("cannot verify the retention policy"));
+            assert!(!issue.contains("private"));
+        }
+    }
+    server.await.unwrap();
+    let receipt = reopened.lock().unwrap().mutation(id).unwrap().receipt;
+    if rename {
+        assert!(
+            matches!(receipt,Some(MutationReceipt::Upsert(node)) if node.id=="file" && node.name=="new.txt")
+        );
+    } else {
+        assert!(matches!(receipt,Some(MutationReceipt::Removed{item}) if item=="file"));
+    }
+}
+
+#[tokio::test]
+async fn onedrive_refused_folder_move_rechecks_the_kind_after_restart() {
+    for (moved, package, expected) in [
+        (true, true, MutationState::Conflict),
+        (false, true, MutationState::Conflict),
+        (true, false, MutationState::Applied),
+        (false, false, MutationState::Pending),
+    ] {
+        check_denied_folder_change(false, moved, package, expected).await;
+    }
+}
+
+#[tokio::test]
+async fn onedrive_refused_folder_removal_cannot_replay_against_a_notebook() {
+    check_denied_folder_change(true, false, true, MutationState::Conflict).await;
+    check_denied_folder_change(true, false, false, MutationState::Pending).await;
+}
+
+async fn check_denied_folder_change(
+    remove: bool,
+    moved: bool,
+    package: bool,
+    expected: MutationState,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journal");
+    let j = Arc::new(Mutex::new(journal(&root)));
+    let mut folder = before();
+    folder.kind = NodeKind::Folder;
+    folder.size = 0;
+    let change = MutationRequest {
+        scope: scope(),
+        intent: if remove {
+            MutationIntent::RemoveFolder { before: folder }
+        } else {
+            MutationIntent::Relocate {
+                before: folder,
+                parent: "destination".into(),
+                name: "Team".into(),
+            }
+        },
+    };
+    let id = j.lock().unwrap().enqueue_mutation(change).unwrap().id;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let graph = Arc::new(
+        cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint).unwrap(),
+    );
+    let server = tokio::spawn(async move {
+        let item = "GET /v1.0/drives/drive/items/file ";
+        let folder = serde_json::json!({"id":"file","name":"old.txt","folder":{},"eTag":"original",
+                "parentReference":{"driveId":"drive","id":"source"}});
+        let mut observed = folder.clone();
+        if moved {
+            observed["name"] = "Team".into();
+            observed["parentReference"]["id"] = "destination".into();
+        }
+        if package {
+            observed["package"] = serde_json::json!({});
+        }
+        let (check, reply, change) = if remove {
+            (
+                "GET /v1.0/drives/drive/items/file/children?",
+                r#"{"value":[]}"#,
+                "DELETE /v1.0/drives/drive/items/file ",
+            )
+        } else {
+            (
+                "GET /v1.0/drives/drive/items/destination?%24select=",
+                r#"{"id":"destination","folder":{}}"#,
+                "PATCH /v1.0/drives/drive/items/file ",
+            )
+        };
+        for (method, status, body) in [
+            (
+                "GET /v1.0/drives/drive/items/file?%24select=",
+                200,
+                folder.to_string(),
+            ),
+            (check, 200, reply.into()),
+            (change, 403, "private".into()),
+            (item, 403, "private".into()),
+            (item, 200, observed.to_string()),
+        ] {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                assert!(header.len() < 8192);
+                header.push(socket.read_u8().await.unwrap());
+            }
+            assert!(
+                header.starts_with(method.as_bytes()),
+                "unexpected namespace request"
+            );
+            if method.starts_with("PATCH ") {
+                let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                let length = header
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert!(length < 1024);
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+            }
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let worker = MutationWorker::new(j.clone(), graph.clone(), CancellationToken::new());
+    let result = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(result.state, MutationState::Failed);
+    assert_eq!(
+        result.issue,
+        Some(cirrove_core::ProviderError::Permission.to_string())
+    );
+    drop(worker);
+    drop(j);
+    let reopened = Arc::new(Mutex::new(journal(&root)));
+    let worker = MutationWorker::new(reopened.clone(), graph, CancellationToken::new());
+    for state in [MutationState::Failed, expected] {
+        assert!(worker.run_once().await.unwrap().is_none());
+        reopened.lock().unwrap().request_mutation_retry(id).unwrap();
+        assert_eq!(worker.run_once().await.unwrap().unwrap().state, state);
+    }
+    server.await.unwrap();
+    let retained = reopened.lock().unwrap().mutation(id).unwrap();
+    assert_eq!(
+        retained.receipt.is_some(),
+        expected == MutationState::Applied
+    );
+    assert_eq!(retained.state, expected);
+}
+
+#[tokio::test]
+async fn onedrive_cancelled_folder_create_is_pending_only_before_post() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (after_post, expected) in [
+        (true, MutationState::VerifyRequired),
+        (false, MutationState::Pending),
+    ] {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let temp = tempfile::tempdir().unwrap();
+            let j = Arc::new(Mutex::new(journal(&temp.path().join("journal"))));
+            let id = j
+                .lock()
+                .unwrap()
+                .enqueue_mutation(MutationRequest {
+                    scope: scope(),
+                    intent: MutationIntent::CreateFolder {
+                        parent: "destination".into(),
+                        name: "Team".into(),
+                    },
+                })
+                .unwrap()
+                .id;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+            let graph = Arc::new(
+                cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint)
+                    .unwrap(),
+            );
+            let cancel = CancellationToken::new();
+            let worker = MutationWorker::new(j.clone(), graph, cancel.clone());
+            let running = tokio::spawn(async move { worker.run_once().await });
+            for method in [
+                "GET /v1.0/drives/drive/items/destination?",
+                "POST /v1.0/drives/drive/items/destination/children ",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    assert!(header.len() < 8192);
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                assert!(header.starts_with(method.as_bytes()), "unexpected request");
+                if method.starts_with("GET ") && after_post {
+                    let body = r#"{"id":"destination","folder":{}}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    continue;
+                }
+                if after_post {
+                    let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                    let length = header
+                        .lines()
+                        .find_map(|s| s.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!((1..1024).contains(&length));
+                    socket.read_exact(&mut vec![0; length]).await.unwrap();
+                }
+                // Only cancellation may end the request. Keep the peer open until then.
+                cancel.cancel();
+                let result = running.await.unwrap().unwrap().unwrap();
+                drop(socket);
+                assert_eq!(result.state, expected);
+                assert_eq!(j.lock().unwrap().mutation(id).unwrap().state, expected);
+                break;
+            }
+        })
+        .await
+        .expect("folder creation did not stop on cancellation");
+    }
+}
+
+#[tokio::test]
+async fn onedrive_denied_parent_read_allows_explicit_retry_but_lost_create_does_not() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (first_status, lost) in [(500, false), (403, false), (403, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("journal");
+        let j = Arc::new(Mutex::new(journal(&root)));
+        let id = j
+            .lock()
+            .unwrap()
+            .enqueue_mutation(MutationRequest {
+                scope: scope(),
+                intent: MutationIntent::CreateFolder {
+                    parent: "destination".into(),
+                    name: "Team".into(),
+                },
+            })
+            .unwrap()
+            .id;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let graph = Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback("fixture".into(), &endpoint).unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            for (method, status, body) in [
+                (
+                    "GET /v1.0/drives/drive/items/destination?",
+                    first_status,
+                    "private",
+                ),
+                (
+                    "GET /v1.0/drives/drive/items/destination?",
+                    200,
+                    r#"{"id":"destination","folder":{}}"#,
+                ),
+                (
+                    "POST /v1.0/drives/drive/items/destination/children ",
+                    201,
+                    r#"{"id":"fresh","name":"Team","folder":{},"parentReference":{"id":"destination","driveId":"drive"}}"#,
+                ),
+            ] {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    assert!(header.len() < 8192);
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                assert!(
+                    header.starts_with(method.as_bytes()),
+                    "unexpected create request"
+                );
+                if method.starts_with("POST ") {
+                    let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                    let length = header
+                        .lines()
+                        .find_map(|s| s.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!(length < 1024);
+                    socket.read_exact(&mut vec![0; length]).await.unwrap();
+                    if lost {
+                        return;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                if status == 500 {
+                    return;
+                }
+            }
+        });
+        let worker = MutationWorker::new(j.clone(), graph.clone(), CancellationToken::new());
+        let first = worker.run_once().await.unwrap().unwrap();
+        if first_status == 500 {
+            assert_eq!(first.state, MutationState::Pending);
+            assert!(worker.run_once().await.unwrap().is_none());
+            server.await.unwrap();
+            continue;
+        }
+        assert_eq!(first.state, MutationState::Failed);
+        drop(worker);
+        drop(j);
+        let reopened = Arc::new(Mutex::new(journal(&root)));
+        let worker = MutationWorker::new(reopened.clone(), graph, CancellationToken::new());
+        assert!(worker.run_once().await.unwrap().is_none());
+        reopened.lock().unwrap().request_mutation_retry(id).unwrap();
+        let result = worker.run_once().await.unwrap().unwrap();
+        assert_eq!(
+            result.state,
+            if lost {
+                MutationState::VerifyRequired
+            } else {
+                MutationState::Applied
+            }
+        );
+        server.await.unwrap();
+        if lost {
+            reopened.lock().unwrap().request_mutation_retry(id).unwrap();
+            assert_eq!(
+                worker.run_once().await.unwrap().unwrap().state,
+                MutationState::NeedsReview
+            );
+        }
+        assert!(worker.run_once().await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn folder_create_cancelled_before_first_provider_poll_is_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let j = Arc::new(Mutex::new(journal(&temp.path().join("journal"))));
+    let id = j
+        .lock()
+        .unwrap()
+        .enqueue_mutation(MutationRequest {
+            scope: scope(),
+            intent: MutationIntent::CreateFolder {
+                parent: "destination".into(),
+                name: "Team".into(),
+            },
+        })
+        .unwrap()
+        .id;
+    let graph = provider("cancel_before_apply", &j);
+    let worker = MutationWorker::new(j.clone(), graph.clone(), CancellationToken::new());
+    let result = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(graph.mutations.load(Ordering::SeqCst), 0);
+    assert_eq!(result.state, MutationState::Pending);
+    assert_eq!(
+        j.lock().unwrap().mutation(id).unwrap().state,
+        MutationState::Pending
+    );
 }

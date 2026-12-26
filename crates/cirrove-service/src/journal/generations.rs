@@ -125,6 +125,48 @@ impl UploadJournal {
             Err(e) => Err(e),
         }
     }
+    /// Resolve the provider item identity that a future edit or namespace
+    /// change on `object` will act upon once preceding local operations settle.
+    ///
+    /// During an unacknowledged atomic replacement, `object.remote` still holds
+    /// the old source stream (or `None` for a new local temporary file) while
+    /// `object.latest` already targets the destination chain.
+    pub(crate) fn target_remote_id(&self, object: &NamespaceObject) -> Result<Option<String>> {
+        let Some(mut current) = object.latest else {
+            return Ok(object.remote.as_ref().map(|node| node.id.clone()));
+        };
+        for _ in 0..10_000 {
+            let op = self.operation(current)?;
+            if op.scope() != &object.scope {
+                return Err(JournalError::Corrupt);
+            }
+            if let Some(confirmed) = op.confirmed_node() {
+                return Ok(Some(confirmed.id));
+            }
+            let base = match &op {
+                Operation::Upload(record) => record.base.as_ref(),
+                Operation::Mutation(record) => record.base.as_ref(),
+            };
+            if let Some(base) = base
+                && !base.resolved
+            {
+                current = base.predecessor;
+                continue;
+            }
+            return Ok(match op {
+                Operation::Upload(record) => match record.intent {
+                    UploadIntent::Create { .. } => None,
+                    UploadIntent::Replace { item, .. } => Some(item),
+                },
+                Operation::Mutation(record) => record
+                    .request
+                    .intent
+                    .before()
+                    .map(|before| before.id.clone()),
+            });
+        }
+        Err(JournalError::Corrupt)
+    }
     pub(super) fn ensure_successor_free(&self, predecessor: Uuid) -> Result<()> {
         self.operation(predecessor)?;
         let exists: bool = self.db.query_row(

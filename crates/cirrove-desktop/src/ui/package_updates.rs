@@ -24,7 +24,11 @@ impl Window {
             Some(&gettext("Check for updates daily")),
             Some("win.daily-updates"),
         );
-        let menu_label = gettext("Update settings");
+        menu.append(
+            Some(&gettext("Show recent activity in window and tray")),
+            Some("win.show-activity"),
+        );
+        let menu_label = gettext("Desktop settings");
         let settings = gtk::MenuButton::builder()
             .icon_name("pan-down-symbolic")
             .tooltip_text(&menu_label)
@@ -40,6 +44,27 @@ impl Window {
         };
 
         if let Some(window) = self.window.upgrade() {
+            let visible = crate::preferences::show_activity(state);
+            let activity =
+                gio::SimpleAction::new_stateful("show-activity", None, &visible.to_variant());
+            let directory = state.clone();
+            let weak = Rc::downgrade(self);
+            activity.connect_change_state(move |action, value| {
+                let Some(visible) = value.and_then(|v| v.get::<bool>()) else {
+                    return;
+                };
+                let Some(ui) = weak.upgrade() else { return };
+                if crate::preferences::set_activity(&directory, visible).is_err() {
+                    ui.notify(&gettext("Could not save the activity setting."));
+                    return;
+                }
+                action.set_state(&visible.to_variant());
+                if let Some(view) = ui.overview.borrow().as_ref() {
+                    ui.render_activity(&view.activity);
+                }
+            });
+            window.add_action(&activity);
+
             let enabled = daily_updates::enabled(state);
             let action =
                 gio::SimpleAction::new_stateful("daily-updates", None, &enabled.to_variant());
@@ -82,11 +107,15 @@ impl Window {
     }
 
     fn offer_update(self: &Rc<Self>, update: &Update) {
+        self.offer_update_tag(&update.tag(), &update.release_url());
+    }
+
+    pub fn offer_update_tag(self: &Rc<Self>, tag: &str, release_url: &str) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let tag = update.tag();
-        let release_url = update.release_url();
+        let tag = tag.to_owned();
+        let release_url = release_url.to_owned();
         let can_install = cfg!(target_arch = "x86_64")
             && std::env::current_exe()
                 .is_ok_and(|path| path == Path::new("/usr/bin/cirrove-desktop"))
@@ -95,13 +124,16 @@ impl Window {
             Some(&fill(&gettext("Cirrove {} is available"), &[&tag])),
             None,
         );
-        dialog.add_response("close", &gettext("Close"));
+        let close = gettext("Close");
+        dialog.add_response("close", &close);
         dialog.add_response("release", &gettext("Open release page"));
         if can_install {
             dialog.add_response("install", &gettext("Install update…"));
             dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
         }
+        dialog.set_default_response(Some("close"));
         dialog.set_close_response("close");
+        super::guard_alert_dialog(&dialog, &window, Some(close));
         let ui = Rc::downgrade(self);
         dialog.choose(Some(&window), gio::Cancellable::NONE, move |answer| {
             let Some(ui) = ui.upgrade() else {

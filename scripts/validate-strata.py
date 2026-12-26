@@ -56,14 +56,15 @@ class Handler(socketserver.StreamRequestHandler):
             self.rfile.read(1)  # EOF when the provider exits.
             return
         if verb == "capabilities":
-            reply = {"capabilities":{"paths-cached":1,"events":1}}
+            reply = {"capabilities":{"paths-cached-selected":1,"events":1}}
         elif verb == "status":
-            reply = {"protocol_version":1,"accounts":[{"account_id":"fixture","label":"Validation","mount_path":server.mount,"mounted":server.mounted}]}
-        elif verb == "paths-cached":
+            reply = {"protocol_version":1,"accounts":[{"account_id":"fixture","label":"Validation","mount_path":server.mount,"mounted":server.mounted,
+                "provider":"onedrive","drive_id":"drive","root_id":"root","recovery_only":False}]}
+        elif verb == "paths-cached-selected":
             reply = {"states":[dict(server.rows.get(p,{"refusal":"not indexed"}),path=p) for p in body["paths"]]}
-        elif verb in ("pin","unpin"):
+        elif verb in ("pin-selected","unpin-selected"):
             state = server.rows[body["path"]]
-            state["pinned"] = "direct" if verb == "pin" else None
+            state["pinned"] = "direct" if verb == "pin-selected" else None
             reply = {"accepted":True,"job":"synthetic-only"}
             server.invalidate()
         else:
@@ -132,6 +133,8 @@ def main():
         "Local only.txt":"synthetic", "Project":{}, "Native.numbers":{},
     })
     daemon=FixtureDaemon(args.output/"control.sock",fixture.root)
+    identity = {"label":"Validation", "provider":"onedrive", "account":"fixture", "mount":daemon.mount,
+                "drive":"drive", "root":"root"}
     for name in ("Kept offline.txt","Fetching.txt","On demand.txt","Inherited.txt","Project","Native.numbers",""):
         daemon.rows[name]={"item":name or "root","kind":"folder" if name in ("Project","Native.numbers","") else "file","can_pin":True,"size":100,"resident":100,"pinned":None}
     daemon.rows["Kept offline.txt"]["pinned"]="direct"
@@ -153,12 +156,12 @@ def main():
         window.wait(lambda: window.window.find(role="image",description="cirrove: Kept offline"),"Cirrove kept badge")
         window.wait(lambda: window.window.find(role="image",description="cirrove: Kept offline · fetching 30%"),"Cirrove fetching badge")
         window.screenshot(args.output/"01-badges.png")
-        assert not any(verb in ("pin", "unpin") for verb, _ in daemon.calls)
+        assert not any(verb in ("pin-selected", "unpin-selected") for verb, _ in daemon.calls)
         window.open_context_menu("On demand.txt")
         window.wait(lambda:"Keep offline" in window.menu_items(),"Cirrove pin menu")
         window.screenshot(args.output/"02-keep-menu.png")
         window.choose_menu_item("Keep offline")
-        window.wait(lambda:any(v=="pin" for v,_ in daemon.calls),"pin reached daemon")
+        window.wait(lambda:any(v=="pin-selected" for v,_ in daemon.calls),"pin reached daemon")
         window.keyboard.press("Escape")
         window.open_context_menu("On demand.txt")
         window.wait(lambda:"Stop keeping offline" in window.menu_items(),"pin state reflected in menu")
@@ -169,10 +172,10 @@ def main():
         window.keyboard.press("Escape")
         window.open_context_menu("On demand.txt")
         window.wait(lambda:"Stop keeping offline" in window.menu_items(),"direct pin offers Stop")
-        before_unpin = sum(verb == "unpin" for verb, _ in daemon.calls)
+        before_unpin = sum(verb == "unpin-selected" for verb, _ in daemon.calls)
         window.choose_menu_item("Stop keeping offline")
-        window.wait(lambda:sum(verb == "unpin" for verb, _ in daemon.calls) == before_unpin + 1,"one direct unpin reached daemon")
-        assert [body for verb, body in daemon.calls if verb == "unpin"] == [{"label":"Validation", "path":"On demand.txt", "recursive":False}]
+        window.wait(lambda:sum(verb == "unpin-selected" for verb, _ in daemon.calls) == before_unpin + 1,"one direct unpin reached daemon")
+        assert [body for verb, body in daemon.calls if verb == "unpin-selected"] == [{**identity, "path":"On demand.txt", "recursive":False}]
         window.keyboard.press("Escape")
         window.open_context_menu("On demand.txt")
         window.wait(lambda:"Keep offline" in window.menu_items(),"direct unpin event refresh")
@@ -182,24 +185,24 @@ def main():
         window.wait(lambda:"Keep offline" in window.menu_items(),"inherited pin offers Keep")
         assert "Stop keeping offline" not in window.menu_items()
         window.screenshot(args.output/"05-inherited-menu.png")
-        before_pin = sum(verb == "pin" for verb, _ in daemon.calls)
+        before_pin = sum(verb == "pin-selected" for verb, _ in daemon.calls)
         window.choose_menu_item("Keep offline")
-        window.wait(lambda:sum(verb == "pin" for verb, _ in daemon.calls) == before_pin + 1,"one inherited direct pin reached daemon")
-        assert [body for verb, body in daemon.calls if verb == "pin"] == [
-            {"label":"Validation", "path":"On demand.txt", "recursive":False},
-            {"label":"Validation", "path":"Inherited.txt", "recursive":False}]
+        window.wait(lambda:sum(verb == "pin-selected" for verb, _ in daemon.calls) == before_pin + 1,"one inherited direct pin reached daemon")
+        assert [body for verb, body in daemon.calls if verb == "pin-selected"] == [
+            {**identity, "path":"On demand.txt", "recursive":False},
+            {**identity, "path":"Inherited.txt", "recursive":False}]
         window.keyboard.press("Escape")
         window.open_context_menu("Inherited.txt")
         window.wait(lambda:"Stop keeping offline" in window.menu_items(),"inherited-to-direct event refresh")
         window.dismiss_menu()
-        before_native = [(verb, body) for verb, body in daemon.calls if verb in ("pin", "unpin")]
+        before_native = [(verb, body) for verb, body in daemon.calls if verb in ("pin-selected", "unpin-selected")]
         window.open_context_menu("Native.numbers")
         window.wait(lambda:"Show availability" in window.menu_items(),"native can_pin=false availability")
         assert not {"Keep offline", "Keep folder offline", "Keep folders offline", "Stop keeping offline"}.intersection(window.menu_items())
         window.screenshot(args.output/"06-native-availability-only.png")
         window.choose_menu_item("Show availability")
         window.wait(lambda:any("cirrove: Native.numbers: On demand" in " ".join(node.name.split()) for node in window.window.find_all(role="label")),"native availability dialog")
-        assert [(verb, body) for verb, body in daemon.calls if verb in ("pin", "unpin")] == before_native
+        assert [(verb, body) for verb, body in daemon.calls if verb in ("pin-selected", "unpin-selected")] == before_native
         window.keyboard.press("Escape")
         daemon.mounted=False;daemon.invalidate()
         window.wait(lambda:not window.window.find(role="image",description="cirrove: Kept offline"),"badges withdrawn on unmount")
@@ -208,7 +211,7 @@ def main():
         assert "Stop keeping offline" not in window.menu_items()
         assert "Show availability" not in window.menu_items()
         window.screenshot(args.output/"07-unmounted.png")
-        assert all(v in ("subscribe","capabilities","status","paths-cached","pin","unpin") for v,_ in daemon.calls)
+        assert all(v in ("subscribe","capabilities","status","paths-cached-selected","pin-selected","unpin-selected") for v,_ in daemon.calls)
         assert binary_pin(binary) == initial_binary_pin
     finally:
         if app:
@@ -220,11 +223,11 @@ def main():
         # Keep the isolated HOME/configuration for review alongside its location.
         (args.output/"environment.json").write_text(json.dumps({"home_fixture":str(environment.root)},indent=2)+"\n")
     # The app/display are stopped and server_close has joined all request handlers.
-    mutation_sequence = [(verb, body) for verb, body in daemon.calls if verb in ("pin", "unpin")]
+    mutation_sequence = [(verb, body) for verb, body in daemon.calls if verb in ("pin-selected", "unpin-selected")]
     assert mutation_sequence == [
-        ("pin", {"label":"Validation", "path":"On demand.txt", "recursive":False}),
-        ("unpin", {"label":"Validation", "path":"On demand.txt", "recursive":False}),
-        ("pin", {"label":"Validation", "path":"Inherited.txt", "recursive":False}),
+        ("pin-selected", {**identity, "path":"On demand.txt", "recursive":False}),
+        ("unpin-selected", {**identity, "path":"On demand.txt", "recursive":False}),
+        ("pin-selected", {**identity, "path":"Inherited.txt", "recursive":False}),
     ]
     assert binary_pin(binary) == initial_binary_pin
     (args.output/"result.json").write_text(json.dumps({"synthetic":True,"passed":True,"badge_states":["kept","fetching","on-demand-unbadged"],"pin_activation":True,"direct_unpin_activation":True,"inherited_keep_activation":True,"native_availability_only":True,"event_menu_refresh":True,"mutation_sequence":mutation_sequence,"success_written_after_cleanup":True,"binary_pin":initial_binary_pin,"explicit_binary_digest_supplied":args.strata_binary_sha256 is not None,"production_service":False,"real_provider":False,"installed_acceptance":False,"availability":True,"unmount_withdrawal":True,"calls":{verb:sum(v==verb for v,_ in daemon.calls) for verb in set(v for v,_ in daemon.calls)}},indent=2)+"\n")

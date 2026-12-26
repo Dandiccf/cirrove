@@ -40,8 +40,7 @@ pub type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 /// Object path the item points a shell at.
 pub const MENU_PATH: &str = "/MenuBar";
 
-/// Ids are stable within a layout and mean nothing across one. The root is 0 by
-/// specification; everything else is assigned here.
+/// The root is 0 by specification. Discard IDs stay bound across layouts.
 const ROOT: i32 = 0;
 const SETTINGS: i32 = 1;
 const QUIT: i32 = 2;
@@ -56,6 +55,12 @@ const PER_ACCOUNT: i32 = 10;
 const OPEN: i32 = 1;
 const TOGGLE: i32 = 2;
 const DISCARD: i32 = 3;
+// Reserve this offset in every block for a unique selection, regardless
+// of the current position of its parent submenu.
+fn discard_id(slot: i32) -> Option<i32> {
+    slot.checked_mul(PER_ACCOUNT)?
+        .checked_add(FIRST_ACCOUNT + DISCARD)
+}
 /// The "Recent activity" submenu under an account, and its first line; the
 /// lines take the rest of the account's ten ids.
 const RECENT: i32 = 4;
@@ -119,10 +124,10 @@ impl DbusMenu {
             SETTINGS => Action::OpenSettings,
             QUIT => Action::Quit,
             _ => {
-                let offset = id - FIRST_ACCOUNT;
-                if offset < 0 {
+                if id < FIRST_ACCOUNT {
                     return Action::Nothing;
                 }
+                let offset = id - FIRST_ACCOUNT;
                 let index = usize::try_from(offset / PER_ACCOUNT).unwrap_or(usize::MAX);
                 let state = self.read();
                 match offset % PER_ACCOUNT {
@@ -130,15 +135,17 @@ impl DbusMenu {
                         Some(path) => Action::OpenFolder(path),
                         None => Action::Nothing,
                     },
-                    // Read the account and its current state at click time, not
-                    // at draw time: a menu left open while the daemon changed
-                    // its mind must not send the stale half of a toggle.
-                    DISCARD => match (state.label_at(index), state.stuck_at(index)) {
-                        // Read at click time, so a menu a shell cached cannot
-                        // abandon changes that have since been cleared.
-                        (Some(label), count) if count > 0 => Action::DiscardStuck { label, count },
-                        _ => Action::Nothing,
-                    },
+                    DISCARD => state
+                        .accounts
+                        .values()
+                        .find_map(|row| {
+                            let (slot, request) = row.discard.as_ref()?;
+                            (discard_id(*slot) == Some(id)).then(|| Action::DiscardStuck {
+                                request: request.clone(),
+                                count: row.stuck,
+                            })
+                        })
+                        .unwrap_or(Action::Nothing),
                     TOGGLE => match (state.id_of(index), state.mounted_at(index)) {
                         (Some(account), Some(mounted)) => Action::SetMounted {
                             account,
@@ -163,7 +170,7 @@ enum Action {
     /// is wrong and no way to act on it anywhere they can see -- is the worse
     /// failure, and this is no more consequential than the unmount beside it.
     DiscardStuck {
-        label: String,
+        request: cirrove_service::SelectedMountRequest,
         count: u64,
     },
     /// Change the account's desired mount state. The daemon observes the
@@ -248,7 +255,7 @@ impl DbusMenu {
             return (revision, (parent_id, HashMap::new(), Vec::new()));
         }
 
-        let state = self.read();
+        let state = self.read().for_display(&self.state_dir);
         let mut children: Vec<Value<'static>> = Vec::new();
 
         if state.is_disconnected() {
@@ -282,9 +289,15 @@ impl DbusMenu {
                 // would teach a user to ignore it for the time it means
                 // something.
                 let stuck = state.stuck_at(index);
-                if stuck > 0 {
+                if let Some(id) = state
+                    .accounts
+                    .values()
+                    .nth(index)
+                    .and_then(|row| row.discard.as_ref())
+                    .and_then(|(slot, _)| discard_id(*slot))
+                {
                     entries.push(labelled(
-                        base + DISCARD,
+                        id,
                         &if stuck == 1 {
                             "Discard 1 change the cloud refused".to_string()
                         } else {
@@ -406,12 +419,12 @@ impl DbusMenu {
                     redraw.notify_waiters();
                 });
             }
-            Action::DiscardStuck { label, count } => {
+            Action::DiscardStuck { request, count } => {
                 let socket = self.socket.clone();
                 let state = self.state.clone();
                 let redraw = self.redraw.clone();
                 tokio::spawn(async move {
-                    match cirrove_service::discard_stuck(&socket, &label).await {
+                    match cirrove_service::discard_stuck_selected(&socket, &request).await {
                         Ok(reply) if reply.refusal.is_none() => {
                             // The daemon's next status pass publishes the new
                             // count, so nothing is set here: a tray that wrote
@@ -486,22 +499,56 @@ mod tests {
     }
 
     fn stuck_menu(rows: &[(&str, bool)], stuck_changes: u64) -> DbusMenu {
-        let mut state = TrayState::default();
+        let state = Arc::new(Mutex::new(TrayState::default()));
         for (id, mounted) in rows {
-            state.apply(Event::Account {
+            assert!(
+                super::super::apply(
+                    &state,
+                    Event::Account {
+                        account_id: (*id).into(),
+                        label: format!("label-{id}"),
+                        state: "ready".into(),
+                        enabled: true,
+                        mounted: *mounted,
+                        stuck_changes,
+                        failed_uploads: 0,
+                        unconfirmed_changes: 0,
+                        kept_generation: 0,
+                    }
+                )
+                .is_none()
+            );
+            let status = cirrove_service::manager::AccountStatus {
                 account_id: (*id).into(),
                 label: format!("label-{id}"),
-                state: "ready".into(),
+                mount_path: format!("/mount/{id}").into(),
+                provider: "onedrive".into(),
+                drive_id: "drive".into(),
+                root_id: "root".into(),
                 enabled: true,
                 mounted: *mounted,
                 stuck_changes,
-                failed_uploads: 0,
-                unconfirmed_changes: 0,
-                kept_generation: 0,
-            });
+                ..Default::default()
+            };
+            let pending = super::super::apply(
+                &state,
+                Event::Mount {
+                    account_id: status.account_id.clone(),
+                    label: status.label.clone(),
+                    mount_path: status.mount_path.clone(),
+                    mounted: *mounted,
+                },
+            );
+            assert_eq!(
+                pending.as_deref(),
+                (*mounted && stuck_changes > 0).then_some(*id)
+            );
+            if pending.is_some() {
+                state.lock().expect("tray state").bind_discard(&status);
+            }
         }
         DbusMenu::new(
-            Arc::new(Mutex::new(state)),
+            state,
             Arc::new(AtomicU32::new(1)),
             std::path::PathBuf::from("/nonexistent"),
             std::path::PathBuf::from("/nonexistent.sock"),
@@ -523,8 +570,91 @@ mod tests {
         ));
         assert!(matches!(
             stuck_menu(&[("only", true)], 4).action(FIRST_ACCOUNT + DISCARD),
-            Action::DiscardStuck { ref label, count: 4 } if label == "label-only"
+            Action::DiscardStuck { ref request, count: 4 }
+                if request.label == "label-only" && request.account == "only"
+                    && request.provider == "onedrive" && request.drive == "drive"
+                    && request.root == "root" && request.mount == std::path::Path::new("/mount/only")
         ));
+    }
+
+    #[test]
+    fn stale_discard_cannot_follow_another_account_into_the_same_row() {
+        let menu = stuck_menu(&[("a", true), ("b", true)], 1);
+        let _ = menu.get_layout(ROOT, -1, Vec::new());
+        let original = FIRST_ACCOUNT + DISCARD;
+        assert!(matches!(menu.action(original), Action::DiscardStuck { .. }));
+        menu.state
+            .lock()
+            .expect("tray state")
+            .apply(Event::AccountRemoved {
+                account_id: "a".into(),
+                label: "label-a".into(),
+            });
+        assert!(matches!(menu.action(original), Action::Nothing));
+        let _ = menu.get_layout(ROOT, -1, Vec::new());
+        assert!(matches!(menu.action(original), Action::Nothing));
+        assert!(matches!(
+            menu.action(FIRST_ACCOUNT + PER_ACCOUNT + DISCARD),
+            Action::DiscardStuck { request, .. } if request.account == "b"
+        ));
+    }
+
+    #[test]
+    fn stale_discard_expires_on_mount_change_and_disconnect() {
+        let menu = stuck_menu(&[("a", true)], 1);
+        let original = FIRST_ACCOUNT + DISCARD;
+        menu.state.lock().expect("tray state").apply(Event::Mount {
+            account_id: "a".into(),
+            label: "label-a".into(),
+            mount_path: "/replacement".into(),
+            mounted: true,
+        });
+        assert!(matches!(menu.action(original), Action::Nothing));
+        let replacement = cirrove_service::manager::AccountStatus {
+            account_id: "a".into(),
+            label: "label-a".into(),
+            mount_path: "/replacement".into(),
+            provider: "onedrive".into(),
+            drive_id: "replacement".into(),
+            root_id: "other".into(),
+            mounted: true,
+            enabled: true,
+            stuck_changes: 1,
+            ..Default::default()
+        };
+        menu.state
+            .lock()
+            .expect("tray state")
+            .bind_discard(&replacement);
+        let next = original + PER_ACCOUNT;
+        assert!(matches!(menu.action(original), Action::Nothing));
+        assert!(matches!(
+            menu.action(next),
+            Action::DiscardStuck { request, .. } if request.drive == "replacement"
+        ));
+        menu.state
+            .lock()
+            .expect("tray state")
+            .set_disconnected(true);
+        assert!(matches!(menu.action(next), Action::Nothing));
+    }
+
+    #[test]
+    fn activity_preference_hides_names_without_hiding_recovery() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut menu = stuck_menu(&[("only", true)], 1);
+        menu.state_dir = dir.path().to_owned();
+        menu.state
+            .lock()
+            .expect("tray state")
+            .set_recent("only", vec!["private-name".into()]);
+        let layout = || format!("{:?}", menu.get_layout(ROOT, -1, Vec::new()));
+        assert!(layout().contains("private-name"));
+        std::fs::write(dir.path().join("hide-recent-activity"), [])?;
+        let hidden = layout();
+        assert!(!hidden.contains("private-name") && !hidden.contains("Recent activity"));
+        assert!(hidden.contains("Discard 1 change"));
+        Ok(())
     }
 
     /// The recent lines are under their own entry, only when there are any,

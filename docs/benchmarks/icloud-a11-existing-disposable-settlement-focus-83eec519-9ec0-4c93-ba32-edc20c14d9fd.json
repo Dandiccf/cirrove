@@ -1,0 +1,68 @@
+{
+  "HOLD_lifted": false,
+  "OUT_created": false,
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/settledfocus-83eec519-9ec0-4c93-ba32-edc20c14d9fd",
+  "SQL_opened": false,
+  "TMPDIR": "/home/dandiccf/Storage/ct/settledfocus-83eec519-9ec0-4c93-ba32-edc20c14d9fd",
+  "active": false,
+  "active_measurement": false,
+  "actual_preSQL_refusal_receipt": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/focused-v2-preSQL-refusal-v1.json",
+    "sha256": "c955533661576b0b477a399b9893ec34a9fdf3536f572a0ecccca3625a9d4a85",
+    "size": 1346
+  },
+  "arms": [
+    "one read-only existing disposable diagnostic tree"
+  ],
+  "cleanup_reserve": 45,
+  "command": [
+    "/usr/bin/python3.14",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/observe_existing_disposable_once_v2.py"
+  ],
+  "corrections": [
+    {
+      "detail": "Correction: the filename adapter removed the keyword collision, but this run stopped before window/tree creation and before SQL at the read stability assertion. os.stat_result equality included read-updated atime. The failed pre-SQL outcome remains; no counts or settled-state evidence came from this run.",
+      "independent_audit": {
+        "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+        "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+        "size": 7598
+      },
+      "original_success_retained": false,
+      "prior_status": "closed_focused_read_refusal",
+      "scope": "independent_source_receipt_classification_c998_v1"
+    }
+  ],
+  "delivery_credit": false,
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/observe_existing_disposable_once_v2.py",
+    "sha256": "2bba2a780d0bc148b0a929de9ccc35b7e76e9de00f4461ea3a56d23fa85ef649",
+    "size": 11810
+  },
+  "endpoint": "first sanitized admission refusal and per-account schema, integrity, terminal state, working shape and unfinished publication counts",
+  "gate488_closed": false,
+  "independent_focused_classification_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+    "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+    "size": 7598
+  },
+  "no_original_or_backup_read": true,
+  "no_provider_or_service": true,
+  "no_recopy": true,
+  "original_failed_run": "5846231b-419f-4c5b-a6bd-b98015c61063",
+  "original_failed_whole_preserved": true,
+  "predecessor_focused_run": "6aee7b15-ce42-4982-bf3c-c62f1c8fefa3",
+  "predecessor_type_error_preserved": true,
+  "prediction": "Changing the adapter positional name from uri to filename removes the actual Python keyword collision. The existing strict reader may then establish a retained journal refusal; no settlement or installation credit.",
+  "python": {
+    "path": "/usr/bin/python3.14",
+    "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c",
+    "size": 14424
+  },
+  "question": "Which exact retained admission category and typed journal counts prevent a11 settlement?",
+  "run": "83eec519-9ec0-4c93-ba32-edc20c14d9fd",
+  "seconds": 120,
+  "settlement_credit": false,
+  "status": "closed_preSQL_stability_refusal",
+  "success": false,
+  "version": 1
+}

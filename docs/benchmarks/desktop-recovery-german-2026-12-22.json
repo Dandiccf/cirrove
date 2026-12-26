@@ -1,0 +1,234 @@
+{
+  "question": "Can a German reader see both version numbers and byte counts in the narrow recovery picker?",
+  "arms": [
+    "current German catalogue",
+    "revised German layout if needed"
+  ],
+  "modes": [
+    "normal Adwaita",
+    "high contrast and 150 percent text"
+  ],
+  "prediction": "The longer German description and title may push the selection below the visible area at 150 percent. Expect normal text to fit.",
+  "endpoint": "Two isolated X11 sessions per mode with 100-character names, then two with 250 characters. Require German labels, both versions visible without Pango truncation and within the button, viewport and window. For 250 characters require the name suffix and complete tooltip. Record actual dimensions, GTK contrast, catalogue and executable digests and a synthetic capture per mode.",
+  "status": "completed locally",
+  "width_followup": "The first captures show a 657 pixel client width in large mode. Before changing the catalogue, apply the existing 650 pixel narrow-window criterion. Predict that shortening the update action will reduce the minimum. Compare two runs of each length per mode.",
+  "method": "Private Xvfb 1280x900 with Openbox, D-Bus and network isolation, GTK Cairo, de_DE.UTF-8, LANGUAGE=de, isolated catalogue built with msgfmt --check. Private TMPDIR and SQLITE_TMPDIR on Btrfs verified with findmnt per session. Each window requested 650x530. Large mode sets ADW_DEBUG_HIGH_CONTRAST=1 and GTK CSS :root { font-size: 150%; }. Each run had a 45 second timeout.",
+  "command": "CIRROVE_RECOVERY_GERMAN=1 CIRROVE_LOCALE_DIR=$catalogue CIRROVE_VERSION_SNAPSHOT=version.png window --ignored --test-threads=1 --exact recovery_picker_uses_bounded_local_history_without_cloud_mutation --nocapture",
+  "options": "For 250 characters add CIRROVE_RECOVERY_MAX_NAME=1. Manifests in .local-build/accessibility-dec22/versions-de-<length>-<mode>.<id>/manifest.",
+  "samples": [
+    {
+      "stage": "original",
+      "length": 100,
+      "mode": "normal",
+      "ids": [
+        "8M7iK3",
+        "FeXZ5F"
+      ],
+      "contrast": "false",
+      "window": "640x520",
+      "label": "320x71",
+      "text": "319x71",
+      "button": "362x81",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "f6fa0b1b421d659c2c110319a99d2e910b9bb4540995e33f8aadf8ad97d6ec99",
+      "catalogue_sha256": "cc80ed2c4dfbac59a7be3116599ccc4acef9b794bd8834fe9818fe7fdc9187a6",
+      "png_sha256": [
+        "c7dca49f80565d3e91022ac826d5bb7005b7a97d3c8ec86219ce297ad473a93d",
+        "c7dca49f80565d3e91022ac826d5bb7005b7a97d3c8ec86219ce297ad473a93d"
+      ]
+    },
+    {
+      "stage": "original",
+      "length": 100,
+      "mode": "large",
+      "ids": [
+        "ggcqxB",
+        "QUiw7R"
+      ],
+      "capture": "desktop-recovery-de-original-100-large-2026-12-22.png",
+      "contrast": "true",
+      "window": "657x520",
+      "label": "480x107",
+      "text": "475x107",
+      "button": "522x85",
+      "inside_button": "false",
+      "inside_viewport": "false",
+      "passed": false,
+      "executable_sha256": "f6fa0b1b421d659c2c110319a99d2e910b9bb4540995e33f8aadf8ad97d6ec99",
+      "catalogue_sha256": "cc80ed2c4dfbac59a7be3116599ccc4acef9b794bd8834fe9818fe7fdc9187a6",
+      "png_sha256": [
+        "03285e8d2f676c713949d004414e59c3146b232a6f7d6a602fcfbb3c4477c6ed",
+        "5e4bf08d7339ef818234b08814c3b96dfe5b15d9388d35c5e291897786f7ade3"
+      ]
+    },
+    {
+      "stage": "original",
+      "length": 250,
+      "mode": "normal",
+      "ids": [
+        "Dhq3wW",
+        "0NmLD1"
+      ],
+      "contrast": "false",
+      "window": "640x520",
+      "label": "320x54",
+      "text": "315x54",
+      "button": "362x64",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "f6fa0b1b421d659c2c110319a99d2e910b9bb4540995e33f8aadf8ad97d6ec99",
+      "catalogue_sha256": "cc80ed2c4dfbac59a7be3116599ccc4acef9b794bd8834fe9818fe7fdc9187a6",
+      "png_sha256": [
+        "8c551e986c93099f0ff628c22c32516401375988ce4e05e3b2b3828683e02897",
+        "8c551e986c93099f0ff628c22c32516401375988ce4e05e3b2b3828683e02897"
+      ]
+    },
+    {
+      "stage": "original",
+      "length": 250,
+      "mode": "large",
+      "ids": [
+        "AUIZg6",
+        "wOKqm1"
+      ],
+      "contrast": "true",
+      "window": "657x520",
+      "label": "480x80",
+      "text": "468x80",
+      "button": "522x85",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "f6fa0b1b421d659c2c110319a99d2e910b9bb4540995e33f8aadf8ad97d6ec99",
+      "catalogue_sha256": "cc80ed2c4dfbac59a7be3116599ccc4acef9b794bd8834fe9818fe7fdc9187a6",
+      "png_sha256": [
+        "d88274294e0b692091522ddfa388a965121480005f10e0ceb2e1a28b0dd35cf8",
+        "53bc461cbfc015f70dfe83a53182d2fbfbbe9a8e79665804e7d6b80d5c363169"
+      ]
+    },
+    {
+      "stage": "width-check",
+      "length": 250,
+      "mode": "large",
+      "ids": [
+        "5hjyb4",
+        "t1roNC"
+      ],
+      "contrast": "true",
+      "window": "657x520",
+      "label": "480x80",
+      "text": "468x80",
+      "button": "522x85",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": false,
+      "executable_sha256": "406d8a0ee502c820969f05631b05fe6025d060016aaafcb805a2b35694b4907d",
+      "catalogue_sha256": "cc80ed2c4dfbac59a7be3116599ccc4acef9b794bd8834fe9818fe7fdc9187a6",
+      "png_sha256": [
+        "96184042929c12ecb4fbcf8cf4e35560318843aed5819276099e15b016bd9241",
+        "c5d24d53a2847eb7834ffde5d53ccb332ff6a9d5a0329b4e84a52f0989143619"
+      ]
+    },
+    {
+      "stage": "revised",
+      "length": 100,
+      "mode": "normal",
+      "ids": [
+        "c7y4KU",
+        "rQCzck"
+      ],
+      "capture": "desktop-recovery-de-revised-100-normal-2026-12-22.png",
+      "contrast": "false",
+      "window": "640x520",
+      "label": "320x71",
+      "text": "319x71",
+      "button": "362x81",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "abe57604148a207ba46f221949f3c431b871fe8d000b1691d4ef1c75ab73e621",
+      "catalogue_sha256": "3b8d05bbfe3d5782bb5038a38077398dd6621bfd4b3f05b7b8fc418546cb2d05",
+      "png_sha256": [
+        "265e12431c425e417933ab8e03ab61e5864b524fcf6bf2dbaf99df5156fc9e48",
+        "265e12431c425e417933ab8e03ab61e5864b524fcf6bf2dbaf99df5156fc9e48"
+      ]
+    },
+    {
+      "stage": "revised",
+      "length": 100,
+      "mode": "large",
+      "ids": [
+        "1KC5r9",
+        "Ayyj71"
+      ],
+      "capture": "desktop-recovery-de-revised-100-large-2026-12-22.png",
+      "contrast": "true",
+      "window": "640x520",
+      "label": "480x107",
+      "text": "475x107",
+      "button": "522x116",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "abe57604148a207ba46f221949f3c431b871fe8d000b1691d4ef1c75ab73e621",
+      "catalogue_sha256": "3b8d05bbfe3d5782bb5038a38077398dd6621bfd4b3f05b7b8fc418546cb2d05",
+      "png_sha256": [
+        "273db48573db96efe2e4af213939fd9f63fbb18fa396dd774061809879fd0b6b",
+        "07b843d75e0d805af2d52af9fa706d2484b7f5e3a2ae6361764778547c342746"
+      ]
+    },
+    {
+      "stage": "revised",
+      "length": 250,
+      "mode": "normal",
+      "ids": [
+        "Z210pY",
+        "eDjYlY"
+      ],
+      "capture": "desktop-recovery-de-revised-250-normal-2026-12-22.png",
+      "contrast": "false",
+      "window": "640x520",
+      "label": "320x54",
+      "text": "315x54",
+      "button": "362x64",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "abe57604148a207ba46f221949f3c431b871fe8d000b1691d4ef1c75ab73e621",
+      "catalogue_sha256": "3b8d05bbfe3d5782bb5038a38077398dd6621bfd4b3f05b7b8fc418546cb2d05",
+      "png_sha256": [
+        "135f5980418ecb20ae433aea8a978e7d841887dfcd76174b1966dd46e65f2f60",
+        "135f5980418ecb20ae433aea8a978e7d841887dfcd76174b1966dd46e65f2f60"
+      ]
+    },
+    {
+      "stage": "revised",
+      "length": 250,
+      "mode": "large",
+      "ids": [
+        "7M0J5O",
+        "xB8kES"
+      ],
+      "capture": "desktop-recovery-de-revised-250-large-2026-12-22.png",
+      "contrast": "true",
+      "window": "640x520",
+      "label": "480x80",
+      "text": "468x80",
+      "button": "522x90",
+      "inside_button": "true",
+      "inside_viewport": "true",
+      "passed": true,
+      "executable_sha256": "abe57604148a207ba46f221949f3c431b871fe8d000b1691d4ef1c75ab73e621",
+      "catalogue_sha256": "3b8d05bbfe3d5782bb5038a38077398dd6621bfd4b3f05b7b8fc418546cb2d05",
+      "png_sha256": [
+        "9866def4c7effdba6e9bfb4aeb7ab0cd60d9a0d2aaef21558edbe85be8db34da",
+        "7f7abca077bcc490a43d60dcfe087a323337be172c8fbc2f7e2808d7bcc9e048"
+      ]
+    }
+  ],
+  "results": "The original German 100-character selection exceeded its 85 pixel button by 22 pixels at 150 percent. The compact 250-character caption fit but the window exceeded 650 pixels in both large cases. A separate width check reproduced the latter twice. With shorter recovery and update text all eight final runs passed, at 640x520. Both versions (3 and 2, 300 and 200 bytes) had the same geometry in each run. Within each pair, window, text, label and button dimensions varied by zero pixels.",
+  "limits": "Programmatic selection against synthetic history. English remains the default test language. No independent reader, physical keyboard, live account, upload, export or installed package was used."
+}

@@ -53,6 +53,19 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<()
             CREATE INDEX IF NOT EXISTS pin_block_owner ON pin_blocks(scope,item);",
         )?;
     }
+    if version < 9 {
+        // A file and any number of enclosing folder pins may protect the same
+        // physical block. Copy the known owners in the schema transaction.
+        // Old databases cannot tell us about owners that were already lost.
+        tx.execute_batch(
+            "CREATE TABLE pin_block_owners (
+                scope TEXT NOT NULL, item TEXT NOT NULL, key TEXT NOT NULL,
+                PRIMARY KEY(scope,item,key)) WITHOUT ROWID;
+            INSERT INTO pin_block_owners(scope,item,key) SELECT scope,item,key FROM pin_blocks;
+            DROP TABLE pin_blocks;
+            ALTER TABLE pin_block_owners RENAME TO pin_blocks;",
+        )?;
+    }
     Ok(())
 }
 pub(super) fn validate(db: &Connection) -> Result<()> {
@@ -189,7 +202,7 @@ impl Store {
         }
         {
             let mut insert =
-                tx.prepare("INSERT OR REPLACE INTO pin_blocks(key,scope,item) VALUES(?1,?2,?3)")?;
+                tx.prepare("INSERT INTO pin_blocks(key,scope,item) VALUES(?1,?2,?3) ON CONFLICT(scope,item,key) DO NOTHING")?;
             for key in keys {
                 insert.execute(params![key, scope, item])?;
             }

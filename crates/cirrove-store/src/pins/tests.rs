@@ -140,3 +140,96 @@ fn blocks_cannot_be_protected_for_an_item_that_is_not_pinned() {
         "and leaves nothing behind either"
     );
 }
+
+#[test]
+fn overlapping_pins_keep_independent_owners_after_reopen_and_release() {
+    for (first, last) in [("folder", "child"), ("child", "folder")] {
+        let (temp, mut store) = store();
+        for item in [first, last] {
+            store
+                .pin("library", item, item == "folder", 61, 122)
+                .expect("pin")
+                .expect("fits");
+            assert!(
+                store
+                    .protect_blocks("library", item, &["aa".into()])
+                    .expect("protect")
+            );
+        }
+        drop(store);
+        let mut store = Store::open(temp.path().join("metadata.db")).expect("reopen");
+        assert_eq!(store.protected_blocks().expect("unique").len(), 1);
+        assert!(store.unpin("library", last).expect("release newest"));
+        assert_eq!(store.blocks_of("library", first).expect("survivor"), ["aa"]);
+        assert_eq!(store.reserved_bytes().expect("reservation"), 61);
+        assert!(store.unpin("library", first).expect("last owner"));
+        assert!(store.protected_blocks().expect("released").is_empty());
+    }
+}
+
+#[test]
+fn schema_eight_retains_recorded_blocks_and_rolls_back_a_failed_copy() {
+    for broken in [false, true] {
+        let (temp, mut store) = store();
+        let path = temp.path().join("metadata.db");
+        let pin = store
+            .pin("library", "child", false, 61, 122)
+            .expect("pin")
+            .expect("fits");
+        store
+            .db
+            .execute_batch(
+                "DROP TABLE pin_blocks;
+             CREATE TABLE pin_blocks (key TEXT PRIMARY KEY,scope TEXT NOT NULL,item TEXT NOT NULL);
+             CREATE INDEX pin_block_owner ON pin_blocks(scope,item);
+             INSERT INTO pin_blocks VALUES ('aa','library','child');
+             PRAGMA user_version=8;",
+            )
+            .expect("legacy layout");
+        if broken {
+            // SQLite allows a NULL text primary key on the legacy rowid table.
+            store
+                .db
+                .execute_batch("INSERT INTO pin_blocks VALUES (NULL,'library','child');")
+                .expect("invalid legacy key");
+        }
+        drop(store);
+        if broken {
+            assert!(Store::open(&path).is_err());
+            assert_eq!(crate::schema_version(&path).expect("schema"), 8);
+            let db = rusqlite::Connection::open(&path).expect("inspect");
+            let count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM pin_blocks INDEXED BY pin_block_owner",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("original table and index");
+            assert_eq!(count, 2);
+            assert!(db.prepare("SELECT * FROM pin_block_owners").is_err());
+            continue;
+        }
+        let mut store = Store::open(&path).expect("migrate");
+        assert_eq!(
+            crate::schema_version(&path).expect("schema"),
+            crate::SCHEMA_VERSION
+        );
+        assert_eq!(store.pins().expect("pins"), [pin]);
+        assert_eq!(
+            store.blocks_of("library", "child").expect("retained"),
+            ["aa"]
+        );
+        store
+            .pin("library", "folder", true, 61, 122)
+            .expect("pin")
+            .expect("fits");
+        store
+            .protect_blocks("library", "folder", &["aa".into()])
+            .expect("shared");
+        store
+            .protect_blocks("library", "child", &["bb".into()])
+            .expect("replacement");
+        assert_eq!(store.blocks_of("library", "folder").expect("old"), ["aa"]);
+        assert_eq!(store.blocks_of("library", "child").expect("new"), ["bb"]);
+    }
+}

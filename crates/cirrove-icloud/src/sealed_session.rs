@@ -119,15 +119,37 @@ impl SealedSessionVault {
     fn read_sealed(&self, credential_id: &str, key: &[u8; 32]) -> Result<SecretString> {
         let path = self.path();
         let meta = fs::symlink_metadata(&path).context("iCloud session file missing")?;
+        let expected_uid = fs::metadata("/proc/self")?.uid();
         if !meta.is_file()
             || meta.file_type().is_symlink()
             || meta.len() > MAX_SEALED_BYTES
             || meta.permissions().mode() & 0o077 != 0
-            || meta.uid() != fs::metadata("/proc/self")?.uid()
+            || meta.uid() != expected_uid
         {
             bail!("iCloud session file is not a private regular file");
         }
-        let bytes = fs::read(path).context("cannot read sealed iCloud session")?;
+        let file = File::open(&path).context("cannot read sealed iCloud session")?;
+        let open_meta = file
+            .metadata()
+            .context("cannot inspect open iCloud session file")?;
+        if !open_meta.is_file()
+            || open_meta.dev() != meta.dev()
+            || open_meta.ino() != meta.ino()
+            || open_meta.len() > MAX_SEALED_BYTES
+            || open_meta.permissions().mode() & 0o077 != 0
+            || open_meta.uid() != expected_uid
+        {
+            bail!("iCloud session file changed or is not a private regular file");
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, MAX_SEALED_BYTES + 1),
+            &mut bytes,
+        )
+        .context("cannot read sealed iCloud session")?;
+        if bytes.len() as u64 > MAX_SEALED_BYTES {
+            bail!("iCloud session exceeds sealed storage limit");
+        }
         if bytes.len() < MAGIC.len() + aead::NONCE_LEN + aead::AES_256_GCM.tag_len()
             || !bytes.starts_with(MAGIC)
         {

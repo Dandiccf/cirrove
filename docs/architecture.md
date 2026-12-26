@@ -60,7 +60,121 @@ requires no content download, per-file cache scan or extra database query.
 
 ## Identity and linked libraries
 
-A scope is `(account, provider, collection)`; Graph collections are drive IDs.
+An explicit OneDrive `item-access --groups` inquiry scans the same
+permission pages for the direct grant and candidate directory groups.
+For a paged result it [checks the listing again](compatibility.md#interpreting-onedrive-permissions)
+before aggregating the latest expiry per candidate and role. During
+the recheck each permission ID is paired with its reported inheritance
+source. A change to the source drive or item invalidates the listing.
+The comparison uses the current drive when the origin omits it and
+ignores names. The origin IDs stay inside the adapter. A
+101st eligible group discards the candidates without interrupting the
+direct inquiry. The adapter returns a deferred membership lookup bound
+to the selected item, account, drive and cancellation token. The service
+checks retention first. Only the remaining optional budget can start
+the tenant check and up to five sequential batches of 20 group IDs.
+They share one deadline and one token refresh after a 401. Each batch
+releases its request slot before the next. Responses must be complete
+and contain only distinct IDs from that batch. The adapter checks expiry
+again after the final response before selecting the strongest role.
+The final location checks
+still run if membership times out. The service never receives candidate
+IDs or uses group evidence to qualify a deletion. A paginated listing
+can still change between pages.
+
+Role inquiries and permanent deletion use the same metadata read for
+the selected item, intermediate folders and shortcuts. Each read checks
+the reported SharePoint tenant against the connection. The service uses
+checkout and pending update state only for the selected file. The route
+reads leave the index and cursor unchanged.
+
+For directory-backed Microsoft accounts, the same request expands
+the list item fields. When available, the adapter binds the reported
+rights to the item's tenant, drive, list entry and name. Only the
+resolved target supplies the add, edit and delete flags to the client.
+These observations stay out of the index. They cannot grant a write.
+A reported lack of delete rights vetoes both confirmation and dispatch.
+The path and scope can still identify a move source without exposing
+a deletion target.
+
+Before a local change on a writable Business or document library mount,
+the service resolves the journal identity of each affected item. A local
+object awaiting its first upload has no remote ID. The service skips
+the remote read for that object. When an unacknowledged replacement has
+taken an existing item's path, the journal follows the pending operation
+base chain to the replaced remote target rather than checking the
+retired or temporary source. For a remote item, a fresh observation
+uses the resolved account, collection and item. Each read has a 2.5
+second deadline. No journal or projection lock spans the lookup.
+The service rechecks the local binding and resolved target after
+acquiring the edit lease or at journal publication.
+
+| Local action | Reported right checked |
+| --- | --- |
+| Create a file or directory | Add on parent |
+| Writable open, pathname truncation | Edit on item |
+| Rename a file in place with reported SharePoint rights | Edit and Delete on file, Add on current parent |
+| Move across folders | [Edit and Delete on source, Add on destination](benchmarks/microsoft-folder-relocation-2026-12-24.md#cross-parent-results) |
+| Replace another file by rename | Delete on source, edit on victim |
+| Unlink or remove an empty directory | Delete on item |
+
+The OneDrive adapter leaves both mounted folder relocation capabilities
+disabled. FUSE returns EOPNOTSUPP before checking item rights for a
+folder rename or a move of a folder. The worker's ability to validate
+a queued folder operation does not enable it on the mount. When a
+source rights mask is present, the worker checks [Edit and Delete
+on the source and Add on the current parent](benchmarks/microsoft-folder-relocation-2026-12-24.md#individual-rename-rights-result)
+even for a folder rename. [Direct Write on a child alone was
+insufficient](benchmarks/microsoft-folder-relocation-2026-12-24.md#separate-grants-result).
+
+An explicit negative returns EACCES. Missing flags, timeout, temporary
+unavailability and throttling preserve local writeback. They do not
+authorise a cloud request. The worker still applies the existing
+dispatch checks. The local check does not revoke open descriptors.
+
+FUSE modes describe local writeback. They cannot express separate add,
+edit and delete rights on one directory. A [two-account test](benchmarks/microsoft-move-rights-2026-12-24.md#creation-result)
+shows why the client must distinguish a local close from remote delivery.
+
+The manager echoes the checked `item-access` request as `inquiry` on
+success. For a move comparison the CLI supplies the source engine ID
+as `expected_engine` on the second inquiry. The manager checks it
+before resolving the destination and checks the active engine again
+after network I/O. This comparison carries no authority for a write.
+
+For writable OneDrive access inquiries and checked permanent deletion,
+the manager captures the writeback projection revision before resolving
+the path. If local publication advances during the remote checks, it
+walks the path again using indexed data and the current projection.
+The node, scope, traversed folders and shortcut route must still match.
+A missing or over-limit cached listing stops the check. The mount root
+uses the configured drive and root directly. The manager checks the
+writer identity and revision again before returning the role or handing
+off deletion. No projection lock spans a provider request.
+
+A scope identifies the account, provider and collection. Graph collections
+are drive IDs. The engine checks the account and provider even for local
+status, recovery names and pins. Linked drives can share an engine. A pin
+whose stored scope cannot be attributed to the engine stays in the store
+and counts toward reserved space, but is omitted from the pin listing.
+
+For file manager status, `paths-selected` takes a `selection` with
+account, provider, drive, root, mount and label plus an ordered `paths`
+array. The daemon checks every path against the selected mount before
+and after resolution and requires the same engine throughout.
+`paths-cached-selected` confines that lookup to the local index and
+writable overlay. An empty path denotes the mount root.
+
+The desktop sends `pin-selected` with the selected account ID, label,
+provider, primary drive, root, mount path and relative file or folder
+path. Files, Dolphin, Strata and Folio also send `unpin-selected` to release a pin.
+Before and after path resolution, the service checks the active mount,
+including any newly mounted child covering that path. It keeps the
+same engine and checks the mount mode before applying the action.
+A shortcut may still resolve into a linked drive. Clients never retry
+these verbs as `pin` or `unpin` with older services. The selection binds
+the mount. The item at the relative path can still change.
+
 Item IDs are identity, while names and parents are mutable presentation. A shortcut
 retains its target drive/item and target kind. Duplicate projections receive distinct
 inodes, while cached bytes share the same remote identity and version. Directories
@@ -160,10 +274,53 @@ and limits traversal to 256 roots. Projected ancestry detects cycles and excessi
 depth. Invalid/cyclic entries currently produce generic projection warnings; polished
 per-entry UI feedback is future work.
 
+Each active feed owns its displayed health. Removing a feed cancels its
+worker and drops the status under the same lock. A replacement for the
+same collection gets a new cancellation token. The store checks the old
+worker's token again after acquiring the database write gate so a queued
+status update cannot overwrite a newer worker's record. Status updates
+release the feed lock before waiting for SQLite. Transition logging compares
+completed polls so an unchanged failure stays quiet and recovery is logged once.
+
+A mounted OneDrive account reports `linked_updates_unavailable` when the
+primary feed is ready and the only failures are unavailable linked feeds.
+The window and tray receive this state through the existing account status
+and event fields. The service keeps mount errors and sign-in failures ahead
+of this warning. An unavailable feed can mean either a denied request or a
+missing resource, so the warning makes no claim about individual file access.
+
 A failed linked-drive feed does not stop the primary drive. Cached metadata remains
 last-known data. A folder shared without permission to enumerate its entire backing
 drive may need foreground directory requests; this case is not claimed as verified
 until tested with a real tenant. A cache is not proof of current remote authorization.
+
+### Offline pin downloads
+
+Pin admission keeps the larger of two amounts outside the reservation
+budget. The first is ten percent of the configured cache with a 32 MiB
+floor. The second is the staging capacity for streamed reads plus one
+4 MiB block and its 32-byte digest. A small allowance can leave zero
+pinnable bytes. Existing reservations survive a lower limit. The service
+reports zero free pin space when existing reservations exceed that limit.
+
+The minimum reservation covers the stored size of all selected indexed
+files. A larger explicit minimum can reserve extra space. The folder job
+tracks logical bytes separately so neither digests nor extra space count
+as bytes to download.
+
+An active download holds a temporary reference for each block until
+the engine publishes its durable pin registration. Overlapping downloads
+hold separate references. Eviction takes a snapshot of both temporary
+and registered blocks. Reads from memory must restore a missing disk
+copy before the block can be counted. Registration and cache publication
+locks are released before provider I/O.
+
+When a range request fails, the job reports failure and registers only
+completed blocks. The incomplete file does not count as finished. An
+explicit stop releases the job's pin. An interrupted process can lose
+temporary references before the durable registration. On startup and
+during eviction, the disk total already includes resident pinned blocks,
+so only the unfilled part of the reservation is subtracted from capacity.
 
 ## Mounted iWork document presentation
 
@@ -282,7 +439,12 @@ jointly retain the existing snapshot reservation until their files close. Cached
 decoding only the first matching identity. It shares directory visibility and
 observation ordering with READDIR, including renamed, moved and absent entries.
 An unknown directory is fetched through the existing coalescing gate; a known
-absent name returns ENOENT without a provider call. Duplicate names retain the
+absent name returns ENOENT without a provider call. A completed feed can
+omit a shared folder below a private parent. When a folder exists only
+as a foreground observation, LOOKUP and READDIR require a directory
+snapshot before reporting absence. An empty snapshot is sufficient.
+See the [filtered OneDrive trial](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results).
+Duplicate names retain the
 listing's identity tiebreak and can require work over matching stale observations.
 First-time directory fetches and active-directory refreshes now stage each provider
 page in a connection-owned [SQLite TEMP database](https://www.sqlite.org/tempfiles.html#temp_databases). No main-database transaction or
@@ -327,6 +489,14 @@ and data. Concurrent opens and rollback across schemas 3 and 4 have regression
 coverage. Schema 6 adds a covering revision index for invalidation marks. Binaries
 supporting earlier schemas reject schema 6; deployment rollback must preserve a
 compatible metadata backup rather than attempting an in-place downgrade.
+
+Metadata schema 9 records each protected cache block under every pin
+that fetched it. The key is the serialized scope, pin item and block
+key. A recursive pin and a direct pin can share the same bytes across
+two shortcuts. Each retains its reservation. Eviction uses the union
+of protected block keys, so a physical block counts once. Replacing
+or releasing one pin affects only its own rows. Migration copies the
+recorded owners in the same transaction as the schema version.
 
 The initial WAL transition retries SQLITE_BUSY within a three-second total
 deadline before beginning migration. Concurrent journal-mode lock upgrades can
@@ -374,6 +544,10 @@ attempts; lock and transport errors return to the caller. The shared account bro
 serializes refresh, checks the refreshed Graph identity and persists rotation before returning a new access token. Delayed 401s
 invalidate only the rejected token, not a newer grant.
 
+On initial OAuth credential lookup, a keyring read error leaves the broker
+empty and returns a retryable availability error. The next attempt reads
+the keyring again. A successful lookup with no entry requires sign-in.
+
 A daemon ownership lock prevents competing managers. Per-account leases cover its
 worker and filesystem lifetime. Reauthentication first disables that account and
 waits for its lease. It verifies the same identity before replacing credentials.
@@ -406,8 +580,65 @@ Per account, there are four foreground metadata slots, four content slots, two
 upload slots and one background metadata slot. Transfers cannot occupy directory
 request slots. Upload fragments are bounded to 5 MiB and use a separate client that
 neither follows redirects nor sends Graph bearer tokens to session URLs.
-429/503 cooldown applies across metadata, download and upload operations. Requests and
-credential operations have finite deadlines; account cancellation interrupts them.
+For a fresh replacement of 1 byte to 320 KiB on a drive other than the
+mounted drive, the worker can supply the sealed payload at the start.
+The adapter checks the byte
+count and SHA-256, then confirms the target identity, ETag, checkout,
+tenant and retention policy. Only a Business target with positive
+matching tenant evidence uses a conditional Graph content PUT in this
+path. A successful response must identify the original file, parent
+and name, the intended size and a different ETag. Uncertain replies
+require reconciliation. See the [Business trial](benchmarks/microsoft-conditional-content-2026-12-24.md).
+The decision precedes dispatch. A failed session never triggers a
+second transport and existing session checkpoints retain their protocol.
+
+OneDrive replacement sessions use the upload slot for a Graph metadata
+read before each fragment and again before final commit. The original
+drive, item, ETag and ordinary file type must still match. The name and
+parent must match the session's initial observation. After session loss,
+a replacement with the original ETag must match the saved location during
+reconciliation and again before opening another session. The worker keeps
+the old checkpoint until it saves the new one. An inconclusive inspection
+cannot authorize a new replacement session. For a new file
+the worker reads the parent in its own drive before opening a session and
+before each fragment, including after resume. Empty files need only one
+metadata read before the conditional PUT. The worker checks the parent
+for a create and the existing item for a replacement.
+For replacements the same read requests publication and SharePoint IDs.
+On directory accounts, the worker also requests the SharePoint list
+item and its permission mask in these metadata reads. A verified denial
+of Edit stops a replacement, including a resumed fragment or final
+commit. A failed replacement retains the permission reason and stage.
+Only a verified absence of Edit sets the optional journal flag
+`missing_edit_right`. Older rows and generic refusals omit it. It
+describes the current step, never earlier ranges or the whole session.
+A denial of Add stops a create. Before a queued rename, move
+or recycle, the worker checks Edit for a same-parent rename. For a
+file with reported rights it also checks Delete on that file and Add
+on the current folder. It checks Delete on
+the source for moves and recycling, and Add on a move destination.
+The worker uses the same item binding checks as the access inquiry.
+An omitted mask leaves the existing policy and conditional requests
+in place. A malformed or mismatched mask stops dispatch.
+A reported checkout must match the connection's Graph user and any
+reported tenant. A published file with a checkout user UUID is held
+even if that ID matches. Only the checkout level permits a match.
+Business and library mounts check this in the existing admission read.
+Queued relocation and recycle operations request publication on the
+existing source probe and reject an unmatched checkout before dispatch. An unresolved checkout stops the transfer until an
+explicit retry. The holder is compared in memory and excluded from
+journal checkpoints, requests to the upload session and diagnostics.
+The same comparison supplies `checkout_blocks_replacement` on explicit
+`item-access` replies for checked-out versioned files. Absence of the
+field conveys no decision. The diagnostic is never reused at dispatch.
+The configured manager uses one OneDrive adapter per running connection
+for both reading and writing. Reopening its writer on remount preserves
+the request budget, token broker and 429/503 retry interval while opening
+a new journal context. Another connection has its own adapter.
+Graph metadata and write requests check the interval before and after
+token acquisition. Session ranges and Business or library commits check
+again after reading the destination. A request already in flight can
+still finish after another request starts the interval.
 The scheduler distinguishes authentication, permissions, missing items, expired
 cursors, throttling and transient failures, and uses bounded backoff with jitter.
 
@@ -440,7 +671,9 @@ Session creation coalesces without keeping the residency map locked during I/O.
 Existing versioned disk blocks and publication/recovery rules are unchanged.
 
 The experimental OneDrive session establishes its first range with the existing
-Graph before/after checks, then retains the content origin's own strong HTTP ETag.
+Graph before/after checks. Both responses must still identify an ordinary
+file with the selected revision. A package, a shortcut or a malformed file
+field fails this check. The session then retains the content origin's own strong HTTP ETag.
 Later ranges and streamed windows send If-Match and check the effective resource,
 returned strong tag, exact range, identity encoding and body length. A rejected/expired URL, changed
 resource or changed validator triggers coalesced revalidation of the original
@@ -665,6 +898,17 @@ and original ETag before issuing a conditional DELETE; a fabricated local file t
 cannot turn this path into recursive folder deletion. Shortcuts and root changes
 are rejected by the current mutation contract.
 
+In the development OneDrive adapter, the worker reads the source by
+drive and item ID before each ordinary rename, move or removal. It checks
+the returned drive, item, name, parent, kind and ETag. For moves between
+folders it also reads the destination ID in the same drive and requires
+an ordinary folder. A same-parent file rename with reported rights
+uses the same destination check. Folder renames and same-parent
+renames without a source mask skip the second read. Removing
+a folder requires an empty children response without a continuation.
+The final conditional request still decides write access. These reads
+cannot prevent an intervening change to a destination or its children.
+
 Upload-journal schema 3 introduced namespace records and a shared sequence/resource queue.
 Metadata changes cannot overtake pending uploads on the same remote identity;
 source/destination name reservations also order colliding creates and moves.
@@ -691,15 +935,55 @@ ordinary act of creating a folder and changing their mind.
 
 After interruption, a namespace operation requires verification. A matching immutable
 item at the requested new name/parent can complete a lost rename/move response.
-An unchanged original revision permits a new conditional attempt. A missing item
+For OneDrive, the original type must still match before a retry or
+acknowledgement. A package projected as a folder for browsing cannot
+serve as evidence for an ordinary folder change. A missing drive ID
+leaves reconciliation indeterminate. An unchanged original revision
+permits a new conditional attempt. A missing item
 alone does not establish deletion. A provider may now reserve an exact item identity
 through `prepare_mutation`; the worker stores that account + collection + item identity
 in the journal before the first mutation. A missing prepared create is therefore
 uncommitted and can retry with the same identity, while an unidentified legacy folder
 creation can still enter `NeedsReview`.
+
+For OneDrive folder creation the adapter checks the receiving folder
+before POST. A transient failure of that read defers preparation.
+A denied read records `create_not_sent` with the failed journal entry.
+An explicit retry consumes this marker in the same transaction that
+returns the operation to Pending. Legacy records without the marker
+require verification. A lost POST response can never set the marker.
+Without an exact prepared identity, an uncertain creation requires review.
+
+For a new OneDrive file the upload journal records the same marker
+only for a failure before dispatch when the
+attempt has no session, transferred bytes, remote receipt or identity
+handoff. A transient failure, including a cooldown already in effect
+before the read, instead delays dispatch. An explicit retry
+consumes the marker before rechecking the folder and requesting creation
+with conflict handling set to fail. A later lost response still requires
+verification.
+
+OneDrive reports a fresh file or folder creation's read-only phase
+through a mutable `CreateDispatch` borrowed for the duration of a
+single call. Before the first poll, the worker can still account for
+an unsent fresh create. It clears this initial signal when polling
+starts. The worker can inspect the provider signal after cancellation or timeout
+drops the future, including during the parent GET. The adapter checks
+for a new account cooldown after obtaining credentials, including
+after a 401 refresh. The adapter clears
+the signal before polling the first mutating HTTP request. This rule
+also covers upload session allocation. Other providers default to
+unknown dispatch. A restart cannot infer this signal from a missing
+session or receipt.
+
 HTTP success is required for a confirmed deletion receipt. File DELETE uses the
 provider's recycle-bin behavior; it is not permanent deletion or local POSIX rmdir.
-Nothing in the tree deletes permanently, and no setting makes the default do so.
+Permanent deletion uses a separate explicit action outside the ordinary
+journal path. OneDrive requires the service's original dispatch deadline
+for token acquisition and any retry after HTTP 401. The deadline stops
+new attempts. It does not cancel a POST already submitted to the HTTP
+client. A throttled response updates the shared interval and leaves the
+deletion outcome uncertain. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 
 Google's mutation adapter implements exact-ID conditional folder relocation and
 observed-empty folder trash. The latter lists
@@ -721,6 +1005,13 @@ offers permanent deletion instead, which is safe and still not accurate about
 where the file goes; [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md) records
 that gap and why permanent deletion needs a control verb rather than a filesystem
 call.
+
+For OneDrive, the service checks the selected path against its active
+mount list before and after a role inquiry. A nested mount can cover the
+selection while the parent remains active. Before permanent deletion,
+the service rechecks the engine, writer ownership and visible mount after
+the Graph checks within the original deadline. No status lock spans a
+provider call. A change after the last check can still race dispatch.
 
 Experimental writable mounts now connect regular-file rename/move to this worker.
 Experimental FUSE also supports folder creation and dependent child destinations
@@ -1168,6 +1459,14 @@ and office save patterns, and broader real-provider replacement/cleanup acceptan
 remain open. Write-enabled accounts use this path in ordinary mounts.
 
 ## Rescue of refused editor replacements
+
+Before resolving a failed OneDrive Business or document library save,
+the manager reads the copy destination by ID on the save's own drive.
+This applies to both failed creates and replacements. It shares the
+two-second lookup budget with the original file check. An inaccessible
+folder, a non-folder or a reported lack of Add leaves the original
+export ID intact. A missing mask leaves the upload decision to the
+worker and provider. The manager rechecks the mount after these reads.
 
 Keep-both moves the current local stream to an independent Create without
 rebinding open descriptors. An atomic editor replacement has two provider

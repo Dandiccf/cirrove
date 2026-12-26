@@ -296,7 +296,10 @@ fn read_only_account(state: &Path, label: &str) -> Result<accounts::Account> {
         .find(|a| a.label == label)
         .context("unknown account")
 }
-fn test_account(state: &Path, label: &str) -> Result<accounts::Account> {
+fn test_account(state: &Path, label: &str) -> Result<(accounts::Account, File)> {
+    // Match update_enabled's lock order. Keep the selection stable until
+    // we own the account, then release settings before any provider work.
+    let _settings = accounts::config_lock(state)?;
     let account = accounts::Settings::load(state)?
         .accounts
         .into_iter()
@@ -310,14 +313,14 @@ fn test_account(state: &Path, label: &str) -> Result<accounts::Account> {
             "disable this validation account before the check; use a separate account state to keep ordinary mounts running"
         );
     }
-    Ok(account)
+    let operation = accounts::account_operation(state, &account.id)?;
+    Ok((account, operation))
 }
 
 /// Explicit write grant and an idle isolated account are both required. The test
 /// folder and local receipts remain for review, including after a failed check.
 pub async fn onedrive_uploads(state: &Path, label: &str) -> Result<()> {
-    let account = test_account(state, label)?;
-    let _operation = accounts::account_operation(state, &account.id)?;
+    let (account, _operation) = test_account(state, label)?;
     let _owner = accounts::account_lock(&state.join("accounts").join(&account.id))?;
     let run = uuid::Uuid::new_v4();
     let directory = state.join("write-checks").join(run.to_string());
@@ -549,6 +552,8 @@ mod tests {
     #[tokio::test]
     async fn validation_refuses_legacy_grants_enabled_accounts_and_competing_owners() {
         let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        crate::private_dir(&state).unwrap();
         let id = "00000000-0000-4000-8000-000000000001";
         let mut settings = serde_json::json!({"version":1, "accounts":[{
             "id":id, "label":"fixture", "registration":{"client_id":id,"authority":"common"},
@@ -558,37 +563,37 @@ mod tests {
         }]});
         let save = |settings: &serde_json::Value| {
             std::fs::write(
-                temp.path().join("accounts.json"),
+                state.join("accounts.json"),
                 serde_json::to_vec(settings).unwrap(),
             )
             .unwrap()
         };
         save(&settings);
-        let loaded = accounts::Settings::load(temp.path()).unwrap();
+        let loaded = accounts::Settings::load(&state).unwrap();
         assert_eq!(loaded.accounts[0].access, AccessMode::ReadOnly);
         assert!(
-            onedrive_freshness(temp.path(), "fixture")
+            onedrive_freshness(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("--write-access")
         );
         assert!(
-            onedrive_notifications(temp.path(), "fixture", true, true)
+            onedrive_notifications(&state, "fixture", true, true)
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("--write-access")
         );
         assert!(
-            onedrive_uploads(temp.path(), "fixture")
+            onedrive_uploads(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("--write-access")
         );
         assert!(
-            onedrive_mutations(temp.path(), "fixture")
+            onedrive_mutations(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -598,28 +603,28 @@ mod tests {
         settings["accounts"][0]["enabled"] = true.into();
         save(&settings);
         assert!(
-            onedrive_freshness(temp.path(), "fixture")
+            onedrive_freshness(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("disable")
         );
         assert!(
-            onedrive_notifications(temp.path(), "fixture", true, true)
+            onedrive_notifications(&state, "fixture", true, true)
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("disable")
         );
         assert!(
-            onedrive_uploads(temp.path(), "fixture")
+            onedrive_uploads(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("disable")
         );
         assert!(
-            onedrive_mutations(temp.path(), "fixture")
+            onedrive_mutations(&state, "fixture")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -627,18 +632,30 @@ mod tests {
         );
         settings["accounts"][0]["enabled"] = false.into();
         save(&settings);
-        let _owner = accounts::account_lock(&temp.path().join("accounts").join(id)).unwrap();
-        assert!(onedrive_freshness(temp.path(), "fixture").await.is_err());
-        assert!(onedrive_uploads(temp.path(), "fixture").await.is_err());
-        assert!(onedrive_mutations(temp.path(), "fixture").await.is_err());
+        // A settings change can re-enable or replace the chosen connection.
+        let changing = accounts::config_lock(&state).unwrap();
+        assert!(test_account(&state, "fixture").is_err());
+        drop(changing);
+        let selected = test_account(&state, "fixture").unwrap();
+        assert!(accounts::config_lock(&state).is_ok());
+        assert!(accounts::set_enabled(&state, "fixture", true).is_err());
+        assert!(test_account(&state, "fixture").is_err());
+        drop(selected);
+        accounts::set_enabled(&state, "fixture", true).unwrap();
+        assert!(test_account(&state, "fixture").is_err());
+        accounts::set_enabled(&state, "fixture", false).unwrap();
+        let _owner = accounts::account_lock(&state.join("accounts").join(id)).unwrap();
+        assert!(onedrive_freshness(&state, "fixture").await.is_err());
+        assert!(onedrive_uploads(&state, "fixture").await.is_err());
+        assert!(onedrive_mutations(&state, "fixture").await.is_err());
         assert!(
-            onedrive_notifications(temp.path(), "fixture", true, true)
+            onedrive_notifications(&state, "fixture", true, true)
                 .await
                 .is_err()
         );
-        assert!(!temp.path().join("write-checks").exists());
-        assert!(!temp.path().join("namespace-checks").exists());
-        assert!(!temp.path().join("notification-checks").exists());
-        assert!(!temp.path().join("freshness-checks").exists());
+        assert!(!state.join("write-checks").exists());
+        assert!(!state.join("namespace-checks").exists());
+        assert!(!state.join("notification-checks").exists());
+        assert!(!state.join("freshness-checks").exists());
     }
 }

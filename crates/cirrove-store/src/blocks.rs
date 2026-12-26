@@ -20,6 +20,8 @@ impl BlockIndex {
     /// Call from a blocking worker. Hold one open for the process lifetime so
     /// that per-operation connections never checkpoint and unlink the log.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        crate::ensure_private_database_file(path)?;
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
         // Losing the most recent rows to a power failure costs nothing: the

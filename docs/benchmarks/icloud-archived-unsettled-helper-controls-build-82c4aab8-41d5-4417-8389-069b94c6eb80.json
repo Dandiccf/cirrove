@@ -1,0 +1,112 @@
+{
+  "CARGO_BUILD_JOBS": 4,
+  "CARGO_TARGET_DIR": "/home/dandiccf/Storage/cirrove-target-numbers-atomic-postflight-reader-20261007-v1",
+  "Root_W_source_differences": [
+    "scripts/install-preflight.py",
+    "scripts/test-package-switch-preflight.py"
+  ],
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/archive-build-82c4aab8-41d5-4417-8389-069b94c6eb80",
+  "TMPDIR": "/home/dandiccf/Storage/ct/archive-build-82c4aab8-41d5-4417-8389-069b94c6eb80",
+  "active": false,
+  "active_measurement": false,
+  "archive_SQL_opened": false,
+  "arms": [
+    "old mandatory-operation omission desired RED1",
+    "corrected full9 GREEN",
+    "normal-features helper build"
+  ],
+  "command": [
+    "/usr/bin/python3.14",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/build_archived_helper_once_v2.py",
+    "--inputs",
+    "ROOT_APPROVED_BUILD_INPUTS400",
+    "--sha256",
+    "ROOT_EXACT_INPUT_SHA"
+  ],
+  "current_Root_HEAD": "f1e13755dbc56239c5db576fa036bee8bff7803c",
+  "current_fullcheck": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/install-preflight-attached-unitpath-regression-20261008-private-v1/root-fullcheck-execution-v1/terminal-v1.json",
+    "sha256": "c6d6b8786072df0fc095751ed6017af16e90982cef5efc6a4b48cadf27952329",
+    "size": 1693
+  },
+  "current_fullcheck_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/install-preflight-attached-unitpath-regression-20261008-private-v1/root-fullcheck-execution-v1/audit-independent-fullcheck-terminal-v1.json",
+    "sha256": "068af5e2f9b6c23aff26db643560408ef29c08963083f3c2d1be5d2b0cbf767f",
+    "size": 10165
+  },
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/build_archived_helper_once_v2.py",
+    "sha256": "51e8601e0b76acdcb567f7463a2c912fd2140f5e3c235dbfbf2060b55abc62b0",
+    "size": 13637
+  },
+  "duration_limits": {
+    "GREEN": 900,
+    "RED": 900,
+    "build": 900,
+    "cleanup_each": 10,
+    "metadata": 30
+  },
+  "endpoint": "specific runtime assertion RED101, same positive/full9 GREEN, normal[] frozen ELF and all original compiler groups closed",
+  "expected_commands": 4,
+  "helper_source": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/main-v9-archived-unsettled-authority.rs.proposed",
+    "sha256": "5af51704790361d7342d9cac43c9b42889ce8558a0b7145622b78ae6b5a74627",
+    "size": 37755
+  },
+  "historical_W_HEAD": "90c5b83e8870cbf7d7779177eb6dbffd4c9b3864",
+  "installation_credit": false,
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/build-approved-authorities-v1/installed-baseline-v1.json",
+    "sha256": "7dbf400c3b810c26c92c0ec2f03b750675c82774c44a9e4ee84dcd3f54ae964a",
+    "size": 9369
+  },
+  "manifest": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/Cargo-v9.toml.template",
+    "sha256": "728b700d52935321bfa84d6b6ba827d9a4cbf4cb33a35b2d6e63bb48a00119b7",
+    "size": 920
+  },
+  "mutant_source": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/main-v9-missing-operation-omission.rs.proposed",
+    "sha256": "c9c54da614a4ea53e61c7b77fc35afcef379ebc13fbc1dabb99ab295af3f9db1",
+    "size": 37769
+  },
+  "prediction": "Old policy fails exactpositive because known d7lock does notexist; corrected registered absence passes under mandatory leases and refuses all other missing/appearing/rebound locks.",
+  "provider_calls": 0,
+  "python": {
+    "path": "/usr/bin/python3.14",
+    "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c",
+    "size": 14424
+  },
+  "question": "Does the exact registered legacy missing-operation policy require all mandatory owners while allowing only known d7 absence, without creating a lock?",
+  "run": "82c4aab8-41d5-4417-8389-069b94c6eb80",
+  "source_count": 573,
+  "status": "closed_synthetic_archived_helper_build",
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/archived-unsettled-compatibility-private-v1/build-execution-82c4aab8-41d5-4417-8389-069b94c6eb80/terminal-v1.json",
+    "sha256": "f0aa2f63b2e388a4be51ebd057a68a822a7b41785225653345efbc78b5432d72",
+    "size": 160677
+  },
+  "toolpins": {
+    "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "sha256": "da77c8b33849312255ccde3179198ada4c8deb370488d050286146b1d1b27e14",
+      "size": 40680304
+    },
+    "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc",
+      "sha256": "859254978c0a0402c32f949f6de0d99aee73be8d15f45aac00ae1448aac51e74",
+      "size": 645952
+    },
+    "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustdoc": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustdoc",
+      "sha256": "3ff7fed6d1064d8d75d24ae8beff9fe1d68031d3d819966481d22c3c9002b709",
+      "size": 12803440
+    }
+  },
+  "version": 1,
+  "workspace_lock": {
+    "path": "/home/dandiccf/Storage/cirrove-numbers-atomic-postflight-reader-20261007-v1/Cargo.lock",
+    "sha256": "e9ab3da569a22fa74433b21e3f42bd2bf8cbe54e12c734ea0901cc4228dc646c",
+    "size": 114256
+  }
+}

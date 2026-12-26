@@ -30,8 +30,13 @@ fn daemon_storage_format_reports_compiled_constants_without_state_initialization
     );
     assert!(output.stderr.is_empty());
     let reply: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    // The registered current journal writer format is20; this baseline test
-    // intentionally calls no new API so it compiles against original source.
+    // A daemon format bump must travel with the package-switch policy.
+    let policy: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packaging/developer-install-policy.json"
+    ))?;
+    for field in ["journal_schema", "metadata_schema"] {
+        assert_eq!(reply[field], policy[field], "{field}");
+    }
     assert_eq!(
         reply,
         serde_json::json!({

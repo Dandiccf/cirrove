@@ -1,0 +1,36 @@
+{
+  "question": "Can the released icons be identified in a launcher, dock, local software centre and symbolic GTK presentation, and does Orca announce keyboard navigation?",
+  "arms": [
+    "Orca 51.2 with synthetic GTK accounts",
+    "tint2 and rofi",
+    "GNOME Software local metainfo",
+    "symbolic icon in two GTK foreground colours"
+  ],
+  "prediction": "Expect distinct spoken names for adjacent controls, the Cirrove mark in each shell surface and two distinct foreground colours. The software-centre preview may lack a remote catalogue icon.",
+  "endpoint": "Orca debug speech output during Tab and Shift+Tab navigation, visual inspection of isolated X11 screenshots. No audio-quality or independent visual acceptance claim.",
+  "command": "Private Xvfb with Openbox and isolated session bus inside bwrap --unshare-all, cirrove-desktop --demo, orca --debug-file, xdotool key Tab, rofi -show drun -show-icons -filter Cirrove, tint2, gnome-software --show-metainfo on installed desktop metadata.",
+  "binary_sha256": {
+    ".local-build/m5-051/debug/cirrove-desktop": "2d10df0adb0ee3363511f481d660a8d2fdbef4f1449b0d8c37626d6b05e94c48",
+    ".local-build/accessibility-dec22/root/usr/bin/orca": "39faab4f783039bd424df7e4898703a8e33e5a416eef91c57a20ce1241400255"
+  },
+  "TMPDIR": ".local-build/desktop-surface-tmp-dec22",
+  "SQLITE_TMPDIR": ".local-build/desktop-surface-tmp-dec22",
+  "filesystem": "btrfs",
+  "expected_duration_seconds": 180,
+  "active_measurement": false,
+  "state": "finished",
+  "registered_before_run": true,
+  "observations": {
+    "orca": "Orca SPEECH OUTPUT in the X11 demo with twelve Tab presses identified Work documents, Unmount, Personal files, Mount, Open in Files (grayed), Recent activity (five items) and individual filenames and statuses. Shift+Tab from Old draft.md returned to Budget.xlsx and announced saved here, upload failed. Speech generation only. No human listening or independent visual review.",
+    "launcher": "rofi drun showed the Cirrove tile beside its name. The tint2 dock showed the matching pinned and running icons.",
+    "software": "GNOME Software --show-metainfo showed a generic gear with installed 0.5.0 metadata. Adding only the stock icon fixed the preview. Repeated successfully with the working 0.5.1 XML. The packaging assertion failed before adding the icon. Local preview only, no remote catalogue or Flatpak plugin.",
+    "symbolic": "GTK 4 Gtk.Image at 64px resolved io.github.Dandiccf.Cirrove-symbolic in both CSS foreground colours (#b00035 on white and #00c0ff on black).",
+    "setup": "The first virtual display failed to start. Retried with Xvfb GLX disabled, Mesa EGL and GTK Cairo rendering. No host session inputs."
+  },
+  "screenshots": {
+    "desktop-launcher-2026-12-22.png": "bd43877264ff6ce9cffe7939e4b67c26c4f6afe65af8419d2bb39fe3c545372a",
+    "desktop-before-2026-12-22.png": "0a8ab470a4ab996ccae8a0a1175d15aec9c27f1641709b347c07a4d40bbedda6",
+    "desktop-after-2026-12-22.png": "9c424d91a051cea2b774304545a49ffb9c6d8834bd62fd788c075801d50b9c8b",
+    "desktop-symbolic-2026-12-22.png": "5f69ebb236ee8409a7400765ec4c5ec7a5f84a6800784eb6a83981589e040780"
+  }
+}

@@ -1,6 +1,9 @@
 //! Durable namespace execution; ordinary account mounts remain read-only.
 use crate::journal::{JournalError, MutationState, UploadJournal};
-use cirrove_core::mutation::{MutationError, MutationProvider, MutationReconciliation};
+use cirrove_core::mutation::{
+    MutationError, MutationIntent, MutationProvider, MutationReconciliation,
+};
+use cirrove_core::upload::CreateDispatch;
 use cirrove_core::{CancellationToken, ProviderError};
 use std::{
     future::Future,
@@ -88,6 +91,9 @@ impl MutationWorker {
                             MutationState::Conflict
                         }
                         MutationError::Invalid
+                        | MutationError::MetadataRestricted
+                        | MutationError::DeletionRestricted
+                        | MutationError::RetentionUnavailable
                         | MutationError::Unsupported(_)
                         | MutationError::Quota
                         | MutationError::InsufficientStorage
@@ -128,16 +134,58 @@ impl MutationWorker {
             ))
             .await
         } else {
-            self.remote(self.provider.mutate_operation(
-                &operation,
-                &record.request,
-                record.prepared_item.as_deref(),
-                &self.cancel,
-            ))
-            .await
-            .map(MutationReconciliation::Applied)
+            // A cancellation between preparation and the first poll
+            // cannot have sent an unprepared folder creation.
+            let mut dispatch = if record.prepared_item.is_none()
+                && matches!(record.request.intent, MutationIntent::CreateFolder { .. })
+            {
+                CreateDispatch::Checking
+            } else {
+                CreateDispatch::Unknown
+            };
+            let result = self
+                .remote(async {
+                    dispatch = CreateDispatch::Unknown;
+                    self.provider
+                        .mutate_tracking_create(
+                            &operation,
+                            &record.request,
+                            record.prepared_item.as_deref(),
+                            &self.cancel,
+                            &mut dispatch,
+                        )
+                        .await
+                })
+                .await;
+            match result {
+                Err(MutationError::Uncertain) if dispatch == CreateDispatch::Checking => {
+                    Err(MutationError::CreateNotSent(ProviderError::Unavailable))
+                }
+                other => other.map(MutationReconciliation::Applied),
+            }
         };
         let (state, issue) = match result {
+            Err(MutationError::CreateNotSent(reason)) => {
+                let delay = match &reason {
+                    ProviderError::Throttled(delay) => {
+                        Some(delay.saturating_add(Duration::from_secs(1)))
+                    }
+                    ProviderError::Unavailable | ProviderError::Cancelled => Some(
+                        Duration::from_secs(2u64.pow(record.failed_attempts.min(6) + 1)),
+                    ),
+                    _ => None,
+                };
+                let state = if let Some(delay) = delay {
+                    self.local(move |j| j.defer_mutation_preparation(id, attempt, delay))
+                        .await?;
+                    MutationState::Pending
+                } else {
+                    self.local(move |j| j.fail_unsent_create(id, attempt))
+                        .await?;
+                    MutationState::Failed
+                };
+                (state, Some(reason.to_string()))
+            }
             Ok(MutationReconciliation::AppliedWithVerifiedContent { receipt, proof }) => {
                 let state = self
                     .local(move |j| j.acknowledge_verified_mutation(id, attempt, receipt, proof))
@@ -176,6 +224,9 @@ impl MutationWorker {
                         let state = match &error {
                             MutationError::Conflict => MutationState::Conflict,
                             MutationError::Invalid
+                            | MutationError::MetadataRestricted
+                            | MutationError::DeletionRestricted
+                            | MutationError::RetentionUnavailable
                             | MutationError::Unsupported(_)
                             | MutationError::Quota
                             | MutationError::InsufficientStorage

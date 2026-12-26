@@ -220,7 +220,10 @@ fn package_source_schema7_migration_retains_legacy_children_without_inventing_bi
         .unwrap();
     drop(store);
     let mut store = Store::open(root.path().join("metadata.db")).unwrap();
-    assert_eq!(schema_version(root.path().join("metadata.db")).unwrap(), 8);
+    assert_eq!(
+        schema_version(root.path().join("metadata.db")).unwrap(),
+        SCHEMA_VERSION
+    );
     let state = store
         .directory_source_state(&scope, "package")
         .unwrap()

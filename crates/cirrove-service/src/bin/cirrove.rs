@@ -393,6 +393,20 @@ async fn follow_job(socket: &std::path::Path, label: &str, id: &str) -> Result<O
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 }
+
+/// Quote opaque IDs in the argument hint, including OneDrive's exclamation marks.
+fn pin_argument(id: &str) -> String {
+    if !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        id.to_owned()
+    } else {
+        format!("'{}'", id.replace('\'', "'\\''"))
+    }
+}
+
 /// `unpin` used to report through `report_pin` and say "pinned", which is the
 /// one word an unpin must not say.
 fn report_pin_change(verb: &str, reply: &cirrove_service::PinReply) -> Result<()> {
@@ -782,8 +796,12 @@ enum Command {
         tenant: String,
         #[arg(long)]
         mount_path: PathBuf,
+        /// Connect directly to this Microsoft Graph drive ID without listing personal drives.
         #[arg(long)]
         drive_id: Option<String>,
+        /// Also list libraries from `https://tenant.sharepoint.com/sites/name` or `/teams/name`.
+        #[arg(long, conflicts_with = "drive_id")]
+        sharepoint_site: Option<cirrove_onedrive::SharePointSite>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
         /// Request write consent and mount this connection read-write.
@@ -875,6 +893,22 @@ enum Command {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
+    /// Show the direct OneDrive sharing role and local mount policy for one path.
+    ItemAccess {
+        label: String,
+        /// Mount-relative path. Use . for the root of the mounted drive.
+        #[arg(long)]
+        path: String,
+        /// Also check the receiving folder for a proposed move of a versioned file.
+        /// Use . when moving a file to the root of the mounted drive.
+        #[arg(long)]
+        destination_folder: Option<String>,
+        /// Also check OneDrive group roles for each requested item.
+        #[arg(long)]
+        groups: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Keep an item available offline, reserving cache space for it.
     Pin {
         /// Account label. Omit when only one account is configured.
@@ -885,14 +919,14 @@ enum Command {
         /// reached and only it knows which linked collection holds the item.
         #[arg(long)]
         path: Option<String>,
-        /// Provider item id, when you already have one.
+        /// Item ID in the primary drive. Use --path for a linked library.
         #[arg(long)]
         item: Option<String>,
         /// Pin every file beneath a folder as well.
         #[arg(long)]
         recursive: bool,
-        /// Bytes to reserve. Defaults to what the daemon can see, which is the
-        /// figure that agrees with the walk.
+        /// Minimum reservation in bytes. Files and folders always reserve
+        /// at least the indexed content size plus one checksum per block.
         #[arg(long)]
         bytes: Option<u64>,
         #[arg(long)]
@@ -929,8 +963,12 @@ enum Command {
         label: String,
         #[arg(long)]
         path: Option<String>,
-        #[arg(long)]
+        /// Recorded item ID from `cirrove pins`. Use --drive-id if the ID occurs on several drives.
+        #[arg(long, conflicts_with = "path", allow_hyphen_values = true)]
         item: Option<String>,
+        /// Drive containing the recorded pin, including a linked library.
+        #[arg(long, requires = "item", allow_hyphen_values = true)]
+        drive_id: Option<String>,
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -968,14 +1006,15 @@ enum Command {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
-    /// Write a diagnostics bundle -- versions, status, the service's journal --
-    /// with account names, folders, file names and ids replaced, for sharing.
+    /// Write diagnostics with versions, status and a service journal excerpt.
+    /// Review before sharing. Your connection labels remain visible and
+    /// free text may contain personal details.
     Diagnose {
         /// Where to write it. Default: `cirrove-diagnostics-<time>.txt` in the
         /// current directory.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// How far back the journal excerpt reaches, in journalctl's words.
+        /// Relative duration for the journal excerpt, such as 15min, 70min or 2h.
         #[arg(long, default_value = "2h")]
         since: String,
         /// Print to standard output instead of a file.
@@ -1239,16 +1278,16 @@ enum Command {
         #[arg(long, requires = "offline")]
         state: Option<PathBuf>,
     },
-    /// Keep both copies of every save the cloud refused.
+    /// Queue copies of refused saves beside the cloud files under new names.
     ///
-    /// A conflict means the cloud decided about the file while the person was
-    /// editing it, so one of the two versions has to give way. `discard-stuck`
-    /// makes that the person's: the cloud keeps its version and the local edit
-    /// is gone. This makes it neither's. The bytes are still in the journal,
-    /// sealed and checked against their digest, so they are queued as a new
-    /// file beside the remote one -- `Report (conflicted copy 2026-09-16).docx`
-    /// -- and the person compares them at their leisure.
+    /// For example, Report.docx becomes Report (conflicted copy 2026-09-16).docx.
+    /// A replacement needs the original drive's file name and parent. A save
+    /// that cannot be resolved stays in the journal. Queuing a copy does not
+    /// confirm upload or grant write access to the folder.
     KeepBoth {
+        /// Check up to 1000 refused OneDrive work or school saves without queuing copies.
+        #[arg(long)]
+        check: bool,
         #[arg(long, default_value = "")]
         label: String,
         #[arg(long)]
@@ -1262,15 +1301,15 @@ enum Command {
     /// in CONFLICT is one the cloud did decide about: the remote moved, and
     /// re-sending would act on whatever is there now, which is how a rename
     /// nobody made or a deletion of a version nobody saw happens. Those are
-    /// counted and left alone; `discard-stuck` is what abandons them.
+    /// counted and left alone. Use `keep-both` for saves and `discard-stuck`
+    /// for refused removals.
     RetryStuck {
         #[arg(long, default_value = "")]
         label: String,
         #[arg(long)]
         socket: Option<PathBuf>,
     },
-    /// Abandon the changes the daemon gave up on, so the mount shows what the
-    /// cloud actually has.
+    /// Abandon refused file and folder removals. Failed saves are preserved.
     ///
     /// `status` reports these as `stuck_changes`: a delete the provider refused
     /// leaves the item hidden locally and present in the account, and nothing
@@ -1305,6 +1344,141 @@ enum Command {
         reset: bool,
     },
 }
+
+// The mounted library and the resolved file can belong to different drives.
+// Compare the mount with its own initial status, never with the linked file.
+async fn recheck_onedrive_mount(
+    socket: &std::path::Path,
+    original: &cirrove_service::manager::AccountStatus,
+) -> Result<()> {
+    let snapshot = cirrove_service::status(socket).await?;
+    let mut matching = snapshot
+        .accounts
+        .iter()
+        .filter(|row| row.label == original.label);
+    anyhow::ensure!(
+        original.mounted
+            && !original.recovery_only
+            && !original.drive_id.is_empty()
+            && !original.root_id.is_empty()
+            && !original.mount_path.as_os_str().is_empty()
+            && matching.next().is_some_and(|now| {
+                now.mounted
+                    && !now.recovery_only
+                    && now.writable_mount != Some(false)
+                    && now.provider == original.provider
+                    && now.account_id == original.account_id
+                    && now.account == original.account
+                    && now.tenant == original.tenant
+                    && now.drive_id == original.drive_id
+                    && now.root_id == original.root_id
+                    && now.mount_path == original.mount_path
+            })
+            && matching.next().is_none(),
+        "OneDrive mount changed or unavailable. Check the selection again."
+    );
+    Ok(())
+}
+
+async fn diagnostic_journal<'a>(
+    since: &str,
+    entries: &'a mut Vec<u8>,
+) -> cirrove_service::diagnostics::Journal<'a> {
+    use cirrove_service::diagnostics::Journal;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    const LIMIT: usize = 1024 * 1024;
+    let Ok(mut child) = tokio::process::Command::new("journalctl")
+        .args([
+            "--user",
+            "-u",
+            "cirroved.service",
+            "--no-pager",
+            "--no-hostname",
+            "--quiet",
+            "-o",
+            "short-iso",
+            "--since",
+            &format!("-{since}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return Journal::Unavailable;
+    };
+    // Bound both the pipe read and the wait for exit. Only a complete,
+    // successful query can be passed to the report redactor.
+    let collect = async {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("missing journal pipe"))?;
+        stdout.take(LIMIT as u64 + 1).read_to_end(entries).await?;
+        if entries.len() > LIMIT {
+            return Ok(None);
+        }
+        child.wait().await.map(Some)
+    };
+    let reason = match tokio::time::timeout(std::time::Duration::from_secs(5), collect).await {
+        Ok(Ok(Some(status))) if status.success() => return Journal::Output(entries),
+        Ok(Ok(Some(_))) => return Journal::Failed,
+        Ok(Ok(None)) => Journal::TooLarge,
+        Ok(Err(_)) => Journal::Failed,
+        Err(_) => Journal::Timeout,
+    };
+    let _ = child.kill().await;
+    reason
+}
+
+fn print_save_failure(
+    state: &str,
+    failure: Option<cirrove_service::journal::ReplacementFailure>,
+    creation: Option<cirrove_service::journal::CreationFailure>,
+) {
+    if state != "failed" || (failure.is_some() && creation.is_some()) {
+        return;
+    }
+    if let Some(creation) = creation {
+        use cirrove_service::journal::CreationFailure;
+        let message = match creation {
+            CreationFailure::MissingAddRight => {
+                "stopped locally because SharePoint reported no Add right"
+            }
+            CreationFailure::PermissionBeforeDispatch => "permission check failed before dispatch",
+            CreationFailure::Permission => "failed with a permission error",
+        };
+        println!("    OneDrive creation {message}");
+    }
+    if let Some(failure) = failure {
+        use cirrove_service::journal::ReplacementReason;
+        let message = match failure.reason {
+            ReplacementReason::Permission if failure.missing_edit_right => {
+                println!(
+                    "    OneDrive replacement stopped locally during {} because SharePoint reported no Edit right",
+                    failure.stage.label()
+                );
+                return;
+            }
+            ReplacementReason::Permission => "denied",
+            ReplacementReason::Authentication => "requires sign-in",
+            ReplacementReason::NotFound => "item not found",
+            ReplacementReason::Checkout => "blocked by checkout",
+            ReplacementReason::ContentRestricted => "blocked by retention policy",
+            ReplacementReason::RetentionUnavailable => "retention check unavailable",
+            ReplacementReason::Quota => "quota exceeded",
+            ReplacementReason::InsufficientStorage => "insufficient storage",
+        };
+        println!(
+            "    OneDrive replacement {message} during {}",
+            failure.stage.label()
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let command = Args::parse().command;
@@ -1614,6 +1788,7 @@ async fn main() -> Result<()> {
             tenant,
             mount_path,
             drive_id,
+            sharepoint_site,
             state_dir: state,
             write_access,
         } => {
@@ -1630,6 +1805,7 @@ async fn main() -> Result<()> {
                 },
                 mount_path,
                 drive_id,
+                sharepoint_site,
                 if write_access {
                     cirrove_auth::AccessMode::ReadWrite
                 } else {
@@ -1805,6 +1981,7 @@ async fn main() -> Result<()> {
             if !cirrove_service::accounts::valid_label(&label) {
                 bail!("use a label of 1–48 letters, digits, hyphens or underscores");
             }
+            cirrove_service::accounts::ensure_mount_outside_state(&state, &mount_path)?;
             cirrove_service::manager::validate_mount_directory(&mount_path)?;
             let canonical_mount = std::fs::canonicalize(&mount_path)?;
             if cirrove_service::accounts::Settings::load(&state)?
@@ -1869,6 +2046,633 @@ async fn main() -> Result<()> {
                 None => state_dir()?,
             };
             cirrove_service::accounts::set_enabled(&state, &label, false)?;
+        }
+        Command::ItemAccess {
+            label,
+            path,
+            destination_folder,
+            groups,
+            socket,
+        } => {
+            use cirrove_service::item_access::{ItemAccessRequest, item_access};
+            let socket = match socket {
+                Some(path) => path,
+                None => socket_path()?,
+            };
+            let request = ItemAccessRequest {
+                expected_item: None,
+                expected_engine: None,
+                selection: None,
+                label,
+                path,
+                groups,
+            };
+            let mut reply = item_access(&socket, &request).await?;
+            if let Some(reason) = reply.refusal {
+                bail!("{reason}");
+            }
+            let into_trash = destination_folder
+                .as_deref()
+                .is_some_and(cirrove_service::filesystem::inside_root_trash_path);
+            // The service accepts canonical relative paths and "." for root.
+            // Only use this comparison after checking both replies and routes.
+            let same_parent = destination_folder.as_deref().is_some_and(|folder| {
+                request
+                    .path
+                    .rsplit_once('/')
+                    .map_or(".", |(parent, _)| parent)
+                    == folder
+            });
+            let destination = if let Some(path) = destination_folder {
+                if reply.selected_shortcut && reply.versioned_file {
+                    bail!("Cirrove cannot move a file shortcut. Select the original file instead.");
+                }
+                anyhow::ensure!(
+                    reply.folder_scope.is_none()
+                        && reply.target.as_ref().is_none_or(|file| {
+                            reply.move_source.is_none()
+                                && file.engine_instance == reply.engine_instance.unwrap_or_default()
+                        }),
+                    "inconsistent OneDrive item in source reply"
+                );
+                let (source_path, source_scope) = if reply.checked_out == Some(true)
+                    || (reply.target.is_none()
+                        && (reply.pending_content_update
+                            || reply.item_rights.is_some_and(|rights| !rights.delete)
+                            || reply.pending_local_changes
+                            || reply.retention_check_failed
+                            || reply.retention.delete_allowed == Some(false)))
+                {
+                    let source = reply.move_source.as_ref().context(if reply.checked_out == Some(true) {
+                        "The source document is checked out. Update the service to compare source and destination roles."
+                    } else {
+                        "The source location is unavailable for role comparison."
+                    })?;
+                    (&source.path, &source.scope)
+                } else {
+                    let file = reply
+                        .target
+                        .as_ref()
+                        .context("select a versioned OneDrive file as the source")?;
+                    (&file.path, &file.scope)
+                };
+                anyhow::ensure!(
+                    reply.versioned_file
+                        && source_path == &request.path
+                        && source_scope.provider == "onedrive"
+                        && !source_scope.account.is_empty()
+                        && !source_scope.collection.is_empty(),
+                    "select a versioned OneDrive file as the source"
+                );
+                // An echo on the unbound source signals support for checking
+                // the connection before making the destination request.
+                let expected_engine = if reply.inquiry.is_some() {
+                    Some(
+                        reply
+                            .engine_instance
+                            .filter(|id| !id.is_nil())
+                            .context("cannot identify the source connection")?,
+                    )
+                } else {
+                    None
+                };
+                let mut folder_request = ItemAccessRequest {
+                    expected_engine,
+                    expected_item: None,
+                    selection: None,
+                    label: request.label.clone(),
+                    path,
+                    groups,
+                };
+                let mut folder = item_access(&socket, &folder_request).await?;
+                if let Some(reason) = folder.refusal {
+                    bail!("destination folder check failed: {reason}");
+                }
+                anyhow::ensure!(
+                    !folder.versioned_file
+                        && folder.target.is_none()
+                        && folder.move_source.is_none(),
+                    "inconsistent OneDrive item in destination reply"
+                );
+                let scope = folder
+                    .folder_scope
+                    .as_ref()
+                    .context("select an ordinary destination folder and use an updated service")?;
+                anyhow::ensure!(
+                    scope.account == source_scope.account
+                        && scope.provider == source_scope.provider
+                        && !scope.collection.is_empty()
+                        && folder.writable_mount == reply.writable_mount
+                        && folder.inquiry.is_some() == reply.inquiry.is_some()
+                        && folder.engine_instance == reply.engine_instance
+                        && reply.engine_instance.is_none_or(|id| !id.is_nil()),
+                    "account or mount changed during access checks"
+                );
+                let different_collection = scope.collection != source_scope.collection;
+                // New services can correlate even files with no deletion target.
+                // Re-read the source so its original rights cannot survive
+                // a change during the destination inquiry.
+                if let Some(revision) = &reply.source_revision {
+                    let fresh = item_access(
+                        &socket,
+                        &ItemAccessRequest {
+                            expected_engine: Some(
+                                expected_engine.context("cannot identify the source connection")?,
+                            ),
+                            ..request.clone()
+                        },
+                    )
+                    .await?;
+                    let location = fresh
+                        .target
+                        .as_ref()
+                        .filter(|f| Some(f.engine_instance) == expected_engine)
+                        .map(|f| (&f.path, &f.scope))
+                        .or_else(|| fresh.move_source.as_ref().map(|f| (&f.path, &f.scope)));
+                    anyhow::ensure!(
+                        fresh.refusal.is_none()
+                            && fresh.versioned_file
+                            && !fresh.selected_shortcut
+                            && fresh.writable_mount == reply.writable_mount
+                            && fresh.shortcut_path == reply.shortcut_path
+                            && fresh.folder_identity == reply.folder_identity
+                            && location == Some((source_path, source_scope))
+                            && revision.len() == 64
+                            && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                            && fresh.source_revision.as_ref() == Some(revision),
+                        "OneDrive source changed or could not be verified. Select the file again."
+                    );
+                    reply = fresh;
+                    // The destination may have changed during the source check.
+                    // Compare the resolved location, but use the latest grants.
+                    if let Some(key) = &folder.item_identity {
+                        anyhow::ensure!(
+                            key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "Cannot identify the OneDrive destination folder."
+                        );
+                        if groups {
+                            folder_request.expected_item = Some(key.clone());
+                        }
+                        let latest = item_access(&socket, &folder_request).await?;
+                        anyhow::ensure!(
+                            latest.refusal.is_none()
+                                && latest.folder_scope == folder.folder_scope
+                                && latest.item_identity == folder.item_identity
+                                && latest.folder_identity == folder.folder_identity
+                                && latest.selected_shortcut == folder.selected_shortcut
+                                && latest.shortcut_path == folder.shortcut_path
+                                && latest.writable_mount == folder.writable_mount,
+                            "OneDrive destination changed or could not be verified. Select the folder again."
+                        );
+                        folder = latest;
+                    }
+                }
+                // Legacy replies without a route only display individual roles.
+                // Require a bound parent before drawing a rename conclusion.
+                if same_parent
+                    && reply.shortcut_path.is_some()
+                    && !different_collection
+                    && reply.shortcut_path == folder.shortcut_path
+                {
+                    anyhow::ensure!(
+                        reply.folder_identity.as_deref().is_some_and(
+                            |id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+                        ) && reply.folder_identity == folder.folder_identity,
+                        "Cannot verify the current OneDrive folder. Check the selection and service version."
+                    );
+                }
+                anyhow::ensure!(
+                    !folder.roles_expired(),
+                    "OneDrive destination role expired. Check the folder again."
+                );
+                let same_route = reply
+                    .shortcut_path
+                    .as_ref()
+                    .zip(folder.shortcut_path.as_ref())
+                    .map(|(source, destination)| source == destination);
+                Some((folder, different_collection, same_route))
+            } else {
+                None
+            };
+            anyhow::ensure!(
+                !reply.roles_expired(),
+                "OneDrive role expired. Check the selection again."
+            );
+            println!(
+                "Mount: {}",
+                if reply.writable_mount {
+                    "read-write"
+                } else {
+                    "read-only"
+                }
+            );
+            // Reading folder metadata or seeing a sharing role never
+            // establishes the ability to create a child in that folder.
+            let reports_write = |role| {
+                matches!(
+                    role,
+                    cirrove_core::DirectRole::Write | cirrove_core::DirectRole::Owner
+                )
+            };
+            let creation = |folder: &str, role, rights: Option<cirrove_core::ItemRights>| {
+                if rights.is_none() {
+                    println!(
+                        "{folder}: Add right unknown. Sharing roles alone cannot confirm creation."
+                    );
+                }
+                if !reply.writable_mount {
+                    "Read-only mount"
+                } else if let Some(rights) = rights {
+                    if rights.add {
+                        "SharePoint reports add rights. Creation unverified"
+                    } else {
+                        "SharePoint reports no add right"
+                    }
+                } else if reports_write(role) {
+                    "Permission unverified"
+                } else {
+                    "No direct write grant reported"
+                }
+            };
+            let inheritance = |reported: bool| {
+                if reported {
+                    "inherited grant reported"
+                } else {
+                    "inheritance unknown"
+                }
+            };
+            println!(
+                "Direct OneDrive role: {:?} ({})",
+                reply.direct_role,
+                inheritance(reply.inheritance_reported)
+            );
+            if reply.direct_role == cirrove_core::DirectRole::Unknown
+                && !reply.permission_pages.is_some_and(|pages| pages.empty)
+            {
+                println!("OneDrive can omit your role even when you have access.");
+            }
+            let print_pages = |label: &str, counts: Option<cirrove_core::PermissionPages>| {
+                if let Some(pages) = counts {
+                    if pages.empty {
+                        println!(
+                            "{label}: OneDrive returned no sharing entries. You may still have access."
+                        );
+                    }
+                    if pages.site_groups {
+                        println!(
+                            "{label}: SharePoint lists site groups. Your membership and effective rights are unverified."
+                        );
+                    }
+                    match pages.repeat {
+                        Some(n) => {
+                            println!("{label} permission pages: {} (recheck: {n})", pages.initial)
+                        }
+                        None => println!("{label} permission pages: {}", pages.initial),
+                    }
+                }
+            };
+            print_pages("Item", reply.permission_pages);
+            // On a read-only mount the operation summaries describe the
+            // local restriction, even when SharePoint returned rights.
+            let reported_rights =
+                |label: &str, folder: bool, rights: Option<cirrove_core::ItemRights>| {
+                    if !reply.writable_mount
+                        && let Some(rights) = rights
+                    {
+                        let flag = |value| if value { "yes" } else { "no" };
+                        let (action, reported) = if folder {
+                            ("Add", rights.add)
+                        } else {
+                            ("Edit", rights.edit)
+                        };
+                        println!(
+                            "SharePoint reports for {label}: {action} {}, Delete {}",
+                            flag(reported),
+                            flag(rights.delete)
+                        );
+                    }
+                };
+            if reply.folder_scope.is_some() || reply.versioned_file {
+                reported_rights("item", reply.folder_scope.is_some(), reply.item_rights);
+            }
+            if reply.named_edit_link {
+                println!("An edit link lists this account. Access through the link is unverified.");
+            }
+            if reply.selected_shortcut {
+                println!("The displayed role applies to the shortcut target.");
+            }
+            if reply.folder_scope.is_some() {
+                if reply.failed_creation_permission {
+                    println!(
+                        "A previous attempt to create a file in this folder failed with a permission error. Check unresolved saves before trying again."
+                    );
+                }
+                if request.path == "."
+                    && reply.item_rights.is_none()
+                    && reply.root_without_list_item
+                {
+                    println!(
+                        "SharePoint returned no list item for this root. Check the destination subfolder separately."
+                    );
+                }
+                println!(
+                    "Create files or folders: {}",
+                    creation("Folder", reply.direct_role, reply.item_rights)
+                );
+            }
+            let checkout_hold =
+                reply.checked_out == Some(true) && reply.checkout_blocks_replacement == Some(true);
+            if !reply.selected_shortcut
+                && request.path != "."
+                && (reply.versioned_file || reply.folder_scope.is_some())
+            {
+                // An unavailable label must not hide a known item refusal.
+                let policy_block = |allowed: Option<bool>, denied: bool| {
+                    if !reply.writable_mount {
+                        Some("Read-only mount")
+                    } else if allowed == Some(false) {
+                        Some("Blocked by retention")
+                    } else if checkout_hold {
+                        Some("Held by checkout")
+                    } else if reply.retention_check_failed && !denied {
+                        Some("Retention policy unknown")
+                    } else {
+                        None
+                    }
+                };
+                if reply.folder_scope.is_some() {
+                    println!(
+                        "Rename or move: Cirrove does not support moving or renaming OneDrive folders"
+                    );
+                } else if let Some(reason) = policy_block(
+                    reply.retention.metadata_update_allowed,
+                    reply.item_rights.is_some_and(|r| !r.edit || !r.delete),
+                ) {
+                    println!("Rename or move: {reason}");
+                } else if let Some(rights) = reply.item_rights {
+                    println!(
+                        "Rename: {}",
+                        if !rights.edit {
+                            "SharePoint reports no edit right"
+                        } else if reply.versioned_file && !rights.delete {
+                            "SharePoint reports no delete right on the file"
+                        } else {
+                            "SharePoint reports edit rights. Rename unverified"
+                        }
+                    );
+                    println!(
+                        "Move to another folder: {}",
+                        if !rights.delete {
+                            "SharePoint reports no delete right on the source"
+                        } else if !rights.edit {
+                            "SharePoint reports no edit right on the source"
+                        } else {
+                            "Check Add on the destination"
+                        }
+                    );
+                } else {
+                    println!("Rename or move: Permission unverified");
+                }
+                let recycle = policy_block(
+                    reply.retention.delete_allowed,
+                    reply.item_rights.is_some_and(|r| !r.delete),
+                )
+                .unwrap_or_else(|| match reply.item_rights.map(|r| r.delete) {
+                    Some(false) => "SharePoint reports no delete right",
+                    Some(true) => "SharePoint reports delete rights. Recycling unverified",
+                    None => "Permission unverified",
+                });
+                println!("Recycle bin: {recycle}");
+            }
+            if reply.versioned_file {
+                match reply.checked_out {
+                    Some(true) => {
+                        println!("Publication status: Checked out");
+                        let decision = match reply.checkout_blocks_replacement {
+                            Some(true) => {
+                                "Cirrove holds replacement uploads until it can verify that the checkout belongs to you."
+                            }
+                            Some(false) => {
+                                "Checkout matches your account. Other restrictions may still prevent uploads."
+                            }
+                            None => "Checkout ownership unknown. Update the service to check it.",
+                        };
+                        println!("Checkout for replacement: {decision}");
+                        println!(
+                            "Other people may be unable to edit this document. Cirrove refuses permanent deletion while it is checked out."
+                        );
+                    }
+                    Some(false) => println!("Publication status: Published"),
+                    None => println!("Publication status: Unknown"),
+                }
+                if reply.retention_check_failed {
+                    println!(
+                        "OneDrive retention policy check failed. Cirrove cannot offer permanent deletion."
+                    );
+                }
+                let restriction = |value| match value {
+                    Some(false) => "Blocked",
+                    Some(true) => "No restriction reported",
+                    None => "Unknown",
+                };
+                println!(
+                    "Retention policy for deletion: {}",
+                    restriction(reply.retention.delete_allowed)
+                );
+                println!(
+                    "Retention policy for content updates: {}",
+                    restriction(reply.retention.content_update_allowed)
+                );
+                println!(
+                    "Retention policy for metadata updates: {}",
+                    restriction(reply.retention.metadata_update_allowed)
+                );
+                println!(
+                    "Retention record lock: {}",
+                    match reply.retention.record_locked {
+                        Some(true) => "Locked",
+                        Some(false) => "Unlocked",
+                        None => "Unknown",
+                    }
+                );
+                println!("Retention settings alone do not establish your permissions.");
+                if !reply.selected_shortcut {
+                    let replacement = if !reply.writable_mount {
+                        "Read-only mount"
+                    } else if reply.retention.content_update_allowed == Some(false) {
+                        "Blocked by retention"
+                    } else if checkout_hold {
+                        "Held by checkout"
+                    } else if reply.checked_out == Some(true)
+                        && reply.checkout_blocks_replacement.is_none()
+                    {
+                        "Checkout ownership unknown"
+                    } else if reply.item_rights.is_some_and(|r| !r.edit) {
+                        "SharePoint reports no edit right"
+                    } else if reply.retention_check_failed {
+                        "Retention policy unknown"
+                    } else if reply.item_rights.is_some() {
+                        "SharePoint reports edit rights. Upload unverified"
+                    } else if !reports_write(reply.direct_role) {
+                        "No direct write grant reported"
+                    } else {
+                        "Write permission unverified"
+                    };
+                    println!("Replacement: {replacement}");
+                }
+                // A diagnostic inquiry cannot substitute for selecting the
+                // mount and rechecking the file at confirmation and dispatch.
+                if reply.pending_content_update {
+                    println!(
+                        "OneDrive reports a pending content update. Wait for it to finish before deleting this file permanently."
+                    );
+                }
+                if reply.pending_local_changes {
+                    println!("Resolve local changes to this file before deleting it permanently.");
+                }
+                let eligible = reply.can_ask_to_destroy()
+                    && reply
+                        .target
+                        .as_ref()
+                        .is_some_and(|file| file.path == request.path);
+                println!(
+                    "Permanent deletion confirmation: {}",
+                    if eligible {
+                        "Local file checks passed"
+                    } else {
+                        "Unavailable"
+                    }
+                );
+            }
+            let print_group =
+                |label: &str, role: Option<cirrove_core::DirectRole>, inherited: bool| {
+                    if groups {
+                        let role = role.unwrap_or_default();
+                        let origin =
+                            inheritance(inherited && role != cirrove_core::DirectRole::Unknown);
+                        println!("{label} group role: {role:?} ({origin})");
+                    }
+                };
+            print_group(
+                "OneDrive",
+                reply.group_role,
+                reply.group_inheritance_reported,
+            );
+            if let Some((folder, across_drives, same_route)) = destination {
+                let role = folder.direct_role;
+                let destination_rights = folder.item_rights;
+                if reply.inquiry.is_none() {
+                    println!(
+                        "The service could not confirm both requested paths. Update the service to verify them."
+                    );
+                }
+                if reply.engine_instance.is_none() {
+                    println!(
+                        "Connection continuity unknown. Update the service to detect a restart between these checks."
+                    );
+                }
+                println!(
+                    "Destination folder role: {role:?} ({})",
+                    inheritance(folder.inheritance_reported)
+                );
+                print_pages("Destination folder", folder.permission_pages);
+                reported_rights("destination folder", true, destination_rights);
+                if folder.named_edit_link {
+                    println!(
+                        "A destination folder edit link lists this account. Access through the link is unverified."
+                    );
+                }
+                println!(
+                    "Create in destination folder: {}",
+                    creation("Destination folder", role, destination_rights)
+                );
+                if folder.failed_creation_permission {
+                    println!(
+                        "Destination folder: A previous attempt to create a file in this folder failed with a permission error. Check unresolved saves before trying again."
+                    );
+                }
+                if destination_rights.is_none()
+                    && folder.root_without_list_item
+                    && folder.inquiry.as_ref().is_some_and(|q| q.path == ".")
+                {
+                    println!(
+                        "Destination folder: SharePoint returned no list item for this root. Check the destination subfolder separately."
+                    );
+                }
+                print_group(
+                    "Destination folder",
+                    folder.group_role,
+                    folder.group_inheritance_reported,
+                );
+                if !reply.writable_mount {
+                    println!("Cirrove cannot move items on a read-only mount.");
+                }
+                if into_trash {
+                    println!("Cirrove cannot move items into the mount's trash directory.");
+                }
+                if across_drives {
+                    println!(
+                        "Source and destination are on different drives. Graph cannot move items between drives in one move request."
+                    );
+                } else if same_route == Some(false) {
+                    println!(
+                        "Cirrove cannot move items between different shortcut paths on the same drive."
+                    );
+                } else if same_route.is_none() {
+                    println!(
+                        "Shortcut paths could not be compared. Update the service to check them."
+                    );
+                } else if reply.writable_mount
+                    && !into_trash
+                    && reply.inquiry.is_some()
+                    && reply.engine_instance.is_some()
+                {
+                    // A local rename can succeed while the provider refuses either end.
+                    // Keep the source policy and any group roles separate from direct grants.
+                    let summary = if reply.retention.metadata_update_allowed == Some(false) {
+                        "Blocked by source retention"
+                    } else if checkout_hold {
+                        "Held by checkout"
+                    } else if same_parent && reply.item_rights.is_some_and(|rights| !rights.edit) {
+                        "Already in this folder. SharePoint reports no edit right on the file"
+                    } else if same_parent && destination_rights.is_some_and(|rights| !rights.add) {
+                        "Already in this folder. No Add right reported here. Cirrove blocks the file rename."
+                    } else if same_parent && reply.item_rights.is_some_and(|rights| !rights.delete)
+                    {
+                        "Already in this folder. SharePoint reports no delete right on the file"
+                    } else if reply.item_rights.is_some_and(|rights| !rights.delete) {
+                        "SharePoint reports no delete right on the source"
+                    } else if reply.item_rights.is_some_and(|rights| !rights.edit) {
+                        "SharePoint reports no edit right on the source"
+                    } else if destination_rights.is_some_and(|rights| !rights.add) {
+                        "SharePoint reports no add right on the destination"
+                    } else if reply.retention_check_failed {
+                        "Source retention policy unknown"
+                    } else if same_parent {
+                        "Already in this folder. Rename unverified"
+                    } else if reply.item_rights.is_some() && destination_rights.is_some() {
+                        "SharePoint reports source edit and delete rights and destination add rights. Move unverified"
+                    } else {
+                        match (reports_write(reply.direct_role), reports_write(role)) {
+                            (true, false) => {
+                                "No direct write grant reported for the destination folder"
+                            }
+                            (false, true) => "No direct write grant reported for the source file",
+                            (false, false) => {
+                                "No direct write grant reported for either the source file or the destination folder"
+                            }
+                            (true, true) => "Permission unverified",
+                        }
+                    };
+                    println!("Proposed move: {summary}");
+                }
+            }
+            if groups {
+                println!("An unknown group role means group access could not be established.");
+            }
+            println!(
+                "Group and link access may differ. This does not confirm permission to move or delete the item."
+            );
         }
         Command::Pin {
             label,
@@ -2019,15 +2823,19 @@ async fn main() -> Result<()> {
                         // accounting entry, so it leads.
                         println!(
                             "  {}  {} of {} kept  {} block(s){}",
-                            // The path when the index can give one, the id when
-                            // it cannot; an id is unreadable but it is at least
-                            // the thing `cirrove unpin --item` takes.
                             pin.path.as_deref().unwrap_or(&pin.item),
                             cirrove_service::human_bytes(pin.resident),
                             cirrove_service::human_bytes(pin.reserved),
                             pin.blocks,
                             if pin.recursive { "  recursive" } else { "" }
                         );
+                        if !pin.collection.is_empty() && !pin.item.is_empty() {
+                            println!(
+                                "    --item {} --drive-id {}",
+                                pin_argument(&pin.item),
+                                pin_argument(&pin.collection)
+                            );
+                        }
                     }
                 }
                 println!("  {}", account.pin_budget.explain());
@@ -2037,22 +2845,56 @@ async fn main() -> Result<()> {
             label,
             path,
             item,
+            drive_id,
             socket,
         } => {
             let socket = match socket {
                 Some(path) => path,
                 None => socket_path()?,
             };
-            let request = cirrove_service::PinRequest {
-                label,
-                item,
-                path,
-                ..Default::default()
+            let reply = if let Some(item) = item {
+                let accounts = status(&socket).await?.accounts;
+                let mut matching = accounts
+                    .iter()
+                    .filter(|a| label.is_empty() || a.label == label);
+                let account = matching.next().context("no matching account")?;
+                if matching.next().is_some() || account.label.is_empty() {
+                    bail!("choose one account by its unique label");
+                }
+                if account.account_id.is_empty() || item.is_empty() {
+                    bail!("missing pin identity. Update the service or use --path");
+                }
+                let mut pins = account.pins.iter().filter(|pin| {
+                    pin.item == item
+                        && drive_id
+                            .as_ref()
+                            .is_none_or(|drive| drive == &pin.collection)
+                });
+                let pin = pins.next().context(
+                    "no matching pin. Check cirrove pins, update the service or use --path",
+                )?;
+                if pins.next().is_some() {
+                    bail!("ambiguous pin. Check --drive-id with cirrove pins or use --path");
+                }
+                if pin.collection.is_empty() {
+                    bail!("missing pin drive. Update the service or use --path");
+                }
+                let request = cirrove_service::RecordedPinRequest {
+                    label: account.label.clone(),
+                    account: account.account_id.clone(),
+                    collection: pin.collection.clone(),
+                    item,
+                };
+                cirrove_service::unpin_recorded(&socket, &request).await?
+            } else {
+                let request = cirrove_service::PinRequest {
+                    label,
+                    path,
+                    ..Default::default()
+                };
+                cirrove_service::unpin(&socket, &request).await?
             };
-            report_pin_change(
-                "unpinned",
-                &cirrove_service::unpin(&socket, &request).await?,
-            )?;
+            report_pin_change("unpinned", &reply)?;
         }
         Command::Forget {
             label,
@@ -2132,9 +2974,9 @@ async fn main() -> Result<()> {
                 Some(p) => p,
                 None => socket_path()?,
             };
-            let (status_value, status_error) = match status(&socket).await {
-                Ok(status) => (Some(serde_json::to_value(&status)?), None),
-                Err(error) => (None, Some(format!("{error:#}"))),
+            let status_value = match status(&socket).await {
+                Ok(status) => Ok(serde_json::to_value(&status)?),
+                Err(error) => Err(cirrove_service::diagnostics::StatusFailure::from(&error)),
             };
             let kernel = std::process::Command::new("uname")
                 .arg("-r")
@@ -2142,22 +2984,8 @@ async fn main() -> Result<()> {
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                 .unwrap_or_else(|| "?".into());
-            let journal = std::process::Command::new("journalctl")
-                .args([
-                    "--user",
-                    "-u",
-                    "cirroved.service",
-                    "--no-pager",
-                    "-o",
-                    "short-iso",
-                    "--since",
-                    &format!("-{since}"),
-                ])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
+            let mut entries = Vec::new();
+            let journal = diagnostic_journal(&since, &mut entries).await;
             let hostname = std::process::Command::new("uname")
                 .arg("-n")
                 .output()
@@ -2168,9 +2996,8 @@ async fn main() -> Result<()> {
                 env!("CARGO_PKG_VERSION"),
                 &kernel,
                 &hostname,
-                status_value.as_ref(),
-                status_error.as_deref(),
-                &journal,
+                status_value.as_ref().map_err(|&reason| reason),
+                journal,
                 &since,
             );
             if stdout {
@@ -2240,6 +3067,11 @@ async fn main() -> Result<()> {
                         .map(|id| format!("  [save {id}]"))
                         .unwrap_or_default()
                 );
+                print_save_failure(
+                    &change.state,
+                    change.replacement_failure,
+                    change.creation_failure,
+                );
             }
             // The count in `status` says how many were refused; this says
             // which, which is the difference between knowing and being able to
@@ -2261,11 +3093,20 @@ async fn main() -> Result<()> {
             if !reply.failed.is_empty() {
                 println!("Saves that never reached the cloud:");
                 for change in reply.failed {
+                    let export = match (change.operation, change.size) {
+                        (Some(id), Some(size)) => format!("  {size} bytes  [save {id}]"),
+                        _ => String::new(),
+                    };
                     println!(
-                        "  {}  {}  {}",
+                        "  {}  {}  {}{export}",
                         change.state,
                         change.what,
                         change.path.as_deref().unwrap_or(&change.name)
+                    );
+                    print_save_failure(
+                        &change.state,
+                        change.replacement_failure,
+                        change.creation_failure,
                     );
                     // What the cloud has instead. Choosing between your version
                     // and theirs without being told anything about theirs is a
@@ -2297,6 +3138,11 @@ async fn main() -> Result<()> {
                     Some("inherited") => "pinned via folder",
                     _ => "not pinned",
                 };
+                let cover = if state.cached_only {
+                    "current version cached temporarily, repeat pin to keep it"
+                } else {
+                    cover
+                };
                 match (state.refusal, state.kind.as_str()) {
                     (Some(refusal), _) => println!("{}  --  {refusal}", state.path),
                     // A folder's size is its subtree's, and nothing of a folder
@@ -2323,12 +3169,8 @@ async fn main() -> Result<()> {
                 reply.queued,
                 match reply.conflicts {
                     0 => String::new(),
-                    1 => "; 1 is a conflict the cloud already decided about and is not re-sent \
-                          (discard-stuck abandons it)"
-                        .to_owned(),
                     n => format!(
-                        "; {n} are conflicts the cloud already decided about and are not re-sent \
-                         (discard-stuck abandons them)"
+                        ". {n} conflict(s) remain on hold. Use keep-both for saves or discard-stuck for refused removals."
                     ),
                 }
             );
@@ -2343,6 +3185,115 @@ async fn main() -> Result<()> {
                 Some(p) => p,
                 None => socket_path()?,
             };
+            use cirrove_service::item_access::{ItemAccessRequest, delete_checked, item_access};
+            let accounts = status(&socket).await?.accounts;
+            let mut matching = accounts
+                .iter()
+                .filter(|a| label.is_empty() || a.label == label);
+            let account = matching.next().context("no matching account")?;
+            if matching.next().is_some() {
+                bail!("choose one account with --label");
+            }
+            let label = account.label.clone();
+            let mut targets = Vec::new();
+            let mut first_expiry = None;
+            if paths.len() > cirrove_service::PATHS_PER_REQUEST {
+                bail!("too many selected files");
+            }
+            if account.provider == "onedrive" {
+                anyhow::ensure!(
+                    account.mounted
+                        && !account.recovery_only
+                        && account.writable_mount != Some(false),
+                    "Permanent deletion requires a writable OneDrive mount."
+                );
+                for path in &paths {
+                    let request = ItemAccessRequest {
+                        expected_item: None,
+                        expected_engine: None,
+                        selection: Some(cirrove_service::item_access::AccessMount {
+                            account: account.account_id.clone(),
+                            drive: account.drive_id.clone(),
+                            root: account.root_id.clone(),
+                            mount: account.mount_path.clone(),
+                        }),
+                        label: label.clone(),
+                        path: path.clone(),
+                        groups: false,
+                    };
+                    let reply = item_access(&socket, &request).await?;
+                    if reply.selected_shortcut && reply.versioned_file {
+                        bail!("Cirrove cannot permanently delete a file shortcut.");
+                    }
+                    if reply.checked_out == Some(true) {
+                        bail!("Cirrove refuses permanent deletion of checked-out documents.");
+                    }
+                    if let Some(end) = reply.direct_role_expires_ms {
+                        first_expiry = Some(first_expiry.map_or(end, |old: i64| old.min(end)));
+                    }
+                    if !reply.can_ask_to_destroy() {
+                        if reply.pending_content_update {
+                            bail!(
+                                "OneDrive reports a pending content update. Wait for it to finish before deleting this file permanently."
+                            );
+                        }
+                        if reply.pending_local_changes {
+                            bail!(
+                                "Resolve local changes to this file before deleting it permanently."
+                            );
+                        }
+                        if reply.retention.delete_allowed == Some(false) {
+                            bail!("OneDrive retention policy blocks deletion of this file");
+                        }
+                        if reply.retention_check_failed {
+                            bail!(
+                                "OneDrive retention policy check failed. Cirrove cannot offer permanent deletion."
+                            );
+                        }
+                        if reply.item_rights.is_some_and(|rights| !rights.delete) {
+                            bail!(
+                                "SharePoint reports no delete right for this file. Nothing was deleted."
+                            );
+                        }
+                        if reply.refusal.is_none()
+                            && reply.target.is_some()
+                            && reply.engine_instance.is_none()
+                        {
+                            bail!("Update the service before permanently deleting OneDrive files.");
+                        }
+                        bail!("could not verify a writable OneDrive file and direct write role");
+                    }
+                    let target = reply
+                        .target
+                        .filter(|t| t.path == *path && t.scope.account == account.account_id)
+                        .context("selected item changed")?;
+                    targets.push(target);
+                }
+                if targets
+                    .windows(2)
+                    .any(|pair| pair[0].engine_instance != pair[1].engine_instance)
+                {
+                    bail!("OneDrive connection restarted. Select the files again.");
+                }
+                // Two folder aliases can resolve to one file. A changed
+                // revision between checks does not make it a second file.
+                let mut seen = std::collections::HashSet::new();
+                if targets
+                    .iter()
+                    .any(|file| !seen.insert((&file.scope, &file.item)))
+                {
+                    bail!(
+                        "The selection includes the same OneDrive file more than once. Select it only once. Nothing was deleted."
+                    );
+                }
+                recheck_onedrive_mount(&socket, account).await?;
+                anyhow::ensure!(
+                    !cirrove_service::item_access::role_expired(first_expiry),
+                    "OneDrive role expired. Select the files again. Nothing was deleted."
+                );
+            } else if account.provider != "googledrive" {
+                bail!("this provider or service does not support permanent deletion");
+            }
             if !yes {
                 // Asked here, in the program the person typed into, because the
                 // daemon cannot see a dialogue and will not act without being
@@ -2363,6 +3314,37 @@ async fn main() -> Result<()> {
                     println!("Nothing was removed.");
                     return Ok(());
                 }
+            }
+            if !targets.is_empty() {
+                for (index, target) in targets.into_iter().enumerate() {
+                    if !yes || index > 0 {
+                        recheck_onedrive_mount(&socket, account).await?;
+                    }
+                    // A confirmation can outlive any grant in the selection.
+                    if cirrove_service::item_access::role_expired(first_expiry) {
+                        if index == 0 {
+                            bail!(
+                                "OneDrive role expired. Select the files again. Nothing was deleted."
+                            );
+                        }
+                        bail!(
+                            "OneDrive role expired. Permanent deletion stopped after {index} file(s). Check which files remain."
+                        );
+                    }
+                    let one = delete_checked(&socket, &label, target).await?;
+                    if let Some(reason) = one.refusal {
+                        bail!("{reason}");
+                    }
+                    let deletion = one
+                        .deletions
+                        .first()
+                        .context("permanent deletion unconfirmed")?;
+                    if let Some(reason) = &deletion.refusal {
+                        bail!("{}  --  {reason}", deletion.path);
+                    }
+                    println!("{}  removed permanently", deletion.path);
+                }
+                return Ok(());
             }
             let reply = cirrove_service::delete_permanently(&socket, &label, paths).await?;
             if let Some(refusal) = reply.refusal {
@@ -3082,11 +4064,45 @@ async fn main() -> Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         }
-        Command::KeepBoth { label, socket } => {
+        Command::KeepBoth {
+            label,
+            socket,
+            check,
+        } => {
             let socket = match socket {
                 Some(p) => p,
                 None => socket_path()?,
             };
+            if check {
+                let report = cirrove_service::check_keep_both(&socket, &label).await?;
+                println!(
+                    "No copies queued by this check. Refused saves examined: {}",
+                    report.considered
+                );
+                println!("Passed preliminary checks: {}", report.passed);
+                println!(
+                    "Direct owner without reported Add rights: {}",
+                    report.owner_fallback
+                );
+                println!("Folder disallows new files: {}", report.add_denied);
+                println!("Permission to add files unknown: {}", report.add_unknown);
+                if report.location_mismatch > 0 {
+                    println!(
+                        "Name or folder differs from the index: {}",
+                        report.location_mismatch
+                    );
+                    println!("Wait for the file list to update, then check again.");
+                }
+                println!(
+                    "Other or incomplete checks: {}",
+                    report.other_checks().expect("validated recovery counts")
+                );
+                if report.considered == 1000 {
+                    println!("Only the latest 1000 refused saves were examined.");
+                }
+                println!("Upload remains unverified. Export local saves before requesting copies.");
+                return Ok(());
+            }
             let reply = cirrove_service::keep_both(&socket, &label).await?;
             if let Some(refusal) = reply.refusal {
                 bail!("{refusal}");
@@ -3100,10 +4116,15 @@ async fn main() -> Result<()> {
                     // Said rather than swallowed: the person is being told their
                     // work is safe, so the exceptions have to be named.
                     n => format!(
-                        "; {n} could not be copied, because the file each was replacing is no                          longer in the index"
+                        "; {n} could not be queued. Check the original folder and recovery status"
                     ),
                 }
             );
+            if reply.add_denied > 0 || reply.add_unknown > 0 {
+                println!("Folder disallows new files: {}", reply.add_denied);
+                println!("Permission to add files unknown: {}", reply.add_unknown);
+                println!("Export the local saves before trying again.");
+            }
         }
         Command::DiscardStuck { label, socket } => {
             let socket = match socket {

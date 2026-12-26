@@ -309,15 +309,13 @@ fn quiescent(reg: &Registration, proof: &Quiescence) -> Result<()> {
 }
 fn unmounted(root: &Path) -> Result<()> {
     let mounts = proc_bytes("/proc/self/mountinfo", 4 * 1024 * 1024)?;
-    let mounts = std::str::from_utf8(&mounts).map_err(|_| JournalError::Storage)?;
-    let prefix = root.to_str().ok_or(JournalError::Intent)?;
-    for row in mounts.lines() {
-        let path = row.split_whitespace().nth(4).ok_or(JournalError::Storage)?;
-        if path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|s| s.starts_with('/'))
-        {
+    for row in mounts.split(|&b| b == b'\n') {
+        if row.is_empty() {
+            continue;
+        }
+        let (mount_point, _, _) =
+            crate::accounts::parse_mountinfo_line(row).map_err(|_| JournalError::Storage)?;
+        if mount_point.starts_with(root) {
             return Err(JournalError::Busy);
         }
     }

@@ -54,6 +54,11 @@ def extract_from_source():
              "--keyword=i18n", "-o", pot.name, *map(str, CPP_SOURCES)],
             check=True, capture_output=True,
         )
+        subprocess.run(
+            ["xgettext", "--language=Python", "--from-code=UTF-8", "--join-existing",
+             "--keyword=_", "-o", pot.name, str(ROOT / "packaging/nautilus/cirrove.py")],
+            check=True, capture_output=True,
+        )
         return entries(pot.name)
 
 
@@ -112,6 +117,27 @@ class TranslationsAreCompleteAndKeepTheirValues(unittest.TestCase):
             "these message ids contain a run of spaces, which almost always means a `\\` "
             "line continuation in the source that xgettext kept and Rust did not -- put "
             "the string on one line:\n  " + "\n  ".join(repr(m) for m in suspicious),
+        )
+
+    def test_no_widget_title_or_label_bypasses_gettext(self):
+        unlocalized = []
+        pattern = re.compile(
+            r"\.\s*(title|accept_label|heading|body|subtitle|tooltip_text|"
+            r"set_title|set_subtitle|set_label|set_tooltip_text)\s*\(\s*"
+            r"(if\b[^{]*\{\s*\"[A-Za-z][^\"]*\"|\"[A-Za-z][^\"]*\")",
+            re.S,
+        )
+        for source in SOURCES:
+            text = source.read_text()
+            test_split = re.search(r"#\[cfg\(test\)\]", text)
+            production = text[:test_split.start()] if test_split else text
+            for match in pattern.finditer(production):
+                line = production[:match.start()].count("\n") + 1
+                snippet = " ".join(match.group(0).split())
+                unlocalized.append(f"{source.relative_to(ROOT)}:{line}: {snippet}")
+        self.assertEqual(
+            unlocalized, [],
+            "user-facing widget strings bypass gettext():\n  " + "\n  ".join(unlocalized),
         )
 
     def test_no_catalogue_carries_a_fuzzy_guess(self):

@@ -1,0 +1,49 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "automatic_retries": 0,
+  "cleanup_seconds": 10,
+  "endpoint": "One original compiler exits successfully, frozen private ELF500, all309 dependency pins and source573/installed19 unchanged, original Popen/pidfd/group closure.",
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/root-build-execution-v1/preregistration-initial.json",
+    "sha256": "39f97018d9e0556bb6737d37c5af7c963d1748d741a4882db20ed0bf4e1b3bd0",
+    "size": 1486
+  },
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "b42874a2ca59b312dfd642cccda6783ca29a0866ae70507437867b1d9ee60884",
+    "size": 8137
+  },
+  "prediction": "The same five normal externs and309 pinned dependencies link one observer without workspace rebuild or provider execution.",
+  "provider_calls": false,
+  "question": "Can one isolated rustc link construct the private normal catalog observer from existing captured normal573 dependencies?",
+  "ready": false,
+  "registered_utc": "2026-10-08T15:42:09.063142+00:00",
+  "run": "3c753192-7002-47df-9789-5f0c21ebd0b6",
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/audit-independent-normal-catalog-source-v2.json",
+    "sha256": "2aeb41ecc1ad69eff1298c04eff59cdbd804690ef2a82d147fb938c854e089ad",
+    "size": 8572
+  },
+  "status": "closed_offline_link_success",
+  "version": 1,
+  "window": null,
+  "work_seconds": 600,
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/root-build-execution-v1/terminal-v1.json",
+    "size": 202296,
+    "sha256": "40d24804ba351096cd0812cc23bb6ce1ccbff8d26197c1c240ae23da0602491b"
+  },
+  "helper": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/root-build-execution-v1/normal-catalog-observer",
+    "sha256": "44a0f2101cf11cf26dee149d44563456907b0d27cfd611750c1684ba69518420",
+    "size": 189910000
+  },
+  "independent_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-normal-catalog-3c753192-7002-47df-9789-5f0c21ebd0b6-preparation-private-v1/root-build-execution-v1/audit-independent-build-terminal-v1.json",
+    "size": 6923,
+    "sha256": "4f702ba8d4a837d127dec9c40f44f555eb00a218e71ca035e6b5b4cb2f7f4f61"
+  },
+  "independent_checks_passed": 24
+}

@@ -379,3 +379,117 @@ async fn a_baseline_of_several_pages_records_nothing_as_activity() {
     assert!(!engine.recent.is_empty(), "a continuation is recorded");
     engine.stop().await;
 }
+
+#[tokio::test]
+async fn retired_poll_cannot_republish_health_after_last_link_or_relink() {
+    let temp = tempfile::tempdir().unwrap();
+    let provider = Arc::new(LinkedLibrary::default());
+    provider.linked.store(true, Ordering::SeqCst);
+    let account = fixture_account(temp.path().join("mount"));
+    let engine = Engine::new(account, provider, temp.path().join("state"))
+        .await
+        .unwrap();
+    // Run discovery explicitly so the completion of the old poll can be
+    // delivered deterministically on either side of re-subscribing.
+    engine
+        .ensure_feed("primary".into(), "root".into())
+        .await
+        .unwrap();
+    settle(&engine, "primary baseline", |h| {
+        h.len() == 1 && h[0].state == "ready"
+    })
+    .await;
+    engine.discover().await.unwrap();
+    let ready = |h: &[FeedHealth]| h.len() == 2 && h.iter().all(|f| f.state == "ready");
+    settle(&engine, "linked baseline", ready).await;
+    let retired = engine.feeds.read().await["linked"].cancel.clone();
+    let scope = engine.scope("linked");
+    let mut stale = engine
+        .health()
+        .await
+        .into_iter()
+        .find(|f| f.collection == "linked")
+        .unwrap();
+    stale.state = "unavailable".into();
+    let primary = engine.scope("primary");
+    let mut store = Store::open(&engine.db).unwrap();
+    let change = |store: &mut Store, change: Change, checkpoint: &str| {
+        let start = store.begin(&primary, false).unwrap();
+        store
+            .stage(
+                &primary,
+                start.as_ref(),
+                &ChangePage {
+                    changes: vec![change],
+                    checkpoint: Checkpoint::Complete(Cursor(checkpoint.into())),
+                },
+            )
+            .unwrap();
+    };
+    let mut alias = LinkedLibrary::shortcut();
+    alias.id = "second".into();
+    alias.name = "Second link".into();
+    change(&mut store, Change::Upsert(alias), "two-links");
+    engine.discover().await.unwrap();
+    assert_eq!(store.shortcuts_under(&primary, "root").unwrap().len(), 2);
+    assert_eq!(store.subscriptions(&engine.account.id).unwrap().len(), 2);
+    change(
+        &mut store,
+        Change::Delete {
+            id: "shared-library".into(),
+        },
+        "one-link",
+    );
+    engine.discover().await.unwrap();
+    assert!(!retired.is_cancelled());
+    assert!(ready(&engine.health().await));
+    change(
+        &mut store,
+        Change::Delete {
+            id: "second".into(),
+        },
+        "no-links",
+    );
+    engine.discover().await.unwrap();
+    assert!(retired.is_cancelled());
+    assert_eq!(
+        store.subscriptions(&engine.account.id).unwrap(),
+        vec![("primary".into(), "root".into())]
+    );
+    engine.set_health(&scope, &stale, &retired).await;
+    assert_eq!(
+        engine.health().await.len(),
+        1,
+        "retired poll revived a removed library"
+    );
+
+    change(
+        &mut store,
+        Change::Upsert(LinkedLibrary::shortcut()),
+        "restored",
+    );
+    engine.discover().await.unwrap();
+    settle(&engine, "relinked baseline", ready).await;
+    engine.set_health(&scope, &stale, &retired).await;
+    assert!(
+        ready(&engine.health().await),
+        "retired poll replaced the new worker's status"
+    );
+    // Also simulate a blocking worker queued before retirement, with the
+    // successor already having persisted its own status.
+    let active = engine.feeds.read().await["linked"].cancel.clone();
+    let current = engine
+        .health()
+        .await
+        .into_iter()
+        .find(|f| f.collection == "linked")
+        .unwrap();
+    engine.set_health(&scope, &current, &active).await;
+    engine.stop().await;
+    store
+        .set_health(&scope, &serde_json::to_string(&stale).unwrap(), &retired)
+        .unwrap();
+    let persisted: FeedHealth =
+        serde_json::from_str(&store.health(&scope).unwrap().unwrap()).unwrap();
+    assert_eq!(persisted.state, "ready");
+}

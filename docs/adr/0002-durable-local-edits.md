@@ -74,7 +74,11 @@ Retry deadlines survive restart and apply per file. A missing session triggers
 content reconciliation, including SHA-256 readback, before another attempt is allowed.
 An empty or malformed stored checkpoint takes the same content-reconciliation path
 as a missing session; invalid credentials cannot become an endless parse/retry loop.
-The replacement path requests deferred commit and sends the original ETag at final
+The [linked Business trial](../benchmarks/microsoft-conditional-content-2026-12-24.md)
+supports a conditional content PUT for fresh replacements of up to
+320 KiB with confirmed drive type and tenant. An existing upload session
+never switches to this path on refusal. The session-based replacement
+path requests deferred commit and sends the original ETag at final
 commit. Business and document-library drives use a zero-length POST to the session;
 personal drives use Graph's source-URL PUT. Selecting the correct endpoint does not
 prove that the provider enforces a precondition. The explicit developer validation command includes a live competing-edit check;

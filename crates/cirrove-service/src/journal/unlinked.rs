@@ -100,6 +100,7 @@ impl UploadJournal {
             base,
             working_file: object.working_file,
             prepared_item: None,
+            create_not_sent: false,
             local_ready: !preserve_readers,
         };
         object.unlinked = true;

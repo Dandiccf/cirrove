@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -52,7 +53,12 @@ public:
       finish(decodeReply(received_));
     });
     connect(&socket_, &QLocalSocket::errorOccurred, this,
-            [this](QLocalSocket::LocalSocketError) { finish(std::nullopt); });
+            [this](QLocalSocket::LocalSocketError error) {
+              // A normal daemon reply ends at EOF. Qt can report the peer
+              // close before disconnected drains the final response bytes.
+              if (error != QLocalSocket::PeerClosedError)
+                finish(std::nullopt);
+            });
     timer_.start();
     socket_.connectToServer(controlSocketPath(), QIODevice::ReadWrite);
   }
@@ -91,17 +97,47 @@ QString controlSocketPath() {
 
 QList<Mount> mountsFromStatus(const QJsonObject &status) {
   QList<Mount> result;
-  for (const auto value : status.value(QStringLiteral("accounts")).toArray()) {
+  const auto accounts = status.value(QStringLiteral("accounts")).toArray();
+  QHash<QString, int> labels, ids, paths;
+  for (const auto value : accounts) {
     const auto account = value.toObject();
-    if (!account.value(QStringLiteral("mounted")).toBool()) {
+    ++labels[account.value("label").toString()];
+    ++ids[account.value("account_id").toString()];
+    const auto mounted = account.value("mounted");
+    if (!mounted.isBool())
+      return {};
+    if (!mounted.toBool())
       continue;
+    const auto path = account.value("mount_path").toString();
+    // Without a usable path we cannot exclude a nested mount.
+    if (!path.startsWith('/') || path.contains(QChar::Null) ||
+        QDir::cleanPath(path) != path)
+      return {};
+    ++paths[path];
+  }
+  for (const auto value : accounts) {
+    const auto account = value.toObject();
+    if (!account.value("mounted").toBool())
+      continue;
+    const auto path = account.value("mount_path").toString();
+    const auto label = account.value("label").toString();
+    const auto id = account.value("account_id").toString();
+    const auto provider = account.value("provider").toString();
+    const auto drive = account.value("drive_id").toString();
+    const auto root = account.value("root_id").toString();
+    // Keep an ineligible nested mount in the lookup. Dropping it would
+    // redirect its paths to a shorter, otherwise valid parent mount.
+    Mount mount{id, label, path};
+    if (!account.value("recovery_only").toBool(true) &&
+        paths.value(path) == 1 && labels.value(label) == 1 &&
+        ids.value(id) == 1 && !label.trimmed().isEmpty() &&
+        !id.trimmed().isEmpty() && !provider.trimmed().isEmpty() &&
+        !drive.trimmed().isEmpty() && !root.trimmed().isEmpty()) {
+      mount.identity = {{"label", label},       {"account", id},
+                        {"provider", provider}, {"drive", drive},
+                        {"root", root},         {"mount", path}};
     }
-    const auto path = account.value(QStringLiteral("mount_path")).toString();
-    const auto label = account.value(QStringLiteral("label")).toString();
-    if (!path.isEmpty() && !label.isEmpty()) {
-      result.push_back({account.value(QStringLiteral("account_id")).toString(),
-                        label, cleanAbsolute(path)});
-    }
+    result.push_back(mount);
   }
   return result;
 }
@@ -129,7 +165,7 @@ std::optional<LocatedPath> locate(const QList<Mount> &mounts,
   if (!best) {
     return std::nullopt;
   }
-  return LocatedPath{best->label, relative};
+  return LocatedPath{best->label, relative, best->identity};
 }
 
 QList<PathState> statesFromReply(const QJsonObject &reply) {
@@ -144,13 +180,14 @@ QList<PathState> statesFromReply(const QJsonObject &reply) {
                       state.value(QStringLiteral("pinned")).toString(),
                       state.value(QStringLiteral("size")).toInteger(),
                       state.value(QStringLiteral("resident")).toInteger(),
-                      state.value(QStringLiteral("refusal")).toString()});
+                      state.value(QStringLiteral("refusal")).toString(),
+                      state.value(QStringLiteral("cached_only")).toBool()});
   }
   return result;
 }
 
 QString overlayFor(const PathState &state) {
-  if (!state.refusal.isEmpty() || state.pinned.isEmpty()) {
+  if (!state.refusal.isEmpty() || state.pinned.isEmpty() || state.cachedOnly) {
     return {};
   }
   if (state.kind == QLatin1String("folder") || state.resident >= state.size) {
@@ -168,11 +205,11 @@ bool shouldUnpin(const QList<PathState> &states) {
                      });
 }
 
-QJsonObject pinBody(const QString &label, const QString &relative,
+QJsonObject pinBody(QJsonObject identity, const QString &relative,
                     bool recursive) {
-  return {{QStringLiteral("label"), label},
-          {QStringLiteral("path"), relative},
-          {QStringLiteral("recursive"), recursive}};
+  identity.insert(QStringLiteral("path"), relative);
+  identity.insert(QStringLiteral("recursive"), recursive);
+  return identity;
 }
 
 std::optional<QJsonObject> requestSync(const QString &verb,

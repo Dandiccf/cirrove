@@ -61,6 +61,8 @@ struct Form {
     folder_is_custom: Cell<bool>,
     client: adw::EntryRow,
     tenant: adw::EntryRow,
+    microsoft_drive: adw::EntryRow,
+    drive_hint: gtk::Label,
     provider: adw::ComboRow,
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
@@ -80,7 +82,6 @@ struct Form {
     spinner: gtk::Spinner,
     problem: gtk::Label,
     drives: gtk::ListBox,
-    drive_ids: RefCell<Vec<String>>,
     pending: RefCell<Option<PendingConnection>>,
     busy: RefCell<bool>,
 }
@@ -127,7 +128,20 @@ impl Form {
                             && uri.fragment().is_none()
                     })
             }
-            _ => !self.client.text().trim().is_empty() && !self.tenant.text().trim().is_empty(),
+            _ => {
+                let text = self.microsoft_drive.text();
+                let valid =
+                    text.trim().is_empty() || accounts::valid_microsoft_drive_id(text.trim());
+                self.drive_hint.set_visible(!valid);
+                if valid {
+                    self.microsoft_drive.remove_css_class("error");
+                } else {
+                    self.microsoft_drive.add_css_class("error");
+                }
+                valid
+                    && !self.client.text().trim().is_empty()
+                    && !self.tenant.text().trim().is_empty()
+            }
         };
         let name = self.name.text();
         let valid = accounts::valid_label(name.trim());
@@ -154,7 +168,12 @@ impl Form {
         }
         let choosing = !busy && self.icloud_session.borrow().is_none();
         self.name.set_sensitive(choosing);
-        for row in [&self.client, &self.tenant, &self.nextcloud_server] {
+        for row in [
+            &self.client,
+            &self.tenant,
+            &self.microsoft_drive,
+            &self.nextcloud_server,
+        ] {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
@@ -267,6 +286,23 @@ pub(super) fn present(ui: &Rc<Window>) {
         .title(gettext("Tenant"))
         .text(&authority)
         .build();
+    let microsoft_drive = adw::EntryRow::builder()
+        .title(gettext("Drive ID (optional)"))
+        .tooltip_text(gettext("Enter a Microsoft Graph drive ID for a SharePoint library or leave blank to list drives."))
+        .build();
+    let drive_hint = gtk::Label::builder()
+        .label(gettext("Enter a drive ID instead of a link or path."))
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    drive_hint.add_css_class("error");
+    drive_hint.add_css_class("caption");
+    microsoft_drive
+        .upcast_ref::<gtk::Widget>()
+        .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
+            drive_hint.upcast_ref()
+        ])]);
     let apple_id = adw::EntryRow::builder()
         .title(gettext("Apple Account email"))
         .visible(false)
@@ -317,6 +353,8 @@ pub(super) fn present(ui: &Rc<Window>) {
     sign.add(&nextcloud_server);
     sign.add(&client);
     sign.add(&tenant);
+    sign.add(&microsoft_drive);
+    sign.add(&drive_hint);
     sign.add(&apple_id);
     sign.add(&apple_password);
     sign.add(&apple_code);
@@ -381,19 +419,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     stack.add_named(&form_page, Some("form"));
 
     // Page two: the drives, once the account is known.
-    let drives_page = adw::PreferencesPage::new();
-    let drives_group = adw::PreferencesGroup::builder()
-        .title(gettext("Choose a drive"))
-        .description(gettext(
-            "Files from the drive you select will appear in the chosen folder.",
-        ))
-        .build();
-    let drives = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .build();
-    drives.add_css_class("boxed-list");
-    drives_group.add(&drives);
-    drives_page.add(&drives_group);
+    let (drives_page, drives) = drive_page();
     stack.add_named(&drives_page, Some("drives"));
 
     let form = Rc::new(Form {
@@ -406,6 +432,8 @@ pub(super) fn present(ui: &Rc<Window>) {
         folder_is_custom: Cell::new(false),
         client,
         tenant,
+        microsoft_drive,
+        drive_hint,
         provider,
         google_client,
         google_client_path: RefCell::new(None),
@@ -425,7 +453,6 @@ pub(super) fn present(ui: &Rc<Window>) {
         spinner,
         problem,
         drives,
-        drive_ids: RefCell::new(Vec::new()),
         pending: RefCell::new(None),
         busy: RefCell::new(false),
     });
@@ -473,6 +500,8 @@ pub(super) fn present(ui: &Rc<Window>) {
             let microsoft = !google && !icloud && !dropbox && !nextcloud;
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
+            form.microsoft_drive.set_visible(microsoft);
+            form.drive_hint.set_visible(false);
             form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
@@ -579,6 +608,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     for row in [
         &form.client,
         &form.tenant,
+        &form.microsoft_drive,
         &form.nextcloud_server,
         &form.apple_id,
     ] {
@@ -635,23 +665,6 @@ pub(super) fn present(ui: &Rc<Window>) {
             }
         });
     }
-    {
-        let form = form.clone();
-        let ui = ui.clone();
-        let runtime = runtime.clone();
-        let state = state.clone();
-        form.drives.clone().connect_row_activated(move |_, row| {
-            let Some(id) = form
-                .drive_ids
-                .borrow()
-                .get(usize::try_from(row.index()).unwrap_or(usize::MAX))
-                .cloned()
-            else {
-                return;
-            };
-            finish(&form, &ui, &runtime, &state, id);
-        });
-    }
     form.check();
     dialog.present(Some(&window));
 }
@@ -673,6 +686,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     let google = selected == GOOGLE_PROVIDER;
     let dropbox = selected == DROPBOX_PROVIDER;
     let dropbox_shared = dropbox && form.dropbox_shared.is_active();
+    let microsoft_drive = form.microsoft_drive.text().trim().to_owned();
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
     let app = if dropbox {
@@ -747,7 +761,10 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                         } => result,
                     }
                 } else {
-                    accounts::begin_connect(state, label, app, folder, access).await
+                    let drive_id =
+                        (!microsoft_drive.is_empty()).then_some(microsoft_drive.as_str());
+                    accounts::begin_connect_microsoft(state, label, app, folder, access, drive_id)
+                        .await
                 }
             })
             .map_err(|error| format!("{error:#}"));
@@ -773,7 +790,12 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                 }
             }
             Ok(Ok(pending)) => {
-                show_drives(&form, &pending);
+                let weak = Rc::downgrade(&form);
+                show_drives(&form.drives, pending.drives(), dropbox_shared, move |id| {
+                    if let Some(form) = weak.upgrade() {
+                        finish(&form, &ui, &runtime, &state, id);
+                    }
+                });
                 *form.pending.borrow_mut() = Some(pending);
                 form.set_busy(false, "");
                 form.stack.set_visible_child_name("drives");
@@ -968,17 +990,38 @@ fn begin_icloud(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Hand
     });
 }
 
-fn show_drives(form: &Rc<Form>, pending: &PendingConnection) {
-    while let Some(child) = form.drives.first_child() {
-        form.drives.remove(&child);
+fn drive_page() -> (adw::PreferencesPage, gtk::ListBox) {
+    let drives_page = adw::PreferencesPage::new();
+    let drives_group = adw::PreferencesGroup::builder()
+        .title(gettext("Choose a drive"))
+        .description(gettext(
+            "Files from the drive you select will appear in the chosen folder.",
+        ))
+        .build();
+    let drives = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    drives.add_css_class("boxed-list");
+    drives_group.add(&drives);
+    drives_page.add(&drives_group);
+    (drives_page, drives)
+}
+
+fn show_drives(
+    list: &gtk::ListBox,
+    drives: &[cirrove_core::CollectionInfo],
+    dropbox_shared: bool,
+    select: impl Fn(String) + 'static,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
     }
-    let mut ids = form.drive_ids.borrow_mut();
-    ids.clear();
-    for drive in pending.drives() {
-        let subtitle = if form.dropbox_shared.is_active() {
+    let select = Rc::new(select);
+    for (drive, detail) in drives.iter().zip(accounts::drive_choice_subtitles(drives)) {
+        let subtitle = if dropbox_shared {
             gettext("Dropbox shared folder · Read-only")
         } else {
-            format!("{} · {}", drive.drive_type, drive.web_url)
+            detail
         };
         let row = adw::ActionRow::builder()
             .title(&drive.name)
@@ -987,8 +1030,10 @@ fn show_drives(form: &Rc<Form>, pending: &PendingConnection) {
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        form.drives.append(&row);
-        ids.push(drive.id.clone());
+        let id = drive.id.clone();
+        let select = select.clone();
+        row.connect_activated(move |_| select(id.clone()));
+        list.append(&row);
     }
 }
 
@@ -1035,9 +1080,9 @@ fn finish(
                     };
                     ui.notify(&fill(&message, &[&label, &path.to_string_lossy()]));
                 } else {
-                    ui.notify(&format!(
-                        "Connected {label}. Its files appear in {}.",
-                        path.display()
+                    ui.notify(&fill(
+                        &gettext("Connected {}. Its files appear in {}."),
+                        &[&label, &path.to_string_lossy()],
                     ));
                 }
                 ui.refresh();
@@ -1360,4 +1405,172 @@ fn start_icloud_reauth(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn same_name_library_rows_activate_the_displayed_drive() {
+        adw::init().expect("display");
+        let (page, list) = drive_page();
+        let window = gtk::Window::builder()
+            .default_width(520)
+            .default_height(600)
+            .child(&page)
+            .build();
+        window.present();
+        let drives = ["home", "library"].map(|id| cirrove_core::CollectionInfo {
+            id: id.into(),
+            name: "Documents".into(),
+            drive_type: "documentLibrary".into(),
+            web_url: String::new(),
+        });
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        for choices in [&drives[..], &drives[1..]] {
+            let selected = chosen.clone();
+            show_drives(&list, choices, false, move |id| {
+                selected.borrow_mut().push(id)
+            });
+            let row = list
+                .row_at_index(choices.len() as i32 - 1)
+                .expect("library row")
+                .downcast::<adw::ActionRow>()
+                .expect("action");
+            assert_eq!(row.subtitle().as_deref(), Some("documentLibrary · library"));
+            list.emit_by_name::<()>("row-activated", &[&row]);
+        }
+        assert_eq!(*chosen.borrow(), ["library", "library"]);
+
+        let long = ["A", "B"].map(|suffix| cirrove_core::CollectionInfo {
+            id: format!("b!{}{suffix}", "AbCd0123456789".repeat(4)),
+            name: "Documents".into(),
+            drive_type: "documentLibrary".into(),
+            web_url: "https://example.invalid/sites/Project/Documents".into(),
+        });
+        let selected = chosen.clone();
+        show_drives(&list, &long, false, move |id| {
+            selected.borrow_mut().push(id)
+        });
+        let first = list.row_at_index(0).expect("first row");
+        let second = list.row_at_index(1).expect("second row");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !second.is_mapped() || second.height() == 0 || !window.is_active() {
+            assert!(std::time::Instant::now() < deadline, "drive list not ready");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let manual = std::env::var("CIRROVE_DRIVE_CHOICE_MANUAL").as_deref() == Ok("1");
+        if !manual {
+            window.set_focus_visible(true);
+        }
+        assert!(first.grab_focus());
+        assert!(first.is_focus());
+        if manual {
+            // Observe GTK's normal key handling without forcing a focus ring,
+            // moving focus or activating the row on the reviewer's behalf.
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let entered = Rc::new(Cell::new(false));
+            let confirmed = entered.clone();
+            let tabbed = Cell::new(false);
+            let start = first.downgrade();
+            let end = second.downgrade();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                use gtk::gdk::Key;
+                if key == Key::Tab && start.upgrade().is_some_and(|row| row.is_focus()) {
+                    tabbed.set(true);
+                }
+                if matches!(key, Key::Return | Key::KP_Enter)
+                    && tabbed.get()
+                    && end.upgrade().is_some_and(|row| row.is_focus())
+                {
+                    confirmed.set(true);
+                }
+                glib::Propagation::Proceed
+            });
+            window.add_controller(keys);
+            eprintln!(
+                "Manual drive review (90 s), {}x{}, high contrast {}. Tab from A to B, inspect focus, then press Enter.",
+                window.width(),
+                window.height(),
+                adw::StyleManager::default().is_high_contrast()
+            );
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while chosen.borrow().len() == 2 {
+                assert!(window.is_visible(), "manual drive review cancelled");
+                assert!(
+                    std::time::Instant::now() < until,
+                    "manual drive review timed out"
+                );
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(entered.get(), "expected Tab on A and Enter on B");
+        } else {
+            window.emit_move_focus(gtk::DirectionType::TabForward);
+        }
+        if let Some(path) = std::env::var_os("CIRROVE_DRIVE_CHOICE_SNAPSHOT") {
+            // Let the focus transition settle before capturing the frame.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < until {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            eprintln!(
+                "drive page {}x{} high contrast {}",
+                window.width(),
+                window.height(),
+                adw::StyleManager::default().is_high_contrast()
+            );
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(&window)).snapshot(
+                &snapshot,
+                window.width() as f64,
+                window.height() as f64,
+            );
+            window
+                .renderer()
+                .expect("renderer")
+                .render_texture(snapshot.to_node().expect("snapshot"), None)
+                .save_to_png(Path::new(&path))
+                .expect("drive screenshot");
+        }
+        assert!(second.is_focus());
+        for (row, drive) in [first, second.clone()].iter().zip(&long) {
+            let label = detail_label(row.upcast_ref(), &drive.id).expect("complete drive ID");
+            let bounds = label.compute_bounds(&window).expect("label allocation");
+            assert!(!label.layout().is_ellipsized());
+            assert!(
+                bounds.x() >= -1.0 && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+            );
+            let (width, height) = label.layout().pixel_size();
+            assert!(width <= label.width() + 1 && height <= label.height() + 1);
+        }
+        if !manual {
+            window.emit_activate_focus();
+        }
+        assert_eq!(chosen.borrow().last(), Some(&long[1].id));
+        window.close();
+    }
+
+    fn detail_label(widget: &gtk::Widget, id: &str) -> Option<gtk::Label> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>()
+            && label.text().contains(id)
+        {
+            return Some(label.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(label) = detail_label(&current, id) {
+                return Some(label);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
 }

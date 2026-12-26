@@ -471,3 +471,81 @@ fn nextcloud_write_controls_follow_the_running_daemon_capability() {
         assert!(!view.accounts[0].writable);
     }
 }
+
+#[test]
+fn unavailable_linked_updates_keep_the_main_drive_visible() {
+    let mut snapshot = demo::snapshot().unwrap();
+    let account = &mut snapshot.status.as_mut().unwrap().accounts[0];
+    account.state = "linked_updates_unavailable".into();
+    let mut linked = account.feeds[0].clone();
+    linked.collection = "linked".into();
+    linked.state = "unavailable".into();
+    linked.message = Some("PRIVATE".into());
+    account.feeds.push(linked);
+    let overview = Overview::from_snapshot(snapshot);
+    let card = &overview.accounts[0];
+    assert!(card.mounted && card.state.warning());
+    assert_eq!(card.state.label(), "Linked library updates unavailable");
+    assert!(!format!("{overview:?}").contains("PRIVATE"));
+}
+
+#[test]
+fn replacement_activity_distinguishes_reported_restrictions_from_generic_failure() {
+    use cirrove_desktop::model::ActivityEntry;
+    let reply: cirrove_service::RecentReply = serde_json::from_value(serde_json::json!({
+        "local":[
+            {"sequence":10,"name":"preflight","state":"failed","creation_failure":"permission_before_dispatch"},
+            {"sequence":9,"name":"no-add","state":"failed","creation_failure":"missing_add_right"},
+            {"sequence":8,"name":"create","state":"failed","creation_failure":"permission"},
+            {"sequence":7,"name":"held","state":"failed","replacement_failure":{"stage":"begin","reason":"permission","missing_edit_right":true}},
+            {"sequence":6,"name":"generic","state":"failed","replacement_failure":{"stage":"range","reason":"permission"}},
+            {"sequence":5,"name":"legacy","state":"failed"},
+            {"sequence":4,"name":"completed","state":"uploaded","replacement_failure":{"stage":"begin","reason":"permission","missing_edit_right":true}},
+            {"sequence":3,"name":"checked","state":"failed","replacement_failure":{"stage":"range","reason":"checkout"}},
+            {"sequence":2,"name":"restricted","state":"failed","replacement_failure":{"stage":"commit","reason":"content_restricted"}},
+            {"sequence":1,"name":"unavailable","state":"failed","replacement_failure":{"stage":"begin","reason":"retention_unavailable"}}
+        ]
+    })).unwrap();
+    let rows = ActivityEntry::from_reply("Fixture", &reply);
+    assert_eq!(
+        rows.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(),
+        [
+            "saved here · permission check failed before upload",
+            "saved here · no permission to add files",
+            "saved here · permission error",
+            "saved here · no edit permission",
+            "saved here · upload failed",
+            "saved here · upload failed",
+            "saved here · in the cloud",
+            "saved here · blocked by checkout",
+            "saved here · blocked by retention policy",
+            "saved here · retention check unavailable",
+        ]
+    );
+    for row in rows {
+        assert_eq!(row.warning, row.name != "completed");
+    }
+}
+
+#[test]
+fn newer_local_formats_explain_how_to_preserve_data() {
+    for (state, label) in [
+        ("newer_metadata_schema", "Newer local index"),
+        ("newer_journal_schema", "Newer upload journal"),
+        ("account_start_failed", "Connection needs attention"),
+    ] {
+        let mut snapshot = demo::snapshot().unwrap();
+        let row = &mut snapshot.status.as_mut().unwrap().accounts[0];
+        row.state = state.into();
+        row.mounted = false;
+        row.feeds.clear();
+        let view = Overview::from_snapshot(snapshot);
+        let card = &view.accounts[0];
+        assert!(!card.mounted && card.state.warning() && !card.state.busy());
+        assert_eq!(card.state.label(), label);
+        assert_eq!(
+            card.state.description().contains("Keep your local data"),
+            state != "account_start_failed"
+        );
+    }
+}

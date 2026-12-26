@@ -11,10 +11,26 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::time::Duration;
 
+/// Volatile evidence for a single future. Only a fresh create can enter
+/// Checking. Workers clear it on the first poll and providers reset it before the
+/// first mutating request, even when the response might never arrive.
+/// Workers inspect this only after dropping the future on interruption.
+/// Crashes and providers without this signal always require verification.
+#[derive(Default, PartialEq, Eq)]
+pub enum CreateDispatch {
+    #[default]
+    Unknown,
+    Checking,
+}
+
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum UploadError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
+    /// Only a fresh create stopped before remote allocation
+    /// or write. A saved session or lost response can never establish this.
+    #[error(transparent)]
+    CreateNotSent(ProviderError),
     #[error("remote content or destination conflicts with this edit")]
     Conflict,
     #[error("cloud storage quota exceeded")]
@@ -25,6 +41,25 @@ pub enum UploadError {
         "the cloud service reported insufficient storage; local changes are kept; retry explicitly when storage is available"
     )]
     InsufficientStorage,
+    #[error(
+        "cannot verify that this checkout belongs to you; local changes are kept; retry after checking the document"
+    )]
+    Checkout,
+    /// The current item's validated rights lack Edit. No write for this
+    /// step was sent, though an earlier fragment may have been accepted.
+    #[error("SharePoint reports no Edit right for this file")]
+    MissingEditRight,
+    /// The destination's validated rights lack Add for this step.
+    #[error("SharePoint reports no Add right for this folder")]
+    MissingAddRight,
+    #[error("retention policy blocks content updates; local changes are kept")]
+    ContentRestricted,
+    #[error("retention policy blocks metadata updates")]
+    MetadataRestricted,
+    #[error("retention policy blocks deletion")]
+    DeletionRestricted,
+    #[error("cannot verify the retention policy for this replacement; local changes are kept")]
+    RetentionUnavailable,
     #[error("remote file is locked")]
     Locked,
     #[error("upload session is no longer available; verify remote content")]
@@ -270,6 +305,18 @@ pub trait UploadProvider: Send + Sync {
     ) -> Result<UploadStep> {
         self.begin_upload(request, cancel).await
     }
+    /// Report a known read-only phase to the cancelling worker.
+    async fn begin_upload_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = crate::upload::CreateDispatch::Unknown;
+        self.begin_upload_for_operation(operation, request, cancel)
+            .await
+    }
     /// Prepare a fresh upload from its verified source before allocation.
     /// Providers that do not require a payload retain their existing begin.
     async fn begin_upload_from_payload_for_operation(
@@ -304,6 +351,20 @@ pub trait UploadProvider: Send + Sync {
         checkpoint: &SecretString,
         cancel: &CancellationToken,
     ) -> Result<UploadStep>;
+    /// Called only after reconciliation proved an existing upload uncommitted.
+    /// Providers whose checkpoint binds extra target information can retain
+    /// that binding while opening a new session. None permits a fresh attempt.
+    /// A missing recorded checkpoint or inconclusive inspection is not proof
+    /// that the session is gone.
+    async fn restart_verified_upload(
+        &self,
+        _request: &UploadRequest,
+        _checkpoint: Option<&SecretString>,
+        _session_gone: bool,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<UploadProgress>> {
+        Ok(None)
+    }
     /// Deadline for inspecting a persisted checkpoint, including any required
     /// integrity readback. Expiry never authorizes replaying a remote mutation.
     fn inspection_timeout(&self, _request: &UploadRequest) -> Duration {

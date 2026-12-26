@@ -60,6 +60,32 @@ fn buttons(widget: &gtk::Widget, label: &str) -> Vec<gtk::Button> {
     found
 }
 
+fn no_added_hyphens(label: &gtk::Label) -> bool {
+    use gtk::pango::{AttrInt, AttrType};
+    label
+        .layout()
+        .attributes()
+        .and_then(|list| list.iterator().get(AttrType::InsertHyphens))
+        .and_then(|attr| attr.downcast::<AttrInt>().ok())
+        .is_some_and(|attr| attr.value() == 0)
+}
+
+fn mapped_labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
+    let mut labels = Vec::new();
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.is_mapped()
+        && !label.text().is_empty()
+    {
+        labels.push(label.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        labels.extend(mapped_labels(&current));
+        child = current.next_sibling();
+    }
+    labels
+}
+
 fn provider_selector(widget: &gtk::Widget) -> Option<adw::ComboRow> {
     combo_row(widget, "Provider")
 }
@@ -215,6 +241,9 @@ struct FakeService {
     hold_next: Arc<AtomicBool>,
     working_supported: Arc<AtomicBool>,
     retryable_fixture: Arc<AtomicBool>,
+    unknown_add: Arc<AtomicBool>,
+    long_versions: Arc<AtomicBool>,
+    failed_first: Arc<AtomicBool>,
     native_import_enabled: Arc<AtomicBool>,
     native_imports: Arc<Mutex<Vec<cirrove_service::journal::NativeImportSelection>>>,
     native_drop_status: Arc<AtomicBool>,
@@ -236,6 +265,12 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
     let replies = response.clone();
     let retryable_fixture = Arc::new(AtomicBool::new(false));
     let retryable = retryable_fixture.clone();
+    let unknown_add = Arc::new(AtomicBool::new(false));
+    let unknown = unknown_add.clone();
+    let long_versions = Arc::new(AtomicBool::new(false));
+    let versions = long_versions.clone();
+    let failed_first = Arc::new(AtomicBool::new(false));
+    let omit_first_conflict = failed_first.clone();
     let working_supported = Arc::new(AtomicBool::new(true));
     let working_support = working_supported.clone();
     let hold_next = Arc::new(AtomicBool::new(false));
@@ -264,6 +299,9 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                     let seen = seen.clone();
                     let working_support = working_support.clone();
                     let retryable = retryable.clone();
+                    let unknown = unknown.clone();
+                    let versions = versions.clone();
+                    let omit_first_conflict = omit_first_conflict.clone();
                     let native_enabled=native_enabled.clone();let native_saved=native_saved.clone();let native_drop=native_drop.clone();
                     clients.spawn(async move {
                         let mut reader = tokio::io::BufReader::new(stream);
@@ -280,6 +318,21 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                             else {serde_json::to_vec(&*replies.lock().unwrap()).unwrap()}
                         } else if line == "capabilities\n" {
                             serde_json::to_vec(&cirrove_service::Capabilities::current()).unwrap()
+                        } else if let Some(body) = line.strip_prefix("item-access ") {
+                            seen.lock().unwrap().push(line.trim_end().to_owned());
+                            let mut inquiry: serde_json::Value = serde_json::from_str(body).unwrap();
+                            if inquiry["path"] == "stale.txt" {
+                                inquiry["selection"]["drive"] = "other".into();
+                            }
+                            let instance = "10101010-1010-4010-8010-101010101010";
+                            serde_json::to_vec(&serde_json::json!({
+                                "inquiry":inquiry, "engine_instance":instance, "writable_mount":true,
+                                "versioned_file":true, "direct_role":"write", "target":{
+                                    "engine_instance":instance, "path":inquiry["path"],
+                                    "scope":{"provider":"onedrive","account":inquiry["selection"]["account"],"collection":"linked"},
+                                    "item":"selected","version":"v1"
+                                }
+                            })).unwrap()
                         } else if line.starts_with("import-native-package ") {
                             seen.lock().unwrap().push(line.trim_end().to_owned());
                             if native_enabled.load(Ordering::SeqCst) {
@@ -319,31 +372,59 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                                         size: 10,
                                         removed: false,
                                     }],
-                                    local: vec![cirrove_service::recent::LocalChange {
+                                    local: if omit_first_conflict.load(Ordering::SeqCst) {
+                                        Vec::new()
+                                    } else {
+                                        vec![cirrove_service::recent::LocalChange {
                             operation: Some("00000000-0000-4000-8000-000000000001".parse().unwrap()),
-                                        sequence: 1,
-                                        name: "Notes.txt".into(),
-                                        item: None,
-                                        state: "conflict".into(),
-                                        size: 3,
-                                        // None on purpose: a journal written
-                                        // before saves carried a time, which
-                                        // must render without a time rather
-                                        // than as 1970.
-                                        saved_at: None,
-                                        transferred: 0,
-                                    }],
+                                            sequence: 1,
+                                            name: "Notes.txt".into(),
+                                            item: None,
+                                            state: "conflict".into(),
+                                            size: 3,
+                                            // None on purpose: a journal written
+                                            // before saves carried a time, which
+                                            // must render without a time rather
+                                            // than as 1970.
+                                            saved_at: None,
+                                            replacement_failure: None,
+                                            creation_failure: None,
+                                            transferred: 0,
+                                        }]
+                                    },
                                     // Named, so the window scenario exercises
                                     // the path a person actually reads rather
                                     // than only the count.
                                     stuck: vec![cirrove_service::recent::StuckChange {
+                                        replacement_failure: None,
+                                        creation_failure: None,
+                                        operation: None,
+                                        sequence: None,
+                                        size: None,
                                         what: "delete folder".into(),
                                         name: "Old invoices".into(),
                                         path: Some("Accounts/Old invoices".into()),
                                         state: if retryable.load(Ordering::SeqCst) { "failed" } else { "conflict" }.into(),
                                         instead: None,
                                     }],
-                                    failed: Vec::new(),
+                                    failed: if versions.load(Ordering::SeqCst) {
+                                        [3, 2, 4].into_iter().map(|sequence| cirrove_service::recent::StuckChange {
+                                            replacement_failure: None,
+                                            creation_failure: match sequence {
+                                                3 => Some(cirrove_service::journal::CreationFailure::Permission),
+                                                2 => Some(cirrove_service::journal::CreationFailure::PermissionBeforeDispatch),
+                                                _ => None,
+                                            },
+                                            operation: Some(format!("00000000-0000-4000-8000-00000000000{sequence}").parse().unwrap()),
+                                            sequence: Some(sequence),
+                                            size: Some(sequence * 100),
+                                            what: "save new file".into(),
+                                            name: recovery_filename(),
+                                            path: None,
+                                            state: "failed".into(),
+                                            instead: None,
+                                        }).collect()
+                                    } else { Vec::new() },
                                     refusal: None,
                                 }
                             } else {
@@ -386,55 +467,71 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                             };
                             replies.lock().unwrap().accounts[0].jobs.push(job.clone());
                             serde_json::to_vec(&cirrove_service::ExportSaveReply { job: Some(job), refusal: None }).unwrap()
-                        } else if line.starts_with("unpin ") || line.starts_with("pin ") {
+                        } else if line.starts_with("unpin-recorded ") {
                             seen.lock().unwrap().push(line.trim_end().to_owned());
-                            let body: cirrove_service::PinRequest =
+                            let body: cirrove_service::RecordedPinRequest =
                                 serde_json::from_str(line.split_once(' ').unwrap().1).unwrap();
                             let mut status = replies.lock().unwrap();
                             let mut accepted = false;
                             for account in &mut status.accounts {
-                                if !body.label.is_empty() && account.label != body.label {
-                                    continue;
-                                }
-                                if line.starts_with("unpin ") {
+                                if account.account_id == body.account && account.label == body.label {
                                     let before = account.pins.len();
-                                    account
-                                        .pins
-                                        .retain(|p| Some(&p.item) != body.item.as_ref());
+                                    account.pins.retain(|p| {
+                                        p.collection != body.collection || p.item != body.item
+                                    });
                                     accepted = account.pins.len() < before;
-                                } else {
-                                    let path = body.path.clone().unwrap_or_default();
-                                    account.pins.push(cirrove_service::engine::PinStatus {
-                                        item: format!("id-of-{path}"),
-                                        path: Some(path.clone()),
-                                        recursive: body.recursive,
-                                        reserved: 4096,
-                                        resident: 4096,
-                                        blocks: 1,
-                                    });
-                                    // A real daemon answers before it has
-                                    // fetched anything and reports the fetch as
-                                    // a job. The window must draw that.
-                                    account.jobs.push(cirrove_service::jobs::Job {
-                                        id: "job-1".into(),
-                                        kind: cirrove_service::jobs::JobKind::KeepOffline,
-                                        name: path,
-                                        files_total: 4,
-                                        files_done: 1,
-                                        bytes_total: 4096,
-                                        bytes_done: 1024,
-                                        started_at: 0,
-                                        state: cirrove_service::jobs::JobState::Running,
-                                        issue: None,
-                                        export: None,
-                                        native_import: None, native_replace: None, native_trash: None, native_abandon: None, working_export: None,
-                                    });
-                                    accepted = true;
                                 }
                             }
                             serde_json::to_vec(&cirrove_service::PinReply {
                                 accepted,
-                                item: body.item.unwrap_or_default(),
+                                item: body.item,
+                                complete: true,
+                                ..Default::default()
+                            }).unwrap()
+                        } else if line.starts_with("pin-selected ") {
+                            seen.lock().unwrap().push(line.trim_end().to_owned());
+                            let body: cirrove_service::SelectedPinRequest =
+                                serde_json::from_str(line.split_once(' ').unwrap().1).unwrap();
+                            let mut status = replies.lock().unwrap();
+                            let mut accepted = false;
+                            for account in &mut status.accounts {
+                                if account.label != body.label || account.account_id != body.account ||
+                                    account.drive_id != body.drive || account.root_id != body.root ||
+                                    account.mount_path != body.mount || account.provider != body.provider {
+                                    continue;
+                                }
+                                let path = body.path.clone();
+                                account.pins.push(cirrove_service::engine::PinStatus {
+                                    collection: account.drive_id.clone(),
+                                    item: format!("id-of-{path}"),
+                                    path: Some(path.clone()),
+                                    recursive: body.recursive,
+                                    reserved: 4096,
+                                    resident: 4096,
+                                    blocks: 1,
+                                });
+                                // A real daemon answers before it has
+                                // fetched anything and reports the fetch as
+                                // a job. The window must draw that.
+                                account.jobs.push(cirrove_service::jobs::Job {
+                                    id: "job-1".into(),
+                                    kind: cirrove_service::jobs::JobKind::KeepOffline,
+                                    name: path,
+                                    files_total: 4,
+                                    files_done: 1,
+                                    bytes_total: 4096,
+                                    bytes_done: 1024,
+                                    started_at: 0,
+                                    state: cirrove_service::jobs::JobState::Running,
+                                    issue: None,
+                                    export: None,
+                                    native_import: None, native_replace: None, native_trash: None, native_abandon: None, working_export: None,
+                                });
+                                accepted = true;
+                            }
+                            serde_json::to_vec(&cirrove_service::PinReply {
+                                accepted,
+                                item: format!("id-of-{}",body.path),
                                 reserved: 4096,
                                 files: 0,
                                 complete: true,
@@ -442,6 +539,43 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                                 refusal: None,
                             })
                             .unwrap()
+                        } else if line.starts_with("keep-both-check-selected ") || line.starts_with("keep-both-confirm ") ||
+                            line.starts_with("retry-stuck-selected ") ||
+                            line.starts_with("discard-stuck-selected ") {
+                            seen.lock().unwrap().push(line.trim_end().to_owned());
+                            let (verb, raw) = line.split_once(' ').unwrap();
+                            let mut selected: serde_json::Value = serde_json::from_str(raw).unwrap();
+                            if verb=="keep-both-confirm" {
+                                assert_eq!(selected["revision"],serde_json::json!(vec![42;32]));
+                                selected=selected["selection"].take();
+                            }
+                            let mut status = replies.lock().unwrap();
+                            let work = &mut status.accounts[0];
+                            let expected = serde_json::json!({
+                                "label": work.label, "account": work.account_id,
+                                "provider": work.provider, "drive": work.drive_id,
+                                "root": work.root_id, "mount": work.mount_path,
+                            });
+                            let reply = if selected != expected || work.recovery_only || !work.mounted {
+                                serde_json::json!({"refusal": "synthetic mount changed"})
+                            } else if verb == "keep-both-check-selected" {
+                                let missing = u64::from(unknown.swap(false, Ordering::SeqCst));
+                                let mismatch = if std::env::var_os("CIRROVE_TEST_LOCATION_MISMATCH").is_some() { missing } else { 0 };
+                                serde_json::json!({"revision":vec![42;32],"considered":work.failed_uploads, "passed":work.failed_uploads.saturating_sub(missing), "location_mismatch":mismatch, "add_unknown":missing-mismatch, "add_denied":0, "owner_fallback":0})
+                            } else if verb == "keep-both-confirm" && unknown.swap(false, Ordering::SeqCst) {
+                                serde_json::json!({"considered": 1, "kept": 0, "add_unknown": 1})
+                            } else if verb == "keep-both-confirm" {
+                                let kept = std::mem::take(&mut work.failed_uploads);
+                                serde_json::json!({"considered": kept, "kept": kept})
+                            } else if verb == "retry-stuck-selected" {
+                                retryable.store(false, Ordering::SeqCst);
+                                work.stuck_changes = work.stuck_changes.saturating_sub(1);
+                                serde_json::json!({"queued": 1, "conflicts": work.stuck_changes})
+                            } else {
+                                let discarded = std::mem::take(&mut work.stuck_changes);
+                                serde_json::json!({"discarded": discarded, "remaining": 0})
+                            };
+                            serde_json::to_vec(&reply).unwrap()
                         } else if line.starts_with("stop-job ") {
                             seen.lock().unwrap().push(line.trim_end().to_owned());
                             let body: cirrove_service::StopJobRequest =
@@ -494,6 +628,9 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
         hold_next,
         working_supported,
         retryable_fixture,
+        unknown_add,
+        long_versions,
+        failed_first,
         native_import_enabled,
         native_imports,
         native_drop_status,
@@ -602,6 +739,18 @@ fn native_window_keeps_focus_and_waits_for_service_mount_acknowledgement() {
     assert_eq!(
         gtk::prelude::RootExt::focus(&window),
         Some(refresh.upcast())
+    );
+    let notes = action_row(window.upcast_ref(), "Notes.txt").expect("Notes.txt activity row");
+    assert!(notes.grab_focus());
+    let before = pulse.get();
+    ui.refresh();
+    pump_until("refresh keeps activity row focus", || {
+        pulse.get() >= before + 25
+    });
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(notes.upcast()),
+        "periodic refresh must not reset focus on activity rows"
     );
     let unmount = button(window.upcast_ref(), "Unmount").unwrap();
     assert!(unmount.grab_focus());
@@ -801,6 +950,508 @@ fn the_x11_window_class_is_the_application_id_a_shell_looks_for() {
     window.close();
 }
 
+fn keyboard_driver(window: &adw::ApplicationWindow, enabled: bool) -> impl Fn(&str) {
+    // In the optional X11 trial the driver sends one key per prompt.
+    // Observe GTK's normal dispatch, without assigning focus to any widget.
+    let observed = Rc::new(Cell::new((0usize, "")));
+    if enabled {
+        pump_until("active window for Tab events", || window.is_active());
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let events = observed.clone();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            use gtk::gdk::{Key, ModifierType};
+            let name = match key {
+                Key::Return | Key::KP_Enter => Some("Return"),
+                Key::ISO_Left_Tab => Some("shift+Tab"),
+                Key::Tab | Key::KP_Tab if state.contains(ModifierType::SHIFT_MASK) => {
+                    Some("shift+Tab")
+                }
+                Key::Tab | Key::KP_Tab => Some("Tab"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                events.set((events.get().0 + 1, name));
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+    }
+    let prompt = Cell::new(0);
+    move |key: &str| {
+        let next = observed.get().0 + 1;
+        prompt.set(prompt.get() + 1);
+        eprintln!("CIRROVE_ACTIVITY_KEY {} {key}", prompt.get());
+        // Dialogs and popovers may consume the key before the window
+        // controller. The caller waits for dismissal and restored focus.
+        if key == "Escape" || (key == "Return" && window.visible_dialog().is_some()) {
+            return;
+        }
+        pump_until(key, || observed.get().0 >= next);
+        assert_eq!(observed.get(), (next, key), "expected a single {key}");
+    }
+}
+
+fn linked_library_warning_and_recovery_fit_the_account_row() {
+    use cirrove_desktop::i18n::{self, gettext};
+    if std::env::var_os("CIRROVE_ACTIVITY_GERMAN").is_some() {
+        i18n::init();
+        assert_eq!(
+            gettext("Unmount"),
+            "Aushängen",
+            "German catalogue is required"
+        );
+    }
+    fn warning_label(widget: &gtk::Widget) -> Option<gtk::Label> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>()
+            && label.is_mapped()
+            && label
+                .text()
+                .contains(&gettext("Linked library updates unavailable"))
+        {
+            return Some(label.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(label) = warning_label(&current) {
+                return Some(label);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+    let app = application("LinkedUpdates");
+    let ui = Window::new(&app, Backend::Demo);
+    let mut view = demo::linked_warning().unwrap();
+    let long_names = std::env::var("CIRROVE_ACCOUNT_LONG_NAMES").as_deref() == Ok("1");
+    if !long_names {
+        // Account names must still be rendered literally with Pango attributes.
+        view.accounts[0].title = "Reports <b>A & B</b>".into();
+        view.accounts[0].username = "a&b@example.invalid".into();
+    }
+    let username = view.accounts[0].username.clone();
+    let full_title = view.accounts[0].title.clone();
+    ui.render(view);
+    let window = ui.window.upgrade().unwrap();
+    // The narrow trial defaults to 150% text and high contrast.
+    // Ask GTK for a small window. Its minimum size and the WM still apply.
+    let account_keys = std::env::var("CIRROVE_ACCOUNT_KEYS").as_deref() == Ok("1");
+    let key_events = account_keys || std::env::var("CIRROVE_ACTIVITY_KEYS").as_deref() == Ok("1");
+    let narrow = key_events || std::env::var_os("CIRROVE_LINKED_WARNING_NARROW").is_some();
+    if narrow {
+        window.set_default_size(650, 530);
+    }
+    window.present();
+    pump_until("account warning allocated", || {
+        warning_label(window.upcast_ref())
+            .is_some_and(|label| label.width() > 0 && label.height() > 0)
+    });
+    recovery_snapshot(&window, "CIRROVE_LINKED_WARNING_SNAPSHOT");
+    let label = warning_label(window.upcast_ref()).unwrap();
+    assert!(label.text().contains(&gettext("Changes need attention")));
+    assert!(label.text().contains(&username));
+    assert!(no_added_hyphens(&label));
+    assert!(
+        mapped_labels(window.upcast_ref())
+            .iter()
+            .any(|text| text.text() == full_title)
+    );
+    if narrow {
+        let minimum = window.measure(gtk::Orientation::Horizontal, -1).0;
+        let bounds = label.compute_bounds(&window).unwrap();
+        eprintln!(
+            "requested 650x530, GTK minimum width {minimum}, allocated {}x{}, warning {bounds:?}",
+            window.width(),
+            window.height(),
+        );
+        let normal = std::env::var("CIRROVE_ACCOUNT_NORMAL").as_deref() == Ok("1");
+        assert_eq!(adw::StyleManager::default().is_high_contrast(), !normal);
+        assert!(
+            (1..=650).contains(&window.width()),
+            "the actual window exceeds the available 650 logical pixels"
+        );
+        assert!(
+            bounds.x() >= 0.0
+                && bounds.y() >= 0.0
+                && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+                && bounds.y() + bounds.height() <= window.height() as f32 + 1.0,
+            "the account warning extends outside the window"
+        );
+    }
+    let layout = label.layout();
+    eprintln!(
+        "high contrast {}, window {}x{}, warning {}x{}, lines {}",
+        adw::StyleManager::default().is_high_contrast(),
+        window.width(),
+        window.height(),
+        label.width(),
+        label.height(),
+        layout.line_count()
+    );
+    assert!(
+        !layout.is_ellipsized(),
+        "the account warning or recovery notice is truncated"
+    );
+    let (width, height) = layout.pixel_size();
+    assert!(width <= label.width() + 1 && height <= label.height() + 1);
+    let row = label.ancestor(adw::ExpanderRow::static_type()).unwrap();
+    assert!(row.has_css_class("cirrove-attention"));
+    if narrow {
+        // Start on a real control above Recent activity. Let GTK perform
+        // Tab traversal and scrolling without focusing individual rows.
+        let rows = [
+            "Quarterly report.docx",
+            "Presentation.key",
+            "Notes.txt",
+            "Budget.xlsx",
+            "Old draft.md",
+        ]
+        .map(|name| action_row(window.upcast_ref(), name).unwrap());
+        assert!(
+            rows[3]
+                .subtitle()
+                .unwrap()
+                .contains(&gettext("saved here · no edit permission"))
+        );
+        let viewport = rows[0].ancestor(gtk::Viewport::static_type()).unwrap();
+        let in_view = |entry: &adw::ActionRow| {
+            let bounds = entry.compute_bounds(&viewport).unwrap();
+            bounds.height() > 0.0
+                && bounds.y() >= -1.0
+                && bounds.y() + bounds.height() <= viewport.height() as f32 + 1.0
+        };
+        let press = keyboard_driver(&window, key_events);
+        let traverse = |direction: gtk::DirectionType| {
+            if !key_events {
+                window.emit_move_focus(direction);
+            } else if direction == gtk::DirectionType::TabBackward {
+                press("shift+Tab");
+            } else {
+                press("Tab");
+            }
+        };
+        let unmount = button(window.upcast_ref(), &gettext("Unmount")).unwrap();
+        if key_events {
+            for _ in 0..24 {
+                if unmount.is_focus() {
+                    break;
+                }
+                traverse(gtk::DirectionType::TabForward);
+            }
+            assert!(unmount.is_focus(), "Tab did not reach Unmount");
+        } else {
+            pump_until("window active for Tab traversal", || window.is_active());
+            assert!(unmount.grab_focus());
+        }
+        assert!(!in_view(&rows[4]), "the fixture must require scrolling");
+        for _ in 0..24 {
+            traverse(gtk::DirectionType::TabForward);
+            if rows.iter().any(|entry| entry.is_focus()) {
+                break;
+            }
+        }
+        let check_entry = |index: usize| {
+            let entry = &rows[index];
+            assert!(entry.is_focus(), "expected focus on {}", entry.title());
+            pump_until(&format!("{} scrolled into view", entry.title()), || {
+                entry.is_focus() && in_view(entry)
+            });
+            let bounds = entry.compute_bounds(&viewport).unwrap();
+            eprintln!("activity {} {bounds:?}", entry.title());
+            assert!(
+                bounds.width() > 0.0
+                    && bounds.x() >= -1.0
+                    && bounds.x() + bounds.width() <= viewport.width() as f32 + 1.0
+            );
+            let labels = mapped_labels(entry.upcast_ref());
+            // Only Old draft.md has no timestamp in the demo.
+            assert_eq!(labels.len(), if index == 4 { 2 } else { 3 });
+            assert!(labels.iter().any(|label| label.text() == entry.title()));
+            let subtitle = entry.subtitle().unwrap();
+            let detail = labels.iter().find(|l| l.text() == subtitle).unwrap();
+            assert_eq!(detail.color(), label.color(), "dimmed activity detail");
+            for label in labels {
+                let bounds = label.compute_bounds(&viewport).unwrap();
+                let layout = label.layout();
+                let (width, height) = layout.pixel_size();
+                eprintln!(
+                    "activity text {:?} {width}x{height} in {bounds:?}",
+                    label.text()
+                );
+                assert!(
+                    !layout.is_ellipsized()
+                        && width <= label.width() + 1
+                        && height <= label.height() + 1
+                        && bounds.x() >= -1.0
+                        && bounds.y() >= -1.0
+                        && bounds.x() + bounds.width() <= viewport.width() as f32 + 1.0
+                        && bounds.y() + bounds.height() <= viewport.height() as f32 + 1.0,
+                    "activity text clipped: {:?}",
+                    label.text()
+                );
+            }
+        };
+        check_entry(0);
+        for index in 1..rows.len() {
+            traverse(gtk::DirectionType::TabForward);
+            check_entry(index);
+            if index == 2 {
+                ui.refresh();
+                assert!(
+                    rows[2].is_focus(),
+                    "refresh while reading Notes.txt reset activity focus"
+                );
+            }
+        }
+        if key_events {
+            for index in (0..rows.len() - 1).rev() {
+                traverse(gtk::DirectionType::TabBackward);
+                check_entry(index);
+            }
+            for _ in 0..24 {
+                traverse(gtk::DirectionType::TabBackward);
+                if unmount.is_focus() {
+                    break;
+                }
+                assert!(!rows.iter().any(|entry| entry.is_focus()));
+            }
+            assert!(unmount.is_focus(), "Shift+Tab did not return to Unmount");
+            if account_keys {
+                // Starting on Unmount, the disabled Open in Files must be
+                // skipped. Return is only sent to the same account header.
+                let account = row.downcast_ref::<adw::ExpanderRow>().unwrap();
+                let open = button(&row, &gettext("Open in Files")).unwrap();
+                assert!(!open.is_sensitive() && !account.is_expanded());
+                press("shift+Tab");
+                let header = gtk::prelude::RootExt::focus(&window).unwrap();
+                assert!(header == row || header.is_ancestor(&row));
+                assert!(!open.is_focus() && !unmount.is_focus());
+                press("Return");
+                pump_until("account expanded", || {
+                    account.is_expanded() && button(&row, &gettext("Remove")).is_some()
+                });
+                let remove = button(&row, &gettext("Remove")).unwrap();
+                assert!(!remove.is_sensitive());
+                for name in ["Unmount", "Save a local copy…", "Allow changes"] {
+                    let translated = gettext(name);
+                    let control = button(&row, &translated).expect(name);
+                    assert!(control.is_sensitive(), "{name}");
+                    for _ in 0..24 {
+                        if control.is_focus() {
+                            break;
+                        }
+                        press("Tab");
+                        assert!(!open.is_focus() && !remove.is_focus());
+                        let focus = gtk::prelude::RootExt::focus(&window).unwrap();
+                        assert!(focus.is_ancestor(&row), "left account before {name}");
+                    }
+                    assert!(control.is_focus(), "Tab did not reach {name}");
+                    let text = mapped_labels(control.upcast_ref())
+                        .into_iter()
+                        .find(|label| label.text() == translated)
+                        .expect(name);
+                    pump_until(name, || {
+                        let b = text.compute_bounds(&viewport).unwrap();
+                        control.is_focus()
+                            && b.width() > 0.0
+                            && b.height() > 0.0
+                            && b.x() >= -1.0
+                            && b.y() >= -1.0
+                            && b.x() + b.width() <= viewport.width() as f32 + 1.0
+                            && b.y() + b.height() <= viewport.height() as f32 + 1.0
+                    });
+                    let layout = text.layout();
+                    let (width, height) = layout.pixel_size();
+                    eprintln!(
+                        "account action {name} {width}x{height} in {}x{}",
+                        text.width(),
+                        text.height()
+                    );
+                    assert!(
+                        !layout.is_ellipsized()
+                            && width <= text.width() + 1
+                            && height <= text.height() + 1,
+                        "clipped action: {name}"
+                    );
+                    if name == "Save a local copy…" {
+                        recovery_snapshot(&window, "CIRROVE_ACCOUNT_ACTION_SNAPSHOT");
+                        let identity = action_row(&row, &gettext("Microsoft account")).unwrap();
+                        let full = format!("{username}\n{full_title}");
+                        let identity_label = mapped_labels(identity.upcast_ref())
+                            .into_iter()
+                            .find(|l| l.text() == full)
+                            .expect(
+                                "expanded account shows the exact username and full drive title",
+                            );
+                        assert!(identity.is_subtitle_selectable());
+                        assert!(!identity_label.layout().is_ellipsized());
+                        assert!(no_added_hyphens(&identity_label));
+                        for title in [
+                            "Connection status",
+                            "Changes the cloud refused",
+                            "Recover local changes",
+                            "Microsoft account",
+                            "Access",
+                        ] {
+                            let detail = action_row(&row, &gettext(title)).unwrap();
+                            let subtitle = mapped_labels(detail.upcast_ref())
+                                .into_iter()
+                                .find(|l| l.has_css_class("subtitle"))
+                                .expect(title);
+                            assert_eq!(subtitle.color(), label.color(), "dimmed {title} text");
+                        }
+                        press("Tab");
+                        pump_until("full account identity visible on Tab", || {
+                            let b = identity_label.compute_bounds(&viewport).unwrap();
+                            (identity.is_focus() || identity_label.is_focus())
+                                && b.x() >= -1.0
+                                && b.y() >= -1.0
+                                && b.x() + b.width() <= viewport.width() as f32 + 1.0
+                                && b.y() + b.height() <= viewport.height() as f32 + 1.0
+                        });
+                        recovery_snapshot(&window, "CIRROVE_ACCOUNT_IDENTITY_SNAPSHOT");
+                        eprintln!(
+                            "account identity {}x{} lines {}",
+                            identity_label.width(),
+                            identity_label.height(),
+                            identity_label.layout().line_count()
+                        );
+                    }
+                }
+                for _ in 0..32 {
+                    press("shift+Tab");
+                    if header.is_focus() {
+                        break;
+                    }
+                }
+                assert!(
+                    header.is_focus(),
+                    "Shift+Tab did not return to account header"
+                );
+                press("Return");
+                pump_until("account collapsed", || {
+                    !account.is_expanded() && !remove.is_mapped()
+                });
+                // Find the setup menu by keyboard, without assigning focus or
+                // opening an external browser. GTK focuses the internal button.
+                let mut guides = None;
+                for _ in 0..24 {
+                    press("shift+Tab");
+                    let focus = gtk::prelude::RootExt::focus(&window).unwrap();
+                    if let Some(menu) = focus.ancestor(gtk::MenuButton::static_type())
+                        && menu.tooltip_text().as_deref() == Some(gettext("Setup guides").as_str())
+                    {
+                        guides = Some((focus, menu.downcast::<gtk::MenuButton>().unwrap()));
+                        break;
+                    }
+                }
+                let (trigger, menu) = guides.expect("Shift+Tab did not reach Setup guides");
+                let popup = menu.popover().unwrap();
+                press("Return");
+                pump_until("setup menu opened", || {
+                    popup.is_mapped() && popup.width() > 0
+                });
+                for name in [
+                    "OneDrive",
+                    "Google Drive",
+                    "iCloud Drive",
+                    "Dropbox",
+                    "Nextcloud",
+                ] {
+                    let text = mapped_labels(popup.upcast_ref())
+                        .into_iter()
+                        .find(|label| label.text() == gettext(name))
+                        .expect(name);
+                    let layout = text.layout();
+                    let (width, height) = layout.pixel_size();
+                    let bounds = text.compute_bounds(&popup).unwrap();
+                    assert!(
+                        !layout.is_ellipsized()
+                            && width > 0
+                            && height > 0
+                            && width <= text.width() + 1
+                            && height <= text.height() + 1
+                            && bounds.x() >= -1.0
+                            && bounds.y() >= -1.0
+                            && bounds.x() + bounds.width() <= popup.width() as f32 + 1.0
+                            && bounds.y() + bounds.height() <= popup.height() as f32 + 1.0,
+                        "clipped guide: {name}"
+                    );
+                }
+                eprintln!("guide menu {}x{}", popup.width(), popup.height());
+                // Popovers can dispatch Escape outside the window controller.
+                press("Escape");
+                pump_until("setup menu dismissed", || {
+                    !popup.is_mapped() && trigger.is_focus()
+                });
+            }
+        } else {
+            traverse(gtk::DirectionType::TabBackward);
+            assert!(
+                rows[3].is_focus(),
+                "Shift+Tab did not return to Budget.xlsx"
+            );
+            pump_until("failed save visible after Shift+Tab", || in_view(&rows[3]));
+        }
+    }
+    let mut recovered = cirrove_desktop::model::Overview::from_snapshot(demo::snapshot().unwrap());
+    recovered.accounts[0].stuck = 0;
+    recovered.accounts[0].failed_uploads = 0;
+    ui.render(recovered);
+    assert!(!row.has_css_class("cirrove-attention"));
+    window.close();
+}
+
+fn newer_local_formats_show_recovery_advice_and_clear_on_reconnect() {
+    use cirrove_desktop::{
+        i18n::{self, gettext},
+        model::Overview,
+    };
+    let german = std::env::var_os("CIRROVE_STORAGE_GERMAN").is_some();
+    if german {
+        i18n::init();
+        assert_eq!(
+            gettext("Newer local index"),
+            "Neueres Format des lokalen Index"
+        );
+    }
+    let app = application("StorageWarning");
+    let ui = Window::new(&app, Backend::Demo);
+    let window = ui.window.upgrade().unwrap();
+    window.set_default_size(650, 530);
+    window.present();
+    for (state, label) in [
+        ("newer_metadata_schema", "Newer local index"),
+        ("newer_journal_schema", "Newer upload journal"),
+    ] {
+        let mut sample = demo::snapshot().unwrap();
+        let row = &mut sample.status.as_mut().unwrap().accounts[0];
+        row.state = state.into();
+        row.mounted = false;
+        row.feeds.clear();
+        let mut view = Overview::from_snapshot(sample);
+        view.accounts.truncate(1);
+        let description = gettext(view.accounts[0].state.description());
+        assert!(description.contains(if german {
+            "Behalten Sie Ihre lokalen Daten"
+        } else {
+            "Keep your local data"
+        }));
+        ui.render(view);
+        expand_all(window.upcast_ref());
+        pump_until("storage format warning", || {
+            displays_text_containing(window.upcast_ref(), &gettext(label))
+                && displays_text(window.upcast_ref(), &description)
+        });
+        ui.render(demo::overview().unwrap());
+        pump_until("storage format recovered", || {
+            !displays_text_containing(window.upcast_ref(), &gettext(label))
+                && !displays_text(window.upcast_ref(), &description)
+        });
+    }
+    window.close();
+}
+
 /// Every failure kind reaches the rendered window with its own words.
 ///
 /// Two of them were driven through the window before -- an incompatible service
@@ -903,7 +1554,22 @@ fn every_failure_kind_reaches_the_window_with_its_own_words() {
 fn an_empty_first_launch_has_a_complete_connection_card() {
     use cirrove_desktop::model::Overview;
 
+    use cirrove_desktop::i18n::{self, fill, gettext};
+    if std::env::var_os("CIRROVE_EMPTY_GERMAN").is_some() {
+        i18n::init();
+        assert_eq!(gettext("No drives connected"), "Keine Laufwerke verbunden");
+    }
     let app = application("EmptyFirstLaunch");
+    let style = adw::StyleManager::default();
+    let previous = style.color_scheme();
+    if std::env::var_os("CIRROVE_EMPTY_DARK").is_some() {
+        style.set_color_scheme(adw::ColorScheme::ForceDark);
+    }
+    let action = gettext("Connect a drive");
+    let description = gettext(
+        "Connect a cloud drive and its files appear in Files, downloaded as you open them.",
+    );
+    let version = fill(&gettext("Version {}"), &[env!("CARGO_PKG_VERSION")]);
     let ui = Window::new(&app, Backend::Demo);
     let window = ui.window.upgrade().unwrap();
     window.present();
@@ -914,17 +1580,11 @@ fn an_empty_first_launch_has_a_complete_connection_card() {
     ui.render(view);
 
     pump_until("empty connection card", || {
-        displays_text(window.upcast_ref(), "No drives connected")
-            && displays_text_containing(
-                window.upcast_ref(),
-                "Connect a cloud drive and its files appear in Files",
-            )
-            && button(window.upcast_ref(), "Connect a drive").is_some()
+        displays_text(window.upcast_ref(), &gettext("No drives connected"))
+            && displays_text(window.upcast_ref(), &description)
+            && button(window.upcast_ref(), &action).is_some()
     });
-    assert!(displays_text(
-        window.upcast_ref(),
-        &format!("Version {}", env!("CARGO_PKG_VERSION"))
-    ));
+    assert!(displays_text(window.upcast_ref(), &version));
     let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
     assert!(
         theme.has_icon("folder-remote-symbolic"),
@@ -934,12 +1594,416 @@ fn an_empty_first_launch_has_a_complete_connection_card() {
         displays_icon(window.upcast_ref(), "folder-remote-symbolic"),
         "the empty connection card must actually render the stock remote-folder icon"
     );
-    assert_eq!(
-        window.default_height(),
-        540,
+    // Window::new already presents the window. GTK may reduce its default
+    // height on small displays. Check the size cap and the actual card.
+    assert!(
+        (1..=540).contains(&window.default_height()),
         "the empty settings window must not return to the oversized status-page layout"
     );
+    let connect = buttons(window.upcast_ref(), &action)
+        .into_iter()
+        .find(|button| button.label().as_deref() == Some(action.as_str()))
+        .expect("the empty card needs its own button, separate from the header");
+    pump_until("empty connection button allocated", || {
+        connect.is_mapped() && connect.width() > 0 && connect.height() > 0
+    });
+    let bounds = connect.compute_bounds(&window).unwrap();
+    assert!(
+        bounds.x() >= 0.0
+            && bounds.y() >= 0.0
+            && bounds.x() + bounds.width() <= window.width() as f32
+            && bounds.y() + bounds.height() <= window.height() as f32,
+        "connection button {bounds:?} must fit inside the {} × {} window",
+        window.width(),
+        window.height()
+    );
+    recovery_snapshot(&window, "CIRROVE_EMPTY_SNAPSHOT");
+    let labels = mapped_labels(window.upcast_ref());
+    let mut dimmed = Vec::new();
+    for (name, text) in [("version", version), ("description", description)] {
+        let label = labels.iter().find(|l| l.text().as_str() == text).unwrap();
+        let bounds = label.compute_bounds(&window).unwrap();
+        assert!(!label.layout().is_ellipsized());
+        eprintln!(
+            "empty {name} {} {} {} {} dark={} contrast={}",
+            bounds.x(),
+            bounds.y(),
+            bounds.width(),
+            bounds.height(),
+            style.is_dark(),
+            style.is_high_contrast()
+        );
+        if label.has_css_class("dim-label") {
+            dimmed.push(name);
+        }
+    }
+    assert!(
+        dimmed.is_empty(),
+        "{dimmed:?} must use the theme foreground"
+    );
+    style.set_color_scheme(previous);
     window.close();
+}
+
+fn recovery_permissions_are_readable_and_dismissible() {
+    use cirrove_desktop::i18n::{self, gettext};
+    let german = std::env::var_os("CIRROVE_RECOVERY_GERMAN").is_some();
+    if german {
+        i18n::init();
+        assert_eq!(gettext("Check folder permissions"), "Ordnerrechte prüfen");
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    let mut settings = sample.settings.unwrap();
+    settings.accounts[0].access = cirrove_auth::AccessMode::ReadWrite;
+    write_settings(&state, &settings);
+    let mut status = sample.status.unwrap();
+    status.accounts[0].failed_uploads = 1;
+    let service = fake_service(&runtime, temp.path(), status);
+    service.unknown_add.store(true, Ordering::SeqCst);
+    let app = application("RecoveryPermissions");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    let window = ui.window.upgrade().unwrap();
+    window.set_default_size(650, 530);
+    let keep = || button(window.upcast_ref(), &gettext("Keep both copies"));
+    pump_until("recovery action available", || {
+        expand_all(window.upcast_ref());
+        keep().is_some_and(|b| b.is_sensitive())
+    });
+    let warning = action_row(
+        window.upcast_ref(),
+        &gettext("Saves that did not reach the cloud"),
+    )
+    .unwrap();
+    let advice = if german { "Exportiere" } else { "Export" };
+    assert!(
+        warning.subtitle().unwrap().contains(advice),
+        "export before retrying"
+    );
+    assert!(
+        mapped_labels(warning.upcast_ref())
+            .iter()
+            .all(no_added_hyphens),
+        "do not add hyphens to failed save filenames in the account row"
+    );
+    let action = keep().unwrap();
+    let keyboard = std::env::var("CIRROVE_PERMISSION_KEYS").as_deref() == Ok("1");
+    let press = keyboard_driver(&window, keyboard);
+    let check_button = |control: &gtk::Button| {
+        let viewport = control.ancestor(gtk::Viewport::static_type()).unwrap();
+        let label = mapped_labels(control.upcast_ref())
+            .into_iter()
+            .find(|l| Some(l.text()) == control.label())
+            .unwrap();
+        pump_until("focused recovery action visible", || {
+            let b = control.compute_bounds(&viewport).unwrap();
+            control.is_focus()
+                && b.width() > 0.0
+                && b.height() > 0.0
+                && b.x() >= -1.0
+                && b.y() >= -1.0
+                && b.x() + b.width() <= viewport.width() as f32 + 1.0
+                && b.y() + b.height() <= viewport.height() as f32 + 1.0
+        });
+        let (w, h) = label.layout().pixel_size();
+        eprintln!(
+            "recovery action {w}x{h} in {}x{}",
+            label.width(),
+            label.height()
+        );
+        assert!(
+            !label.layout().is_ellipsized() && w <= label.width() + 1 && h <= label.height() + 1
+        );
+    };
+    let check_action = |control: &gtk::Button| {
+        check_button(control);
+        let viewport = control.ancestor(gtk::Viewport::static_type()).unwrap();
+        let row = control.ancestor(adw::ActionRow::static_type()).unwrap();
+        let bounds = row.compute_bounds(&viewport).unwrap();
+        assert!(
+            bounds.height() <= viewport.height() as f32,
+            "fixture should fit one page"
+        );
+        pump_until("complete recovery row visible", || {
+            let b = row.compute_bounds(&viewport).unwrap();
+            control.is_focus()
+                && b.y() >= -1.0
+                && b.y() + b.height() <= viewport.height() as f32 + 1.0
+        });
+        let bounds = row.compute_bounds(&viewport).unwrap();
+        eprintln!(
+            "recovery row {bounds:?} in {}x{}",
+            viewport.width(),
+            viewport.height()
+        );
+        for text in mapped_labels(&row) {
+            let bounds = text.compute_bounds(&viewport).unwrap();
+            assert!(!text.layout().is_ellipsized());
+            assert!(
+                bounds.x() >= -1.0
+                    && bounds.x() + bounds.width() <= viewport.width() as f32 + 1.0
+                    && bounds.y() >= -1.0
+                    && bounds.y() + bounds.height() <= viewport.height() as f32 + 1.0
+            );
+        }
+    };
+    if keyboard {
+        for _ in 0..32 {
+            if action.is_focus() {
+                break;
+            }
+            press("Tab");
+        }
+        check_action(&action);
+        press("Return");
+    } else {
+        assert!(action.grab_focus());
+        action.emit_clicked();
+    }
+    let close = || {
+        window
+            .visible_dialog()
+            .and_then(|d| button(d.upcast_ref(), &gettext("Close")))
+    };
+    pump_until("permission dialog allocated", || {
+        close().is_some_and(|b| b.width() > 0)
+    });
+    recovery_snapshot(&window, "CIRROVE_PERMISSION_SNAPSHOT");
+    let dialog = window.visible_dialog().unwrap();
+    let dismiss = close().unwrap();
+    let body = mapped_labels(dialog.upcast_ref())
+        .into_iter()
+        .find(|l| l.text().contains(&gettext("Save a local copy…")))
+        .expect("export guidance");
+    let unknown = if std::env::var_os("CIRROVE_TEST_LOCATION_MISMATCH").is_some() {
+        assert!(
+            !body
+                .text()
+                .contains(&gettext("Other or incomplete checks: {}").replace("{}", "1"))
+        );
+        if german {
+            "Name oder Ordner weicht vom Index ab: 1"
+        } else {
+            "Name or folder differs from the index: 1"
+        }
+    } else if german {
+        "Recht zum Anlegen unklar: 1"
+    } else {
+        "Permission to add files unknown: 1"
+    };
+    assert!(body.text().contains(unknown));
+    let layout = body.layout();
+    let (w, h) = layout.pixel_size();
+    let bounds = dismiss.compute_bounds(&window).unwrap();
+    let focus = || gtk::prelude::RootExt::focus(&window);
+    eprintln!(
+        "permissions contrast={} window={}x{} body={}x{} text={w}x{h} close={bounds:?} focus={:?}",
+        adw::StyleManager::default().is_high_contrast(),
+        window.width(),
+        window.height(),
+        body.width(),
+        body.height(),
+        focus().map(|f| f.type_().name())
+    );
+    assert!(!layout.is_ellipsized() && w <= body.width() + 1 && h <= body.height() + 1);
+    assert!(
+        bounds.x() >= -1.0
+            && bounds.y() >= -1.0
+            && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+            && bounds.y() + bounds.height() <= window.height() as f32 + 1.0
+    );
+    if let Some(scroll) = body.ancestor(gtk::ScrolledWindow::static_type()) {
+        let scroll = scroll.downcast::<gtk::ScrolledWindow>().unwrap();
+        let adjustment = scroll.vadjustment();
+        eprintln!(
+            "permission viewport {} of {}",
+            adjustment.page_size(),
+            adjustment.upper()
+        );
+        assert!(
+            adjustment.upper() <= adjustment.page_size() + 1.0,
+            "export guidance needs scrolling"
+        );
+    }
+    assert_eq!(focus(), Some(dismiss.clone().upcast()));
+    if keyboard {
+        press("Return");
+    } else {
+        assert!(dismiss.activate());
+    }
+    pump_until("focus returns to recovery", || {
+        window.visible_dialog().is_none() && focus() == Some(action.clone().upcast())
+    });
+    if keyboard {
+        check_action(&action);
+        let export = button(window.upcast_ref(), &gettext("Save a local copy…")).unwrap();
+        let traverse = |key: &str, target: &gtk::Button| {
+            press(key);
+            // The export row itself can be a stop in either direction.
+            if !target.is_focus() {
+                let row = focus().unwrap();
+                assert!(row.is::<adw::ActionRow>() && export.is_ancestor(&row));
+                press(key);
+            }
+        };
+        traverse("Tab", &export);
+        check_action(&export);
+        recovery_snapshot(&window, "CIRROVE_PERMISSION_EXPORT_SNAPSHOT");
+        press("Return");
+        pump_until("recovery version is available", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| displays_text_containing(d.upcast_ref(), "Notes.txt"))
+        });
+        recovery_snapshot(&window, "CIRROVE_PERMISSION_PICKER_SNAPSHOT");
+        press("Escape");
+        pump_until("cancel returns to export", || {
+            window.visible_dialog().is_none() && export.is_focus()
+        });
+        check_action(&export);
+        traverse("shift+Tab", &action);
+        check_action(&action);
+        if std::env::var_os("CIRROVE_PERMISSION_SHORT").is_some() {
+            window.set_default_size(650, 340);
+            let viewport = action.ancestor(gtk::Viewport::static_type()).unwrap();
+            pump_until("warning exceeds one page", || {
+                warning.height() > viewport.height() && viewport.height() > 0
+            });
+            traverse("Tab", &export);
+            check_button(&export);
+            traverse("shift+Tab", &action);
+            check_button(&action);
+            recovery_snapshot(&window, "CIRROVE_PERMISSION_SHORT_SNAPSHOT");
+            check_button(&action);
+            assert!(warning.height() > viewport.height());
+            eprintln!(
+                "oversized row {} in {}, window {}x{}",
+                warning.height(),
+                viewport.height(),
+                window.width(),
+                window.height()
+            );
+        }
+        let requests = service.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.starts_with("keep-both-check-selected "))
+                .count(),
+            1
+        );
+        assert!(!requests.iter().any(|r| r.starts_with("export-")
+            || r.starts_with("retry-stuck")
+            || r.starts_with("discard-stuck")
+            || r.starts_with("keep-both ")
+            || r.starts_with("keep-both-selected ")
+            || r.starts_with("keep-both-confirm ")));
+    }
+    assert_eq!(
+        service.response.lock().unwrap().accounts[0].failed_uploads,
+        1
+    );
+    if !keyboard {
+        // Exercise the short-window horizontal button reflow even outside the manual key mode.
+        window.set_default_size(650, 340);
+        let until = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < until {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        action.emit_clicked();
+        pump_until("short positive preview", || {
+            window.visible_dialog().is_some_and(|d| {
+                button(d.upcast_ref(), &gettext("Recheck and queue")).is_some_and(|b| b.width() > 0)
+            })
+        });
+        let short_ready = window.visible_dialog().unwrap();
+        let short_cancel = button(short_ready.upcast_ref(), &gettext("Cancel")).unwrap();
+        assert_eq!(
+            focus(),
+            Some(short_cancel.clone().upcast()),
+            "Cancel must retain initial focus in a 340px window"
+        );
+        short_cancel.emit_clicked();
+        pump_until("short preview cancelled", || {
+            window.visible_dialog().is_none()
+        });
+        window.set_default_size(650, 530);
+        let restored = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < restored {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    action.emit_clicked();
+    pump_until("positive preview", || {
+        window.visible_dialog().is_some_and(|d| {
+            button(d.upcast_ref(), &gettext("Recheck and queue")).is_some_and(|b| b.width() > 0)
+        })
+    });
+    recovery_snapshot(&window, "CIRROVE_COPY_CHECK_SNAPSHOT");
+    let ready = window.visible_dialog().unwrap();
+    let cancel = button(ready.upcast_ref(), &gettext("Cancel")).unwrap();
+    let queue = button(ready.upcast_ref(), &gettext("Recheck and queue")).unwrap();
+    assert_eq!(focus(), Some(cancel.clone().upcast()));
+    let summary = mapped_labels(ready.upcast_ref())
+        .into_iter()
+        .find(|l| l.text().contains(&gettext("Save a local copy…")))
+        .expect("preview export guidance");
+    if let Some(scroll) = summary.ancestor(gtk::ScrolledWindow::static_type()) {
+        let scroll = scroll.downcast::<gtk::ScrolledWindow>().unwrap();
+        let adjustment = scroll.vadjustment();
+        assert!(
+            adjustment.upper() <= adjustment.page_size() + 1.0,
+            "positive preview requires scrolling"
+        );
+    }
+    for control in [&cancel, &queue] {
+        let bounds = control.compute_bounds(&window).unwrap();
+        assert!(bounds.y() >= -1.0 && bounds.y() + bounds.height() <= window.height() as f32 + 1.0);
+        assert!(
+            mapped_labels(control.upcast_ref())
+                .iter()
+                .all(|l| !l.layout().is_ellipsized())
+        );
+    }
+    if keyboard {
+        press("Return");
+    } else {
+        cancel.emit_clicked();
+    }
+    pump_until("preview cancelled without queuing", || {
+        window.visible_dialog().is_none()
+    });
+    assert!(
+        !service
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("keep-both-selected ") || r.starts_with("keep-both-confirm "))
+    );
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
 /// The actions a terminal used to be needed for -- connecting a drive, signing
@@ -972,6 +2036,7 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         work.failed_uploads = 1;
     }
     let service = fake_service(&runtime, temp.path(), status);
+    service.retryable_fixture.store(true, Ordering::SeqCst);
     let app = application("Actions");
     let ui = Window::new(
         &app,
@@ -1017,6 +2082,20 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
     });
 
     assert!(button(window.upcast_ref(), "Unmount").is_some());
+    // A shell without a tray still needs all four account actions in the
+    // tray menu. Discard is exercised below against the fake service.
+    for label in ["Mount", "Unmount", "Discard"] {
+        let control = button(window.upcast_ref(), label).expect(label);
+        assert!(control.is_mapped() && control.is_sensitive(), "{label}");
+    }
+    assert!(
+        icon_only_buttons(window.upcast_ref())
+            .iter()
+            .any(|(widget, _)| {
+                widget.tooltip_text().as_deref() == Some("Open in Files") && widget.is_sensitive()
+            }),
+        "a mounted folder must be openable without the tray"
+    );
     // Sign-in is offered on the account that needs it and nowhere else.
     let sign_in = buttons(window.upcast_ref(), "Sign in again");
     assert_eq!(sign_in.len(), 1, "one account needs a sign-in");
@@ -1086,26 +2165,78 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         "asking to read less is ordinary"
     );
 
-    // Refused changes are shown, and discarding them goes to the daemon.
-    assert!(displays_text(
-        window.upcast_ref(),
-        "Changes the cloud refused"
-    ));
-    let discard = buttons(window.upcast_ref(), "Discard");
-    assert_eq!(
-        discard.len(),
-        1,
-        "only the account with refused changes offers a discard"
-    );
-    discard[0].emit_clicked();
-    pump_until("discard reached the daemon", || {
+    // A replacement drive with the same label must not receive the action
+    // shown for the original card. Exercise the actual buttons and wire data.
+    let selected = &settings.accounts[0];
+    let expected = serde_json::json!({
+        "label": selected.label, "account": selected.id,
+        "provider": selected.registration.provider_id(), "drive": selected.drive.id,
+        "root": selected.root_id, "mount": selected.mount_path,
+    });
+    let requests = || {
         service
             .requests
             .lock()
             .unwrap()
             .iter()
-            .any(|line| line.starts_with("discard-stuck ") && line.contains("\"work\""))
+            .filter(|line| {
+                line.starts_with("keep-both")
+                    || line.starts_with("retry-stuck")
+                    || line.starts_with("discard-stuck")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let click = |name: &str, verb: &str| {
+        let controls = buttons(window.upcast_ref(), name);
+        assert_eq!(controls.len(), 1, "only work offers {name}");
+        assert!(controls[0].is_sensitive(), "{name}");
+        let before = requests().len();
+        controls[0].emit_clicked();
+        pump_until("account action reached the daemon", || {
+            requests().len() > before
+        });
+        let sent = requests();
+        let (actual, body) = sent[before].split_once(' ').unwrap();
+        assert_eq!(actual, verb);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            expected
+        );
+    };
+    for (name, verb) in [
+        ("Keep both copies", "keep-both-check-selected"),
+        ("Try again", "retry-stuck-selected"),
+        ("Discard", "discard-stuck-selected"),
+    ] {
+        service.response.lock().unwrap().accounts[0].drive_id = "replacement".into();
+        click(name, verb);
+        pump_until("replacement no longer matches the card", || {
+            ui.current().is_some_and(|v| !v.accounts[0].mounted)
+        });
+        {
+            let mut status = service.response.lock().unwrap();
+            let work = &mut status.accounts[0];
+            assert_eq!((work.stuck_changes, work.failed_uploads), (2, 1));
+            work.drive_id.clone_from(&selected.drive.id);
+        }
+        ui.refresh();
+        pump_until("original mount available again", || {
+            ui.current()
+                .is_some_and(|v| v.accounts[0].mounted && v.accounts[0].retryable == 1)
+        });
+    }
+    assert_eq!(requests().len(), 3, "no legacy fallback after refusal");
+    assert!(displays_text(
+        window.upcast_ref(),
+        "Changes the cloud refused"
+    ));
+    click("Try again", "retry-stuck-selected");
+    pump_until("only the conflict remains", || {
+        ui.current()
+            .is_some_and(|v| v.accounts[0].stuck == 1 && v.accounts[0].retryable == 0)
     });
+    click("Discard", "discard-stuck-selected");
     pump_until("the refused changes are gone from the window", || {
         ui.current().is_some_and(|v| v.accounts[0].stuck == 0)
             && !displays_text(window.upcast_ref(), "Changes the cloud refused")
@@ -1126,6 +2257,101 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
             .iter()
             .any(|e| e.name == "Notes.txt" && e.warning)),
         "a refused save is an entry that warns"
+    );
+
+    let activity = window
+        .lookup_action("show-activity")
+        .expect("activity preference");
+    assert_eq!(activity.state().unwrap().get::<bool>(), Some(true));
+    activity.activate(None);
+    assert!(state.join("hide-recent-activity").is_file());
+    assert!(!displays_text(window.upcast_ref(), "Quarterly report.docx"));
+    ui.render(ui.current().unwrap());
+    assert!(!displays_text(window.upcast_ref(), "Quarterly report.docx"));
+    assert!(displays_text(
+        window.upcast_ref(),
+        "Saves that did not reach the cloud"
+    ));
+    activity.activate(None);
+    assert!(!state.join("hide-recent-activity").exists());
+    assert!(displays_text(window.upcast_ref(), "Quarterly report.docx"));
+
+    service.unknown_add.store(true, Ordering::SeqCst);
+    click("Keep both copies", "keep-both-check-selected");
+    pump_until(
+        "unverified rights leave the save available for export",
+        || {
+            window.visible_dialog().is_some_and(|dialog| {
+                displays_text_containing(dialog.upcast_ref(), "Permission to add files unknown: 1")
+                    && displays_text_containing(dialog.upcast_ref(), "Export")
+            })
+        },
+    );
+    window.visible_dialog().unwrap().close();
+    pump_until("recovery explanation closed", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(
+        service.response.lock().unwrap().accounts[0].failed_uploads,
+        1
+    );
+
+    for outcome in ["cancel", "changed", "queue"] {
+        click("Keep both copies", "keep-both-check-selected");
+        pump_until("preview before queuing", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| button(d.upcast_ref(), "Recheck and queue").is_some())
+        });
+        let dialog = window.visible_dialog().unwrap();
+        assert!(displays_text_containing(
+            dialog.upcast_ref(),
+            "Passed preliminary checks: 1"
+        ));
+        assert!(
+            !requests().iter().any(
+                |r| r.starts_with("keep-both-selected ") || r.starts_with("keep-both-confirm ")
+            )
+        );
+        if outcome == "changed" {
+            let original = ui.current().unwrap();
+            let mut other = original.clone();
+            other.accounts[0].collection_id = "other".into();
+            ui.render(other);
+            button(dialog.upcast_ref(), "Recheck and queue")
+                .unwrap()
+                .emit_clicked();
+            pump_until("stale preview closed", || window.visible_dialog().is_none());
+            ui.render(original);
+        } else if outcome == "queue" {
+            button(dialog.upcast_ref(), "Recheck and queue")
+                .unwrap()
+                .emit_clicked();
+        } else {
+            button(dialog.upcast_ref(), "Cancel")
+                .unwrap()
+                .emit_clicked();
+            pump_until("preview cancelled", || window.visible_dialog().is_none());
+            assert_eq!(
+                service.response.lock().unwrap().accounts[0].failed_uploads,
+                1
+            );
+        }
+    }
+    pump_until("failed saves have left the original card", || {
+        ui.current()
+            .is_some_and(|v| v.accounts[0].mounted && v.accounts[0].failed_uploads == 0)
+    });
+    assert_eq!(requests().len(), 10);
+    let sent = requests();
+    let raw = sent
+        .last()
+        .unwrap()
+        .strip_prefix("keep-both-confirm ")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(raw).unwrap(),
+        serde_json::json!({"selection":expected,"revision":vec![42;32]})
     );
 
     // The tray notice must match what the session bus actually says, not what
@@ -1182,6 +2408,13 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         "account-wide Drive access"
     ));
 
+    let library =
+        entry_row(window.upcast_ref(), "Drive ID (optional)").expect("Microsoft drive selection");
+    assert!(library.is_visible() && library.text().is_empty());
+    library.set_text("https://example.invalid/library");
+    assert!(library.has_css_class("error"));
+    library.set_text("b!example-library");
+    assert!(!library.has_css_class("error"));
     let selector = provider_selector(window.upcast_ref()).expect("provider selector is reachable");
     selector.set_selected(1);
     pump_until("Google sign-in choice", || {
@@ -1189,6 +2422,7 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
             && displays_text_containing(window.upcast_ref(), "account-wide Drive access")
     });
     assert!(button(window.upcast_ref(), "Sign in with Microsoft").is_none());
+    assert!(!library.is_visible());
     assert!(displays_text_containing(
         window.upcast_ref(),
         "account-wide Drive access"
@@ -1299,6 +2533,8 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         button(window.upcast_ref(), "Sign in with Microsoft").is_some()
     });
     assert!(name.text().is_empty());
+    assert!(library.is_visible());
+    assert_eq!(library.text(), "b!example-library");
     assert!(guide.uri().ends_with("/docs/onedrive-setup.md"));
     assert!(!changes.is_active());
     window.close();
@@ -1652,6 +2888,181 @@ fn sample_working_recovery() -> cirrove_service::journal::WorkingRecovery {
     )
     .unwrap()
 }
+fn assert_picker_tab_cycle(
+    window: &adw::ApplicationWindow,
+    dropdown: &gtk::DropDown,
+    cancel_label: &str,
+    save_label: &str,
+) {
+    let dialog = window.visible_dialog().expect("visible recovery picker");
+    let cancel = button(dialog.upcast_ref(), cancel_label).expect("picker cancel button");
+    let save = button(dialog.upcast_ref(), save_label).expect("picker save button");
+    let root = dialog.root().unwrap().downcast::<gtk::Window>().unwrap();
+    let is_dropdown =
+        |w: &gtk::Widget| w == dropdown.upcast_ref::<gtk::Widget>() || w.is_ancestor(dropdown);
+    let _ = save.grab_focus();
+    assert!(save.is_focus());
+    for dir in [
+        gtk::DirectionType::TabForward,
+        gtk::DirectionType::TabBackward,
+    ] {
+        let (mut saw_drop, mut saw_cancel, mut saw_save) = (false, false, false);
+        for step in 0..4 {
+            let before = gtk::prelude::RootExt::focus(&root).expect("focus before picker step");
+            root.emit_move_focus(dir);
+            let after = gtk::prelude::RootExt::focus(&root).expect("focus after picker step");
+            assert_ne!(after, before, "picker {dir:?} stuck on step {step}");
+            saw_drop |= is_dropdown(&after);
+            saw_cancel |= after == cancel.clone().upcast::<gtk::Widget>();
+            saw_save |= after == save.clone().upcast::<gtk::Widget>();
+        }
+        assert!(
+            saw_drop && saw_cancel && saw_save,
+            "picker {dir:?} missed controls: drop={saw_drop} cancel={saw_cancel} save={saw_save}"
+        );
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::path::Path::new("/usr/bin/wtype").is_file()
+    {
+        pump_until("picker active for real keys", || root.is_active());
+        let _ = save.grab_focus();
+        assert!(save.is_focus());
+        let send_real_tab = |backward: bool| {
+            let before = gtk::prelude::RootExt::focus(&root).expect("focus before key");
+            let mut child = Some(if backward {
+                std::process::Command::new("/usr/bin/wtype")
+                    .args(["-M", "shift", "-k", "ISO_Left_Tab", "-m", "shift"])
+                    .spawn()
+                    .expect("spawn wtype Shift+Tab")
+            } else {
+                std::process::Command::new("/usr/bin/wtype")
+                    .args(["-k", "Tab"])
+                    .spawn()
+                    .expect("spawn wtype Tab")
+            });
+            let deadline = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                if let Some(proc_ref) = child.as_mut()
+                    && proc_ref.try_wait().unwrap().is_some()
+                {
+                    child = None;
+                }
+                if child.is_none() && gtk::prelude::RootExt::focus(&root).as_ref() != Some(&before)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(mut proc_left) = child {
+                let _ = proc_left.wait();
+            }
+            let tail = Instant::now() + Duration::from_millis(40);
+            while Instant::now() < tail {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let after = gtk::prelude::RootExt::focus(&root).expect("focus after key");
+            assert_ne!(
+                after,
+                before,
+                "picker real Wayland {} stuck on {:?}",
+                if backward { "Shift+Tab" } else { "Tab" },
+                before.type_().name()
+            );
+            after
+        };
+        for backward in [false, true] {
+            let (mut saw_drop, mut saw_cancel, mut saw_save) = (false, false, false);
+            for _ in 0..4 {
+                let after = send_real_tab(backward);
+                saw_drop |= is_dropdown(&after);
+                saw_cancel |= after == cancel.clone().upcast::<gtk::Widget>();
+                saw_save |= after == save.clone().upcast::<gtk::Widget>();
+            }
+            assert!(
+                saw_drop && saw_cancel && saw_save,
+                "picker real Wayland {} missed controls: drop={saw_drop} cancel={saw_cancel} save={saw_save}",
+                if backward { "Shift+Tab" } else { "Tab" }
+            );
+        }
+    }
+}
+
+fn find_css_ancestor(widget: &gtk::Widget, css: &str) -> Option<gtk::Widget> {
+    let mut current = widget.parent();
+    while let Some(w) = current {
+        if w.css_name().as_str() == css {
+            return Some(w);
+        }
+        current = w.parent();
+    }
+    None
+}
+
+fn assert_toast_fits_pill(window: &adw::ApplicationWindow, toast_label: &gtk::Label) {
+    let (text_w, text_h) = toast_label.layout().pixel_size();
+    let win_bounds = toast_label.compute_bounds(window).unwrap();
+    assert!(
+        !toast_label.layout().is_ellipsized()
+            && no_added_hyphens(toast_label)
+            && win_bounds.x() >= 0.0
+            && win_bounds.x() + win_bounds.width() <= window.width() as f32 + 1.0,
+        "toast ellipsized, hyphenated, or outside window: ellipsized={} bounds={win_bounds:?} win={}x{}",
+        toast_label.layout().is_ellipsized(),
+        window.width(),
+        window.height()
+    );
+    assert!(
+        text_w <= toast_label.width() + 2 && text_h <= toast_label.height() + 2,
+        "toast text spills out of label allocation (N12): text={text_w}x{text_h} label={}x{} win={}x{}",
+        toast_label.width(),
+        toast_label.height(),
+        window.width(),
+        window.height()
+    );
+    let pill = find_css_ancestor(toast_label.upcast_ref(), "toast").expect("toast pill ancestor");
+    let rect = toast_label.compute_bounds(&pill).unwrap();
+    assert!(
+        rect.x() >= 4.0
+            && rect.y() >= 2.0
+            && rect.x() + rect.width() <= pill.width() as f32 - 4.0
+            && rect.y() + rect.height() <= pill.height() as f32 - 2.0,
+        "toast label overflows toast pill box: rect={rect:?} pill={}x{}",
+        pill.width(),
+        pill.height()
+    );
+    let pw = pill.width().max(1) as usize;
+    let ph = pill.height().max(1) as usize;
+    let paintable = gtk::WidgetPaintable::new(Some(&pill));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, pw as f64, ph as f64);
+    if let Some(node) = snapshot.to_node() {
+        let texture = window.renderer().unwrap().render_texture(node, None);
+        let mut dl = gtk::gdk::TextureDownloader::new(&texture);
+        dl.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        let (bytes, stride) = dl.download_bytes();
+        let rgba = bytes.as_ref();
+        let x_left = (rect.x().floor().max(0.0) as usize)
+            .saturating_sub(2)
+            .min(pw - 1);
+        let y_top = ((rect.y().floor().max(0.0) as usize) + 2).min(ph - 1);
+        let y_bot = ((rect.y() + rect.height()).ceil().max(0.0) as usize)
+            .saturating_sub(3)
+            .min(ph - 1);
+        let alpha_top = rgba[y_top * stride + x_left * 4 + 3];
+        let alpha_bot = rgba[y_bot * stride + x_left * 4 + 3];
+        assert!(
+            alpha_top >= 180 && alpha_bot >= 180,
+            "toast pill corner cuts across wrapped text (N11): rect={rect:?} pill={pw}x{ph} sample_x={x_left} y_top={y_top} (alpha={alpha_top}) y_bot={y_bot} (alpha={alpha_bot})"
+        );
+    }
+}
+
 fn recovery_snapshot(window: &adw::ApplicationWindow, variable: &str) {
     if let Ok(path) = std::env::var(variable) {
         let until = Instant::now() + Duration::from_millis(500);
@@ -1766,7 +3177,41 @@ fn recovery_progress_requires_the_matching_service_receipt_for_mode(read_only: b
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
+fn recovery_filename() -> String {
+    let count = if std::env::var_os("CIRROVE_RECOVERY_MAX_NAME").is_some() {
+        16
+    } else {
+        6
+    };
+    format!("{}-final.odt", "QuarterlyReport".repeat(count))
+}
+
 fn recovery_picker_uses_bounded_local_history_without_cloud_mutation() {
+    use cirrove_desktop::i18n::{self, fill, gettext};
+    let german = std::env::var_os("CIRROVE_RECOVERY_GERMAN").is_some();
+    if german {
+        i18n::init();
+        assert_eq!(
+            gettext("Cancel"),
+            "Abbrechen",
+            "German catalogue is required"
+        );
+    }
+    if let Ok(dpi) = std::env::var("CIRROVE_RECOVERY_TEXT_DPI") {
+        let settings = gtk::Settings::default().unwrap();
+        let dpi = dpi.parse::<i32>().unwrap() * 1024;
+        settings.set_gtk_xft_dpi(dpi);
+        assert_eq!(settings.gtk_xft_dpi(), dpi);
+        eprintln!("recovery text DPI {}", settings.gtk_xft_dpi() / 1024);
+    }
+    let export = gettext("Save a local copy…");
+    let caption = |name: &str, version: u64, size: u64| {
+        fill(
+            &gettext("{} — saved version {}, {} bytes"),
+            &[name, &version.to_string(), &size.to_string()],
+        )
+    };
+    let first = caption("Notes.txt", 1, 3);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -1777,6 +3222,7 @@ fn recovery_picker_uses_bounded_local_history_without_cloud_mutation() {
     let id = settings.accounts[0].id.clone();
     write_settings(&state, &settings);
     let service = fake_service(&runtime, temp.path(), sample.status.unwrap());
+    service.long_versions.store(true, Ordering::SeqCst);
     let app = application("RecoveryPicker");
     let ui = Window::new(
         &app,
@@ -1794,17 +3240,158 @@ fn recovery_picker_uses_bounded_local_history_without_cloud_mutation() {
         })
     });
     let window = ui.window.upgrade().unwrap();
+    window.set_default_size(650, 530);
     window.present();
     expand_all(window.upcast_ref());
     pump_until("recovery button", || {
-        button(window.upcast_ref(), "Save a local copy…").is_some()
+        button(window.upcast_ref(), &export).is_some()
     });
-    button(window.upcast_ref(), "Save a local copy…")
-        .unwrap()
-        .emit_clicked();
+    button(window.upcast_ref(), &export).unwrap().emit_clicked();
     pump_until("saved generation picker", || {
-        displays_text_containing(window.upcast_ref(), "Notes.txt — saved version 1, 3 bytes")
+        displays_text_containing(window.upcast_ref(), &first)
     });
+    if german {
+        assert!(displays_text_containing(
+            window.upcast_ref(),
+            "Lokale Änderungen wiederherstellen"
+        ));
+        assert!(displays_text_containing(
+            window.upcast_ref(),
+            "Arbeitsdateien können unvollständig sein."
+        ));
+    }
+    let dropdown = mapped_labels(window.upcast_ref())
+        .into_iter()
+        .find(|label| label.text().as_str() == first)
+        .unwrap()
+        .ancestor(gtk::DropDown::static_type())
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    let reasons = [
+        gettext("Permission error"),
+        gettext("Permission check failed before upload"),
+        gettext("Upload failed"),
+    ];
+    let mut fits = true;
+    for (index, version) in [(1, 3), (2, 2), (3, 4)] {
+        dropdown.set_selected(index);
+        let expected = caption(&recovery_filename(), version, version * 100);
+        if german {
+            assert!(expected.contains(&format!("Version {version}, {version}00 Bytes")));
+        }
+        let selected = || {
+            mapped_labels(dropdown.upcast_ref())
+                .into_iter()
+                .find(|label| label.tooltip_text().as_deref() == Some(expected.as_str()))
+        };
+        let frames = Rc::new(Cell::new(0));
+        let ticks = frames.clone();
+        dropdown.add_tick_callback(move |_, _| {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() >= 3 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        pump_until("selected recovery version visible", || {
+            frames.get() >= 3 && selected().is_some_and(|label| label.width() > 0)
+        });
+        for (i, reason) in reasons.iter().enumerate() {
+            assert_eq!(
+                displays_text(window.upcast_ref(), reason),
+                i + 1 == index as usize,
+                "failure reason must follow the selected version {version}"
+            );
+        }
+        if index == 2 {
+            recovery_snapshot(&window, "CIRROVE_VERSION_SNAPSHOT");
+        }
+        let label = selected().unwrap();
+        let layout = label.layout();
+        let (w, h) = layout.pixel_size();
+        let bounds = label.compute_bounds(&window).unwrap();
+        eprintln!(
+            "recovery version {version} high_contrast={} window={}x{} label={}x{} text={w}x{h} ellipsis={}",
+            adw::StyleManager::default().is_high_contrast(),
+            window.width(),
+            window.height(),
+            label.width(),
+            label.height(),
+            layout.is_ellipsized()
+        );
+        let within = |parent: &gtk::Widget| {
+            let rect = label.compute_bounds(parent).unwrap();
+            rect.y() >= -1.0
+                && rect.y() + rect.height() <= parent.height() as f32 + 1.0
+                && rect.x() >= -1.0
+                && rect.x() + rect.width() <= parent.width() as f32 + 1.0
+        };
+        let detail = mapped_labels(window.upcast_ref())
+            .into_iter()
+            .find(|l| l.text().as_str() == reasons[index as usize - 1])
+            .expect("selected failure detail");
+        if let Some(viewport) = detail.ancestor(gtk::Viewport::static_type()) {
+            let rect = detail.compute_bounds(&viewport).unwrap();
+            assert!(
+                rect.y() >= -1.0 && rect.y() + rect.height() <= viewport.height() as f32 + 1.0,
+                "failure reason clipped for version {version}"
+            );
+        }
+        let viewport = label.ancestor(gtk::Viewport::static_type());
+        if let Some(scroll) = label
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+        {
+            let _ = dropdown.grab_focus();
+            assert!(
+                !scroll.has_css_class("cirrove-dialog-scroll-focused"),
+                "focusing the version dropdown must not outline the surrounding scroll container"
+            );
+        }
+        eprintln!(
+            "button={}x{} inside={} viewport={:?}",
+            dropdown.width(),
+            dropdown.height(),
+            within(dropdown.upcast_ref()),
+            viewport.as_ref().map(&within)
+        );
+        fits &= within(dropdown.upcast_ref()) && viewport.as_ref().is_none_or(within);
+        assert!(
+            no_added_hyphens(&label),
+            "do not add hyphens to recovery filenames"
+        );
+        if std::env::var_os("CIRROVE_RECOVERY_MAX_NAME").is_some() {
+            assert!(label.text().starts_with("QuarterlyReport"));
+            assert!(
+                label
+                    .text()
+                    .ends_with(&caption("-final.odt", version, version * 100))
+            );
+        } else {
+            assert_eq!(label.text().as_str(), expected);
+        }
+        fits &= !layout.is_ellipsized()
+            && w <= label.width() + 1
+            && h <= label.height() + 1
+            && bounds.x() >= -1.0
+            && bounds.y() >= -1.0
+            && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+            && bounds.y() + bounds.height() <= window.height() as f32 + 1.0;
+    }
+    if german {
+        assert!(window.width() <= 650, "German window exceeds 650 pixels");
+    }
+    assert!(fits, "the selected recovery version is truncated");
+    dropdown.set_selected(0);
+    assert!(
+        reasons
+            .iter()
+            .all(|text| !displays_text(window.upcast_ref(), text)),
+        "conflict must not inherit a failure from the previous selection"
+    );
+    assert_picker_tab_cycle(&window, &dropdown, &gettext("Cancel"), &export);
     assert!(
         service
             .requests
@@ -1819,8 +3406,10 @@ fn recovery_picker_uses_bounded_local_history_without_cloud_mutation() {
             .lock()
             .unwrap()
             .iter()
-            .any(|line| line.starts_with("keep-both ")
-                || line.starts_with("retry ")
+            .any(|line| line.starts_with("keep-both")
+                || line.starts_with("retry-stuck")
+                || line.starts_with("discard-stuck")
+                || line.starts_with("export-working ")
                 || line.starts_with("export-save "))
     );
     if let Ok(path) = std::env::var("CIRROVE_RECOVERY_SNAPSHOT") {
@@ -1842,9 +3431,120 @@ fn recovery_picker_uses_bounded_local_history_without_cloud_mutation() {
             .save_to_png(Path::new(&path))
             .unwrap();
     }
-    button(window.upcast_ref(), "Cancel")
+    button(window.upcast_ref(), &gettext("Cancel"))
         .unwrap()
         .emit_clicked();
+    pump_until("picker dismissed before failed-first checks", || {
+        window.visible_dialog().is_none()
+    });
+    service.failed_first.store(true, Ordering::SeqCst);
+    let first_failed = caption(&recovery_filename(), 3, 300);
+    let first_reason = gettext("Permission error");
+    for (height, unavailable) in [(530, true), (420, false), (380, false), (340, false)] {
+        service
+            .working_supported
+            .store(!unavailable, Ordering::SeqCst);
+        window.set_visible(false);
+        window.set_default_size(650, height);
+        window.present();
+        pump_until("window remapped for failed-first check", || {
+            window.is_mapped() && window.height() > 0
+        });
+        button(window.upcast_ref(), &export).unwrap().emit_clicked();
+        pump_until("failed-first picker visible", || {
+            window.visible_dialog().is_some_and(|dlg| {
+                displays_text(dlg.upcast_ref(), &first_reason)
+                    && mapped_labels(dlg.upcast_ref())
+                        .into_iter()
+                        .any(|l| l.tooltip_text().as_deref() == Some(first_failed.as_str()))
+            })
+        });
+        let dlg = window.visible_dialog().unwrap();
+        let label = mapped_labels(dlg.upcast_ref())
+            .into_iter()
+            .find(|l| l.tooltip_text().as_deref() == Some(first_failed.as_str()))
+            .unwrap();
+        let drop = label
+            .ancestor(gtk::DropDown::static_type())
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let frames = Rc::new(Cell::new(0));
+        let ticks = frames.clone();
+        drop.add_tick_callback(move |_, _| {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() >= 5 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        pump_until("failed-first picker settled", || {
+            frames.get() >= 5 && label.width() > 0 && drop.height() > 0
+        });
+        let detail = mapped_labels(dlg.upcast_ref())
+            .into_iter()
+            .find(|l| l.text().as_str() == first_reason)
+            .expect("initial failure detail");
+        let rect = label.compute_bounds(&drop).unwrap();
+        let (_, text_h) = label.layout().pixel_size();
+        let picker = drop.parent().expect("picker box");
+        let drop_box = drop.compute_bounds(&picker).unwrap();
+        let label_box = label.compute_bounds(&picker).unwrap();
+        let detail_box = detail.compute_bounds(&picker).unwrap();
+        assert!(
+            rect.y() >= -1.0
+                && rect.y() + rect.height() <= drop.height() as f32 + 1.0
+                && rect.x() >= -1.0
+                && rect.x() + rect.width() <= drop.width() as f32 + 1.0
+                && text_h <= label.height() + 1,
+            "initial picker label overflows dropdown at height={height} unavailable={unavailable}: rect={rect:?} text_h={text_h} label_h={} drop={}x{}",
+            label.height(),
+            drop.width(),
+            drop.height()
+        );
+        assert!(
+            label_box.y() + label_box.height() <= detail_box.y() + 1.0
+                && drop_box.y() + drop_box.height() <= detail_box.y() + 1.0,
+            "initial picker label overlaps failure reason at height={height} unavailable={unavailable}: label={label_box:?} drop={drop_box:?} detail={detail_box:?}"
+        );
+        if let Some(scroll) = drop
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+        {
+            let adj = scroll.vadjustment();
+            if adj.upper() > adj.page_size() + 1.0 && adj.page_size() > 0.0 {
+                assert!(
+                    scroll.is_focusable(),
+                    "overflowing recovery picker scroll area must be focusable at height={height} unavailable={unavailable}"
+                );
+                let mut reached_scroll = false;
+                for _ in 0..6 {
+                    window.emit_move_focus(gtk::DirectionType::TabForward);
+                    if gtk::prelude::RootExt::focus(&window)
+                        == Some(scroll.clone().upcast::<gtk::Widget>())
+                    {
+                        assert!(
+                            scroll.has_css_class("cirrove-dialog-scroll-focused"),
+                            "focused overflowing picker scroll area must show focus outline"
+                        );
+                        reached_scroll = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached_scroll,
+                    "Tab must reach overflowing recovery picker scroll area at height={height} unavailable={unavailable}"
+                );
+            }
+        }
+        button(dlg.upcast_ref(), &gettext("Cancel"))
+            .unwrap()
+            .emit_clicked();
+        pump_until("failed-first picker closed", || {
+            window.visible_dialog().is_none()
+        });
+    }
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -1952,14 +3652,19 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
     let state = temp.path().join("state");
     cirrove_service::private_dir(&state).unwrap();
     let sample = demo::snapshot().unwrap();
-    let settings = sample.settings.unwrap();
+    let mut settings = sample.settings.unwrap();
+    settings.accounts[1].enabled = true;
     write_settings(&state, &settings);
 
     let mut status = sample.status.unwrap();
+    status.accounts[1].enabled = true;
+    status.accounts[1].mounted = true;
+    status.accounts[1].state = "ready".into();
     {
         let work = &mut status.accounts[0];
         work.pins = vec![
             cirrove_service::engine::PinStatus {
+                collection: work.drive_id.clone(),
                 item: "016WYNLZUU5GZ4UDRX2JFJDE3W7US5P7FK".into(),
                 path: Some("Dokumente/Report.docx".into()),
                 recursive: false,
@@ -1967,8 +3672,19 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
                 resident: 67_826,
                 blocks: 1,
             },
+            // A linked library may reuse both the id and the displayed path.
+            cirrove_service::engine::PinStatus {
+                collection: "linked-library".into(),
+                item: "016WYNLZUU5GZ4UDRX2JFJDE3W7US5P7FK".into(),
+                path: Some("Dokumente/Report.docx".into()),
+                recursive: false,
+                reserved: 1024,
+                resident: 1024,
+                blocks: 1,
+            },
             // Reserved and never fetched: the row must not claim it is here.
             cirrove_service::engine::PinStatus {
+                collection: work.drive_id.clone(),
                 item: "016WYNLZQGNQJQG5PLTRB2AKFOQ55TUAMV".into(),
                 path: Some("Anlagen".into()),
                 recursive: true,
@@ -1978,6 +3694,7 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
             },
             // No path: the index cannot place it, so the id is all there is.
             cirrove_service::engine::PinStatus {
+                collection: String::new(), // Older status without a drive.
                 item: "016WYNLZORPHANORPHANORPHANORPHAN".into(),
                 path: None,
                 recursive: false,
@@ -1989,8 +3706,8 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
         work.pin_budget = cirrove_service::engine::PinBudget {
             cache_bytes: 5 * 1024 * 1024 * 1024,
             pinnable_bytes: 4 * 1024 * 1024 * 1024,
-            reserved_bytes: 5 * 1024 * 1024 + 68_850,
-            free_bytes: 4 * 1024 * 1024 * 1024 - (5 * 1024 * 1024 + 68_850),
+            reserved_bytes: 5 * 1024 * 1024 + 69_874,
+            free_bytes: 4 * 1024 * 1024 * 1024 - (5 * 1024 * 1024 + 69_874),
         };
     }
     let service = fake_service(&runtime, temp.path(), status);
@@ -2005,7 +3722,7 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
     );
     pump_until("initial snapshot", || {
         ui.current()
-            .is_some_and(|view| view.accounts[0].kept_offline.len() == 3)
+            .is_some_and(|view| view.accounts[0].kept_offline.len() == 4)
     });
     let window = ui.window.upgrade().unwrap();
     expand_all(window.upcast_ref());
@@ -2037,35 +3754,81 @@ fn the_window_shows_what_is_kept_offline_and_can_release_it() {
         "a pin the index cannot place still appears"
     );
 
-    // Releasing one goes to the daemon by item id, and the row goes away.
-    let release = buttons(window.upcast_ref(), "Stop keeping");
-    assert_eq!(release.len(), 3, "every kept item can be released");
-    release[0].emit_clicked();
-    pump_until("the release reached the daemon", || {
-        service.requests.lock().unwrap().iter().any(|line| {
-            line.starts_with("unpin ") && line.contains("016WYNLZUU5GZ4UDRX2JFJDE3W7US5P7FK")
-        })
+    let linked = "Dokumente/Report.docx · Drive linked-library";
+    let release = |title: &str| {
+        let row = action_row(window.upcast_ref(), title).unwrap();
+        button(row.upcast_ref(), "Stop keeping").unwrap()
+    };
+    assert_eq!(buttons(window.upcast_ref(), "Stop keeping").len(), 4);
+    let legacy = release("016WYNLZORPHANORPHANORPHANORPHAN");
+    assert!(!legacy.is_sensitive());
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        "Update the desktop and service together"
+    ));
+    legacy.emit_clicked();
+    assert!(release(linked).is_sensitive());
+    release(linked).emit_clicked();
+    pump_until("only the linked copy left the window", || {
+        ui.current()
+            .is_some_and(|v| v.accounts[0].kept_offline.len() == 3)
+            && !displays_text(window.upcast_ref(), linked)
+            && displays_text(window.upcast_ref(), "Dokumente/Report.docx")
     });
-    pump_until("the released item left the window", || {
+    let selected = ui.current().unwrap().accounts[0].clone();
+    release("Dokumente/Report.docx").emit_clicked();
+    pump_until("the primary copy left the window", || {
         ui.current()
             .is_some_and(|v| v.accounts[0].kept_offline.len() == 2)
             && !displays_text(window.upcast_ref(), "Dokumente/Report.docx")
     });
+    {
+        let requests = service.requests.lock().unwrap();
+        let mut releases = requests.iter().filter(|line| line.starts_with("unpin"));
+        for drive in ["linked-library", selected.collection_id.as_str()] {
+            let line = releases.next().unwrap();
+            let body = line.strip_prefix("unpin-recorded ").unwrap();
+            let request: cirrove_service::RecordedPinRequest = serde_json::from_str(body).unwrap();
+            assert_eq!(request.account, selected.id);
+            assert_eq!(request.label, selected.label);
+            assert_eq!(request.collection, drive);
+            assert_eq!(request.item, "016WYNLZUU5GZ4UDRX2JFJDE3W7US5P7FK");
+        }
+        assert!(releases.next().is_none());
+    }
 
-    // Keeping something new: a path inside the mount is sent mount-relative.
-    let mount = ui.current().unwrap().accounts[0].mount_path.clone();
-    ui.keep_path(
-        &ui.current().unwrap().accounts[0].id.clone(),
-        &mount.join("Anlagen/Neu.txt"),
-    );
-    pump_until("the pin reached the daemon, mount-relative", || {
-        service
-            .requests
-            .lock()
-            .unwrap()
+    // Two accounts contain the same relative path. The daemon must be
+    // able to reject a reassigned label even after the chooser closes.
+    let cards = ui.current().unwrap().accounts.clone();
+    for (index, card) in cards.iter().enumerate() {
+        let path = "Anlagen/Neu.txt";
+        ui.keep_path(&card.id, &card.mount_path.join(path));
+        pump_until("the selected account received its pin", || {
+            ui.current().is_some_and(|view| {
+                view.accounts[index]
+                    .kept_offline
+                    .iter()
+                    .any(|entry| entry.name == path)
+            })
+        });
+        let requests = service.requests.lock().unwrap();
+        let pins: Vec<_> = requests
             .iter()
-            .any(|line| line.starts_with("pin ") && line.contains("\"Anlagen/Neu.txt\""))
-    });
+            .filter(|line| line.starts_with("pin ") || line.starts_with("pin-selected "))
+            .collect();
+        assert_eq!(pins.len(), index + 1);
+        let body = pins[index]
+            .strip_prefix("pin-selected ")
+            .expect("pin must bind the selected mount");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["label"], card.label);
+        assert_eq!(body["account"], card.id);
+        assert_eq!(body["provider"], card.provider_id);
+        assert_eq!(body["drive"], card.collection_id);
+        assert_eq!(body["root"], card.root_id);
+        assert_eq!(body["mount"], serde_json::json!(card.mount_path));
+        assert_eq!(body["path"], path);
+    }
 
     // A path outside the drive is refused here rather than sent.
     let before = service.requests.lock().unwrap().len();
@@ -2220,7 +3983,86 @@ fn a_fetch_in_flight_shows_its_progress_and_can_be_stopped() {
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
+fn check_export_layout(window: &adw::ApplicationWindow, result: &str, close: &str, outcome: &str) {
+    let label = mapped_labels(window.upcast_ref())
+        .into_iter()
+        .find(|label| label.text().contains(result))
+        .unwrap();
+    let dismiss = button(window.upcast_ref(), close).unwrap();
+    pump_until("working export layout", || {
+        label.width() > 0 && dismiss.width() > 0 && dismiss.height() > 0
+    });
+    let scroll = label
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .unwrap()
+        .downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    let bounds = label.compute_bounds(window).unwrap();
+    let button_bounds = dismiss.compute_bounds(window).unwrap();
+    let layout = label.layout();
+    let (w, h) = layout.pixel_size();
+    eprintln!(
+        "export {outcome} high_contrast={} window={}x{} label={}x{} text={w}x{h} close={}x{} at {},{}",
+        adw::StyleManager::default().is_high_contrast(),
+        window.width(),
+        window.height(),
+        label.width(),
+        label.height(),
+        dismiss.width(),
+        dismiss.height(),
+        button_bounds.x(),
+        button_bounds.y()
+    );
+    assert!(!layout.is_ellipsized() && w <= label.width() + 1 && h <= label.height() + 1);
+    for rect in [bounds, button_bounds] {
+        assert!(rect.x() >= -1.0 && rect.x() + rect.width() <= window.width() as f32 + 1.0);
+    }
+    assert!(
+        button_bounds.y() >= -1.0
+            && button_bounds.y() + button_bounds.height() <= window.height() as f32 + 1.0
+    );
+    let adjustment = scroll.vadjustment();
+    eprintln!(
+        "message viewport {} of {}",
+        adjustment.page_size(),
+        adjustment.upper()
+    );
+    assert!(adjustment.page_size() > 0.0);
+    if adjustment.upper() > adjustment.page_size() {
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+        pump_until("end of working export message", || {
+            let rect = label.compute_bounds(&scroll).unwrap();
+            rect.y() + rect.height() <= scroll.height() as f32 + 1.0
+        });
+        recovery_snapshot(window, "CIRROVE_EXPORT_END_SNAPSHOT");
+    }
+}
+
 fn disabled_account_offers_local_recovery_without_a_daemon() {
+    use cirrove_desktop::i18n::{self, fill, gettext};
+    let german = std::env::var_os("CIRROVE_RECOVERY_GERMAN").is_some();
+    if german {
+        i18n::init();
+        assert_eq!(
+            gettext("Cancel"),
+            "Abbrechen",
+            "German catalogue is required"
+        );
+    }
+    if let Ok(dpi) = std::env::var("CIRROVE_RECOVERY_TEXT_DPI") {
+        let settings = gtk::Settings::default().unwrap();
+        let dpi = dpi.parse::<i32>().unwrap() * 1024;
+        settings.set_gtk_xft_dpi(dpi);
+        assert_eq!(settings.gtk_xft_dpi(), dpi);
+    }
+    let save_copy_label = gettext("Save a local copy…");
+    let cancel_label = gettext("Cancel");
+    let close_label = gettext("Close");
+    let remove_label = gettext("Remove");
+    let working_prefix = fill(
+        &gettext("{} — working version {}, {} bytes"),
+        &["Draft notes.txt", "1", "22"],
+    );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -2278,17 +4120,26 @@ fn disabled_account_offers_local_recovery_without_a_daemon() {
     expand_all(window.upcast_ref());
     pump_until("offline recovery action", || {
         expand_all(window.upcast_ref());
-        button(window.upcast_ref(), "Save a local copy…").is_some()
+        button(window.upcast_ref(), &save_copy_label).is_some()
     });
-    let export = button(window.upcast_ref(), "Save a local copy…").unwrap();
+    let export = button(window.upcast_ref(), &save_copy_label).unwrap();
     assert!(
         export.is_sensitive(),
         "disabled accounts must offer local recovery"
     );
     export.emit_clicked();
     pump_until("offline working picker", || {
-        displays_text_containing(window.upcast_ref(), "Draft notes.txt — working file")
+        displays_text_containing(window.upcast_ref(), &working_prefix)
     });
+    let offline_dropdown = mapped_labels(window.upcast_ref())
+        .into_iter()
+        .find(|label| label.text().contains(&working_prefix))
+        .unwrap()
+        .ancestor(gtk::DropDown::static_type())
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    assert_picker_tab_cycle(&window, &offline_dropdown, &cancel_label, &save_copy_label);
     if let Ok(path) = std::env::var("CIRROVE_OFFLINE_RECOVERY_SNAPSHOT") {
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
@@ -2307,36 +4158,364 @@ fn disabled_account_offers_local_recovery_without_a_daemon() {
             .save_to_png(Path::new(&path))
             .unwrap();
     }
-    button(window.upcast_ref(), "Cancel")
+    button(window.upcast_ref(), &cancel_label)
         .unwrap()
         .emit_clicked();
     pump_until("picker dismissed", || {
-        button(window.upcast_ref(), "Cancel").is_none()
+        button(window.upcast_ref(), &cancel_label).is_none()
     });
-    let destination = temp.path().join("rescued.txt");
+    let destination = temp.path().join(recovery_filename());
+    let expected_saved = fill(
+        &gettext(
+            "Working-file copy saved to {}. An interrupted write may be incomplete; the original local data is unchanged.",
+        ),
+        &[&destination.to_string_lossy()],
+    );
     ui.export_offline_version(&id, selection.clone(), destination.clone());
     pump_until("offline export confirmed", || {
-        displays_text_containing(window.upcast_ref(), "Working-file copy saved to")
+        displays_text(window.upcast_ref(), &expected_saved)
     });
+    recovery_snapshot(&window, "CIRROVE_OFFLINE_RESULT_SNAPSHOT");
+    assert_eq!(
+        window.visible_dialog().unwrap().title(),
+        gettext("Local copy saved")
+    );
+    check_export_layout(
+        &window,
+        &destination.to_string_lossy(),
+        &close_label,
+        "offline",
+    );
     assert_eq!(
         std::fs::read(&destination).unwrap(),
         b"retained working bytes"
     );
     assert_eq!(std::fs::read(root.join("uploads.db")).unwrap(), before);
-    button(window.upcast_ref(), "Close").unwrap().emit_clicked();
+    button(window.upcast_ref(), &close_label)
+        .unwrap()
+        .emit_clicked();
     pump_until("export dismissed", || {
-        button(window.upcast_ref(), "Close").is_none()
+        button(window.upcast_ref(), &close_label).is_none()
     });
     let mut stale = selection;
     if let cirrove_desktop::recovery::offline::Selection::Working(ref mut working) = stale {
         working.generation += 1;
     }
     let rejected = temp.path().join("stale.txt");
+    let expected_refused = gettext(
+        "Export was not confirmed. Inspect the destination before trying again. The original saved version was not discarded.",
+    );
     ui.export_offline_version(&id, stale, rejected.clone());
     pump_until("stale export refused", || {
-        displays_text_containing(window.upcast_ref(), "Export was not confirmed.")
+        displays_text(window.upcast_ref(), &expected_refused)
     });
     assert!(!rejected.exists());
+    button(window.upcast_ref(), &close_label)
+        .unwrap()
+        .emit_clicked();
+    pump_until("stale refusal dismissed", || {
+        window.visible_dialog().is_none()
+    });
+
+    // Verify Remove connection confirmation localization and safe Cancel focus.
+    button(window.upcast_ref(), &remove_label)
+        .expect("Remove button on disabled account")
+        .emit_clicked();
+    pump_until("remove confirmation visible", || {
+        window.visible_dialog().is_some_and(|d| {
+            button(d.upcast_ref(), &cancel_label).is_some()
+                || button(d.upcast_ref(), "Cancel").is_some()
+        })
+    });
+    let remove_dlg = window.visible_dialog().unwrap();
+    if german {
+        assert!(
+            !displays_text_containing(remove_dlg.upcast_ref(), "Remove iCloud Drive?")
+                && !displays_text_containing(remove_dlg.upcast_ref(), "Remove and discard")
+                && button(remove_dlg.upcast_ref(), "Abbrechen").is_some(),
+            "Remove connection confirmation must be localized in German"
+        );
+    }
+    let remove_cancel = button(remove_dlg.upcast_ref(), &cancel_label)
+        .expect("localized Cancel button on Remove confirmation");
+    pump_until("remove confirmation Cancel focused", || {
+        gtk::prelude::RootExt::focus(&window) == Some(remove_cancel.clone().upcast::<gtk::Widget>())
+    });
+    remove_cancel.emit_clicked();
+    pump_until("remove confirmation dismissed", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(
+        cirrove_desktop::recovery::offline::load(
+            &state,
+            &settings.accounts[0].label,
+            &id,
+            Default::default()
+        )
+        .unwrap()
+        .selections
+        .len(),
+        1
+    );
+
+    // Verify offline picker initial layout with a 100-char failed save in a 340px window,
+    // and Remove connection confirmation with unsent changes.
+    let long_name = recovery_filename();
+    let long_caption = fill(
+        &gettext("{} — saved version {}, {} bytes"),
+        &[&long_name, "1", "17"],
+    );
+    let first_reason = gettext("Upload failed");
+    {
+        let mut journal =
+            cirrove_service::journal::UploadJournal::open(&root, &id, 1048576).unwrap();
+        let long_scope = serde_json::from_value(
+            serde_json::json!({"account":id,"provider":"icloud","collection":"drive"}),
+        )
+        .unwrap();
+        journal
+            .enqueue(
+                long_scope,
+                cirrove_core::upload::UploadIntent::Create {
+                    parent: "root".into(),
+                    name: long_name.clone(),
+                },
+                &b"long failed bytes"[..],
+            )
+            .unwrap();
+        let row = journal.claim_next().unwrap().expect("queued");
+        journal
+            .stop_attempt(
+                row.id,
+                row.attempt.expect("attempt"),
+                cirrove_service::journal::UploadState::Failed,
+            )
+            .unwrap();
+    }
+    window.set_visible(false);
+    window.set_default_size(650, 340);
+    window.present();
+    pump_until("window remapped at 340px for offline picker", || {
+        window.is_mapped() && window.height() > 0
+    });
+    pump_until("long offline recovery action", || {
+        expand_all(window.upcast_ref());
+        button(window.upcast_ref(), &save_copy_label).is_some()
+    });
+    button(window.upcast_ref(), &save_copy_label)
+        .unwrap()
+        .emit_clicked();
+    pump_until("offline long failed picker visible", || {
+        window.visible_dialog().is_some_and(|dlg| {
+            displays_text(dlg.upcast_ref(), &first_reason)
+                && mapped_labels(dlg.upcast_ref())
+                    .into_iter()
+                    .any(|l| l.tooltip_text().as_deref() == Some(long_caption.as_str()))
+        })
+    });
+    let long_dlg = window.visible_dialog().unwrap();
+    let long_label = mapped_labels(long_dlg.upcast_ref())
+        .into_iter()
+        .find(|l| l.tooltip_text().as_deref() == Some(long_caption.as_str()))
+        .unwrap();
+    let long_drop = long_label
+        .ancestor(gtk::DropDown::static_type())
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    let frames = Rc::new(Cell::new(0));
+    let ticks = frames.clone();
+    long_drop.add_tick_callback(move |_, _| {
+        ticks.set(ticks.get() + 1);
+        if ticks.get() >= 5 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+    pump_until("offline long failed picker settled", || {
+        frames.get() >= 5 && long_label.width() > 0 && long_drop.height() > 0
+    });
+    let detail = mapped_labels(long_dlg.upcast_ref())
+        .into_iter()
+        .find(|l| l.text().as_str() == first_reason)
+        .expect("offline initial failure detail");
+    let rect = long_label.compute_bounds(&long_drop).unwrap();
+    let (_, text_h) = long_label.layout().pixel_size();
+    let picker = long_drop.parent().expect("offline picker box");
+    let drop_box = long_drop.compute_bounds(&picker).unwrap();
+    let label_box = long_label.compute_bounds(&picker).unwrap();
+    let detail_box = detail.compute_bounds(&picker).unwrap();
+    assert!(
+        rect.y() >= -1.0
+            && rect.y() + rect.height() <= long_drop.height() as f32 + 1.0
+            && rect.x() >= -1.0
+            && rect.x() + rect.width() <= long_drop.width() as f32 + 1.0
+            && text_h <= long_label.height() + 1,
+        "offline picker initial label overflows dropdown at 340px (win={}x{}): rect={rect:?} text_h={text_h} label_h={} drop={}x{}",
+        window.width(),
+        window.height(),
+        long_label.height(),
+        long_drop.width(),
+        long_drop.height()
+    );
+    assert!(
+        label_box.y() + label_box.height() <= detail_box.y() + 1.0
+            && drop_box.y() + drop_box.height() <= detail_box.y() + 1.0,
+        "offline picker initial label overlaps failure reason at 340px: label={label_box:?} drop={drop_box:?} detail={detail_box:?}"
+    );
+    button(long_dlg.upcast_ref(), &cancel_label)
+        .unwrap()
+        .emit_clicked();
+    pump_until("offline long failed picker closed", || {
+        window.visible_dialog().is_none()
+    });
+
+    // Also check Remove confirmation when unsent > 0 ("Remove and discard").
+    {
+        let mut journal =
+            cirrove_service::journal::UploadJournal::open(&root, &id, 1048576).unwrap();
+        let pending_scope = serde_json::from_value(
+            serde_json::json!({"account":id,"provider":"icloud","collection":"drive"}),
+        )
+        .unwrap();
+        journal
+            .enqueue(
+                pending_scope,
+                cirrove_core::upload::UploadIntent::Create {
+                    parent: "root".into(),
+                    name: "pending.txt".into(),
+                },
+                &b"pending"[..],
+            )
+            .unwrap();
+    }
+    button(window.upcast_ref(), &remove_label)
+        .expect("Remove button on unsent disabled account")
+        .emit_clicked();
+    pump_until("unsent remove confirmation visible", || {
+        window.visible_dialog().is_some_and(|d| {
+            button(d.upcast_ref(), &cancel_label).is_some()
+                || button(d.upcast_ref(), "Cancel").is_some()
+        })
+    });
+    let discard_dlg = window.visible_dialog().unwrap();
+    if german {
+        assert!(
+            !displays_text_containing(discard_dlg.upcast_ref(), "Remove iCloud Drive?")
+                && !displays_text_containing(discard_dlg.upcast_ref(), "Remove and discard")
+                && button(discard_dlg.upcast_ref(), "Entfernen und verwerfen").is_some()
+                && button(discard_dlg.upcast_ref(), "Abbrechen").is_some(),
+            "Unsent Remove connection confirmation must be localized in German"
+        );
+    } else {
+        assert!(
+            button(discard_dlg.upcast_ref(), "Remove and discard").is_some(),
+            "Unsent Remove connection confirmation must offer Remove and discard"
+        );
+    }
+    let discard_cancel = button(discard_dlg.upcast_ref(), &cancel_label)
+        .expect("localized Cancel button on unsent Remove confirmation");
+    pump_until("unsent remove confirmation Cancel focused", || {
+        gtk::prelude::RootExt::focus(&window)
+            == Some(discard_cancel.clone().upcast::<gtk::Widget>())
+    });
+    discard_cancel.emit_clicked();
+    pump_until("unsent remove confirmation dismissed", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(
+        cirrove_service::accounts::unsent_changes(&state, &settings.accounts[0].label).unwrap(),
+        3
+    );
+    if german {
+        assert!(
+            !displays_text_containing(window.upcast_ref(), "Pinning "),
+            "German window must not display untranslated Pinning budget string"
+        );
+        let mut mounted_sample = demo::snapshot().unwrap();
+        mounted_sample.status.as_mut().unwrap().accounts[0].pin_budget =
+            cirrove_service::engine::PinBudget {
+                cache_bytes: 5 * 1024 * 1024 * 1024,
+                pinnable_bytes: 4 * 1024 * 1024 * 1024,
+                reserved_bytes: 5 * 1024 * 1024,
+                free_bytes: (4 * 1024 - 5) * 1024 * 1024,
+            };
+        let overview = cirrove_desktop::model::Overview::from_snapshot(mounted_sample);
+        assert!(
+            overview.accounts[0]
+                .pin_budget
+                .as_deref()
+                .is_some_and(|text| !text.contains("Pinning ")),
+            "German pin_budget must be localized: {:?}",
+            overview.accounts[0].pin_budget
+        );
+        assert!(
+            overview.accounts[1].pin_budget.is_none(),
+            "zero-byte default pin_budget on unmounted account must be None"
+        );
+    }
+
+    // Rename drive title with `&` and `<`, execute removal, and verify the
+    // Rename drive title with `&`, `<` and a long unbroken word at minimum window width,
+    // execute removal, and verify the toast renders inside its pill without corner clipping (N11)
+    // or vertical line spill (N12).
+    window.set_visible(false);
+    window.set_default_size(505, 530);
+    window.present();
+    pump_until("window remapped at minimum width for removal toast", || {
+        window.is_mapped() && window.width() > 0
+    });
+    settings.accounts[0].registration = demo::snapshot().unwrap().settings.unwrap().accounts[0]
+        .registration
+        .clone();
+    settings.accounts[0].drive.name = format!("R&D <{}>", "Vertriebsdokumentation".repeat(4));
+    write_settings(&state, &settings);
+    ui.refresh();
+    pump_until("renamed drive loaded for removal", || {
+        ui.current().is_some_and(|v| {
+            !v.accounts.is_empty() && v.accounts[0].title.contains("R&D <Vertriebsdokumentation")
+        })
+    });
+    let removed_title = ui.current().unwrap().accounts[0].title.clone();
+    pump_until("remove action mapped after rename", || {
+        expand_all(window.upcast_ref());
+        button(window.upcast_ref(), &remove_label).is_some()
+    });
+    let discard_action = gettext("Remove and discard");
+    let expected_toast = fill(
+        &gettext("Removed {}. Local data was set aside."),
+        &[&removed_title],
+    );
+    button(window.upcast_ref(), &remove_label)
+        .expect("Remove button for final removal")
+        .emit_clicked();
+    pump_until("final remove confirmation", || {
+        window
+            .visible_dialog()
+            .is_some_and(|d| button(d.upcast_ref(), &discard_action).is_some())
+    });
+    let final_dlg = window.visible_dialog().unwrap();
+    button(final_dlg.upcast_ref(), &discard_action)
+        .unwrap()
+        .emit_clicked();
+    pump_until("account removed and plain-text toast shown", || {
+        ui.current().is_some_and(|v| v.accounts.is_empty())
+            && displays_text(window.upcast_ref(), &expected_toast)
+    });
+    let settle_toast = Instant::now() + Duration::from_millis(120);
+    while Instant::now() < settle_toast {
+        while glib::MainContext::default().pending() {
+            glib::MainContext::default().iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    recovery_snapshot(&window, "CIRROVE_REMOVAL_TOAST_SNAPSHOT");
+    let toast_label = mapped_labels(window.upcast_ref())
+        .into_iter()
+        .find(|l| l.text().as_str() == expected_toast)
+        .expect("removal toast label");
+    assert_toast_fits_pill(&window, &toast_label);
     window.close();
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
@@ -2403,7 +4582,7 @@ fn active_working_recovery_handles_empty_pages_and_old_services() {
             .lock()
             .unwrap()
             .iter()
-            .any(|line| line.starts_with("export-working ") || line.starts_with("keep-both "))
+            .any(|line| line.starts_with("export-working ") || line.starts_with("keep-both"))
     );
     button(window.upcast_ref(), "Cancel")
         .unwrap()
@@ -2435,6 +4614,13 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection()
 fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_for_mode(
     read_only: bool,
 ) {
+    use cirrove_desktop::i18n::{self, fill, gettext};
+    if std::env::var_os("CIRROVE_RECOVERY_GERMAN").is_some() {
+        i18n::init();
+        assert_eq!(gettext("Close"), "Schließen");
+    }
+    let close = gettext("Close");
+    let progress = fill(&gettext("{} of {} bytes copied"), &["0", "3"]);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -2468,9 +4654,10 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_f
         ui.current().is_some_and(|v| v.accounts[0].mounted)
     });
     let window = ui.window.upgrade().unwrap();
+    window.set_default_size(650, 530);
     window.present();
     let working = sample_working_recovery();
-    let destination = temp.path().join("working-copy.txt");
+    let destination = temp.path().join(recovery_filename());
     for outcome in [
         "confirmed",
         "wrong_generation",
@@ -2491,7 +4678,7 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_f
         );
         if outcome != "stale_selection" {
             pump_until("working export progress", || {
-                displays_text(window.upcast_ref(), "0 of 3 bytes copied")
+                displays_text(window.upcast_ref(), &progress)
             });
             let mut status = service.response.lock().unwrap();
             let job = status.accounts[0]
@@ -2519,16 +4706,30 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_f
                 status.accounts[0].jobs.clear();
             }
         }
-        pump_until("working export result", || {
-            displays_text_containing(
-                window.upcast_ref(),
-                if outcome == "confirmed" {
-                    "Working copy saved to"
-                } else {
-                    "Export was not confirmed."
-                },
+        let result = if outcome == "confirmed" {
+            fill(
+                &gettext(
+                    "Working copy saved to {}. It contains the selected working version, which may include an unfinished edit. This export did not upload or discard changes.",
+                ),
+                &[&destination.to_string_lossy()],
             )
+        } else {
+            gettext(
+                "Export was not confirmed. Inspect the destination before trying again. Local changes were not discarded. If the working file changed, select its new version and try again.",
+            )
+        };
+        pump_until("working export result", || {
+            displays_text(window.upcast_ref(), &result)
         });
+        let title = if outcome == "confirmed" {
+            gettext("Local copy saved")
+        } else {
+            gettext("Export not confirmed")
+        };
+        assert_eq!(
+            window.visible_dialog().unwrap().title().as_str(),
+            title.as_str()
+        );
         if outcome == "confirmed" {
             recovery_snapshot(
                 &window,
@@ -2539,9 +4740,12 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_f
                 },
             );
         }
-        button(window.upcast_ref(), "Close").unwrap().emit_clicked();
+        if outcome == "confirmed" || outcome == "wrong_generation" {
+            check_export_layout(&window, &result, &close, outcome);
+        }
+        button(window.upcast_ref(), &close).unwrap().emit_clicked();
         pump_until("working export dialog dismissed", || {
-            button(window.upcast_ref(), "Close").is_none()
+            button(window.upcast_ref(), &close).is_none()
         });
     }
     assert!(
@@ -2558,7 +4762,7 @@ fn active_working_recovery_requires_exact_receipts_and_reports_stale_selection_f
             .lock()
             .unwrap()
             .iter()
-            .any(|line| line.starts_with("export-save ") || line.starts_with("keep-both "))
+            .any(|line| line.starts_with("export-save ") || line.starts_with("keep-both"))
     );
     window.close();
     service.task.abort();
@@ -2593,7 +4797,7 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
         &app,
         Backend::Live {
             runtime: runtime.handle().clone(),
-            state,
+            state: state.clone(),
             socket: service.socket.clone(),
         },
     );
@@ -2666,17 +4870,51 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
         ui.current().is_some_and(|v| !v.accounts[0].local_recovery)
     });
     ui.export_active_version(&id, working, destination);
-    // Refresh acts as an event-loop barrier for any queued request.
-    ui.refresh();
     pump_until("export action hidden", || {
         button(window.upcast_ref(), "Save a local copy…").is_none()
+    });
+    // The saved grant can still be writable while this daemon enforces
+    // local recovery only. Retained work must not enable any cloud action.
+    settings.accounts[0].access = cirrove_auth::AccessMode::ReadWrite;
+    write_settings(&state, &settings);
+    {
+        let mut status = service.response.lock().unwrap();
+        status.accounts[0].recovery_only = true;
+        status.accounts[0].local_recovery = true;
+    }
+    ui.refresh();
+    pump_until("recovery-only daemon with writable grant", || {
+        ui.current().is_some_and(|v| {
+            let work = &v.accounts[0];
+            work.local_recovery
+                && work.writable
+                && work.mounted
+                && work.retryable > 0
+                && work.failed_uploads > 0
+        })
+    });
+    for label in ["Discard", "Try again", "Keep both copies"] {
+        assert!(
+            button(window.upcast_ref(), label).is_none(),
+            "unexpected recovery-only mutation: {label}"
+        );
+    }
+    ui.discard(&id);
+    ui.retry_refused(&id);
+    ui.keep_both_saves(&id);
+    service.response.lock().unwrap().accounts[0].failed_uploads = 2;
+    ui.refresh();
+    pump_until("recovery-only action barrier", || {
+        ui.current()
+            .is_some_and(|v| v.accounts[0].failed_uploads == 2)
     });
     assert!(!service.requests.lock().unwrap().iter().any(
         |line| line.starts_with("export-working ")
             || line.starts_with("export-save ")
             || line.starts_with("retry ")
-            || line.starts_with("discard-stuck ")
-            || line.starts_with("keep-both ")
+            || line.starts_with("retry-stuck")
+            || line.starts_with("discard-stuck")
+            || line.starts_with("keep-both")
             || line.starts_with("destroy ")
     ));
     window.close();
@@ -2685,6 +4923,10 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
 }
 
 const SCENARIOS: &[(&str, fn())] = &[
+    (
+        "recovery_permissions_are_readable_and_dismissible",
+        recovery_permissions_are_readable_and_dismissible,
+    ),
     (
         "saved_native_imports_are_paged_account_bound_and_observer_only",
         saved_native_imports_are_paged_account_bound_and_observer_only,
@@ -2696,6 +4938,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request",
         native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request,
+    ),
+    (
+        "permanent_delete_long_path_remains_identifiable",
+        permanent_delete_long_path_remains_identifiable,
     ),
     (
         "permanent_delete_rechecks_capability_before_sending_a_request",
@@ -2732,6 +4978,14 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "the_x11_window_class_is_the_application_id_a_shell_looks_for",
         the_x11_window_class_is_the_application_id_a_shell_looks_for,
+    ),
+    (
+        "linked_library_warning_and_recovery_fit_the_account_row",
+        linked_library_warning_and_recovery_fit_the_account_row,
+    ),
+    (
+        "newer_local_formats_show_recovery_advice_and_clear_on_reconnect",
+        newer_local_formats_show_recovery_advice_and_clear_on_reconnect,
     ),
     (
         "every_failure_kind_reaches_the_window_with_its_own_words",
@@ -2779,12 +5033,224 @@ const SCENARIOS: &[(&str, fn())] = &[
     ),
 ];
 
+fn permanent_delete_long_path_remains_identifiable() {
+    use cirrove_desktop::i18n::{self, gettext};
+    if std::env::var_os("CIRROVE_DELETE_GERMAN").is_some() {
+        i18n::init();
+        assert_eq!(gettext("Cancel"), "Abbrechen");
+    }
+    if let Ok(value) = std::env::var("CIRROVE_DELETE_DPI") {
+        let dpi = value.parse::<i32>().unwrap();
+        let settings = gtk::Settings::default().unwrap();
+        settings.set_gtk_xft_dpi(dpi * 1024);
+        assert_eq!(settings.gtk_xft_dpi(), dpi * 1024);
+        assert_eq!(adw::StyleManager::default().is_high_contrast(), dpi == 144);
+    }
+    let app = application("PermanentDeleteLong");
+    let ui = Window::new(&app, Backend::Demo);
+    let mut view = cirrove_desktop::model::Overview::from_snapshot(demo::snapshot().unwrap());
+    view.accounts[0].writable = true;
+    let card = view.accounts[0].clone();
+    ui.render(view);
+    let window = ui.window.upgrade().unwrap();
+    let path = format!(
+        "Team & Reports/2026/{}final.pdf",
+        "QuarterlyReview".repeat(6)
+    );
+    for height in [530, 340] {
+        window.set_default_size(650, height);
+        window.present();
+        let settle = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < settle {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ui.ask_to_destroy(card.clone(), path.clone(), None);
+        pump_until("delete confirmation", || {
+            window.visible_dialog().is_some_and(|d| {
+                button(d.upcast_ref(), &gettext("Cancel")).is_some_and(|b| b.width() > 0)
+            })
+        });
+        if height == 530 {
+            recovery_snapshot(&window, "CIRROVE_DELETE_SNAPSHOT");
+        }
+        let dialog = window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.close_response(), "cancel");
+        let file = mapped_labels(dialog.upcast_ref())
+            .into_iter()
+            .find(|l| l.text().contains(&path))
+            .unwrap();
+        eprintln!(
+            "delete view {}x{} contrast={} dpi={} file={}x{} lines={}",
+            window.width(),
+            window.height(),
+            adw::StyleManager::default().is_high_contrast(),
+            gtk::Settings::default().unwrap().gtk_xft_dpi() / 1024,
+            file.width(),
+            file.height(),
+            file.layout().line_count()
+        );
+        let (width, height_px) = file.layout().pixel_size();
+        assert!(
+            !file.layout().is_ellipsized()
+                && width <= file.width() + 1
+                && height_px <= file.height() + 1
+        );
+        let cancel = button(dialog.upcast_ref(), &gettext("Cancel")).unwrap();
+        let destroy = button(dialog.upcast_ref(), &gettext("Delete permanently")).unwrap();
+        assert!(
+            cancel.is_focus(),
+            "Cancel must start with keyboard focus at height {height}"
+        );
+        for name in ["Cancel", "Delete permanently"] {
+            let action = button(dialog.upcast_ref(), &gettext(name)).unwrap();
+            let bounds = action.compute_bounds(&window).unwrap();
+            assert!(
+                bounds.x() >= 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+                    && bounds.y() + bounds.height() <= window.height() as f32 + 1.0
+            );
+        }
+        assert!(no_added_hyphens(&file), "do not add hyphens to a path");
+        // Every Tab step in the confirmation must move focus to a different visibly focused control.
+        let dialog_root = dialog.root().unwrap().downcast::<gtk::Window>().unwrap();
+        let initial_ring = gtk::prelude::GtkWindowExt::gets_focus_visible(&dialog_root);
+        let mut previous = gtk::prelude::RootExt::focus(&dialog_root).expect("initial focus");
+        for step in 0..4 {
+            dialog_root.emit_move_focus(gtk::DirectionType::TabForward);
+            let focused =
+                gtk::prelude::RootExt::focus(&dialog_root).expect("focused dialog control");
+            assert_ne!(
+                focused, previous,
+                "TabForward stuck on the same control at step {step}, height {height}"
+            );
+            if focused != cancel.clone().upcast::<gtk::Widget>()
+                && focused != destroy.clone().upcast::<gtk::Widget>()
+            {
+                let scroll = focused
+                    .clone()
+                    .downcast::<gtk::ScrolledWindow>()
+                    .expect("unexpected focus target in delete confirmation");
+                let adj = scroll.vadjustment();
+                assert!(
+                    adj.upper() > adj.page_size() + 1.0
+                        && scroll.has_css_class("cirrove-dialog-scroll")
+                        && scroll.has_css_class("cirrove-dialog-scroll-focused"),
+                    "non-overflowing or unstyled scroll container took focus on step {step} at height {height}"
+                );
+            }
+            previous = focused;
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::path::Path::new("/usr/bin/wtype").is_file()
+        {
+            pump_until("delete dialog active for real keys", || {
+                dialog_root.is_active()
+            });
+            let _ = cancel.grab_focus();
+            assert!(cancel.is_focus());
+            let send_real_tab = |backward: bool| {
+                let before = gtk::prelude::RootExt::focus(&dialog_root).expect("focus before key");
+                let mut child = Some(if backward {
+                    std::process::Command::new("/usr/bin/wtype")
+                        .args(["-M", "shift", "-k", "ISO_Left_Tab", "-m", "shift"])
+                        .spawn()
+                        .expect("spawn wtype Shift+Tab")
+                } else {
+                    std::process::Command::new("/usr/bin/wtype")
+                        .args(["-k", "Tab"])
+                        .spawn()
+                        .expect("spawn wtype Tab")
+                });
+                let deadline = Instant::now() + Duration::from_millis(600);
+                while Instant::now() < deadline {
+                    while glib::MainContext::default().pending() {
+                        glib::MainContext::default().iteration(false);
+                    }
+                    if let Some(proc_ref) = child.as_mut()
+                        && proc_ref.try_wait().unwrap().is_some()
+                    {
+                        child = None;
+                    }
+                    if child.is_none()
+                        && gtk::prelude::RootExt::focus(&dialog_root).as_ref() != Some(&before)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if let Some(mut proc_left) = child {
+                    let _ = proc_left.wait();
+                }
+                let tail = Instant::now() + Duration::from_millis(40);
+                while Instant::now() < tail {
+                    while glib::MainContext::default().pending() {
+                        glib::MainContext::default().iteration(false);
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                let after = gtk::prelude::RootExt::focus(&dialog_root).expect("focus after key");
+                assert_ne!(
+                    after,
+                    before,
+                    "real Wayland {} stuck on the same control at height {height}",
+                    if backward { "Shift+Tab" } else { "Tab" }
+                );
+                after
+            };
+            let mut seen_destroy = false;
+            for _ in 0..3 {
+                if send_real_tab(false) == destroy.clone().upcast::<gtk::Widget>() {
+                    seen_destroy = true;
+                }
+            }
+            assert!(
+                seen_destroy,
+                "real Wayland Tab never reached Delete permanently at height {height}"
+            );
+            let mut seen_destroy_back = false;
+            let mut seen_cancel_back = false;
+            for _ in 0..4 {
+                let landed = send_real_tab(true);
+                if landed == destroy.clone().upcast::<gtk::Widget>() {
+                    seen_destroy_back = true;
+                }
+                if landed == cancel.clone().upcast::<gtk::Widget>() {
+                    seen_cancel_back = true;
+                }
+            }
+            assert!(
+                seen_destroy_back && seen_cancel_back,
+                "real Wayland Shift+Tab failed full cycle at height {height}"
+            );
+        }
+        assert!(
+            initial_ring,
+            "initial Cancel focus ring must be visible at height {height}"
+        );
+        cancel.emit_clicked();
+        pump_until("cancel delete", || window.visible_dialog().is_none());
+    }
+    window.close();
+}
+
 fn permanent_delete_rechecks_capability_before_sending_a_request() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     cirrove_service::private_dir(&state).unwrap();
-    let sample = demo::snapshot().unwrap();
+    let mut sample = demo::snapshot().unwrap();
+    let mount = temp.path().join("synthetic");
+    sample.status.as_mut().unwrap().accounts[0].mount_path = mount.clone();
+    sample.settings.as_mut().unwrap().accounts[0].mount_path = mount;
     let mut settings = sample.settings.unwrap();
     settings.accounts[0].access = cirrove_auth::AccessMode::ReadWrite;
     let id = settings.accounts[0].id.clone();
@@ -2805,6 +5271,52 @@ fn permanent_delete_rechecks_capability_before_sending_a_request() {
     });
     let window = ui.window.upgrade().unwrap();
     window.present();
+    let original = ui.current().unwrap().accounts[0].clone();
+    let card = &original;
+    ui.confirm_destruction(card.clone(), &card.mount_path.join("stale.txt"));
+    pump_until("refusal after a changed primary drive", || {
+        displays_text_containing(window.upcast_ref(), "Could not verify a direct OneDrive")
+    });
+    assert!(window.visible_dialog().is_none());
+    assert!(!displays_text_containing(
+        window.upcast_ref(),
+        "Checking file access"
+    ));
+    assert_eq!(
+        ui.current().unwrap().accounts[0].mount_path,
+        card.mount_path
+    );
+    ui.confirm_destruction(card.clone(), &card.mount_path.join("linked.txt"));
+    pump_until("linked file on the original mount", || {
+        window
+            .visible_dialog()
+            .is_some_and(|dialog| button(dialog.upcast_ref(), "Cancel").is_some())
+    });
+    let dialog = window.visible_dialog().unwrap();
+    button(dialog.upcast_ref(), "Cancel")
+        .unwrap()
+        .emit_clicked();
+    pump_until("linked file cancelled", || {
+        window.visible_dialog().is_none()
+    });
+    let queries: Vec<serde_json::Value> = service
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.strip_prefix("item-access "))
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect();
+    assert_eq!(queries.len(), 2);
+    for (query, path) in queries.iter().zip(["stale.txt", "linked.txt"]) {
+        assert_eq!(
+            *query,
+            serde_json::json!({
+                "label":card.label,"path":path,"selection":{"account":card.id,
+                "drive":card.collection_id,"root":card.root_id,"mount":card.mount_path}
+            })
+        );
+    }
     let mut changed = cirrove_desktop::model::Overview::from_snapshot(demo::snapshot().unwrap());
     changed.accounts[0].writable = true;
     changed.accounts[0].supports_writes = true;
@@ -2820,7 +5332,7 @@ fn permanent_delete_rechecks_capability_before_sending_a_request() {
     );
     recovery_snapshot(&window, "CIRROVE_DELETE_CAPABILITY_SNAPSHOT");
     // Simulate activation retained from a previously writable provider/card.
-    ui.destroy_path(&id, "blocked.txt");
+    ui.destroy_path(&original, "blocked.txt", None);
     ui.choose_file_to_destroy(&id);
     let observe_until = Instant::now() + Duration::from_millis(500);
     while Instant::now() < observe_until {
@@ -2840,16 +5352,85 @@ fn permanent_delete_rechecks_capability_before_sending_a_request() {
     }
     let mut supported = cirrove_desktop::model::Overview::from_snapshot(demo::snapshot().unwrap());
     supported.accounts[0].writable = true;
-    ui.render(supported);
-    ui.destroy_path(&id, "allowed.txt");
+    let target = |path: &str| cirrove_service::item_access::CheckedFile {
+        require_delete_right: true,
+        engine_instance: "10101010-1010-4010-8010-101010101010".parse().unwrap(),
+        path: path.into(),
+        scope: cirrove_core::Scope {
+            account: id.clone(),
+            provider: "onedrive".into(),
+            // A linked target need not be on the primary drive.
+            collection: "linked-library".into(),
+        },
+        item: "selected".into(),
+        version: "v1".into(),
+    };
+    let confirm = |path: &str, current| {
+        ui.render(supported.clone());
+        ui.ask_to_destroy(
+            supported.accounts[0].clone(),
+            path.to_owned(),
+            Some((target(path), (path == "expired.txt").then_some(1))),
+        );
+        pump_until("permanent deletion confirmation", || {
+            window
+                .visible_dialog()
+                .is_some_and(|dialog| button(dialog.upcast_ref(), "Delete permanently").is_some())
+        });
+        // A status update while the user is reading the confirmation.
+        ui.render(current);
+        assert!(ui.current().unwrap().accounts[0].can_delete_permanently());
+        let dialog = window.visible_dialog().unwrap();
+        button(dialog.upcast_ref(), "Delete permanently")
+            .unwrap()
+            .emit_clicked();
+        pump_until("confirmation dismissed", || {
+            window.visible_dialog().is_none()
+        });
+        if path != "allowed.txt" {
+            let until = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                assert!(
+                    !service
+                        .requests
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|line| line.contains(path)),
+                    "stale OneDrive confirmation dispatched for {path}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    let mut moved = supported.clone();
+    moved.accounts[0].mount_path = temp.path().join("another-mount");
+    confirm("moved.txt", moved);
+    let mut rerooted = supported.clone();
+    rerooted.accounts[0].root_id.push_str("-other");
+    confirm("rerooted.txt", rerooted);
+    confirm("expired.txt", supported.clone());
+    confirm("allowed.txt", supported.clone());
     pump_until("supported provider request", || {
-        service
+        service.requests.lock().unwrap().iter().any(|line| {
+            line.starts_with("delete-checked ")
+                && line.contains("10101010-1010-4010-8010-101010101010")
+                && line.contains("allowed.txt")
+                && line.contains(r#""require_delete_right":true"#)
+                && line.contains("selected")
+                && line.contains("v1")
+        })
+    });
+    assert!(
+        !service
             .requests
             .lock()
             .unwrap()
             .iter()
-            .any(|line| line.contains("allowed.txt"))
-    });
+            .any(|line| { line.contains("moved.txt") || line.contains("rerooted.txt") }),
+        "a changed OneDrive mount inherited the previous confirmation"
+    );
     assert!(
         !service
             .requests
@@ -2911,6 +5492,36 @@ fn main() {
         );
         return;
     }
+    if std::env::var_os("CIRROVE_DELETE_GERMAN").is_some()
+        || std::env::var_os("CIRROVE_DELETE_DPI").is_some()
+    {
+        assert!(
+            selected.len() == 1
+                && selected[0].0 == "permanent_delete_long_path_remains_identifiable",
+            "run the delete layout check separately"
+        );
+    }
+    // The catalogue is process-wide. Other scenarios expect the source strings.
+    if std::env::var_os("CIRROVE_EMPTY_GERMAN").is_some() {
+        assert!(
+            selected.len() == 1
+                && selected[0].0 == "an_empty_first_launch_has_a_complete_connection_card",
+            "run the German first launch scenario in its own process with --exact"
+        );
+    }
+    if std::env::var_os("CIRROVE_RECOVERY_GERMAN").is_some() {
+        assert!(
+            selected.len() == 1
+                && matches!(
+                    selected[0].0,
+                    "recovery_permissions_are_readable_and_dismissible"
+                        | "recovery_picker_uses_bounded_local_history_without_cloud_mutation"
+                        | "active_working_recovery_requires_exact_receipts_and_reports_stale_selection"
+                        | "disabled_account_offers_local_recovery_without_a_daemon"
+                ),
+            "run the German recovery scenario in its own process with --exact"
+        );
+    }
     adw::init().unwrap();
     let mut failed = 0;
     for (name, run) in &selected {
@@ -2970,6 +5581,7 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
             .is_some_and(|v| v.accounts[0].can_import_native_package())
     });
     let window = ui.window.upgrade().unwrap();
+    window.set_default_size(650, 340);
     window.present();
     expand_all(window.upcast_ref());
     let selected = ui.current().unwrap().accounts[0].clone();
@@ -2983,7 +5595,29 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
     ui.native_import_dialog(selected.clone(), archive.clone());
     pump_until("import fields", || {
         entry_row(window.upcast_ref(), "New document name").is_some()
+            && button(window.upcast_ref(), "Cancel").is_some()
     });
+    {
+        let dlg = window.visible_dialog().expect("native import dialog");
+        let cancel_btn = button(dlg.upcast_ref(), "Cancel").expect("Cancel on native import");
+        assert!(
+            gtk::prelude::GtkWindowExt::gets_focus_visible(&window)
+                && gtk::prelude::RootExt::focus(&window)
+                    == Some(cancel_btn.upcast::<gtk::Widget>()),
+            "native import dialog must start with visible focus on Cancel"
+        );
+        if let Some(scroll) = entry_row(dlg.upcast_ref(), "New document name")
+            .unwrap()
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+        {
+            assert!(
+                scroll.vadjustment().value() <= 1.0,
+                "native import dialog opened scrolled past its title: {}",
+                scroll.vadjustment().value()
+            );
+        }
+    }
     let name = entry_row(window.upcast_ref(), "New document name").unwrap();
     assert_eq!(
         name.text(),
@@ -3241,6 +5875,37 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
         3,
         "a refused Pages import must not be retried"
     );
+    // Package update dialog at 340px must start on Close and cycle without invisible stops.
+    ui.offer_update_tag(
+        "v0.6.0",
+        "https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0",
+    );
+    pump_until("update dialog visible", || {
+        window.visible_dialog().is_some_and(|d| {
+            button(d.upcast_ref(), "Close").is_some_and(|b| b.width() > 0)
+                && button(d.upcast_ref(), "Open release page").is_some_and(|b| b.width() > 0)
+        })
+    });
+    let upd_dlg = window.visible_dialog().unwrap();
+    let upd_close = button(upd_dlg.upcast_ref(), "Close").unwrap();
+    let upd_open = button(upd_dlg.upcast_ref(), "Open release page").unwrap();
+    pump_until("update dialog Close focused", || {
+        gtk::prelude::RootExt::focus(&window) == Some(upd_close.clone().upcast::<gtk::Widget>())
+    });
+    window.emit_move_focus(gtk::DirectionType::TabForward);
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(upd_open.clone().upcast::<gtk::Widget>()),
+        "first Tab in update dialog must reach Open release page without an invisible stop"
+    );
+    window.emit_move_focus(gtk::DirectionType::TabForward);
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(upd_close.clone().upcast::<gtk::Widget>()),
+        "second Tab in update dialog must wrap directly back to Close"
+    );
+    upd_close.emit_clicked();
+    pump_until("update dialog closed", || window.visible_dialog().is_none());
     window.close();
     service.task.abort();
 }
@@ -3391,6 +6056,37 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
             "Upload completion recorded. Check to confirm current availability.",
         )
     });
+    {
+        let dlg = window.visible_dialog().expect("saved imports dialog");
+        let close_btn = button(dlg.upcast_ref(), "Close").expect("Close on saved imports");
+        assert!(
+            gtk::prelude::RootExt::focus(&window) == Some(close_btn.upcast::<gtk::Widget>()),
+            "saved imports dialog must start focused on Close"
+        );
+        let earlier_row = action_row(dlg.upcast_ref(), "Earlier.pages").unwrap();
+        if let Some(scroll) = earlier_row
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+        {
+            assert!(
+                scroll.vadjustment().value() <= 1.0,
+                "saved imports dialog opened scrolled past its title: {}",
+                scroll.vadjustment().value()
+            );
+        }
+        let title_label = mapped_labels(earlier_row.upcast_ref())
+            .into_iter()
+            .find(|l| l.text() == "Earlier.pages")
+            .expect("Earlier.pages title label");
+        assert!(
+            no_added_hyphens(&title_label)
+                && title_label.width() >= 200
+                && title_label.layout().line_count() <= 2,
+            "saved import filename collapsed or hyphenated: width={} lines={}",
+            title_label.width(),
+            title_label.layout().line_count()
+        );
+    }
     assert!(!displays_text(
         window.upcast_ref(),
         "Document imported and available in Files."
@@ -3424,6 +6120,23 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
             "Checking the saved import. Progress appears with this connection's transfers.",
         )
     });
+    {
+        let settle_toast = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < settle_toast {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let watch_toast = mapped_labels(window.upcast_ref())
+            .into_iter()
+            .find(|l| {
+                l.text()
+                    == "Checking the saved import. Progress appears with this connection's transfers."
+            })
+            .expect("saved import toast label");
+        assert_toast_fits_pill(&window, &watch_toast);
+    }
     let observed = ui.current();
     assert!(
         observed
@@ -3541,9 +6254,9 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         assert_eq!(request.limit, 25);
     }
     assert!(!lines.iter().any(|line| line.starts_with("retry ")
-        || line.starts_with("retry-stuck ")
-        || line.starts_with("discard-stuck ")
-        || line.starts_with("keep-both ")
+        || line.starts_with("retry-stuck")
+        || line.starts_with("discard-stuck")
+        || line.starts_with("keep-both")
         || line.starts_with("replace-native-package ")));
     drop(lines);
     window.close();

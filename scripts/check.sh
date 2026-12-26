@@ -106,6 +106,7 @@ python=$(command -v /usr/bin/python3 || command -v python3)
 "$python" scripts/test-installer-preflight.py
 "$python" scripts/test-package-switch-preflight.py
 "$python" scripts/test-package-versions.py
+"$python" scripts/test-rpm-source-inventory.py
 "$python" scripts/test-nautilus-extension.py
 "$python" scripts/test-strata-provider.py
 "$python" scripts/test-folio-plugin.py
@@ -133,3 +134,4 @@ fi
 echo "Not covered here: desktop display scenarios --"
 echo "  cargo test -p cirrove-desktop --test window --locked -- --ignored --test-threads=1"
 echo "  cargo test -p cirrove-desktop --lib --locked ui::native_import::tests::native_import_chooser_filter_accepts_case_variants_only -- --ignored --exact --test-threads=1"
+echo "  cargo test -p cirrove-desktop --lib --locked ui::connect::tests::same_name_library_rows_activate_the_displayed_drive -- --ignored --exact --test-threads=1"

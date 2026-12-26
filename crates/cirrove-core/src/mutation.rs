@@ -7,8 +7,18 @@ use serde::{Deserialize, Serialize};
 pub enum MutationError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
+    /// Only for a failure before a folder creation request was sent.
+    /// Never return this after dispatch, including on a lost response.
+    #[error(transparent)]
+    CreateNotSent(ProviderError),
     #[error("remote item or destination changed; resolve the conflict")]
     Conflict,
+    #[error("retention policy blocks metadata updates")]
+    MetadataRestricted,
+    #[error("retention policy blocks deletion")]
+    DeletionRestricted,
+    #[error("cannot verify the retention policy for this namespace change")]
+    RetentionUnavailable,
     #[error("invalid namespace change")]
     Invalid,
     #[error("remote item is locked")]
@@ -86,6 +96,23 @@ pub struct MutationRequest {
 fn text(value: &str) -> bool {
     !value.is_empty() && value.len() <= 4096 && !value.contains('\0')
 }
+/// Permanent deletion must identify a single version. A missing precondition
+/// or a wildcard would allow the provider to remove an unrelated revision.
+pub fn permanent_delete_version(etag: Option<&str>) -> Result<&str> {
+    etag.filter(|tag| {
+        if !text(tag) || tag.trim() != *tag || tag.contains(['\r', '\n', '*']) {
+            return false;
+        }
+        // A quoted revision may contain a comma. A list of alternative
+        // revisions must never be treated as a single precondition.
+        match tag.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            Some(inner) => !inner.is_empty() && !inner.contains('"'),
+            None => !tag.contains(['"', ',']),
+        }
+    })
+    .ok_or(MutationError::Invalid)
+}
+
 fn name(value: &str) -> bool {
     text(value) && !matches!(value, "." | "..") && !value.contains('/')
 }
@@ -314,6 +341,8 @@ pub trait MutationProvider: Send + Sync {
     /// everywhere else -- the thing being destroyed must be the thing that was
     /// looked at.
     ///
+    /// A supplied deadline bounds dispatch, including authentication retries.
+    /// Never abandon a sent request just because that deadline passed.
     /// The default refuses, so a provider that has not implemented it cannot
     /// have an ordinary delete quietly substituted for what was asked.
     async fn delete_permanently(
@@ -321,6 +350,7 @@ pub trait MutationProvider: Send + Sync {
         _scope: &Scope,
         _item: &str,
         _etag: Option<&str>,
+        _deadline: Option<tokio::time::Instant>,
         _cancel: &CancellationToken,
     ) -> Result<()> {
         Err(MutationError::Invalid)
@@ -385,6 +415,19 @@ pub trait MutationProvider: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt> {
         self.mutate_prepared(request, prepared_item, cancel).await
+    }
+    /// Report a known read-only phase to the cancelling worker.
+    async fn mutate_tracking_create(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut crate::upload::CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        *dispatch = crate::upload::CreateDispatch::Unknown;
+        self.mutate_operation(operation, request, prepared_item, cancel)
+            .await
     }
     async fn reconcile_mutation(
         &self,

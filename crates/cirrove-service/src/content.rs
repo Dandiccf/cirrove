@@ -31,7 +31,7 @@ pub const BLOCK_DIGEST: u64 = 32;
 /// recovered later, it simply lets the cache sit that far over its budget. Small
 /// per block, and exact is the only thing a reservation is for.
 pub fn stored_bytes(size: u64) -> u64 {
-    size + size.div_ceil(BLOCK_SIZE as u64) * BLOCK_DIGEST
+    size.saturating_add(size.div_ceil(BLOCK_SIZE as u64) * BLOCK_DIGEST)
 }
 const MEMORY_BLOCKS: usize = 8;
 const RANGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -54,6 +54,7 @@ pub struct ContentCache {
     blocks: PathBuf,
     quota: u64,
     reservations: Arc<StdMutex<Reservations>>,
+    fetching: StdMutex<HashMap<String, usize>>,
     gates: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
     memory: StdMutex<MemoryBlocks>,
     failures: StdMutex<HashMap<String, (ProviderError, Instant)>>,
@@ -66,6 +67,26 @@ pub struct ContentCache {
     /// never the last one, which would checkpoint and unlink the log.
     _keeper: StdMutex<BlockIndex>,
 }
+// A file and its parent folder can be fetched concurrently. Hold each
+// block until the durable pin set is published or the job is dropped.
+pub(crate) struct PendingBlock<'a> {
+    cache: &'a ContentCache,
+    pub(crate) key: String,
+}
+
+impl Drop for PendingBlock<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut fetching) = self.cache.fetching.lock()
+            && let Some(count) = fetching.get_mut(&self.key)
+        {
+            *count -= 1;
+            if *count == 0 {
+                fetching.remove(&self.key);
+            }
+        }
+    }
+}
+
 impl ContentCache {
     pub fn new(path: PathBuf, blocks: PathBuf, quota: u64) -> anyhow::Result<Self> {
         Self::new_reserving(path, blocks, quota, Reservations::default())
@@ -95,6 +116,7 @@ impl ContentCache {
             blocks,
             quota,
             reservations: Arc::new(StdMutex::new(reservations)),
+            fetching: StdMutex::new(HashMap::new()),
             gates: StdMutex::new(HashMap::new()),
             memory: StdMutex::new(HashMap::new()),
             failures: StdMutex::new(HashMap::new()),
@@ -106,6 +128,11 @@ impl ContentCache {
             _keeper: StdMutex::new(keeper),
         })
     }
+    /// Disk block capacity after setting aside streamed read windows.
+    pub(crate) fn block_capacity(&self) -> u64 {
+        self.quota
+    }
+
     pub fn window_stats(&self) -> WindowStats {
         self.staging.stats()
     }
@@ -287,6 +314,35 @@ impl ContentCache {
         self.remember(key, Arc::new(chunk.to_vec()))?;
         Ok(())
     }
+    pub(crate) async fn keep_block(
+        &self,
+        provider: &dyn ReadProvider,
+        scope: &Scope,
+        node: &Node,
+        start: u64,
+        cancel: &CancellationToken,
+    ) -> Result<PendingBlock<'_>, ProviderError> {
+        let key = block_key(scope, node, start)
+            .ok_or(ProviderError::Protocol("file has no version tag"))?;
+        {
+            // Let any eviction using an earlier snapshot finish first.
+            let _publish = self.publish.lock().await;
+            let mut fetching = self
+                .fetching
+                .lock()
+                .map_err(|_| ProviderError::Unavailable)?;
+            *fetching.entry(key.clone()).or_default() += 1;
+        }
+        let pending = PendingBlock { cache: self, key };
+        if let Some(bytes) = self.recalled(&pending.key)? {
+            // An ordinary read can outlive its disk copy in memory.
+            self.stage_block(scope, node, start, &bytes, cancel).await?;
+        } else {
+            self.block(provider, scope, node, start, cancel).await?;
+        }
+        Ok(pending)
+    }
+
     async fn block(
         &self,
         provider: &dyn ReadProvider,
@@ -414,6 +470,7 @@ impl ContentCache {
     /// until some unrelated read happened to trigger a pass. An unpin that leaves
     /// the disk exactly as full as it was is not what the word means.
     pub async fn reclaim(&self) -> Result<(), ProviderError> {
+        let _publish = self.publish.lock().await;
         self.evict("").await
     }
     async fn evict(&self, keep: &str) -> Result<(), ProviderError> {
@@ -422,16 +479,22 @@ impl ContentCache {
             .await
             .map_err(|_| ProviderError::Unavailable)?
             .map_err(|_| ProviderError::Unavailable)?;
-        let (protected, reserved) = match self.reservations.lock() {
-            Ok(view) => (view.protected.clone(), view.reserved),
-            // A poisoned view must not silently drop protection. Reserving the
-            // whole budget stops eviction rather than letting it take pinned
-            // blocks, which is the failure that would lose offline content.
-            Err(_) => (std::collections::HashSet::new(), self.quota),
+        let mut protected = self
+            .fetching
+            .lock()
+            .map_err(|_| ProviderError::Unavailable)?
+            .keys()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>();
+        let reserved = {
+            let view = self
+                .reservations
+                .lock()
+                .map_err(|_| ProviderError::Unavailable)?;
+            protected.extend(view.protected.iter().cloned());
+            view.reserved
         };
-        // Pinned bytes are spoken for, so the ordinary cache lives in what is
-        // left rather than in the whole budget.
-        let budget = self.quota.saturating_sub(reserved);
+        let budget = eviction_budget(self.quota, reserved, &protected, &blocks);
         let mut total: u64 = blocks.iter().map(|(_, size)| size).sum();
         for (key, size) in blocks {
             if total <= budget {
@@ -455,6 +518,26 @@ impl ContentCache {
         Ok(())
     }
 }
+// The eviction total already includes pinned blocks on disk. Set aside
+// only the unfilled part of their reservation, never more than the quota.
+fn eviction_budget(
+    quota: u64,
+    reserved: u64,
+    protected: &std::collections::HashSet<String>,
+    blocks: &[(String, u64)],
+) -> u64 {
+    let mut unfilled = reserved;
+    for (key, size) in blocks {
+        if unfilled == 0 {
+            break;
+        }
+        if protected.contains(key) {
+            unfilled = unfilled.saturating_sub(*size);
+        }
+    }
+    quota.saturating_sub(unfilled)
+}
+
 /// The cache key for one block of one revision of one file.
 ///
 /// Pinning has to name the blocks it protects, and naming them any other way
@@ -520,7 +603,12 @@ fn reconcile(
         store.forget(key)?;
     }
     let blocks = store.oldest()?;
-    let budget = quota.saturating_sub(reservations.reserved);
+    let budget = eviction_budget(
+        quota,
+        reservations.reserved,
+        &reservations.protected,
+        &blocks,
+    );
     let mut total: u64 = blocks.iter().map(|(_, size)| size).sum();
     for (key, size) in blocks {
         if total <= budget {

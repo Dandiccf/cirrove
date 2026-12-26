@@ -1,0 +1,39 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "automatic_retries": 0,
+  "build_arm": "fresh-e870-findings-link-v1",
+  "cleanup_seconds": 10,
+  "commands": 1,
+  "endpoint": "Original rustc closure, exact source/dependency pins and new helper ELF; no runtime observation.",
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-findings-e8701163-0d8e-4f01-9d1e-32d60d4bae08-preparation-private-v1/root-build-execution-v1/preregistration-initial.json",
+    "sha256": "ddbd42002c5fce162d99390afd29f4f29af661914d987f9b8d2f19fe793a1d5a",
+    "size": 1675
+  },
+  "installed_actions": false,
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-findings-e8701163-0d8e-4f01-9d1e-32d60d4bae08-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "5aef1706a14f55a18f8c6b503e6653238e21954b3a1b81b9646ea23e3174ab1a",
+    "size": 4488
+  },
+  "maximum_work_seconds": 600,
+  "prediction": "The sole offline rustc link closes0, freezes one new500 ELF and preserves current573/dependencies/installed19. Runtime remains separate.",
+  "provider_calls": false,
+  "provider_mutations": false,
+  "question": "Can one new private metadata-findings helper link against exact normal573 CargoJSON rlibs without executing it or changing product code?",
+  "ready": false,
+  "registered_utc": "2026-10-08T14:40:00.410323+00:00",
+  "run": "e8701163-0d8e-4f01-9d1e-32d60d4bae08",
+  "source_count": 573,
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-findings-e8701163-0d8e-4f01-9d1e-32d60d4bae08-preparation-private-v1/audit-independent-two-node-findings-source-v1.json",
+    "sha256": "f303510614f796c8aa0d4ad2826b2d774ad8d0aa1ef848f9c1808d33f670394e",
+    "size": 5494
+  },
+  "status": "closed_offline_link_success",
+  "subject_run": "8bbfa670-42ac-4f04-91d1-a6cbd6afc018",
+  "version": 1,
+  "window": null
+}

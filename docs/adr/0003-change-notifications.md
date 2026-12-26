@@ -90,8 +90,7 @@ Neither adapter is implemented or promised to provide equivalent latency.
   only that fixture. Each change must appear in a delta fetched because of a
   notification. No polling is used to satisfy this test; identifiers, event timing
   and evidence remain private, and the fixture is retained.
-  Repeat using the disabled connection from [isolated write setup](../write-validation.md):
-  `./target/debug/cirrove validate-onedrive-notifications --label upload-validation --state-dir "$PWD/.local-state/write-validation"`.
+  Repeat with the disabled test connection and the [notification validation command](../write-validation.md#check-a-real-notification-session-renewal).
 - Measure remote operation acknowledgement to notification receipt, receipt to
   delta start, and receipt to committed/visible metadata separately. The local
   scheduling target is p95 below 500 ms when no current refresh or cooldown blocks

@@ -1,5 +1,6 @@
 //! Explicit synthetic presentation data. No credentials, mounts or provider calls.
-use crate::model::{Overview, Snapshot};
+use crate::model::{ConnectionState, Overview, Snapshot};
+use anyhow::Context;
 use cirrove_service::{Status, accounts::Settings, manager::AccountStatus};
 
 pub fn snapshot() -> anyhow::Result<Snapshot> {
@@ -9,6 +10,7 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
         .accounts
         .iter()
         .map(|a| AccountStatus {
+            writable_mount: None,
             local_recovery: a.enabled,
             recovery_only: false,
             wastebasket: None,
@@ -115,6 +117,8 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                             state: "uploading".into(),
                             size: 148_000_000,
                             saved_at: Some(now.saturating_sub(70)),
+                            replacement_failure: None,
+                            creation_failure: None,
                             transferred: 61_000_000,
                         },
                         cirrove_service::recent::LocalChange {
@@ -125,6 +129,8 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                             state: "uploaded".into(),
                             size: 1_024,
                             saved_at: Some(now.saturating_sub(45 * 60)),
+                            replacement_failure: None,
+                            creation_failure: None,
                             transferred: 0,
                         },
                         cirrove_service::recent::LocalChange {
@@ -135,6 +141,8 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                             state: "failed".into(),
                             size: 8_192,
                             saved_at: Some(now.saturating_sub(30 * 3600)),
+                            replacement_failure: None,
+                            creation_failure: None,
                             transferred: 0,
                         },
                         cirrove_service::recent::LocalChange {
@@ -145,6 +153,8 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                             state: "uploaded".into(),
                             size: 512,
                             saved_at: None,
+                            replacement_failure: None,
+                            creation_failure: None,
                             transferred: 0,
                         },
                     ],
@@ -156,6 +166,11 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                     // one.
                     stuck: vec![
                         cirrove_service::recent::StuckChange {
+                            replacement_failure: None,
+                            creation_failure: None,
+                            operation: None,
+                            sequence: None,
+                            size: None,
                             what: "delete folder".into(),
                             name: "Old invoices".into(),
                             path: Some("Accounts/2024/Old invoices".into()),
@@ -163,6 +178,11 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                             instead: None,
                         },
                         cirrove_service::recent::StuckChange {
+                            replacement_failure: None,
+                            creation_failure: None,
+                            operation: None,
+                            sequence: None,
+                            size: None,
                             what: "create folder".into(),
                             name: "Q3 drafts".into(),
                             path: Some("Projects/Q3 drafts".into()),
@@ -171,6 +191,11 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
                         },
                     ],
                     failed: vec![cirrove_service::recent::StuckChange {
+                        replacement_failure: None,
+                        creation_failure: None,
+                        operation: None,
+                        sequence: None,
+                        size: None,
                         what: "save".into(),
                         name: "Quarterly report.odt".into(),
                         path: Some("Projects/Quarterly report.odt".into()),
@@ -199,4 +224,39 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
 }
 pub fn overview() -> anyhow::Result<Overview> {
     Ok(Overview::from_snapshot(snapshot()?))
+}
+
+/// Use the same synthetic identity in the demo and the keyboard walkthrough.
+pub fn use_long_names(view: &mut Overview) {
+    if let Some(account) = view.accounts.first_mut() {
+        account.title = "OneDrive · Gemeinsame Dokumente – Geschäftsentwicklung & internationale Zusammenarbeit".into();
+        account.username = "alexander.langer.name@example.invalid".into();
+    }
+}
+
+/// Show the same linked-library and save warnings in the interactive demo
+/// and the narrow-window keyboard test.
+pub fn linked_warning() -> anyhow::Result<Overview> {
+    use cirrove_service::journal::{ReplacementFailure, ReplacementReason, ReplacementStage};
+
+    let mut sample = snapshot()?;
+    let save = sample
+        .activity
+        .iter_mut()
+        .flat_map(|(_, reply)| &mut reply.local)
+        .find(|save| save.name == "Budget.xlsx" && save.state == "failed")
+        .context("missing sample failed save")?;
+    save.replacement_failure = Some(ReplacementFailure {
+        stage: ReplacementStage::Begin,
+        reason: ReplacementReason::Permission,
+        missing_edit_right: true,
+    });
+    let mut view = Overview::from_snapshot(sample);
+    use_long_names(&mut view);
+    let account = view
+        .accounts
+        .first_mut()
+        .context("missing sample account")?;
+    account.state = ConnectionState::LinkedUpdatesUnavailable;
+    Ok(view)
 }

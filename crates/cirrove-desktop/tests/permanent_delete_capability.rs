@@ -73,3 +73,18 @@ fn foreign_daemon_provider_identity_cannot_authorize_deletion() {
         assert!(!card.can_delete_permanently());
     }
 }
+
+#[test]
+fn read_only_session_overrides_saved_write_grant_for_deletion() {
+    let mut sample = demo::snapshot().unwrap();
+    let account = &mut sample.settings.as_mut().unwrap().accounts[0];
+    account.access = AccessMode::ReadWrite;
+    account.enabled = true;
+    let status = &mut sample.status.as_mut().unwrap().accounts[0];
+    status.enabled = true;
+    status.mounted = true;
+    status.writable_mount = Some(false);
+    let card = Overview::from_snapshot(sample).accounts.remove(0);
+    assert!(card.writable);
+    assert!(!card.can_delete_permanently());
+}

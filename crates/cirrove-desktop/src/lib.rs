@@ -3,6 +3,7 @@ mod daily_updates;
 pub mod demo;
 pub mod i18n;
 pub mod model;
+mod preferences;
 pub mod recovery;
 pub mod tray;
 pub mod ui;

@@ -1,0 +1,64 @@
+{
+  "question": "Does the 500 ms cached navigation failure repeat with the same executable in isolation?",
+  "initial_observation": "scripts/check.sh stopped in the capacity group on round three at 618.745048 ms. The timer includes the update, cached lookups and observation of the changed inode.",
+  "arms": [
+    "Three consecutive isolated runs with default settings, no compilation, same executable as the failed group"
+  ],
+  "endpoint": "Collect navigation_ms by round, every exit status and the range of run maxima. Preserve any failure and stop before another run if a fixture mount remains.",
+  "prediction": "At least two of three isolated runs will finish below the limit, but the original failure may recur. This cannot identify its cause.",
+  "command": ".local-build/m5-051/debug/deps/cirrove_service-3fd396228eaabd24 --ignored --exact filesystem::capacity::real_combined_namespace_churn --nocapture --test-threads=1",
+  "binary_sha256": "e0fe352ce6b864b3103e9bfab8ad4dc8f32aaa35acc115463d89555bc89bb117",
+  "expected_duration": "90 to 180 seconds total",
+  "TMPDIR": ".local-build/namespace-retest.6DcpixRo",
+  "SQLITE_TMPDIR": ".local-build/namespace-retest.6DcpixRo",
+  "filesystem": "btrfs",
+  "status": "completed",
+  "initial_navigation_ms": [
+    42.783095,
+    22.270219,
+    618.745048
+  ],
+  "results": [
+    {
+      "run": 1,
+      "exit_code": 0,
+      "navigation_ms": [
+        46.032547,
+        30.225155,
+        29.443525
+      ]
+    },
+    {
+      "run": 2,
+      "exit_code": 0,
+      "navigation_ms": [
+        42.905901,
+        29.453288,
+        29.140697
+      ]
+    },
+    {
+      "run": 3,
+      "exit_code": 0,
+      "navigation_ms": [
+        27.086956,
+        29.212138,
+        28.270907
+      ]
+    }
+  ],
+  "range_of_run_maxima_ms": [
+    29.212138,
+    46.032547
+  ],
+  "spread_of_run_maxima_ms": 16.820409,
+  "interpretation": "The three isolated runs passed the original assertion. The group failure remains unexplained. This synthetic change workload does not repeat the live indexing and competing download trials.",
+  "subsequent_capacity_suite": {
+    "command": "scripts/check.sh",
+    "binary_sha256": "c10a6c1d5d7c8db5f0bcc5f2d3d05a2eccf4f3028b9ff4e3a123136bbfd52cb6",
+    "filesystem": "btrfs",
+    "passed": 12,
+    "failed": 0,
+    "interpretation": "The rebuilt binary passed the unchanged 500 ms assertion in the capacity group. Successful test output does not report individual round times. No cause or performance correction has been established."
+  }
+}

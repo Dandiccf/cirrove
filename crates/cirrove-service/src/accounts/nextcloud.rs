@@ -174,6 +174,7 @@ pub async fn connect_nextcloud(
     if !mount_path.is_absolute() {
         bail!("mount path must be absolute");
     }
+    super::ensure_mount_outside_state(&state, &mount_path)?;
     crate::manager::validate_mount_directory(&mount_path)?;
     let mount_path = std::fs::canonicalize(mount_path)?;
     {

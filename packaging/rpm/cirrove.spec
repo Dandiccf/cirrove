@@ -5,9 +5,8 @@
 # Version with the commit it builds and supplies the tarball.
 #
 # The build uses the cargo on PATH -- a rustup toolchain in CI, since the
-# crates need rust 1.98 -- and fetches crates under the lockfile. A package for
-# COPR would vendor them and use the %%cargo_* macros; that is the update-
-# channel work, not this.
+# crates need rust 1.98. The offline SRPM adds the locked registry sources
+# and requires the build root to supply both Rust tools.
 
 %global debug_package %{nil}
 %global app_id io.github.Dandiccf.Cirrove
@@ -19,6 +18,13 @@ Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
 URL:            https://github.com/Dandiccf/cirrove
 Source0:        %{name}-%{version}.tar.gz
+%if 0%{?cirrove_offline}
+Source1:        %{name}-%{version}-vendor.tar.gz
+BuildRequires:  cargo >= 1.98
+BuildRequires:  rust >= 1.98
+BuildRequires:  gcc-c++
+BuildRequires:  systemd-rpm-macros
+%endif
 
 BuildRequires:  gcc
 BuildRequires:  cmake
@@ -66,12 +72,21 @@ Status badges and context-menu actions for keeping Cirrove files and folders
 available offline in Dolphin.
 
 %prep
+%if 0%{?cirrove_offline}
+%autosetup -n %{name}-%{version} -a 1
+%else
 %autosetup -n %{name}-%{version}
+%endif
 
 %build
 # --workspace: the root's default members exclude the desktop so that a plain
 # build needs no GTK; the package builds both halves.
+%if 0%{?cirrove_offline}
+export CARGO_HOME="$PWD/.cargo-home"
+cargo build --frozen --release --workspace
+%else
 cargo build --locked --release --workspace
+%endif
 cmake -S packaging/dolphin -B target/dolphin -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build target/dolphin --parallel
 
@@ -130,8 +145,8 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
-* Tue Dec 22 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.1-1
-- Refine desktop settings and add optional daily update checks.
+* Sat Dec 26 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.1-1
+- Refine desktop settings, add daily update checks, SharePoint drive-id and OneDrive item-access checks, and harden local recovery, accessibility and German translations.
 
 * Mon Dec 21 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.5.0-1
 - Refresh the desktop, add package updates and improve browser sign-in confirmation.

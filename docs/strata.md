@@ -27,8 +27,8 @@ never imports Cirrove Python code or a cloud SDK into its UI process.
   unknown state withdraw presentation. Activation rechecks eligibility; no
   uncertain operation is automatically retried.
 
-`paths-cached` is an additive daemon capability/verb, with the same request shape
-as `paths`: `{"label":"account label","paths":["mount/relative/path",""]}`.
+`paths-cached-selected` sends the [selected mount](architecture.md)
+in `selection` alongside a `paths` array of mount-relative names.
 The empty string names the mount root. It returns the usual per-path state and
 an additive `can_pin` boolean. It resolves only indexed metadata, including the
 writable mount's namespace overlay, and never calls the provider. Native package
@@ -37,7 +37,12 @@ Unknown metadata is refused rather than fetched. A writable directory status wal
 is bounded to 10,000 children; larger uncached projection decisions remain absent.
 The existing `paths` command/API continues to behave as before.
 
-The helper explicitly requires `paths-cached: 1` from `capabilities`. Against an
+In development builds the helper sends `pin-selected` or `unpin-selected`
+with the mount identity observed at activation. A changed connection
+between menu opening and activation may already own the path at this
+point. Recovery-only mounts can still show cached availability.
+
+The helper explicitly requires `paths-cached-selected: 1` from `capabilities`. Against an
 older daemon it draws nothing, rather than falling back to a status lookup that
 might hydrate a Google export. Normal file-manager thumbnails/previews are
 separate and may still read content according to Strata's settings.
@@ -52,7 +57,7 @@ partially accepted; the result says how many. Its remaining items are not retrie
 
 ## Install and remove
 
-First build a daemon containing `paths-cached` and the companion provider-enabled
+First build a daemon containing `paths-cached-selected` and the companion provider-enabled
 Strata branch. A normal developer daemon deployment uses
 `scripts/install-developer.sh`, subject to the repository's package/developer
 installation exclusivity. Do not replace a running daemon during a measurement.

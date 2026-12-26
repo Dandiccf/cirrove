@@ -123,7 +123,7 @@
       "summary": "The exact 0.2.0 release artifacts complete Google sign-in and a bounded mounted read on a clean supported desktop without a custom JSON file.",
       "status": "open",
       "blocks_release": true,
-      "next_action": "Build the 0.2.0 release candidate, install its packages in a clean supported VM and complete one owner-driven browser sign-in followed by an exact mounted read.",
+      "next_action": "Install the published 0.2.0 packages in a clean supported VM and record an owner-driven Google sign-in and exact mounted read without a custom client.",
       "evidence": [
         "docs/release-procedure.md",
         "scripts/vm/README.md",
@@ -135,7 +135,7 @@
       "summary": "Version 0.2.0 is tagged, packaged, attested, published and installed from the published artifacts.",
       "status": "open",
       "blocks_release": true,
-      "next_action": "After every preceding blocking gate closes, follow docs/release-procedure.md for v0.2.0 and verify the downloaded artifacts and installation.",
+      "next_action": "The v0.2.0 tag and release exist. Reconcile attestation, download verification and installation evidence for those exact artifacts against docs/release-procedure.md.",
       "evidence": [
         "docs/release-procedure.md",
         "docs/changelog.md"

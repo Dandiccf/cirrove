@@ -1,0 +1,117 @@
+{
+  "question": "Can the user distinguish two Documents libraries differing only at the end of long synthetic IDs?",
+  "arms": [
+    "current rows at normal size",
+    "current rows at high contrast with 150% GTK text",
+    "repeat both if layout changes"
+  ],
+  "prediction": "At 150% the unbroken ID may force a wider window or hide its final character. Expect a smaller minimum after explicit wrapping if needed.",
+  "endpoint": "Two fresh isolated X11 sessions per arm, 520 by 600 requested. Record actual client width and height, GTK high contrast and image hashes. Each detail label must contain its complete ID without ellipsis and fit horizontally. Focus the second row by GTK traversal and check the returned choice. Check images for wrapping, overlap and visible final characters.",
+  "limits": "Synthetic GTK drive page without the browser or a real account. No independent review or physical input.",
+  "status": "completed",
+  "command": "CIRROVE_DRIVE_CHOICE_SNAPSHOT=page.png prebuilt-desktop-lib --ignored --exact ui::connect::tests::same_name_library_rows_activate_the_displayed_drive --test-threads=1 --nocapture",
+  "environment": "Isolated Xvfb 1280x900 with Openbox, private D-Bus, English, GTK Cairo, no network. Large mode sets ADW_DEBUG_HIGH_CONTRAST=1 and :root { font-size: 150%; }. Private TMPDIR and SQLITE_TMPDIR share each session's temp directory on Btrfs.",
+  "expected_duration": "2 seconds per session",
+  "initial": "Four runs captured complete IDs but failed second.is_focus() after immediate focus traversal. The corrected test waits for window activation, mapping and row allocation before traversing. No change to row layout.",
+  "results": "Two successful runs in each mode after the readiness change. Both modes allocated 520 by 600 in both runs, zero observed size spread. Within each mode both PNGs matched byte for byte. GTK forward traversal and focused activation returned the second ID. The test explicitly requests visible focus before traversal. No physical input was sent.",
+  "keyboard_followup": {
+    "binary_sha256": "27c493ea28461448e85ce0d7627d2a4d1c6fa1f00e163f10964808ca58042351",
+    "method": "Fresh isolated sessions as above. Repeat baseline with snapshot, then set CIRROVE_DRIVE_CHOICE_MANUAL=1 without snapshot. After the readiness message use xdotool key Tab, wait 400 ms and use xdotool key Return.",
+    "normal": {
+      "baseline": [
+        "6RbO67",
+        "7TOhB6"
+      ],
+      "keys": [
+        "fZpSTh",
+        "joI2KF"
+      ]
+    },
+    "large": {
+      "baseline": [
+        "gquVT0",
+        "yZU8pc"
+      ],
+      "keys": [
+        "4y9Aqy",
+        "UCVBig"
+      ]
+    },
+    "results": "Eight passes. All 520 by 600, zero size spread. Four baseline PNGs matched the previous captures for their modes. All four synthetic key runs selected B without forcing focus visibility. No physical input or visual assessment in key mode.",
+    "manifests": ".local-build/accessibility-dec22/review.<id>/manifest"
+  },
+  "sessions": [
+    {
+      "stage": "initial",
+      "mode": "normal",
+      "run": 1,
+      "started": "Tue Dec 22 12:22:44 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.4yp4mc/temp",
+      "binary_sha256": "77fe015b24ad7770dfbd6a206ab0a7fa96059ca97b8e631dcbb77bdb3f2683f1",
+      "png_sha256": "466551ad0f8f3c9527337a25a1710c4ad1940530f602c4f0b8ad535a77686b2b"
+    },
+    {
+      "stage": "initial",
+      "mode": "normal",
+      "run": 2,
+      "started": "Tue Dec 22 12:22:45 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.DMu5Um/temp",
+      "binary_sha256": "77fe015b24ad7770dfbd6a206ab0a7fa96059ca97b8e631dcbb77bdb3f2683f1",
+      "png_sha256": "466551ad0f8f3c9527337a25a1710c4ad1940530f602c4f0b8ad535a77686b2b"
+    },
+    {
+      "stage": "initial",
+      "mode": "large",
+      "run": 1,
+      "started": "Tue Dec 22 12:22:47 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.0ZCfR3/temp",
+      "binary_sha256": "77fe015b24ad7770dfbd6a206ab0a7fa96059ca97b8e631dcbb77bdb3f2683f1",
+      "png_sha256": "4e62acf2bdc57f10fb3ecd56dadb9219e657d9bb0cb83daf61aadfac43034248"
+    },
+    {
+      "stage": "initial",
+      "mode": "large",
+      "run": 2,
+      "started": "Tue Dec 22 12:22:48 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.mHKOcI/temp",
+      "binary_sha256": "77fe015b24ad7770dfbd6a206ab0a7fa96059ca97b8e631dcbb77bdb3f2683f1",
+      "png_sha256": "4e62acf2bdc57f10fb3ecd56dadb9219e657d9bb0cb83daf61aadfac43034248"
+    },
+    {
+      "stage": "ready",
+      "mode": "normal",
+      "run": 1,
+      "started": "Tue Dec 22 12:23:30 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.u1hvHX/temp",
+      "binary_sha256": "329528fa711979cda6976eabb428fe92464c329578b5a837d292b30e9d5149b8",
+      "png_sha256": "50fa9e1e017c83980e66a140ec04d5f3afea6018851062c767c25c58425a87e2"
+    },
+    {
+      "stage": "ready",
+      "mode": "normal",
+      "run": 2,
+      "started": "Tue Dec 22 12:23:31 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.cY9jua/temp",
+      "binary_sha256": "329528fa711979cda6976eabb428fe92464c329578b5a837d292b30e9d5149b8",
+      "png_sha256": "50fa9e1e017c83980e66a140ec04d5f3afea6018851062c767c25c58425a87e2"
+    },
+    {
+      "stage": "ready",
+      "mode": "large",
+      "run": 1,
+      "started": "Tue Dec 22 12:23:33 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.IeZQj2/temp",
+      "binary_sha256": "329528fa711979cda6976eabb428fe92464c329578b5a837d292b30e9d5149b8",
+      "png_sha256": "8e82987d3370704c37efe1b81edb48ade7e143538e947e21717b5a7ad22b95d1"
+    },
+    {
+      "stage": "ready",
+      "mode": "large",
+      "run": 2,
+      "started": "Tue Dec 22 12:23:34 UTC 2026",
+      "temp": ".local-build/accessibility-dec22/choice.L7WHW2/temp",
+      "binary_sha256": "329528fa711979cda6976eabb428fe92464c329578b5a837d292b30e9d5149b8",
+      "png_sha256": "8e82987d3370704c37efe1b81edb48ade7e143538e947e21717b5a7ad22b95d1"
+    }
+  ]
+}

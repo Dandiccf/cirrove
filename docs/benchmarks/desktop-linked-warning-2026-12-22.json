@@ -1,0 +1,69 @@
+{
+  "question": "Can the linked library warning and recovery notice be read together without ellipsis in a light window and with high contrast and large text?",
+  "arms": [
+    "normal Adwaita",
+    "ADW_DEBUG_HIGH_CONTRAST=1 with private gtk-4.0/gtk.css setting :root { font-size: 150%; }"
+  ],
+  "prediction": "After an exploratory run and a CSS correction, expect both modes to keep the warning untruncated and reach at least 4.5 in the sampled text region in both repetitions.",
+  "endpoint": "GTK Pango logical size within the mapped subtitle allocation (one pixel rounding tolerance), no ellipsis, plus the luminance ratio of darkest and lightest sRGB pixels in the warning region. This is a local rendering check, not an independent review or a conformance claim.",
+  "regions": {
+    "normal": "323x37+103+204",
+    "large": "338x62+135+264"
+  },
+  "command": "For each mode twice, run the prebuilt window test with --ignored --exact linked_library_warning_and_recovery_fit_the_account_row and CIRROVE_LINKED_WARNING_SNAPSHOT set to a fresh PNG path. Use a fresh isolated Xvfb 1280x900 session, Openbox, private D-Bus, GTK_A11Y=none, GSK_RENDERER=cairo, English and no network.",
+  "binary_sha256": "4487b5c95b5ac1310a456dd6e18c86ac4d18c454413a192a839ab14ed10495d7",
+  "TMPDIR": ".local-build/desktop-surface-tmp-dec22",
+  "SQLITE_TMPDIR": ".local-build/desktop-surface-tmp-dec22",
+  "filesystem": "btrfs",
+  "expected_duration": "under 30 seconds",
+  "method": "Decode each PNG region as 8-bit RGB. Linearise each normalised channel with c/12.92 for c <= 0.04045, otherwise ((c + 0.055)/1.055)^2.4. Compute L = 0.2126 R + 0.7152 G + 0.0722 B and (max L + 0.05)/(min L + 0.05). The extrema describe the region only, not each antialiased pixel or every label.",
+  "exploratory_observation": "The single initial light-theme capture yielded 3.23 before changing the subtitle style. This unreplicated observation motivated the fix and is not a controlled comparison.",
+  "results": {
+    "normal": {
+      "window_px": "650x530",
+      "subtitle_px": "333x45",
+      "lines": 3,
+      "ellipsized": false,
+      "darkest_rgb": [
+        51,
+        51,
+        55
+      ],
+      "lightest_rgb": [
+        255,
+        255,
+        255
+      ],
+      "ratio": [
+        12.58,
+        12.58
+      ],
+      "spread": 0,
+      "both_runs_sha256": "9cbe6d3851500f89493a93f23081a7b5e7dc00a7c0222ca502dc2c556971f246",
+      "capture": "desktop-linked-warning-normal-2026-12-22.png"
+    },
+    "large": {
+      "window_px": "763x530",
+      "subtitle_px": "348x67",
+      "lines": 3,
+      "ellipsized": false,
+      "darkest_rgb": [
+        51,
+        51,
+        55
+      ],
+      "lightest_rgb": [
+        255,
+        255,
+        255
+      ],
+      "ratio": [
+        12.58,
+        12.58
+      ],
+      "spread": 0,
+      "both_runs_sha256": "205d77a14e84ef39b87919baef697ba3ada48e90035320d20f286ec7674696f2",
+      "capture": "desktop-linked-warning-large-2026-12-22.png"
+    }
+  }
+}

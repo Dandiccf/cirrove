@@ -10,8 +10,10 @@ eligibility can change. These instructions have been checked against the sources
 linked below and Cirrove's current CLI; a fresh-account signup has not been completed
 as part of writing this guide.
 
-Cirrove is a read-only development preview. This setup enables its browser sign-in;
-it does not establish that real-provider reliability testing is complete.
+The commands below connect in read-only mode. Cirrove also supports
+writable connections. For approved tests on disposable data, follow the
+[separate validation setup](write-validation.md#connect-a-separate-test-grant)
+and [Personal conflict trial](onedrive-live-validation.md#personal-conflict-recovery).
 
 Follow [personal login](#1-create-your-personal-project-login),
 [Azure signup](#2-sign-up-for-azure-using-that-login),
@@ -29,7 +31,7 @@ Follow [personal login](#1-create-your-personal-project-login),
 | Personal Azure account/subscription | Signup and billing relationship associated with your directory | The Azure offer you select during signup |
 | Microsoft Entra workforce tenant | Directory containing the Cirrove app registration | A personally managed directory, often initially called Default Directory |
 | Cirrove app registration | Identifies the Linux application during Microsoft sign-in | `Cirrove Development` and its Application (client) ID |
-| Account connected in Cirrove | Owns or can access the files you mount | Your existing private OneDrive or goodguys work account |
+| Account connected in Cirrove | Owns or can access the files you mount | Your existing private OneDrive or work account |
 
 The app registration does not supply a new SharePoint subscription. Its directory
 does not need to contain copies of your cloud files. Microsoft explains the
@@ -155,8 +157,8 @@ New registration** and use these settings:
 Depending on the portal version, the account-type label may spell out accounts in
 any organizational directory plus personal Microsoft accounts. This is the option
 that includes **both** business and consumer identities. A personal-account-only
-registration cannot sign into goodguys; a single-tenant registration in your new
-directory does not provide normal sign-in for accounts in goodguys's directory.
+registration excludes work accounts. A single-tenant registration in your
+new directory excludes ordinary sign-in from another organization.
 [Supported account types](https://learn.microsoft.com/en-us/entra/identity-platform/single-and-multi-tenant-apps)
 
 Select **Register**. On the resulting **Overview** page, record:
@@ -216,13 +218,13 @@ permission is also available for personal Microsoft accounts. [Graph permissions
 
 The current Cirrove build additionally requests `openid`, `profile` and
 `offline_access` during browser consent. You do not need to add write permissions
-or application permissions for this preview. A green grant in the developer
+or application permissions for these read-only connections. A green grant in the developer
 directory does not grant access inside a different company directory.
 
-### Consent when connecting goodguys
+### Consent when connecting a work account
 
-Creating the app in your own directory does not change goodguys's consent policy.
-You must sign in as your goodguys user to access that user's business files.
+Creating the app in your own directory does not change your employer's consent policy.
+You must sign in with your work account to access that user's business files.
 If the browser shows **Need admin approval**, use the company's consent process.
 Approval, if required, must come from an authorized administrator of the tenant
 containing those business accounts. [User and administrator consent](https://learn.microsoft.com/en-us/entra/identity-platform/howto-convert-app-to-be-multi-tenant#understand-user-and-admin-consent-and-make-appropriate-code-changes)
@@ -268,7 +270,7 @@ Choose the Microsoft account that actually contains your personal files. That ca
 be your existing private account, even if you created a different one to manage
 the project. The new project's empty OneDrive is a different drive.
 
-To add goodguys with the **same app registration**:
+To add a work account with the **same app registration**:
 
 ```sh
 ./target/debug/cirrove connect \
@@ -278,12 +280,15 @@ To add goodguys with the **same app registration**:
   --mount-path "$HOME/Cloud/Cirrove-Work"
 ```
 
-Choose your **goodguys work account** in Microsoft's account picker. For each
+Choose your **work account** in Microsoft's account picker. For each
 connection, read the identity and tenant printed by Cirrove, then select the
 intended drive from its list. The login command saves that connection and exits.
 Use distinct, empty mount locations outside existing cloud-client mounts.
 
-Start the daemon in one terminal:
+Connections start enabled. A running service managing these settings
+can mount them automatically. If it is already running, skip the next
+command. On a development desktop without a running service, start the
+daemon in one terminal:
 
 ```sh
 ./target/debug/cirroved
@@ -306,13 +311,13 @@ Cirrove's [acceptance testing](validation.md#required-before-calling-stages-13-c
 
 | What you see | What to check |
 | --- | --- |
-| Only goodguys appears in the directory picker | Check which identity completed Azure signup. Use your personal administration browser profile and its directory. |
+| Only the company directory appears in the directory picker | Check which identity completed Azure signup. Use your personal administration browser profile and its directory. |
 | New registration is disabled or access is denied | Confirm the selected directory and your Entra app-registration permissions. Check the account's Application Developer role or ask that directory's administrator. |
 | Tenant creation is limited to paid customers | Use the directory from initial Azure signup; see step 3 before trying to create another tenant. |
 | Personal Microsoft login is rejected by the app | Check that the registration supports organizational **and** personal accounts, and that the command uses `--tenant common`. |
 | The app is not found in the selected tenant | Check the client ID, supported account types and authority. The Object ID is not the client ID; the development tenant ID is not the right authority for this mixed-account walkthrough. |
 | Redirect mismatch | Check the desktop platform contains `http://localhost`, then start a fresh `connect` command. Keep the callback on the Linux computer running Cirrove. |
-| Need admin approval / unverified publisher | Follow consent policy in the company tenant being accessed. Approval in your personal development directory does not approve the app for goodguys. |
+| Need admin approval / unverified publisher | Follow consent policy in the company tenant being accessed. Approval in your personal development directory does not approve the app for your employer. |
 | Login succeeds but OneDrive is empty or unavailable | Check the account and drive selected. A fresh project account may have no files; an unlicensed `.onmicrosoft.com` developer user may have no OneDrive for Business. |
 | Browser sign-in works but credentials cannot be saved | Check/unlock the desktop keyring and run `cirrove keyring-check` before reconnecting. |
 

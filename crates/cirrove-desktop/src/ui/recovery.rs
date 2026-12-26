@@ -6,6 +6,219 @@ use crate::recovery::{
 };
 use cirrove_service::{jobs::Job, recent::LocalChange};
 
+/// A destination can contain long unbroken names. Keep the progress
+/// indicator and actions outside the scrolling message.
+pub(super) fn export_message(content: &gtk::Box, initial: &str) -> gtk::Label {
+    let message = gtk::Label::builder()
+        .label(initial)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .build();
+    // A soft hyphen would look like part of the destination filename.
+    let attributes = gtk::pango::AttrList::new();
+    attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+    message.set_attributes(Some(&attributes));
+    let scroll = gtk::ScrolledWindow::builder()
+        .overlay_scrolling(false)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .max_content_width(412) // 460 minus the two content margins
+        .propagate_natural_height(true)
+        .max_content_height(300)
+        .child(&message)
+        .build();
+    content.append(&scroll);
+    message
+}
+
+pub(super) fn finish_export(dialog: &adw::Dialog, content: &gtk::Box, success: bool) {
+    dialog.set_title(&if success {
+        gettext("Local copy saved")
+    } else {
+        gettext("Export not confirmed")
+    });
+    let close = gtk::Button::with_label(&gettext("Close"));
+    let weak_dialog = dialog.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
+        }
+    });
+    content.append(&close);
+    dialog.set_follows_content_size(true);
+}
+
+fn sync_dropdown_height(dropdown: &gtk::DropDown) {
+    if !dropdown.is_mapped() {
+        return;
+    }
+    let previous = dropdown.height_request();
+    dropdown.set_height_request(-1);
+    let width = dropdown.width();
+    let for_width = if width > 0 { width } else { -1 };
+    let (_, natural, _, _) = dropdown.measure(gtk::Orientation::Vertical, for_width);
+    dropdown.set_height_request(natural);
+    if natural != previous {
+        dropdown.queue_resize();
+    }
+}
+
+fn schedule_dropdown_height_sync(dropdown: &gtk::DropDown) {
+    sync_dropdown_height(dropdown);
+    let remaining = Cell::new(6u8);
+    let last_width = Cell::new(dropdown.width());
+    dropdown.add_tick_callback(move |drop, _| {
+        if !drop.is_mapped() {
+            return glib::ControlFlow::Break;
+        }
+        let width = drop.width();
+        sync_dropdown_height(drop);
+        if width != last_width.get() {
+            last_width.set(width);
+            remaining.set(3);
+            return glib::ControlFlow::Continue;
+        }
+        let left = remaining.get().saturating_sub(1);
+        remaining.set(left);
+        if left == 0 && width > 0 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+
+/// Keep the version and size visible even when the file name is a
+/// single long word. Use the same layout for the button and popup.
+pub(super) fn version_picker(selections: &[Selection]) -> (gtk::Box, gtk::DropDown) {
+    let model = gtk::StringList::new(&[]);
+    let mut captions = Vec::with_capacity(selections.len());
+    for selection in selections {
+        let (template, version) = match selection {
+            Selection::Saved(save) => (gettext("{} — saved version {}, {} bytes"), save.sequence),
+            Selection::Working(file) => (
+                gettext("{} — working version {}, {} bytes"),
+                file.generation,
+            ),
+        };
+        let caption = |name: &str| {
+            fill(
+                &template,
+                &[name, &version.to_string(), &selection.size().to_string()],
+            )
+        };
+        let name = selection.name();
+        model.append(&caption(name));
+        // Pango shortens only the last wrapped line, which can hide the
+        // extension. Shorten the filename before inserting it into the
+        // translation. Preserve the full model string for assistive tools.
+        let compact = if name.chars().count() > 100 {
+            let start: String = name.chars().take(40).collect();
+            let end = name.char_indices().rev().nth(39).expect("long filename").0;
+            Some(caption(&format!("{start}…{}", &name[end..])))
+        } else {
+            None
+        };
+        captions.push(compact);
+    }
+    let choice = gtk::DropDown::new(Some(model), None::<gtk::Expression>);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, object| {
+        let item = object
+            .downcast_ref::<gtk::ListItem>()
+            .expect("dropdown item");
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .width_chars(35)
+            .max_width_chars(35)
+            .lines(4)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        label.set_attributes(Some(&attributes));
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(move |_, object| {
+        let item = object
+            .downcast_ref::<gtk::ListItem>()
+            .expect("dropdown item");
+        let label = item
+            .child()
+            .and_downcast::<gtk::Label>()
+            .expect("version label");
+        let text = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .expect("version text");
+        let full = text.string();
+        let short = captions
+            .get(item.position() as usize)
+            .and_then(Option::as_deref);
+        label.set_text(short.unwrap_or(&full));
+        label.set_tooltip_text(Some(&full));
+        label.update_property(&[gtk::accessible::Property::Label(&full)]);
+    });
+    choice.set_factory(Some(&factory));
+    let picker = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    picker.append(&choice);
+    // Keep diagnostics outside the potentially shortened filename. Use the
+    // same selection index as export, including for older failed-only rows.
+    let reasons: Vec<_> = selections
+        .iter()
+        .map(|selection| match selection {
+            Selection::Saved(save) if save.state == "failed" => Some(
+                crate::model::failure_labels(save.replacement_failure, save.creation_failure)
+                    .recovery,
+            ),
+            _ => None,
+        })
+        .collect();
+    if reasons.iter().any(Option::is_some) {
+        let detail = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(35)
+            .build();
+        detail.add_css_class("caption");
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        detail.set_attributes(Some(&attributes));
+        picker.append(&detail);
+        let update = move |dropdown: &gtk::DropDown| {
+            let reason = reasons.get(dropdown.selected() as usize).copied().flatten();
+            detail.set_text(&reason.map(gettext).unwrap_or_default());
+            detail.set_visible(reason.is_some());
+        };
+        update(&choice);
+        choice.connect_selected_notify(update);
+    }
+    // Measure only once mapped under the window's font scale and allocated width,
+    // so short scrolling viewports never squeeze the multi-line caption below its
+    // true scaled height.
+    choice.connect_map(|dropdown| {
+        schedule_dropdown_height_sync(dropdown);
+        let last_width = Cell::new(dropdown.width());
+        let weak = dropdown.downgrade();
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let Some(drop) = weak.upgrade().filter(|d| d.is_mapped()) else {
+                return glib::ControlFlow::Break;
+            };
+            let width = drop.width();
+            if width != last_width.get() {
+                last_width.set(width);
+                sync_dropdown_height(&drop);
+            }
+            glib::ControlFlow::Continue
+        });
+    });
+    choice.connect_selected_notify(schedule_dropdown_height_sync);
+    (picker, choice)
+}
+
 impl Window {
     pub fn choose_recovery_save(self: &Rc<Self>, id: &str) {
         if self.card(id).is_some_and(|c| !c.enabled && !c.mounted) {
@@ -67,34 +280,11 @@ impl Window {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Recover local changes")),
             Some(&gettext(
-                "The first page includes the latest 200 saves. Working files are listed in pages and may contain unfinished edits. Exporting does not upload or discard anything.",
+                "Up to 200 recent and 200 refused saves. Working files may be incomplete.",
             )),
         );
-        let names: Vec<String> = page
-            .selections
-            .iter()
-            .map(|selection| match selection {
-                Selection::Saved(save) => fill(
-                    &gettext("{} — saved version {}, {} bytes"),
-                    &[
-                        &save.name,
-                        &save.sequence.to_string(),
-                        &save.size.to_string(),
-                    ],
-                ),
-                Selection::Working(working) => fill(
-                    &gettext("{} — working version {}, {} bytes"),
-                    &[
-                        &working.name,
-                        &working.generation.to_string(),
-                        &working.size.to_string(),
-                    ],
-                ),
-            })
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let choice = gtk::DropDown::from_strings(&names);
-        let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let (picker, choice) = version_picker(&page.selections);
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 2);
         if page.working_unavailable {
             let notice = gtk::Label::new(Some(&gettext(
                 "Working files could not be loaded. This service may need updating; available saved versions are shown.",
@@ -102,12 +292,12 @@ impl Window {
             notice.set_wrap(true);
             extra.append(&notice);
         }
-        if names.is_empty() {
+        if page.selections.is_empty() {
             extra.append(&gtk::Label::new(Some(&gettext(
                 "No recoverable versions on this page.",
             ))));
         } else {
-            extra.append(&choice);
+            extra.append(&picker);
         }
         dialog.set_extra_child(Some(&extra));
         dialog.add_response("cancel", &gettext("Cancel"));
@@ -115,8 +305,12 @@ impl Window {
             dialog.add_response("next", &gettext("Next page"));
         }
         dialog.add_response("save", &gettext("Save a local copy…"));
-        dialog.set_response_enabled("save", !names.is_empty());
-        dialog.set_default_response(Some(if names.is_empty() { "cancel" } else { "save" }));
+        dialog.set_response_enabled("save", !page.selections.is_empty());
+        dialog.set_default_response(Some(if page.selections.is_empty() {
+            "cancel"
+        } else {
+            "save"
+        }));
         dialog.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
@@ -137,6 +331,7 @@ impl Window {
             };
             ui.recovery_destination(card.clone(), save.clone());
         });
+        super::guard_alert_dialog(&dialog, &window, None);
         dialog.present(Some(&window));
     }
 
@@ -213,12 +408,15 @@ impl Window {
             .margin_start(24)
             .margin_end(24)
             .build();
-        let message = gtk::Label::builder().label(gettext("The selected local version stays in Cirrove. Existing destination files will not be replaced."))
-            .wrap(true).build();
+        let message = export_message(
+            &content,
+            &gettext(
+                "The selected local version stays in Cirrove. Existing destination files will not be replaced.",
+            ),
+        );
         let progress = gtk::ProgressBar::new();
         let stop = gtk::Button::with_label(&gettext("Stop"));
         stop.set_sensitive(false);
-        content.append(&message);
         content.append(&progress);
         content.append(&stop);
         toolbar.set_content(Some(&content));
@@ -326,14 +524,7 @@ impl Window {
             } else {
                 message.set_text(&gettext("Export was not confirmed. Inspect the destination before trying again. Local changes were not discarded. If the working file changed, select its new version and try again."));
             }
-            let close = gtk::Button::with_label(&gettext("Close"));
-            let weak_dialog = dialog.downgrade();
-            close.connect_clicked(move |_| {
-                if let Some(dialog) = weak_dialog.upgrade() {
-                    dialog.close();
-                }
-            });
-            content.append(&close);
+            finish_export(&dialog, &content, success);
         });
     }
 }

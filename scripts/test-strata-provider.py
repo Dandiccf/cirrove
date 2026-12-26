@@ -24,7 +24,8 @@ installer = load("installer", "scripts/install-strata.py")
 class Daemon:
     def __init__(self, path):
         self.path = str(path)
-        self.accounts = [{"account_id": "one", "label": "Cloud", "mounted": True, "mount_path": "/cloud"}]
+        self.accounts = [{"account_id": "one", "label": "Cloud", "mounted": True, "mount_path": "/cloud",
+                          "provider": "onedrive", "drive_id": "drive", "root_id": "root", "recovery_only": False}]
         self.rows = {}
         self.requests = []
         self.capable = True
@@ -47,10 +48,10 @@ class Daemon:
                 body = json.loads(body) if body else None
                 self.requests.append((verb, body))
                 if verb == "capabilities":
-                    reply = {"capabilities": {"paths-cached": 1} if self.capable else {"paths": 1}}
+                    reply = {"capabilities": {"paths-cached-selected": 1} if self.capable else {"paths-cached": 1}}
                 elif verb == "status":
                     reply = {"protocol_version": 1, "accounts": self.accounts}
-                elif verb == "paths-cached":
+                elif verb == "paths-cached-selected":
                     reply = {"states": [dict(self.rows.get(p, {"refusal": "missing"}), path=p) for p in body["paths"]]}
                 else:
                     reply = {"accepted": True}
@@ -97,7 +98,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.ask("query")["decorations"], [])
     def test_cached_capability_required_and_no_mutation_from_rendering(self):
         self.ask("query"); self.ask("menu")
-        self.assertTrue(all(v in ("capabilities","status","paths-cached") for v,_ in self.daemon.requests))
+        self.assertEqual(self.daemon.requests[-1][1], {"selection": {"label":"Cloud","account":"one","drive":"drive","provider":"onedrive","root":"root","mount":"/cloud"}, "paths":["file"]})
+        self.assertTrue(all(v in ("capabilities","status","paths-cached-selected") for v,_ in self.daemon.requests))
         self.daemon.capable = False
         self.client.invalidate()
         self.assertEqual(self.ids(), [])
@@ -107,12 +109,52 @@ class Protocol(unittest.TestCase):
         self.daemon.rows[path] = self.state()
         result = self.ask("activate", ["/cloud/" + path], action="pin")
         self.assertIn("accepted 1 of 1",result["message"])
-        self.assertEqual(self.daemon.requests[-1], ("pin", {"label":"Cloud","path":path,"recursive":False}))
+        self.assertEqual(self.daemon.requests[-1], ("pin-selected", {"label":"Cloud","path":path,"recursive":False,
+            "account":"one","drive":"drive","provider":"onedrive","root":"root","mount":"/cloud"}))
         self.daemon.rows[path]["pinned"] = "inherited"
         self.ask("activate", ["/cloud/" + path], action="unpin")
-        self.assertNotIn("unpin", [v for v,_ in self.daemon.requests])
+        self.assertFalse(any(v.startswith("unpin") for v, _ in self.daemon.requests))
+    def test_selection_does_not_change_while_waiting_for_path_state(self):
+        original = provider.exchange
+        def during(address, verb, body=None):
+            result = original(address, verb, body)
+            if verb == "paths-cached-selected":
+                self.daemon.accounts[0]["drive_id"] = "replacement"
+            return result
+        with patch.object(provider, "exchange", during):
+            self.ask("activate", action="pin")
+        self.assertEqual(self.daemon.requests[-1][0], "pin-selected")
+        self.assertEqual(self.daemon.requests[-1][1]["drive"], "drive")
+    def test_direct_unpin_uses_the_nested_mount_identity(self):
+        self.daemon.accounts.append(dict(self.daemon.accounts[0], account_id="two", label="Nested",
+                                        provider="icloud", mount_path="/cloud/nested"))
+        self.daemon.rows["file"]["pinned"] = "direct"
+        self.ask("activate", ["/cloud/nested/file"], action="unpin")
+        self.assertEqual(self.daemon.requests[-1], ("unpin-selected", {"label": "Nested", "path": "file",
+            "account": "two", "provider": "icloud", "drive": "drive", "root": "root",
+            "mount": "/cloud/nested", "recursive": False}))
+    def test_unsafe_mount_is_never_reinterpreted_as_its_parent(self):
+        parent = self.daemon.accounts[0]
+        child = dict(parent, account_id="two", label="Nested", mount_path="/cloud/nested")
+        self.daemon.rows["nested/file"] = self.state()
+        for field in ("account_id", "label", "provider", "drive_id", "root_id", "recovery_only", "mount_path", "mounted"):
+            broken = child.copy()
+            del broken[field]
+            self.daemon.accounts = [parent, broken]
+            self.assertNotIn("pin", self.ids(paths=["/cloud/nested/file"]), field)
+            self.ask("activate", ["/cloud/nested/file"], action="pin")
+        for field in ("label", "account_id", "mount_path"):
+            self.daemon.accounts = [parent, child, dict(parent, **{field:child[field]})]
+            self.assertNotIn("pin", self.ids(paths=["/cloud/nested/file"]), field)
+        self.assertFalse(any(v.startswith("pin") for v, _ in self.daemon.requests))
+    def test_mount_root_and_recovery_only_keep_availability(self):
+        self.assertEqual(self.ids(paths=["/cloud"]), ["availability"])
+        self.daemon.accounts[0]["recovery_only"] = True
+        self.assertEqual(self.ids(), ["availability"])
+        self.daemon.rows["file"]["pinned"] = "direct"
+        self.assertEqual(self.ids(), ["availability"])
     def test_background_is_recursive_and_disappearance_clears_state(self):
-        req = dict(version=1,id=8,method="activate",paths=["/cloud"],background=True,action="pin")
+        req = dict(version=1,id=8,method="activate",paths=["/cloud/folder"],background=True,action="pin")
         self.client.handle(req)
         self.assertEqual(self.daemon.requests[-1][1]["recursive"],True)
         self.daemon.accounts[0]["mounted"] = False
@@ -122,7 +164,7 @@ class Protocol(unittest.TestCase):
         original = provider.exchange
         def during(address, verb, body=None):
             result = original(address,verb,body)
-            if verb == "paths-cached": self.client.invalidate()
+            if verb == "paths-cached-selected": self.client.invalidate()
             return result
         with patch.object(provider,"exchange",during):
             self.assertEqual(self.ask("query")["decorations"],[])

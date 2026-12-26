@@ -69,7 +69,7 @@ if NAMESPACE:
                 path.write_text('#!/usr/bin/python3\nimport json,os,sys\nwith open("/var/tmp/mutations.jsonl","a") as f: f.write(json.dumps({"command":os.path.basename(sys.argv[0]),"argv":sys.argv[1:]})+"\\n")\nsys.exit(97)\n')
                 path.chmod(0o700)
             daemon = self.bin / "cirroved"
-            daemon.write_text('#!/usr/bin/python3\nimport json,sys\nif sys.argv[1:] == ["--storage-format-json"]:\n print(json.dumps({"version":1,"product":"cirroved","journal_schema":21,"metadata_schema":8})); sys.exit(0)\nsys.exit(97)\n')
+            daemon.write_text('#!/usr/bin/python3\nimport json,sys\nif sys.argv[1:] == ["--storage-format-json"]:\n print(json.dumps({"version":1,"product":"cirroved","journal_schema":21,"metadata_schema":9})); sys.exit(0)\nsys.exit(97)\n')
             daemon.chmod(0o700)
             bus = self.bin / "busctl"
             bus.write_text('''#!/usr/bin/python3
@@ -140,6 +140,14 @@ print(json.dumps(r))
             item = {"version":1,"hostname":socket.gethostname(),"uid":os.getuid(),"scope":"user","unit":"cirroved.service","state":"active"}
             (self.repo / "docs/benchmarks/active.json").write_text(json.dumps({"restart_embargo":item}))
             self.run_switch("declared measurement forbids restarting this service")
+
+        def test_schema_eight_package_refused_before_stop_or_remove(self):
+            daemon = self.bin / "cirroved"
+            current = daemon.read_text()
+            previous = current.replace('"metadata_schema":9', '"metadata_schema":8')
+            self.assertNotEqual(current, previous)
+            daemon.write_text(previous)
+            self.run_switch("package target storage-format declaration is unsupported")
 
         def test_empty_known_state_reaches_stubbed_switch(self):
             self.run_switch(None)

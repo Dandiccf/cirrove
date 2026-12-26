@@ -1,0 +1,66 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "actual_build_success": true,
+  "automatic_retries": 0,
+  "build_arm": "offline-link-v2-readprovider-import",
+  "cleanup_seconds": 10,
+  "commands": 1,
+  "correction": "Import ReadProvider, which declares node at cirrove-core/src/lib.rs350. The old rustc arm failed E0599 and never executed the helper. This is a separate offline build arm with a fresh output/TMP/public artifact and new clock.",
+  "endpoint": "Original rustc closure, exact source/dependency pins and new helper ELF; no runtime observation.",
+  "failed_predecessor_preserved": true,
+  "helper": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v2/two-node-metadata",
+    "sha256": "305bd70989a1219b594e86558c3b4111c81044f8684c43422300aec85d76b56d",
+    "size": 189760152
+  },
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v2/preregistration-initial.json",
+    "sha256": "b8c90b078634e0b4631d2b3d91945d0da19cfbb2d2b851d40f656e4c531c43bb",
+    "size": 2225
+  },
+  "independent_audit": {
+    "passed": 21,
+    "receipt": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v2/audit-independent-build-terminal-v2.json",
+      "sha256": "bbc352cc8814f1813e13d5444eb78c3d23b4335424fa4cf647153beedd1e52bd",
+      "size": 6139
+    },
+    "total": 21
+  },
+  "installed_actions": false,
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-authorities-v2/installed-baseline-v1.json",
+    "sha256": "617ca0c80cd5de85cdad4243b56df698ed759c0fc1f843b893028a922ba405ce",
+    "size": 4488
+  },
+  "maximum_work_seconds": 600,
+  "prediction": "One original rustc link exits0, freezes one new500 ELF and preserves dependencies, runtime573 and installed19.",
+  "previous_failed_build_terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v1/terminal-v1.json",
+    "sha256": "1c39b29c47d252565c57d5b5573f0029fe18eaaa88b4170623709680b53768d5",
+    "size": 201746
+  },
+  "provider_calls": 0,
+  "provider_mutations": false,
+  "question": "Can one private helper link against exact current normal573 CargoJSON rlibs without production changes or helper execution?",
+  "ready": false,
+  "registered_utc": "2026-10-08T14:26:38.289577+00:00",
+  "run": "20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e",
+  "source_count": 573,
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/audit-independent-two-node-metadata-source-v3.json",
+    "sha256": "0ef68150b65c6f1598d451890264be87b29d77084bf7e99a79cecb8bee99b970",
+    "size": 4001
+  },
+  "status": "closed_offline_link_success",
+  "subject_run": "8bbfa670-42ac-4f04-91d1-a6cbd6afc018",
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v2/terminal-v1.json",
+    "sha256": "8ac5e94197fdebfbd2f7da10336c6ee5cb85556fe6e75b7379cec51da87d2ae6",
+    "size": 202031
+  },
+  "version": 1,
+  "window": null
+}

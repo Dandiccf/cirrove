@@ -518,9 +518,15 @@ Acting on either would have produced duplicate tests for guarded behaviour.
 Ask instead what a test *does*. Search for the operation a user would perform --
 `remove_file`, `set_len`, `sync_all`, a rename through the mount -- and read the
 assertions. `docs/acceptance-ledger.json` records the result of doing that for
-each acceptance box, in `asserted_by`, alongside a `caveat` naming what the
-assertion does not reach. Candidates that were matched by name and not yet read
-are kept in a separate field precisely so they cannot be mistaken for evidence.
+each accepted criterion in `asserted_by`. Record the trial and its limits
+in `evidence`. Read the assertions before crediting a test.
+
+After editing the checklist run `python3 scripts/acceptance-ledger.py --sync`.
+It updates the headline count and carries evidence across line changes by
+matching the complete criterion text. Duplicate criteria prevent a safe
+match. Resolve them before syncing. For changed wording, migrate the
+corresponding evidence explicitly. Review the progress table and scope
+decisions separately, then run `python3 scripts/acceptance-ledger.py --blockers`.
 
 Those fixtures report process RSS and PSS, which cannot separate live application
 data from memory the process has freed and glibc has not returned. The namespace
@@ -614,6 +620,12 @@ forward. A daemon built before that version then refuses its own index: its feed
 go offline reporting `local metadata operation failed` while the mount stays up,
 which reads as a network fault rather than as a version mismatch.
 
+At startup the current manager distinguishes an unsupported newer
+index (`newer_metadata_schema`) from an unsupported newer upload journal
+(`newer_journal_schema`). It leaves the affected account unmounted.
+An older service can report only `account_start_failed` in this case.
+Keep both databases intact and use a build supporting both formats.
+
 Any tool that shares a state directory with a running service therefore has to
 ask before it opens. `cirrove_store::schema_version` reads the version without
 opening or migrating, and `cirrove_store::SCHEMA_VERSION` is what this build
@@ -674,6 +686,17 @@ and metadata schema8. The 0.2.0 Canary packages used the same schema pair under 
 held prerelease policy. Regular 0.2.0 allows upgrades with existing Cirrove
 accounts, indexes and journals. Use isolated state, sockets and mounts when
 testing a development build.
+
+The current development build uses metadata schema 9 and journal
+schema 21. Schema 9 preserves overlapping offline pins. Opening an
+older index upgrades it in place. Keep a compatible metadata backup
+before upgrading. A schema 8 daemon cannot reopen that index. Never
+lower the version number manually. No upload journal migration is
+required for the pin change. Package-switch preflight requires a
+matching metadata version as well as a matching journal version.
+The [isolated Business upgrade](benchmarks/microsoft-overlapping-pins-2026-12-25.md#results)
+checked the 8 to 9 transition with a protected file in a linked library
+and verified the package-switch refusal for an older target.
 
 Fresh flat Numbers package uploads also use a version-2 encrypted provider
 checkpoint containing a separately derived transport receipt. The journal remains

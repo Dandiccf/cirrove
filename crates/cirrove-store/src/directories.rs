@@ -98,11 +98,17 @@ fn read_source(
         // inside a package. An unknown package directory therefore needs its own
         // provider fetch even when the feed is complete; an indexed empty result
         // would make unopened packages appear permanently empty.
-        let package = db
+        // A filtered drive feed can omit a shared folder below a private
+        // parent. Resolving its shortcut observes the folder by ID, but the
+        // drive cursor says nothing about the contents of that folder.
+        let needs_listing = db
             .query_row(
-                "SELECT json_extract(body,'$.package') FROM (
-                    SELECT body FROM observed WHERE scope=?1 AND id=?2
-                    UNION ALL SELECT body FROM nodes WHERE scope=?1 AND id=?2
+                "SELECT json_extract(body,'$.package') OR
+                    (foreground AND json_extract(body,'$.kind')='folder' AND
+                     NOT EXISTS(SELECT 1 FROM nodes WHERE scope=?1 AND id=?2))
+                 FROM (
+                    SELECT body,1 AS foreground FROM observed WHERE scope=?1 AND id=?2
+                    UNION ALL SELECT body,0 FROM nodes WHERE scope=?1 AND id=?2
                 ) LIMIT 1",
                 params![key, parent],
                 |row| row.get::<_, Option<bool>>(0),
@@ -110,7 +116,7 @@ fn read_source(
             .optional()?
             .flatten()
             .unwrap_or(false);
-        if package {
+        if needs_listing {
             return Ok(None);
         }
         INDEXED_CHILDREN
