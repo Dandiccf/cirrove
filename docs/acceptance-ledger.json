@@ -426,7 +426,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 191,
+      "line": 192,
       "done": false,
       "text": "Determine effective item permissions before offering restricted operations.",
       "blocker": "needs-live-account",
@@ -438,7 +438,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 192,
+      "line": 193,
       "done": true,
       "text": "Verify read-only items inside a writable drive with a restricted account.",
       "blocker": "needs-live-account",
@@ -450,7 +450,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 193,
+      "line": 194,
       "done": true,
       "text": "Revoke access to one item and check listing, cached reads and pending edits.",
       "blocker": "needs-live-account",
@@ -462,7 +462,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 223,
+      "line": 224,
       "done": true,
       "text": "Remote creates, edits, moves and deletions update mounted views correctly.",
       "blocker": "autonomous",
@@ -474,7 +474,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 224,
+      "line": 225,
       "done": true,
       "text": "Defined filename, package/notebook and unsupported-operation behavior.",
       "blocker": "autonomous",
@@ -486,7 +486,7 @@
     {
       "milestone": 4,
       "milestone_title": "Complete OneDrive coverage",
-      "line": 225,
+      "line": 226,
       "done": true,
       "text": "Deletion defined end to end: the provider's recycle bin as the default for every file manager without an extension, no local wastebasket created inside the user's drive, permanent deletion reachable only as an explicit second gesture that the window offers too, and both gated on a per-provider capability so a provider without a recycle bin is never presented as recoverable. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).",
       "blocker": "needs-live-account",
@@ -498,7 +498,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 237,
+      "line": 238,
       "done": true,
       "text": "GTK4/libadwaita setup and settings without a terminal in ordinary flows.",
       "blocker": "autonomous",
@@ -510,7 +510,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 238,
+      "line": 239,
       "done": true,
       "text": "Account picker, mount controls, reconnect, connection removal and cleanup.",
       "blocker": "autonomous",
@@ -522,7 +522,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 239,
+      "line": 240,
       "done": true,
       "text": "Tray status and actions using the daemon as the source of truth.",
       "blocker": "autonomous",
@@ -534,7 +534,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 240,
+      "line": 241,
       "done": true,
       "text": "Nautilus badges, pin/unpin actions and consistent status refresh.",
       "blocker": "autonomous",
@@ -546,7 +546,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 241,
+      "line": 242,
       "done": true,
       "text": "Actionable errors, progress, cancellation and conflict resolution.",
       "blocker": "autonomous",
@@ -558,7 +558,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 242,
+      "line": 243,
       "done": true,
       "text": "Provide keyboard focus, accessible control labels and English/German desktop localization.",
       "blocker": "autonomous",
@@ -570,7 +570,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 243,
+      "line": 244,
       "done": true,
       "text": "Exercise keyboard navigation with Orca and document the results.",
       "blocker": "autonomous",
@@ -582,7 +582,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 244,
+      "line": 245,
       "done": true,
       "text": "Review high contrast and large text and obtain an independent visual check.",
       "blocker": "needs-independent-review",
@@ -594,7 +594,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 245,
+      "line": 246,
       "done": true,
       "text": "Verify a declared session matrix covering native Wayland and X11, and GNOME and KDE Plasma: windows, dialogs, system dark-style preference and portal-backed folder opening, including cancellation and missing-portal behavior. Record the actual backend and supported session combinations; Xwayland is not native Wayland coverage. Current CI uses Xvfb (X11) only and does not exercise a complete GNOME or Plasma session.",
       "blocker": "autonomous",
@@ -606,7 +606,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 251,
+      "line": 252,
       "done": true,
       "text": "One application identity across the desktop entry, installed application icon, AppStream metainfo, desktop application's D-Bus name and Wayland `app_id`. Verify launcher/window association, including X11, on every declared shell; naming consistency alone is not a runtime check.",
       "blocker": "autonomous",
@@ -618,7 +618,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 255,
+      "line": 256,
       "done": true,
       "text": "Ship scalable and symbolic Cirrove icons in standard theme locations.",
       "blocker": "autonomous",
@@ -630,7 +630,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 256,
+      "line": 257,
       "done": true,
       "text": "Verify presentation in the dock, launcher and software centre, including symbolic recoloring.",
       "blocker": "autonomous",
@@ -642,7 +642,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 257,
+      "line": 258,
       "done": true,
       "text": "Redraw the mark itself, on three counts the old one failed. **Size:** the cloud occupied 50% of its canvas by 39%, centred 11px below the canvas centre, so every launcher and panel scaled mostly empty space. Done: the mark fills 93% of its box, the application icon is a tile that fills the canvas, and `scripts/test-icon-geometry.py` holds every icon to 82% of each dimension, centred within a tenth. **Monochrome:** done -- the tray icons are white with a dark rim, which reads on a dark panel and survives a light one without asking the host to recolor anything (a symbolic icon would, and Quickshell does not). **The cloud itself:** it is the most used shape in the category and says nothing about what this program does differently. The mark should be its own, and should carry the idea that the whole drive is visible while almost none of it is on the computer.",
       "blocker": "autonomous",
@@ -654,7 +654,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 270,
+      "line": 271,
       "done": true,
       "text": "Publish StatusNotifierItem over D-Bus, document GNOME requirements and report a missing tray host.",
       "blocker": "autonomous",
@@ -666,7 +666,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 271,
+      "line": 272,
       "done": true,
       "text": "Verify every account action is available from the window without a tray host.",
       "blocker": "autonomous",
@@ -678,7 +678,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 272,
+      "line": 273,
       "done": true,
       "text": "Query changes after the baseline and local save states separately from file opens. Show them in the window and a short tray menu.",
       "blocker": "autonomous",
@@ -690,7 +690,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 273,
+      "line": 274,
       "done": true,
       "text": "Show an activity count in the tooltip without exposing filenames.",
       "blocker": "autonomous",
@@ -702,7 +702,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 274,
+      "line": 275,
       "done": true,
       "text": "Allow users to disable activity listings in both the window and tray.",
       "blocker": "autonomous",
@@ -714,7 +714,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 275,
+      "line": 276,
       "done": true,
       "text": "Publish a supported file-manager list beyond the initial Nautilus target, with an explicit Dolphin decision and a shared daemon status contract behind each integration. Unsupported managers must still access mounted files; badge/control availability must be explained. The original no-plugin decision was revisited on 2026-09-20: Dolphin now has KF6 badge and context-menu plugins over the same daemon contract ([ADR 0010](adr/0010-file-managers-and-dolphin.md)). The supported list, access guarantee and remaining column/properties difference are in [Desktop](desktop.md) and the [user guide](user-guide.md).",
       "blocker": "autonomous",
@@ -726,7 +726,7 @@
     {
       "milestone": 5,
       "milestone_title": "Polished desktop experience",
-      "line": 284,
+      "line": 285,
       "done": true,
       "text": "Preserve actionable, sanitized error causes in the window. Unreadable or invalid settings, an unreachable service and an incompatible service remain distinguishable, with recovery actions and diagnostic detail appropriate to the failure. Never expose credentials or raw provider responses.",
       "blocker": "autonomous",
@@ -738,7 +738,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 305,
+      "line": 306,
       "done": true,
       "text": "Native Arch/AUR, Debian/Ubuntu `.deb` and Fedora `.rpm` packages from the same release, with the clean-system checks in [Distribution](distribution.md).",
       "blocker": "autonomous",
@@ -750,7 +750,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 307,
+      "line": 308,
       "done": true,
       "text": "Offer newer regular packages and verify downloads before installation.",
       "blocker": "autonomous",
@@ -762,7 +762,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 308,
+      "line": 309,
       "done": false,
       "text": "Provide a signed APT update channel.",
       "blocker": "out-of-agreed-scope",
@@ -774,7 +774,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 309,
+      "line": 310,
       "done": false,
       "text": "Provide a Fedora COPR update channel.",
       "blocker": "out-of-agreed-scope",
@@ -786,7 +786,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 310,
+      "line": 311,
       "done": true,
       "text": "Measure binary reproducibility from the published source and locked inputs.",
       "blocker": "out-of-agreed-scope",
@@ -798,7 +798,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 311,
+      "line": 312,
       "done": true,
       "text": "Fresh installation through sign-in and reboot verified outside development. Validate this on each declared distribution family, including Fedora with SELinux enabled; an Ubuntu CI build is not an installation check.",
       "blocker": "autonomous",
@@ -810,7 +810,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 314,
+      "line": 315,
       "done": true,
       "text": "Upgrade/migration rollback protects settings, credentials and pending work.",
       "blocker": "autonomous",
@@ -822,7 +822,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 315,
+      "line": 316,
       "done": true,
       "text": "Clean uninstall and explicit retention/removal choices for local data. Measured on a machine with a live account and 2.6 GB of state ([the record](benchmarks/clean-uninstall.json)): nothing packaged survives, the person's data and their keyring grant are left alone, and the mount unmounts cleanly when the session ends. The choice is now the program's rather than the documentation's -- `cirrove local-data` reports what is kept and `--discard-removed` reclaims what an earlier removal set aside, which nothing had ever listed again.",
       "blocker": "autonomous",
@@ -834,7 +834,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 323,
+      "line": 324,
       "done": true,
       "text": "Redact account identifiers and credentials from diagnostic bundles.",
       "blocker": "autonomous",
@@ -846,7 +846,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 324,
+      "line": 325,
       "done": true,
       "text": "Independently review the user guide, support policy and diagnostic instructions.",
       "blocker": "needs-independent-review",
@@ -858,7 +858,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 325,
+      "line": 326,
       "done": true,
       "text": "Run dependency and licence checks in CI and track open release decisions.",
       "blocker": "autonomous",
@@ -870,7 +870,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 326,
+      "line": 327,
       "done": true,
       "text": "Complete an independent security review.",
       "blocker": "needs-independent-review",
@@ -882,7 +882,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 327,
+      "line": 328,
       "done": true,
       "text": "Record extended testing beyond the current suites and registered trials.",
       "blocker": "autonomous",
@@ -894,7 +894,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 328,
+      "line": 329,
       "done": true,
       "text": "Validate the desktop entry, installed icons and AppStream metainfo in CI, then compare their identity with the running window and application bus name in the supported desktop sessions. Current desktop-file validation alone does not satisfy this gate.",
       "blocker": "autonomous",
@@ -906,7 +906,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 332,
+      "line": 333,
       "done": true,
       "text": "Build and install the daemon and CLI without GTK4/libadwaita present, with separate desktop packaging. The root's default members now exclude the desktop; explicit `--workspace` builds and full contributor checks still include it. A package installation on a clean headless host remains required; headless buildability does not imply unattended browser/keyring setup.",
       "blocker": "autonomous",
@@ -918,7 +918,7 @@
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
-      "line": 337,
+      "line": 338,
       "done": true,
       "text": "Tagged release and verified installation from the published artifacts.",
       "blocker": "autonomous",
@@ -930,7 +930,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 420,
+      "line": 421,
       "done": true,
       "text": "Finish corrected public Pages import through CLI and desktop UI, verified completion and publication on the original public mount, independent semantic readback and Apple Pages open of the exact new owned document.",
       "release_scope": "full-icloud",
@@ -943,7 +943,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 421,
+      "line": 422,
       "done": true,
       "text": "Implement and validate existing native-document editing/replacement and recoverable removal, with exact old/new identity and revision binding, preserved original bytes, conflict refusal, durable restart and uncertain-outcome recovery without mutation replay.",
       "release_scope": "full-icloud",
@@ -956,7 +956,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 422,
+      "line": 423,
       "done": true,
       "text": "Complete owned Pages, Numbers and Keynote application acceptance across actual Data and Package representations, ordinary local saves and atomic replacement, reopen/remount and supported export fidelity; document unsupported format limits explicitly.",
       "release_scope": "full-icloud",
@@ -969,7 +969,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 423,
+      "line": 424,
       "done": true,
       "text": "Validate installed iCloud read-only connection, explicit write opt-in, same-account reauthentication and downgrade with retained sealed/dirty-byte recovery, preserving existing accounts and rejecting unsupported permanent deletion.",
       "release_scope": "full-icloud",
@@ -982,7 +982,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 424,
+      "line": 425,
       "done": true,
       "text": "Preserve the working Strata integration during iCloud deployment: paths-cached capability, conditional direct/inherited pin menus, branded kept/fetching badges and stable event refresh, with installed provider artifacts and default file-manager settings unchanged.",
       "release_scope": "full-icloud",
@@ -995,7 +995,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 425,
+      "line": 426,
       "done": true,
       "text": "Close remaining iCloud reliability boundaries with registered evidence for in-flight replacement/namespace uncertainty, retained failed fixtures, expired sessions and slow links, bounded storage/staging and recovery; define tested size/format limits and safe abandoned-staging handling.",
       "release_scope": "full-icloud",

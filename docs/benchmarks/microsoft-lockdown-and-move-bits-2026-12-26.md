@@ -151,13 +151,134 @@ Graph delegated token (`Files.ReadWrite.All`):
 
 ---
 
-## Execution status
+## Execution status and measured results
 
-Halted cleanly at OAuth preflight on 26 December 2026 before any Microsoft Graph
-request or SharePoint setting change: Entra ID's 14-day MFA registration grace
-period on dedicated test account `A` had expired, redirecting interactive sign-in
-to mandatory Authenticator enrollment (`/register?requirement=App` with no skip
-option). In accordance with the stop conditions above, no MFA factor was enrolled
-and no tenant policy was altered. All three trials remain registered and ready to
-run once test-account MFA enrollment (or a test-tenant MFA policy decision) is
-confirmed by the tenant owner.
+Following explicit owner authorization to complete standard RFC 6238 TOTP MFA
+enrollment on the two dedicated test accounts (`A` and `B`, with TOTP secrets
+retained solely in private `0600` local storage and ephemeral OAuth tokens wiped
+after completion), all three pre-registered trials executed on 26 December 2026
+on Btrfs-backed temporary storage (`TMPDIR` and `SQLITE_TMPDIR` verified via
+`findmnt`). Both user and primary Business drive identities matched the 24
+December baseline before any mutation.
+
+### Trial 1 results — SharePoint `ViewFormPagesLockDown` and broken library-root inheritance
+
+1. **Existing restricted library (`Arm 1a` -> `Arm 1b` -> `Arm 1c`)**:
+   - In `Arm 1a` (before activating `ViewFormPagesLockDown`), recipient `B`
+     received `HTTP 200` on `root` (`childCount: 2`), `root/children` (`1` entry,
+     excluding the private sibling), `items/{rootId}/children` (`1` entry),
+     `root/delta` (`3` entries), and `items/{sharedFolderId}/children` (`1`
+     entry); `HTTP 404` on the private sibling; `HTTP 302 -> 200` on the shared
+     child (`46` bytes, exact match); and `shortcut_present: true` in `B`'s
+     personal root delta.
+   - Owner `A` activated site-collection feature
+     `7c637b23-06c4-472d-9a9a-7c175762c5c4` (`ViewFormPagesLockDown`) via
+     SharePoint REST (`HTTP 200`, confirmed active in `_api/site/features`).
+     Inspecting `_api/web/roledefinitions` confirmed that `Limited Access`
+     (`RoleTypeKind: 1`) dropped from baseline `High: 48, Low: 134287360` to
+     `High: 16, Low: 134283264` (stripping `UseRemoteAPIs` `High 0x20` and
+     application-page bit `Low 0x1000`).
+   - In `Arm 1b` (feature active), `B`'s seven Graph responses on the existing
+     library were unchanged (`root`, `root/children`, `items/{rootId}/children`
+     and `root/delta` all `HTTP 200`; private sibling `404`; shared folder `200`;
+     child download `46` bytes, exact match).
+2. **Fresh disposable library created under active `ViewFormPagesLockDown` with broken root inheritance and a 2-level nested folder grant**:
+   - To rule out pre-lockdown `Limited Access` caching and top-level shared
+     children, owner `A` created a fresh document library while
+     `ViewFormPagesLockDown` was active and called `breakroleinheritance` with
+     `copyRoleAssignments=false, clearSubscopes=true` (`HTTP 200`).
+   - **Pre-share control**: Before any grant on the new library, `B` received
+     `HTTP 403` on `root`, `HTTP 403` on `root/children`, and `HTTP 403` on
+     `root/delta`.
+   - Owner `A` created a root private sibling (`25` bytes), an unshared outer
+     folder (`PrivateOuter`), a nested child folder (`SharedNested`) and a
+     nested marker (`42` bytes) inside `SharedNested` (`4 × HTTP 201`), then
+     granted `B` direct `read` on `SharedNested` alone (`HTTP 200`,
+     `sendInvitation: false`).
+   - **Post-share under active lockdown**:
+
+     | Graph v1.0 endpoint (`B`) | Pre-share | Post-share (`ViewFormPagesLockDown` active) |
+     | --- | --- | --- |
+     | `GET /drives/{id}/root` | `403` | `200` (`childCount: 2`) |
+     | `GET /drives/{id}/root/children` | `403` | `200` (`0` entries, no `nextLink`) |
+     | `GET /drives/{id}/root/delta` | `403` | `200` (`1` entry: root only) |
+     | `GET /drives/{id}/items/{privateSiblingId}` | — | `404` |
+     | `GET /drives/{id}/items/{privateOuterId}/children` | — | `404` |
+     | `GET /drives/{id}/items/{sharedNestedId}/children` | — | `200` (`1` entry) |
+     | `GET /drives/{id}/items/{markerId}/content` | — | `302 -> 200` (`42` bytes, exact match) |
+
+   - **Restoration (`Arm 1c`)**: Owner `A` deactivated
+     `7c637b23-06c4-472d-9a9a-7c175762c5c4` (`HTTP 200`), confirmed its removal
+     from `_api/site/features`, confirmed `Limited Access` returned to
+     `High: 48, Low: 134287360`, and verified `Arm 1c` matched `Arm 1a`.
+
+**Conclusion (`Trial 1`)**: Confirms **Outcome H2**. Under delegated
+`Files.Read.All` / `Files.ReadWrite.All`, Microsoft Graph v1.0 does not enforce
+SharePoint's `UseRemoteAPIs` / `ViewFormPages` bits on drive-root enumeration:
+sharing even a 2-level nested folder on a broken-inheritance library under
+active `ViewFormPagesLockDown` converts `403` root and delta responses into
+security-trimmed empty `200` responses. Because no live `HTTP 403` denied root
+occurred alongside a readable shared folder, the M4 denied-root checkbox remains
+open.
+
+---
+
+### Trial 2 results — Nameless cross-parent `PATCH` moves and file-vs-parent `Edit` isolation
+
+Owner `B` created a fresh container subtree on the isolated rename library (`4`
+folders, `10` synthetic files, `5` direct `write` grants to `A`; baseline
+library role `Read` verified as `Add = Edit = Delete = false`). Every dispatched
+conditional `PATCH` (`If-Match: <orig_etag>`) ran once without retry, and `B`
+independently verified every item's parent, name, ID, version transition and
+exact downloaded bytes after each arm and after final restoration.
+
+| Arm | Items | `"name"` in `PATCH` | File rights (`A`) | Source parent rights (`A`) | Destination rights (`A`) | HTTP responses | Versions changed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **2a (`Delete` only)** | `2` files | Omitted (`false`) | `Delete` (`Add=0, Edit=0`) | `Delete` (`Add=0, Edit=0`) | `Add, Edit, Delete` | `403, 403` | `0` of `2` |
+| **2a (`Edit + Delete`)** | `2` files | Omitted (`false`) | `Edit, Delete` (`Add=0`) | `Edit, Delete` (`Add=0`) | `Add, Edit, Delete` | `200, 200` | `2` of `2` |
+| **2b (Direct file move)** | `2` files | Omitted (`false`) | `Add, Edit, Delete` | None (`Read` only) | `Add, Edit, Delete` | `200, 200` | `2` of `2` |
+| **2b (In-place rename)** | `2` files | Sent (`true`) | `Add, Edit, Delete` | None (`Read` only) | None (`Read` only) | `403, 403` | `0` of `2` |
+| **2b (`Read` file move)** | `2` files | Omitted (`false`) | None (`Read` only) | None (`Read` only) | `Add, Edit, Delete` | `403, 403` | `0` of `2` |
+
+After `Arm 2a`, `B` restored the dedicated test permission level to `Read`; `A`
+confirmed `Add = Edit = Delete = false` on the inherited folder, and `B`
+re-verified all `10` synthetic files (`restored_to_read: true`,
+`owner_verified_items: 10`).
+
+**Conclusion (`Trial 2`)**: Both predictions held across all `10` items:
+1. Omitting `"name"` from `PATCH` (`{"parentReference": {"id": ...}}` only) does
+   **not** relax SharePoint's `Edit` requirement: `Delete` without `Edit` still
+   fails (`2 × 403`), while `Edit + Delete` succeeds (`2 × 200`).
+2. File `Edit + Delete` plus destination `Add` suffices to move an ordinary file
+   out of a `Read`-only parent folder (`Add = Edit = Delete = false`, `2 × 200`),
+   whereas renaming that same direct-`Write` file in place inside the `Read`-only
+   parent fails (`2 × 403`) because the destination parent lacks `Add`.
+
+---
+
+### Trial 3 results — SharePoint library-root `Add` preflight signals
+
+Across all four user/library views (`A` Visitor and `B` Member on the team
+library; `A` Owner and `B` `Limited Access` on the restricted library):
+
+| View | `root?$expand=listItem(...PermMask)` | `drives/{id}?$expand=list` | `drives/{id}/list?$select=effectiveBasePermissions` | `root/permissions` | SharePoint REST `_api/.../effectiveBasePermissions` with Graph token |
+| --- | --- | --- | --- | --- | --- |
+| `A` on team (Read) | `200` (`listItem` absent) | `200` (`has_list: true`) | `400` | `200` (`3` site-group grants, `owner` + `write` present) | `401` |
+| `B` on team (Write) | `200` (`listItem` absent) | `200` (`has_list: true`) | `400` | `200` (`3` site-group grants, `owner` + `write` present) | `401` |
+| `A` on restricted (Owner) | `200` (`listItem` absent) | `200` (`has_list: true`) | `400` | `200` (`4` grants, `owner` + `write` + site groups) | `401` |
+| `B` on restricted (Limited) | `200` (`listItem` absent) | `200` (`has_list: true`) | `400` | `200` (`0` grants) | `401` |
+
+Attempting to exchange the existing Graph `refresh_token` for a
+SharePoint-audience token (`AllSites.Read`) without separate SharePoint resource
+consent returned `HTTP 400` (`invalid_grant`).
+
+**Conclusion (`Trial 3`)**: Confirms both predictions. Under a Microsoft Graph
+delegated grant (`User.Read` + `Files.ReadWrite.All`), Graph v1.0 omits
+`listItem` on document-library roots, rejects `effectiveBasePermissions` on the
+`list` resource (`HTTP 400`), and returns identical site-local SharePoint group
+permission rows (`count: 3`) to both a `Read`-only site Visitor (`A` on team)
+and a writable site Member (`B` on team). Querying SharePoint REST's
+`effectiveBasePermissions` on the list requires a separate `*.sharepoint.com`
+token audience and consent (`HTTP 401` with a Graph token), justifying Cirrove's
+report of `Add: Unknown` (neither claiming nor denying root creation) at
+SharePoint library roots that omit `listItem`.
