@@ -43,20 +43,52 @@ def valid_path(path):
 
 def locate(accounts, path):
     """Lexical mount boundaries; do not stat/resolve symlinks or hydrate paths."""
+    if not isinstance(accounts, list) or not valid_path(path):
+        return None
     matches = []
-    for a in accounts:
-        mount = a.get("mount_path", "")
-        if not a.get("mounted") or not valid_path(mount) or not a.get("account_id") or not a.get("label"):
+    for account in accounts:
+        if not isinstance(account, dict) or not isinstance(account.get("mounted"), bool):
+            return None
+        if not account["mounted"]:
             continue
-        mount = mount.rstrip("/") or "/"
-        if path == mount:
-            matches.append((len(mount), a, ""))
-        elif path.startswith(mount.rstrip("/") + "/"):
-            matches.append((len(mount), a, path[len(mount.rstrip("/")) + 1:]))
+        mount = account.get("mount_path")
+        # Never route a malformed child mount to a healthy parent instead.
+        if not valid_path(mount) or "//" in mount or mount.endswith("/"):
+            return None
+        if path == mount or path.startswith(mount + "/"):
+            matches.append(account)
     if not matches:
         return None
-    _, account, relative = max(matches, key=lambda m: m[0])
-    return account, relative
+    account = max(matches, key=lambda a: len(a["mount_path"]))
+    for field in ("account_id", "label", "mount_path"):
+        value = account.get(field)
+        if not isinstance(value, str) or not value.strip() or "\0" in value:
+            return None
+        if sum(a.get(field) == value for a in accounts if a["mounted"]) != 1:
+            return None
+    return account, path[len(account["mount_path"]) + 1:]
+
+
+def mount_identity(account):
+    """Require the same mount for cached status and pin changes."""
+    identity = dict(label=account.get("label"), account=account.get("account_id"),
+                    provider=account.get("provider"), drive=account.get("drive_id"),
+                    root=account.get("root_id"), mount=account.get("mount_path"))
+    if not isinstance(account.get("recovery_only"), bool) or not all(
+            isinstance(value, str) and value.strip() and "\0" not in value for value in identity.values()):
+        return None
+    return identity
+
+
+def pin_identity(account):
+    return mount_identity(account) if account.get("recovery_only") is False else None
+
+
+def pin_request(account, relative, state):
+    identity = pin_identity(account)
+    if not identity or not all(relative.split("/")):
+        return None
+    return dict(identity, path=relative, recursive=state["kind"] == "folder")
 
 
 def describe(state):
@@ -79,9 +111,10 @@ def menu(entries, total):
     if len(entries) != total or not entries or len({e[1]["account_id"] for e in entries}) != 1:
         return []
     actions = []
-    if all(e[3].get("pinned") == "direct" for e in entries):
+    eligible = all(pin_request(a, relative, state) for _, a, relative, state in entries)
+    if eligible and all(e[3].get("pinned") == "direct" for e in entries):
         actions.append({"id": "unpin", "label": "Stop keeping offline", "icon": "mark"})
-    elif all(e[3].get("can_pin") is True for e in entries):
+    elif eligible and all(e[3].get("can_pin") is True for e in entries):
         folders = all(e[3]["kind"] == "folder" for e in entries)
         label = ("Keep folder offline" if total == 1 else "Keep folders offline") if folders else "Keep offline"
         actions.append({"id": "pin", "label": label, "icon": "mark"})
@@ -112,7 +145,7 @@ class Provider:
                 return self.cached, generation
         caps = exchange(self.address, "capabilities").get("capabilities", {})
         # Never fall back to `paths`: it may fetch/export uncached content.
-        if caps.get("paths-cached") != 1:
+        if caps.get("paths-cached-selected") != 1:
             return [], generation
         status = exchange(self.address, "status")
         if status.get("protocol_version") != 1:
@@ -138,10 +171,18 @@ class Provider:
             return []
         entries = []
         for group in groups.values():
-            reply = exchange(self.address, "paths-cached", {"label": group[0][1]["label"], "paths": [e[2] for e in group]})
-            rows = {s.get("path"): s for s in reply.get("states", []) if isinstance(s, dict)}
-            for path, account, relative in group:
-                state = rows.get(relative)
+            identity = mount_identity(group[0][1])
+            if not identity:
+                continue
+            relative_paths = [e[2] for e in group]
+            reply = exchange(self.address, "paths-cached-selected",
+                             {"selection": identity, "paths": relative_paths})
+            states = reply.get("states", [])
+            if (reply.get("refusal") or not isinstance(states, list)
+                    or any(not isinstance(s, dict) for s in states)
+                    or [s.get("path") for s in states] != relative_paths):
+                continue
+            for (path, account, relative), state in zip(group, states):
                 if state and not state.get("refusal") and state.get("kind") in ("file", "folder") and state.get("item"):
                     entries.append((path, account, relative, state))
         with self.lock:
@@ -177,8 +218,8 @@ class Provider:
                     for _, a, relative, state in entries:
                         if time.monotonic() >= deadline:
                             break
-                        response = exchange(self.address, action, {"label": a["label"], "path": relative, "recursive": action == "pin" and state["kind"] == "folder"})
-                        if not response.get("accepted"):
+                        response = exchange(self.address, action + "-selected", pin_request(a, relative, state))
+                        if response.get("accepted") is not True:
                             break
                         accepted += 1
                     reply["message"] = "Cirrove accepted {} of {} requests. {}".format(accepted, len(entries), "Downloads continue in Cirrove." if action == "pin" else "Inherited folder pins still apply.")

@@ -67,7 +67,11 @@ impl Window {
             .subtitle(archive.file_name().and_then(|s| s.to_str()).unwrap_or(""))
             .use_markup(false)
             .subtitle_lines(2)
+            .focusable(false)
+            .activatable(false)
+            .selectable(false)
             .build();
+        super::disable_label_hyphens(source.upcast_ref());
         let root = adw::EntryRow::builder()
             .title(gettext("Document folder"))
             .build();
@@ -119,7 +123,8 @@ impl Window {
         fields.append(&group);
         fields.append(&help);
         dialog.set_extra_child(Some(&fields));
-        dialog.add_response("cancel", &gettext("Cancel"));
+        let cancel = gettext("Cancel");
+        dialog.add_response("cancel", &cancel);
         dialog.add_response("import", &gettext("Import"));
         dialog.set_response_appearance("import", adw::ResponseAppearance::Suggested);
         dialog.set_close_response("cancel");
@@ -209,6 +214,7 @@ impl Window {
                 );
             }
         });
+        super::guard_alert_dialog(&dialog, &window, Some(cancel));
         dialog.present(Some(&window));
         // libadwaita 1.5 measures AlertDialog contents in this setter. Present
         // first so the contents can find their dialog ancestor during layout.

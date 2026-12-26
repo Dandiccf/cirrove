@@ -1,0 +1,171 @@
+{
+  "run": "8149bc07-ebc4-4532-9bed-c0082055cce2",
+  "question": "Can folder-list failures retain static stage/category/status diagnostics without changing authentication,storage,retry or timeout semantics?",
+  "prediction": "Compile-preserving old request path fails primary421 diagnostic assertion; corrected same fixture passes1, diagnosticgroup3 and normalSDKlib regressions pass.",
+  "arms": [
+    "offline lock tuple guard",
+    "old-request-path RED1",
+    "identical corrected GREEN1",
+    "all diagnostic3",
+    "normal SDK library tests"
+  ],
+  "commands": {
+    "lock": [
+      "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "metadata",
+      "--offline",
+      "--format-version",
+      "1",
+      "--filter-platform",
+      "x86_64-unknown-linux-gnu"
+    ],
+    "primary": [
+      "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "--offline",
+      "--locked",
+      "-p",
+      "cirrove-icloud",
+      "--lib",
+      "folder_diagnostics_tests::folder_http421_retains_diagnostic_without_inventing_authentication",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "diagnostic3": [
+      "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "--offline",
+      "--locked",
+      "-p",
+      "cirrove-icloud",
+      "--lib",
+      "folder_diagnostics_tests::",
+      "--",
+      "--test-threads=1"
+    ],
+    "normal_sdk": [
+      "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "--offline",
+      "--locked",
+      "-p",
+      "cirrove-icloud",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ]
+  },
+  "tools": {
+    "cargo": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "size": 40680304,
+      "sha256": "da77c8b33849312255ccde3179198ada4c8deb370488d050286146b1d1b27e14"
+    },
+    "rustc": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc",
+      "size": 645952,
+      "sha256": "859254978c0a0402c32f949f6de0d99aee73be8d15f45aac00ae1448aac51e74"
+    },
+    "rustdoc": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustdoc",
+      "size": 12803440,
+      "sha256": "3ff7fed6d1064d8d75d24ae8beff9fe1d68031d3d819966481d22c3c9002b709"
+    },
+    "rustfmt": {
+      "path": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustfmt",
+      "size": 5254488,
+      "sha256": "99e625e0640b50d773a0f54b93a7e66a0e89afd5351a4de9a17abe7087c11ac4"
+    },
+    "python": {
+      "path": "/usr/bin/python3.14",
+      "size": 14424,
+      "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c"
+    }
+  },
+  "environment": {
+    "CARGO_TARGET_DIR": "/home/dandiccf/Storage/.cirrove-builds/folder-diagnostic-8149bc07-ebc4-4532-9bed-c0082055cce2/target",
+    "TMPDIR": "/home/dandiccf/Storage/ct/fdg-8149bc07",
+    "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/fdg-8149bc07",
+    "RUSTC": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc",
+    "RUSTDOC": "/home/dandiccf/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustdoc",
+    "RUSTUP_TOOLCHAIN": "1.98.1-x86_64-unknown-linux-gnu",
+    "RUSTUP_AUTO_INSTALL": "0"
+  },
+  "filesystem": "ext4",
+  "work_seconds": 1800,
+  "cleanup_seconds": 30,
+  "state": "closed_pass",
+  "active": false,
+  "active_measurement": false,
+  "prepared_inputs_sha256": "0d87a27715cd1adc04e5490ab027a93519a952b2d971d9b0ac68eda0a30db23f",
+  "owner_source_sha256": "a56f1ef8c3e592dfcc648b6f0c8fc7f4ade48455d59c3415b471db08fe0746f2",
+  "Root_head": "1ccb5ac8e59cc7175db9e531cdfacb923b25bbee",
+  "scope": "Local synthetic only; no provider,keyring,VM,host service or gate490 completion.",
+  "pre_dispatch_failure": {
+    "phase": "public JSON load",
+    "exception": "JSONDecodeError",
+    "Cargo_children_started": 0,
+    "native_exit_code": 1,
+    "scope": "No RED credit; no source or provider call."
+  },
+  "continuation": {
+    "execution": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2-continuation-v2",
+    "owner_sha256": "a56f1ef8c3e592dfcc648b6f0c8fc7f4ade48455d59c3415b471db08fe0746f2",
+    "inputs_sha256": "a1f989a0bf64d1ab60166126612017a367ec8b6a94583a0ea31d36110bed6021",
+    "original_deadline_preserved": true
+  },
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2-continuation-v2/terminal.json",
+    "size": 7909,
+    "sha256": "df15ef0a57150fa92eb9b6ab03d6ea2043a6973c3cc612f563973d8014227d14"
+  },
+  "final_export": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2-continuation-v2/final-export.json",
+    "size": 11175,
+    "sha256": "6daa9e962e1041eaacee12ba277e2eb25874029f505194f2a7bc3903c28271f7"
+  },
+  "actual_counts": {
+    "red1": {
+      "passed": 0,
+      "failed": 1,
+      "intended_assertion": true,
+      "exit_code": 101
+    },
+    "green1": {
+      "passed": 1,
+      "failed": 0
+    },
+    "diagnostic3": {
+      "passed": 3,
+      "failed": 0
+    },
+    "normal_sdk": {
+      "passed": 317,
+      "failed": 0
+    }
+  },
+  "originals_closed": true,
+  "source_files": {
+    "crates/cirrove-icloud/src/lib.rs": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2/workspace/crates/cirrove-icloud/src/lib.rs",
+      "size": 86447,
+      "sha256": "4d4eea77b542ab9061a843111ebc94e15fab5bba45b2d36a113e4adabe4a39e0"
+    },
+    "crates/cirrove-icloud/src/folder_diagnostics.rs": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2/workspace/crates/cirrove-icloud/src/folder_diagnostics.rs",
+      "size": 4235,
+      "sha256": "4c9cf426eec12e55989810064a89eb3e0a6a0fb31cb7e50d4c86ce57d1a3c172"
+    },
+    "crates/cirrove-icloud/src/folder_diagnostics_tests.rs": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2/workspace/crates/cirrove-icloud/src/folder_diagnostics_tests.rs",
+      "size": 7755,
+      "sha256": "cd807a4220acb936e7cc7c9fb2cfedd0c69bc1d473dd8c7b4add14b74d37bad8"
+    }
+  },
+  "final_patch": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-guest-session-rejection-successor-20261009-private-v1/folder-diagnostic-actual-8149bc07-ebc4-4532-9bed-c0082055cce2-continuation-v2/folder-diagnostic-final.patch",
+    "size": 19561,
+    "sha256": "a4929f5b931c35bcc17079f096ccd9086e9da3ad7c84170a6efde6b5c1e6e3db"
+  }
+}

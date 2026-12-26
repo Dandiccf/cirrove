@@ -1,0 +1,90 @@
+{
+  "HOLD_lifted": false,
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/settleddiag-5846231b-419f-4c5b-a6bd-b98015c61063/evidence",
+  "SQL_counts_established": false,
+  "TMPDIR": "/home/dandiccf/Storage/ct/settleddiag-5846231b-419f-4c5b-a6bd-b98015c61063/evidence",
+  "active": false,
+  "active_measurement": false,
+  "adapter_SQL_opened": false,
+  "arms": [
+    "One fresh full disk copy of preserved complete a11 backup; same first admission reader; each account journal14 and metadata7 mode-ro quickcheck/readers and reduced typed counts; exact backup byte/stat preservation."
+  ],
+  "backup_SQL_opened": false,
+  "cleanup_reserve": 45,
+  "command": null,
+  "command_binding": "Exact argv and input SHA are recorded in question-v1.json before copying or SQL; no circular public/input digest.",
+  "command_template": [
+    "/usr/bin/python3.14",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/diagnose_a11_disposable_once_v1.py",
+    "--inputs",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/root-approved-authorities-v1/inputs-approved-v1.json",
+    "--sha256",
+    "registered-input-digest"
+  ],
+  "compiler_actions": 0,
+  "corrections": [
+    {
+      "detail": "Correction: the private connect(uri, **kw) adapter had the same positional/keyword collision. The retained whole diagnosis failed at independent_per_account_counts; its earlier reader_shape_error was not a persisted-state refusal and no SQL counts were established. The preserved copied tree was subsequently examined by separately registered focused runs. The original failure and source review16 are retained; that review missed this concrete adapter contract.",
+      "independent_audit": {
+        "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+        "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+        "size": 7598
+      },
+      "original_success_retained": false,
+      "prior_status": "closed_diagnostic_refusal",
+      "scope": "independent_source_receipt_classification_c998_v1"
+    }
+  ],
+  "delivery_credit": false,
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/diagnose_a11_disposable_once_v1.py",
+    "sha256": "d8c464590e7a03206fe3eb405b1e807dec266534b98de03d81a1dac319b6cc6e",
+    "size": 15343
+  },
+  "endpoint": "reduced_a11_settlement_refusal_on_fresh_disposable_backup_copy",
+  "failure_class": "private_adapter_TypeError_before_SQL",
+  "gate488_closed": false,
+  "independent_focused_classification_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+    "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+    "size": 7598
+  },
+  "original_SQL_opened": false,
+  "original_window": {
+    "boot_id": "9dbc2557-0ac0-41e8-8d07-951ed068cac7",
+    "cleanup_reserve": 45,
+    "monotonic_end": 508538.430120266,
+    "monotonic_start": 508238.430120266,
+    "seconds": 300,
+    "wall_end": 1791483911.307041,
+    "wall_start": 1791483611.307041
+  },
+  "prediction": "The preserved backup remains exact; at least one existing account exposes an unchanged settled-reader refusal. No policy relaxation, original access or upgrade credit follows this observation.",
+  "provider_calls": 0,
+  "public_filename": "icloud-a11-disposable-settlement-diagnosis-2026-10-08-5846231b-419f-4c5b-a6bd-b98015c61063.json",
+  "python": {
+    "path": "/usr/bin/python3.14",
+    "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c",
+    "size": 14424
+  },
+  "question": "Which exact unchanged admission-reader category refused the closed a11 backup, and what reduced journal14/metadata7 state counts explain it?",
+  "ready": true,
+  "run": "5846231b-419f-4c5b-a6bd-b98015c61063",
+  "seconds": 300,
+  "service_actions": 0,
+  "settled_credit": false,
+  "settlement_credit": false,
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/audit-independent-disposable-settlement-diagnostic-source-v1.json",
+    "sha256": "00ba6d5e6b04f00498feeec5b89cd1e739264a0e055ef1e0da8610d41736928e",
+    "size": 2544
+  },
+  "status": "closed_diagnostic_adapter_refusal",
+  "success": false,
+  "terminal": {
+    "path": "/home/dandiccf/Storage/ct/settleddiag-5846231b-419f-4c5b-a6bd-b98015c61063/evidence/failed-terminal-v1.json",
+    "sha256": "e38bcdb434bfbf19e87fd3a6e87a6f71ef11354e132e0b8e747e9198212c1b95",
+    "size": 267
+  },
+  "version": 1
+}

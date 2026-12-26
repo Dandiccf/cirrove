@@ -444,7 +444,7 @@ struct SrpChallenge {
     c: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DownloadLocation {
     data_token: Option<DownloadToken>,
     package_token: Option<DownloadToken>,
@@ -486,7 +486,7 @@ impl ContentRepresentation {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DownloadToken {
     url: String,
 }

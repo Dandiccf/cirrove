@@ -1,0 +1,75 @@
+{
+  "CARGO_TARGET_DIR": "/home/dandiccf/Storage/cirrove-target-numbers-atomic-postflight-reader-20261007-v1",
+  "HOLD_lifted": false,
+  "Root_head": "1de78313df829dcea8e82c4d2b51dc38ae15506c",
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/clone573-v1",
+  "TMPDIR": "/home/dandiccf/Storage/ct/clone573-v1",
+  "active_measurement": false,
+  "actual_checkout_head": "90c5b83e8870cbf7d7779177eb6dbffd4c9b3864",
+  "automatic_retry": false,
+  "candidate_commit": "1de78313df829dcea8e82c4d2b51dc38ae15506c",
+  "committed_candidate": "1de78313df829dcea8e82c4d2b51dc38ae15506c",
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/build_current573_clone_verifier_once_v1.py",
+    "sha256": "808b4abba182616b7d05f18116c66640a2f3f1a8d24521a7aee8dfea621338b8",
+    "size": 15887
+  },
+  "endpoint": "One offline metadata/lock30+10, one all-six test900+10, one offline locked build900+10; normal features[], checksum-subset lock, frozen0500 helper and every original handle/group closed.",
+  "expected_commands": 3,
+  "filesystem": "ext4",
+  "gate488_closed": false,
+  "historical_direct_reader_RED": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/packages-only-retained-forward-supervisor-20261007-private-v1/real-state-clone-verifier-v1/root-build-controls-v3/terminal-v1.json",
+    "sha256": "147ddf8eca50737de349650a5ca4dbf470fcbf52fdb599c956612d0db0cd8df7",
+    "size": 9255
+  },
+  "installed_actions": false,
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "777a02151dc88e66ad488afde264d1a089c2e38c8b830657ebfd38d69b87934d",
+    "size": 8197
+  },
+  "prediction": "Six exact controls PASS and normal[] CargoJSON helper freezes; original owners close and source573/installed19/PID birth stay unchanged. Real retained-state compatibility is not established.",
+  "provider_calls": false,
+  "question": "Can the unchanged V6 detached-journal compatibility verifier pass its six meaningful synthetic controls and produce an exact normal573 helper for committed candidate1de?",
+  "real_retained_clone_run": false,
+  "registered_utc": "2026-10-08T14:53:59.501701+00:00",
+  "run": "3a1a92d2-f4cc-4c92-8457-b6249fd00bda",
+  "source_count": 573,
+  "source_equivalence": "Current physical W573 equals checked and committedRoot1de map; actual W HEAD is recorded separately.",
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/audit-independent-current573-v6-build-source-v1.json",
+    "sha256": "f323d6b84bfb1c1881452f1b8b54d729afcba888af928af326a6d35db9526538",
+    "size": 3915
+  },
+  "status": "closed_failure",
+  "test_names": [
+    "old_column_projection_preserves_duplicate_typed_rows_and_sequence",
+    "changed_legacy_cell_or_missing_column_refuses_parity",
+    "real_cells_preserve_infinity_and_signed_zero_bits",
+    "non_utf8_member_is_refused_without_lossy_alias",
+    "enclosing_fuse_or_nested_mount_refuses",
+    "detached_wal_reader_preserves_actual_input_and_committed_rows"
+  ],
+  "version": 1,
+  "immutable_initial_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/root-execution-v1/public-preregistration-initial.json",
+    "size": 3370,
+    "sha256": "5e4a852e893e11f7a454d853f7b53ea87ada33f12a3f0bf43e5c8ec99703e2a1"
+  },
+  "actual_metadata_result": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/root-execution-v1/metadata-result.json",
+    "size": 75799,
+    "sha256": "be51395afbace249c3e00a213f63e0aad09d9def81f60286a1e4a8848e4e3695"
+  },
+  "independent_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/v6-current573-build-preparation-private-v1/root-execution-v1/audit-independent-metadata-build-refusal-v1.json",
+    "size": 4544,
+    "sha256": "309170eaef6c166c46e3577b7a07eebad757b1fdebe8327f66a0ee890d5f92c5"
+  },
+  "independent_preservation_checks_passed": 14,
+  "metadata_exit_code": 101,
+  "failure": "unseeded_offline_helper_lock_selected_uncached_transitive_version",
+  "controls_executed": 0,
+  "build_executed": false
+}

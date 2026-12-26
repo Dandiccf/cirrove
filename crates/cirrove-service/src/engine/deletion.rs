@@ -64,6 +64,10 @@ impl MetadataProvider for SmallDrive {
                 Change::Upsert(Self::folder("root", "Primary", None)),
                 Change::Upsert(Self::folder("papers", "Papers", Some("root"))),
                 Change::Upsert(Self::file("note", "Note.txt", "root")),
+                Change::Upsert(Node {
+                    etag: None,
+                    ..Self::file("unversioned", "Unversioned.txt", "root")
+                }),
             ],
             checkpoint: Checkpoint::Complete(Cursor("done".into())),
         })
@@ -110,20 +114,22 @@ impl ReadProvider for SmallDrive {
 }
 
 /// Records what it was asked to destroy, and says what it supports.
-struct Destroyer {
+pub(super) struct Destroyer {
     support: DeletionSupport,
     asked: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    pub(super) deadline: std::sync::Mutex<Option<tokio::time::Instant>>,
     fail: AtomicBool,
 }
 
 impl Destroyer {
-    fn able() -> Self {
+    pub(super) fn able() -> Self {
         Self {
             support: DeletionSupport {
                 recycle_bin: true,
                 permanent: true,
             },
             asked: std::sync::Mutex::new(Vec::new()),
+            deadline: std::sync::Mutex::new(None),
             fail: AtomicBool::new(false),
         }
     }
@@ -133,7 +139,7 @@ impl Destroyer {
             ..Self::able()
         }
     }
-    fn asked(&self) -> Vec<(String, Option<String>)> {
+    pub(super) fn asked(&self) -> Vec<(String, Option<String>)> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -148,8 +154,10 @@ impl MutationProvider for Destroyer {
         _: &Scope,
         item: &str,
         etag: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
         _: &CancellationToken,
     ) -> std::result::Result<(), MutationError> {
+        *self.deadline.lock().unwrap() = deadline;
         self.asked
             .lock()
             .unwrap()
@@ -257,4 +265,26 @@ async fn a_path_that_is_not_there_is_refused_by_name() {
     assert_eq!(done[1].path, "Missing.txt");
     assert!(!done[1].removed);
     assert!(done[1].refusal.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unversioned_permanent_deletion_is_refused_before_dispatch() {
+    let (_temp, engine) = drive().await;
+    let provider = Destroyer::able();
+    let done = engine
+        .delete_permanently(&["Unversioned.txt".into(), "Note.txt".into()], &provider)
+        .await;
+    engine.stop().await;
+    assert!(!done[0].removed);
+    assert!(
+        done[0]
+            .refusal
+            .as_deref()
+            .is_some_and(|s| s.contains("version"))
+    );
+    assert!(done[1].removed);
+    assert_eq!(
+        provider.asked(),
+        vec![("note".into(), Some("file-etag".into()))]
+    );
 }

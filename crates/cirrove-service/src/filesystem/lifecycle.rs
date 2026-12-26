@@ -51,7 +51,92 @@ enum VisiblePathLookup {
     Pin,
 }
 
+/// A pending local rename can hide the original path before Graph sees it.
+pub(crate) struct AccessSelection {
+    control: WriteControl,
+    frontier: u64,
+    pub visible: (Scope, Node),
+    pub links: crate::item_access::ShortcutRoute,
+}
+
+impl AccessSelection {
+    pub(crate) async fn resolve(
+        control: WriteControl,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(control.belongs_to(engine), "mount changed");
+        let frontier = control.access_frontier()?;
+        let mut links = crate::item_access::ShortcutRoute::default();
+        let visible = if path == "." {
+            engine.access_root().await?
+        } else {
+            control
+                .resolve_access_path(engine, path, &mut links)
+                .await?
+        };
+        Ok(Self {
+            control,
+            frontier,
+            visible,
+            links,
+        })
+    }
+
+    pub(crate) async fn recheck(&mut self, engine: &Arc<Engine>, path: &str) -> anyhow::Result<()> {
+        let now = self.control.access_frontier()?;
+        if now != self.frontier && path != "." {
+            // A sibling may have changed. Repeat only the selected walk,
+            // using indexed data and the current writable projection.
+            let mut links = crate::item_access::ShortcutRoute::default();
+            let current = self
+                .control
+                .resolve_path(engine, path, VisiblePathLookup::Cached, Some(&mut links))
+                .await?;
+            anyhow::ensure!(
+                current == self.visible && links == self.links,
+                "local selection changed"
+            );
+        }
+        self.frontier = now;
+        Ok(())
+    }
+
+    pub(crate) async fn failed_creation_permission(&self) -> std::io::Result<bool> {
+        let (scope, node) = &self.visible;
+        self.control
+            .writer
+            .failed_creation_permission(scope.clone(), node.id.clone())
+            .await
+            .map_err(|_| std::io::Error::other("could not check previous saves"))
+    }
+
+    pub(crate) async fn pending_item_changes(&self) -> std::io::Result<bool> {
+        let (scope, node) = &self.visible;
+        if self.links.selected || node.kind != NodeKind::File || node.package {
+            return Ok(false);
+        }
+        self.control
+            .writer
+            .pending_item_changes(scope.clone(), node.id.clone())
+            .await
+            .map_err(|_| std::io::Error::other("could not check local changes"))
+    }
+
+    pub(crate) fn still_current(&self, writer: &WriteControl) -> bool {
+        Arc::ptr_eq(&self.control.writer, &writer.writer)
+            && writer
+                .access_frontier()
+                .is_ok_and(|now| now == self.frontier)
+    }
+}
+
 impl WriteControl {
+    fn access_frontier(&self) -> std::io::Result<u64> {
+        self.writer
+            .visible_frontier()
+            .map_err(|_| std::io::Error::other("local view unavailable"))
+    }
     pub(crate) fn belongs_to(&self, engine: &Arc<Engine>) -> bool {
         Arc::ptr_eq(&self.inner.engine, engine)
     }
@@ -91,7 +176,19 @@ impl WriteControl {
         } else {
             VisiblePathLookup::Normal
         };
-        self.resolve_path(engine, path, lookup).await
+        self.resolve_path(engine, path, lookup, None).await
+    }
+
+    /// Keep each shortcut in its source drive for the access check, including
+    /// a shortcut selected as the final component of the path.
+    pub(crate) async fn resolve_access_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        links: &mut crate::item_access::ShortcutRoute,
+    ) -> std::io::Result<(Scope, Node)> {
+        self.resolve_path(engine, path, VisiblePathLookup::Normal, Some(links))
+            .await
     }
 
     pub(crate) async fn resolve_pin_path(
@@ -99,7 +196,7 @@ impl WriteControl {
         engine: &Arc<Engine>,
         path: &str,
     ) -> std::io::Result<(Scope, Node)> {
-        self.resolve_path(engine, path, VisiblePathLookup::Pin)
+        self.resolve_path(engine, path, VisiblePathLookup::Pin, None)
             .await
     }
 
@@ -108,6 +205,7 @@ impl WriteControl {
         engine: &Arc<Engine>,
         path: &str,
         lookup: VisiblePathLookup,
+        mut links: Option<&mut crate::item_access::ShortcutRoute>,
     ) -> std::io::Result<(Scope, Node)> {
         let cached = lookup == VisiblePathLookup::Cached;
         if cached
@@ -127,14 +225,26 @@ impl WriteControl {
             .status_node(&scope, &engine.account.root_id, cached)
             .await
             .map_err(unavailable)?;
+        let mut parents = Vec::new();
         for name in path.split('/').filter(|part| !part.is_empty()) {
             if let Some(target) = node.target.clone() {
+                crate::engine::check_shortcut(&parents, &target)?;
+                if let Some(route) = &mut links {
+                    route.hops.push((scope.clone(), node.clone()));
+                }
                 scope = engine.scope(&target.collection);
                 node = engine
                     .status_node(&scope, &target.item, cached)
                     .await
                     .map_err(unavailable)?;
+                crate::engine::check_link_target(&node)?;
             }
+            if !parents.is_empty()
+                && let Some(route) = &mut links
+            {
+                route.folders.push((scope.clone(), node.clone()));
+            }
+            crate::engine::remember_parent(&mut parents, &scope, &node);
             let parent = node.id.clone();
             let provider_parent = self
                 .writer
@@ -158,11 +268,17 @@ impl WriteControl {
                 })?;
         }
         if let Some(target) = node.target.clone() {
+            crate::engine::check_shortcut(&parents, &target)?;
+            if let Some(route) = links {
+                route.selected = true;
+                route.hops.push((scope.clone(), node.clone()));
+            }
             scope = engine.scope(&target.collection);
             node = engine
                 .status_node(&scope, &target.item, cached)
                 .await
                 .map_err(unavailable)?;
+            crate::engine::check_link_target(&node)?;
         }
         if lookup == VisiblePathLookup::Pin {
             if let Some(bound) = self
@@ -340,7 +456,7 @@ impl WriteControl {
     pub async fn stuck_changes_named(
         &self,
         limit: usize,
-    ) -> std::io::Result<Vec<crate::recent::StuckChange>> {
+    ) -> std::io::Result<Vec<(cirrove_core::Scope, crate::recent::StuckChange)>> {
         self.writer
             .stuck_changes_named(limit)
             .await
@@ -349,7 +465,7 @@ impl WriteControl {
     pub async fn failed_uploads_named(
         &self,
         limit: usize,
-    ) -> std::io::Result<Vec<crate::recent::StuckChange>> {
+    ) -> std::io::Result<Vec<(cirrove_core::Scope, crate::recent::StuckChange)>> {
         self.writer
             .failed_uploads_named(limit)
             .await
@@ -358,7 +474,7 @@ impl WriteControl {
     pub async fn keep_both_plans(
         &self,
         limit: usize,
-    ) -> std::io::Result<Vec<crate::recent::SavePlan>> {
+    ) -> std::io::Result<Vec<(cirrove_core::Scope, crate::recent::SavePlan)>> {
         self.writer
             .keep_both_plans(limit)
             .await
@@ -379,7 +495,7 @@ impl WriteControl {
     pub async fn recent_local(
         &self,
         limit: usize,
-    ) -> std::io::Result<Vec<crate::recent::LocalChange>> {
+    ) -> std::io::Result<Vec<(cirrove_core::Scope, crate::recent::LocalChange)>> {
         self.writer
             .recent_local(limit)
             .await

@@ -1,0 +1,33 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "automatic_retries": 0,
+  "cleanup_seconds": 10,
+  "endpoint": "One original compiler exits successfully, frozen private ELF500, all309 dependency pins and source573/installed19 unchanged, original Popen/pidfd/group closure.",
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-sdk-read-diagnostic-5cde180c-dd7a-4f0c-becd-febdca5f3c3b-preparation-private-v1/root-build-execution-v1/preregistration-initial.json",
+    "sha256": "125720c246f96adf405a7db819ee323da5b8fb1e930a762c2acca6526fc2c5a4",
+    "size": 1522
+  },
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-sdk-read-diagnostic-5cde180c-dd7a-4f0c-becd-febdca5f3c3b-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "1a0b349bca2522a352c0d2670ff5d6affa0fb2e55438f9591414d2eaf2622020",
+    "size": 8137
+  },
+  "prediction": "The exact normal core/iCloud/auth feature-free rlibs plus serde_json and tokio will link one helper, without workspace rebuild or provider execution.",
+  "provider_calls": false,
+  "question": "Can one isolated rustc link construct this private SDK hash-reason diagnostic from the captured normal573 dependencies?",
+  "ready": false,
+  "registered_utc": "2026-10-08T15:24:16.801806+00:00",
+  "run": "5cde180c-dd7a-4f0c-becd-febdca5f3c3b",
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-sdk-read-diagnostic-5cde180c-dd7a-4f0c-becd-febdca5f3c3b-preparation-private-v1/audit-independent-sdk-diagnostic-source-v3.json",
+    "sha256": "65c6a8c6683385d7f3f357978a938ef06b25a9e41a8156eda77e6575b460b794",
+    "size": 5516
+  },
+  "status": "closed_offline_link_success",
+  "version": 1,
+  "window": null,
+  "work_seconds": 600
+}

@@ -452,6 +452,8 @@ async fn both_real_adapters_keep_identical_ids_and_versions_separate_in_one_stor
 #[test]
 fn settings_migrate_old_microsoft_in_memory_and_require_explicit_provider_in_v2() {
     let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
     let mut a = account(temp.path().join("mount"));
     a.registration = AppRegistration::Microsoft {
         client_id: "00000000-0000-4000-8000-000000000003".into(),
@@ -468,15 +470,15 @@ fn settings_migrate_old_microsoft_in_memory_and_require_explicit_provider_in_v2(
         .unwrap()
         .remove("provider");
     let bytes = serde_json::to_vec(&legacy).unwrap();
-    let path = temp.path().join("accounts.json");
+    let path = state.join("accounts.json");
     std::fs::write(&path, &bytes).unwrap();
-    let settings = Settings::load(temp.path()).unwrap();
+    let settings = Settings::load(&state).unwrap();
     assert_eq!(settings.version, 2);
     assert_eq!(settings.accounts[0].registration.provider_id(), "onedrive");
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     legacy["version"] = 2.into();
     std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    assert!(Settings::load(temp.path()).is_err());
+    assert!(Settings::load(&state).is_err());
     let a = account(temp.path().join("google"));
     let mut settings = Settings {
         version: 2,

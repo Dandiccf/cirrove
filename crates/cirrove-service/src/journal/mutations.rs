@@ -42,6 +42,10 @@ pub struct MutationRecord {
     /// than a path. It may never contain a credential or signed URL.
     #[serde(default)]
     pub prepared_item: Option<String>,
+    /// Positive evidence that the parent check failed before dispatch.
+    /// Old rows without this field still require reconciliation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) create_not_sent: bool,
     /// A local reader-preservation barrier; independent of cloud receipt lineage.
     #[serde(default = "locally_ready")]
     pub local_ready: bool,
@@ -236,6 +240,7 @@ impl UploadJournal {
             base: order.base,
             working_file: working.as_ref().map(|file| file.id),
             prepared_item: None,
+            create_not_sent: false,
             local_ready: true,
         };
         let tx = self.db.transaction()?;
@@ -485,6 +490,21 @@ impl UploadJournal {
         self.save_mutation(&record)?;
         Ok(record.state)
     }
+    pub(crate) fn fail_unsent_create(&mut self, id: Uuid, attempt: Uuid) -> Result<()> {
+        let mut record = self.mutation_attempt(id, attempt)?;
+        if record.state != MutationState::Applying
+            || record.prepared_item.is_some()
+            || !matches!(record.request.intent, MutationIntent::CreateFolder { .. })
+        {
+            return Err(JournalError::Stale);
+        }
+        record.create_not_sent = true;
+        record.state = MutationState::Failed;
+        record.attempt = None;
+        record.failed_attempts = record.failed_attempts.saturating_add(1);
+        self.save_mutation(&record)
+    }
+
     pub fn defer_mutation(
         &mut self,
         id: Uuid,
@@ -647,7 +667,18 @@ impl UploadJournal {
         ) {
             return Err(JournalError::Stale);
         }
-        record.state = MutationState::VerifyRequired;
+        // Consume this evidence in the same commit that makes the create
+        // runnable. A subsequent interruption must require verification.
+        record.state = if record.create_not_sent
+            && record.state == MutationState::Failed
+            && record.prepared_item.is_none()
+            && matches!(record.request.intent, MutationIntent::CreateFolder { .. })
+        {
+            MutationState::Pending
+        } else {
+            MutationState::VerifyRequired
+        };
+        record.create_not_sent = false;
         record.retry_at = 0;
         self.save_mutation(&record)
     }

@@ -8,7 +8,6 @@
 #include <QAction>
 #include <QIcon>
 #include <QJsonArray>
-#include <QSet>
 #include <QWidget>
 #include <algorithm>
 
@@ -33,16 +32,17 @@ public:
       bool directory;
     };
     QList<Selection> selection;
-    QString label;
+    QJsonObject identity;
     for (const auto &item : properties.items()) {
       if (!item.url().isLocalFile()) {
         return {};
       }
       const auto found = locate(mounts, item.url().toLocalFile());
-      if (!found || (!label.isEmpty() && found->label != label)) {
+      if (!found || found->relative.isEmpty() || found->identity.isEmpty() ||
+          (!selection.isEmpty() && found->identity != identity)) {
         return {};
       }
-      label = found->label;
+      identity = found->identity;
       selection.push_back(Selection{found->relative, item.isDir()});
     }
     if (selection.isEmpty()) {
@@ -53,18 +53,19 @@ public:
     for (const auto &item : selection) {
       paths.append(item.relative);
     }
-    const auto reply = requestSync(
-        QStringLiteral("paths"),
-        {{QStringLiteral("label"), label}, {QStringLiteral("paths"), paths}});
+    const auto reply = requestSync(QStringLiteral("paths-selected"),
+                                   {{QStringLiteral("selection"), identity},
+                                    {QStringLiteral("paths"), paths}});
     if (!reply) {
       return {};
     }
     const auto states = statesFromReply(*reply);
-    if (states.size() != selection.size() ||
-        std::any_of(states.cbegin(), states.cend(), [](const PathState &state) {
-          return !state.refusal.isEmpty();
-        })) {
+    if (states.size() != selection.size())
       return {};
+    for (qsizetype i = 0; i < states.size(); ++i) {
+      if (!states[i].refusal.isEmpty() ||
+          states[i].path != selection[i].relative)
+        return {};
     }
     const bool unpin = shouldUnpin(states);
     const bool foldersOnly =
@@ -81,30 +82,41 @@ public:
       text = i18n("Keep offline");
     }
 
-    auto *action = new QAction(
-        QIcon::fromTheme(QStringLiteral("io.github.Dandiccf.Cirrove-symbolic")),
-        text, parentWidget);
-    connect(action, &QAction::triggered, this, [this, label, selection, unpin] {
-      for (const auto &item : selection) {
-        const auto verb =
-            unpin ? QStringLiteral("unpin") : QStringLiteral("pin");
-        requestAsync(
-            this, verb, pinBody(label, item.relative, item.directory),
-            [this](std::optional<QJsonObject> response) {
-              if (!response) {
-                Q_EMIT error(i18n("Cirrove service is not reachable"));
-                return;
-              }
-              const auto refusal =
-                  response->value(QStringLiteral("refusal")).toString();
-              if (!refusal.isEmpty()) {
-                Q_EMIT error(
-                    i18n("Cirrove could not change offline availability"));
-              }
-            });
-      }
-    });
-    return QList<QAction *>{action};
+    auto makeAction = [&](const QString &caption, bool stop) {
+      auto *action = new QAction(QIcon::fromTheme(QStringLiteral(
+                                     "io.github.Dandiccf.Cirrove-symbolic")),
+                                 caption, parentWidget);
+      connect(
+          action, &QAction::triggered, this, [this, identity, selection, stop] {
+            for (const auto &item : selection) {
+              const auto verb = stop ? QStringLiteral("unpin-selected")
+                                     : QStringLiteral("pin-selected");
+              requestAsync(
+                  this, verb, pinBody(identity, item.relative, item.directory),
+                  [this](std::optional<QJsonObject> response) {
+                    if (!response) {
+                      Q_EMIT error(i18n("Cirrove service is not reachable"));
+                      return;
+                    }
+                    const auto refusal =
+                        response->value(QStringLiteral("refusal")).toString();
+                    if (!refusal.isEmpty()) {
+                      Q_EMIT error(i18n(
+                          "Cirrove could not change offline availability"));
+                    }
+                  });
+            }
+          });
+      return action;
+    };
+    QList<QAction *> actions;
+    if (unpin && states.size() == 1 && !selection.first().directory &&
+        states.first().kind == QStringLiteral("file") &&
+        states.first().cachedOnly) {
+      actions.append(makeAction(i18n("Keep current version offline"), false));
+    }
+    actions.append(makeAction(text, unpin));
+    return actions;
   }
 };
 

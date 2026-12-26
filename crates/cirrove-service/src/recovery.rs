@@ -245,7 +245,12 @@ impl RecoveryControl {
         limit: usize,
     ) -> Result<Vec<crate::recent::LocalChange>> {
         match &self.access {
-            Access::Writer(writer) => Ok(writer.recent_local(limit.min(200)).await?),
+            Access::Writer(writer) => Ok(writer
+                .recent_local(limit.min(200))
+                .await?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect()),
             Access::ReadOnly(None) => Ok(Vec::new()),
             _ => {
                 let engine = self.engine.clone();
@@ -324,6 +329,8 @@ impl RecoveryControl {
                                 size: record.size,
                                 saved_at: (record.saved_at > 0).then_some(record.saved_at),
                                 transferred: record.transferred_bytes,
+                                replacement_failure: record.replacement_failure,
+                                creation_failure: record.creation_failure,
                             })
                         })
                         .collect()
@@ -374,6 +381,11 @@ impl RecoveryControl {
                                 }
                             };
                             crate::recent::StuckChange {
+                                replacement_failure: None,
+                                creation_failure: None,
+                                operation: None,
+                                sequence: None,
+                                size: None,
                                 what: what.into(),
                                 name,
                                 path: None,
@@ -400,6 +412,11 @@ impl RecoveryControl {
                                 }
                             };
                             Ok(crate::recent::StuckChange {
+                                replacement_failure: record.replacement_failure,
+                                creation_failure: record.creation_failure,
+                                operation: Some(record.id),
+                                sequence: Some(record.sequence),
+                                size: Some(record.size),
                                 what: what.into(),
                                 name,
                                 path: None,

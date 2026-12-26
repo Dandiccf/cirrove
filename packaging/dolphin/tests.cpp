@@ -62,6 +62,13 @@ int main() {
       QStringLiteral("c"), QStringLiteral("file"), {}, 10, 10, {}};
   require(overlayFor(fetched).endsWith(QLatin1String("-kept")),
           "a resident pin gets the kept badge");
+  const auto cached = statesFromReply(
+      {{"states", QJsonArray{QJsonObject{{"path", "report"}, {"kind", "file"},
+                                        {"pinned", "direct"}, {"size", 10},
+                                        {"resident", 10}, {"cached_only", true}}}}});
+  require(cached.size() == 1 && overlayFor(cached.first()).isEmpty(),
+          "a cached replacement is not protected by an older pin");
+  require(shouldUnpin(cached), "the original pin can still be released");
   require(overlayFor(fetching).endsWith(QLatin1String("-fetching")),
           "an incomplete pin gets the fetching badge");
   require(overlayFor(onDemand).isEmpty(),
@@ -70,9 +77,10 @@ int main() {
   require(!shouldUnpin({fetched, onDemand}),
           "a mixed selection never removes a pin");
 
-  const auto body =
-      pinBody(QStringLiteral("Drive"), QStringLiteral("folder"), true);
+  const auto body = pinBody({{"label", "Drive"}, {"account", "two"}},
+                            QStringLiteral("folder"), true);
   require(body.value(QStringLiteral("label")) == QLatin1String("Drive") &&
+              body.value("account") == QLatin1String("two") &&
               body.value(QStringLiteral("path")) == QLatin1String("folder") &&
               body.value(QStringLiteral("recursive")).toBool(),
           "folder actions preserve account, path and recursion");

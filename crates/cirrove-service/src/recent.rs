@@ -72,6 +72,11 @@ pub struct LocalChange {
     /// every small file.
     #[serde(default)]
     pub transferred: u64,
+    /// Only available for classified failed replacements on new services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_failure: Option<crate::journal::ReplacementFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_failure: Option<crate::journal::CreationFailure>,
 }
 
 /// One change the daemon has given up on, named.
@@ -83,6 +88,19 @@ pub struct LocalChange {
 /// for rather than pushed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StuckChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_failure: Option<crate::journal::ReplacementFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_failure: Option<crate::journal::CreationFailure>,
+    /// Sealed save identity, also available when newer saves have pushed
+    /// this failure out of the recent list. Absent for namespace changes
+    /// and on older services. A zero-byte save still has an explicit size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// What it was trying to do: "create folder", "move", "delete file",
     /// "delete folder".
     pub what: String,

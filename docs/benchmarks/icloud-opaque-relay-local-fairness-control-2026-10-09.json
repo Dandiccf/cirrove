@@ -1,0 +1,60 @@
+{
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/relay-fairness-local-control-v1",
+  "TMPDIR": "/home/dandiccf/Storage/ct/relay-fairness-local-control-v1",
+  "active": false,
+  "active_measurement": false,
+  "active_window": false,
+  "actual_new_late_bytes": 512,
+  "actual_new_late_first_seconds": 0.08254690794274211,
+  "actual_old_late_bytes": 0,
+  "actual_result": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-normal-read-interruption-recovery-20261009-private-v1/fair-relay-diagnostic-private-v1/actual-local-socket-fairness-red-green-v1.json",
+    "sha256": "7347fe6f235f2e04091075e988c4209472f7930a42881a9f31abefb6d8b8c298",
+    "size": 4656
+  },
+  "command": [
+    "/usr/bin/python3.14",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-normal-read-interruption-recovery-20261009-private-v1/fair-relay-diagnostic-private-v1/run_local_socket_fairness_controls_once_v1.py"
+  ],
+  "expected_duration_seconds": 2,
+  "filesystem": {
+    "fstype": "ext4",
+    "source": "/dev/nvme1n1p1",
+    "target": "/home/dandiccf/Storage"
+  },
+  "filesystem_required": "ext4",
+  "maximum_duration_seconds": 20,
+  "network_scope": "local socketpair buffers and unused loopback listener only; no DNS/connect/HTTP/TLS/provider",
+  "original_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-normal-read-interruption-recovery-20261009-private-v1/fair-relay-diagnostic-private-v1/public-local-control-preregistration-before-v1.json",
+    "sha256": "b0c782a54baa4c80adcbb5637a11b765a1dfc57d3ee29faae96c697b53182b47",
+    "size": 2168
+  },
+  "original_resources": "two sequential original relay threads each closed before next trial, socketpairs alwaysclosedfinally",
+  "original_tool": {
+    "chunk": "82c390",
+    "exit_code": 0
+  },
+  "prediction": "FIFO sends only earliest stream during0.75s and delivers late0; round-robin services next pair within0.5s and delivers512. Synthetic demonstrates scheduler defect, not actual mounted failure cause.",
+  "provider_calls": false,
+  "python": {
+    "path": "/usr/bin/python3.14",
+    "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c",
+    "size": 14424
+  },
+  "question": "Does insertion-order shared rate scheduling starve a later512-byte opaque local socket while an earlier32768-byte stream remains buffered, and does round-robin preserve8192/512 while delivering later bytes within0.5s?",
+  "scope": "local synthetic selected relay only",
+  "script": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-normal-read-interruption-recovery-20261009-private-v1/fair-relay-diagnostic-private-v1/run_local_socket_fairness_controls_once_v1.py",
+    "sha256": "25c29ebad57f360028d1f1be6b78388b9daae0590cfe3e5a7a45effb5ba5f31f",
+    "size": 4141
+  },
+  "source_selection": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-normal-read-interruption-recovery-20261009-private-v1/fair-relay-diagnostic-private-v1/relay-source-selection-v1.json",
+    "sha256": "7b73cf1c555e8269e22be0dbcf5f77937671d844ec91ac57aa927b031456cee7",
+    "size": 1087
+  },
+  "status": "closed_selected_local_socket_red_green",
+  "success": true,
+  "version": 1
+}

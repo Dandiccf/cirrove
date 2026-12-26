@@ -1,9 +1,10 @@
 cirrove (0.5.1-1) unstable; urgency=medium
 
-  * Make update controls visible and add optional daily update checks.
-  * Refine the desktop title and move provider guides into the header.
+  * Make update controls visible, add optional daily update checks and activity privacy toggle.
+  * Add SharePoint --drive-id connection, OneDrive item-access checks and overlapping-pin retention.
+  * Harden connection removal, set-aside disposal, diagnostic redaction, keyboard accessibility and German translations.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Tue, 22 Dec 2026 05:40:00 +0000
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sat, 26 Dec 2026 08:10:00 +0100
 
 cirrove (0.5.0-1) unstable; urgency=medium
 

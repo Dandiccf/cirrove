@@ -70,12 +70,47 @@ the verified user and tenant, followed by drive choices with their types and web
 addresses. Choose your actual Documents/OneDrive drive. The connection is saved
 only after that drive's root is verified. The login command then exits.
 
+### Choose a library by SharePoint site
+
+In the development CLI, add
+`--sharepoint-site https://tenant.sharepoint.com/sites/team` to
+`cirrove connect`. Replace the example with the site address.
+The CLI lists your personal drives first, then adds distinct libraries
+from that site. Compare the location and drive ID for duplicate names.
+Enter the library number or press Enter to cancel.
+
+Use a site under `/sites/` or `/teams/` with a single site name
+containing ASCII letters, digits, hyphens, underscores or periods.
+The command requires a personal drive and access to list the site
+libraries. For a known library ID, omit the site option and use the
+direct lookup below.
+
+### Select a SharePoint document library directly
+
+In development builds, enter the Microsoft Graph drive ID in **Drive ID
+(optional)** under **Microsoft sign-in**. After browser sign-in, check the
+library shown in the window and select it. Leave the field blank for the
+usual list of drives. If several drives have the same name, both the
+window and the CLI show their drive IDs. Check the ID before selecting
+a row or typing its number.
+
+In the CLI, add `--drive-id YOUR_LIBRARY_DRIVE_ID`
+to the `cirrove connect` command above for the same direct lookup. Choose a separate label and empty mount directory for each connection.
+Direct lookup skips the personal drive and drive-list requests. A site URL, folder ID or
+sharing link cannot be used as the drive ID. Cirrove still needs access to the
+library root. Both [direct mounting and selection by number](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) passed on a test team site.
+
 Use a new, empty directory outside other cloud mounts. Existing Stratosync, rclone
 or other clients are not changed. Configuration and metadata default to
 `$XDG_STATE_HOME/cirrove` (usually `~/.local/state/cirrove`); secrets are stored only
 in the desktop keyring. `--state-dir` supports a separate development installation.
 
 ## Start and control the service
+
+New connections start enabled. Skip the start command if a running
+service already manages this state. For developer write checks use the
+[separate disabled test connection](write-validation.md#disable-the-test-connection-before-validation)
+instead of starting a daemon on the validation state.
 
 ```sh
 ./target/debug/cirroved
@@ -97,8 +132,11 @@ when you intend to leave it unmounted. Local files placed into an ejected mount
 point are preserved: Cirrove refuses to mount over them.
 
 `reauth` temporarily disables only that account, waits for its workers to stop,
-and verifies the same Microsoft identity before replacing its credentials. If the
-command is killed during sign-in, use `enable` to restore the desired mount state.
+and verifies the same Microsoft identity before replacing its credentials.
+In development builds, Cirrove also checks the saved drive's root ID.
+If the root changed, check which library the connection points to before
+trying again. A new library needs its own connection. If the command is
+killed during sign-in, use `enable` to restore the desired mount state.
 An unlocked desktop keyring is needed for sign-in and credential refresh.
 
 The unit template in `packaging/systemd/cirroved.service` supports login startup;

@@ -141,12 +141,44 @@ impl Window {
         for saved in reply.operations {
             let row = adw::ActionRow::builder()
                 .title(&saved.name)
-                .subtitle(historical_detail(&saved))
                 .use_markup(false)
-                .subtitle_lines(0)
+                .focusable(false)
+                .activatable(false)
+                .selectable(false)
                 .build();
+            let card_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            let no_hyphens = || {
+                let attrs = gtk::pango::AttrList::new();
+                attrs.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+                attrs
+            };
+            let title_label = gtk::Label::builder()
+                .label(&saved.name)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .xalign(0.0)
+                .attributes(&no_hyphens())
+                .build();
+            title_label.add_css_class("heading");
+            let detail_label = gtk::Label::builder()
+                .label(historical_detail(&saved))
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .xalign(0.0)
+                .attributes(&no_hyphens())
+                .build();
+            detail_label.add_css_class("dim-label");
+            detail_label.add_css_class("caption");
             let check = gtk::Button::builder()
                 .label(gettext("Check saved import"))
+                .halign(gtk::Align::Start)
                 .valign(gtk::Align::Center)
                 .sensitive(selected.can_watch_native_import())
                 .build();
@@ -172,7 +204,10 @@ impl Window {
                     dialog.close();
                 }
             });
-            row.add_suffix(&check);
+            card_box.append(&title_label);
+            card_box.append(&detail_label);
+            card_box.append(&check);
+            row.set_child(Some(&card_box));
             group.add(&row);
         }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -190,7 +225,9 @@ impl Window {
             content.append(&notice);
         }
         dialog.set_extra_child(Some(&content));
-        dialog.add_response("close", &gettext("Close"));
+        let close = gettext("Close");
+        dialog.add_response("close", &close);
+        dialog.set_default_response(Some("close"));
         dialog.set_close_response("close");
         if reply.next.is_some() {
             dialog.add_response("next", &gettext("Next page"));
@@ -208,6 +245,7 @@ impl Window {
                 ui.load_saved_native_imports(&selected.id, Some(next));
             }
         });
+        super::guard_alert_dialog(&dialog, &window, Some(close));
         dialog.present(Some(&window));
         dialog.set_content_width(520);
     }

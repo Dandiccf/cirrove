@@ -1,0 +1,50 @@
+{
+  "question": "Can the keyboard open the warning account, reach its active actions, then collapse it in a narrow high-contrast window at 150% text?",
+  "arms": [
+    "CIRROVE_ACTIVITY_KEYS=1",
+    "CIRROVE_ACCOUNT_KEYS=1"
+  ],
+  "endpoint": "Two fresh isolated sessions per arm. Both must pass the existing activity traversal. The account arm additionally requires Return to open and close the account, Tab to focus Unmount, Save a local copy… and Allow changes in that order with labels fully visible within one logical pixel and no Pango ellipses, and Shift+Tab back to the header. Check that Open in Files and Remove are disabled.",
+  "prediction": "The existing activity route should pass. The expanded actions may require scrolling but GTK should bring each focused label into view.",
+  "command": "Run window --nocapture --ignored --exact linked_library_warning_and_recovery_fit_the_account_row with ADW_DEBUG_HIGH_CONTRAST=1, GTK 4 CSS :root { font-size: 150%; }, a private Xvfb 1280x900, Openbox and D-Bus, English, no network, Cairo renderer and GTK_A11Y=none. Set a private initial snapshot path. Send xdotool key for each numbered CIRROVE_ACTIVITY_KEY prompt on the isolated display.",
+  "limits": "Synthetic demo, simulated X11 events. No activation of account actions, physical keyboard test or independent assessment of focus visibility.",
+  "status": "completed",
+  "TMPDIR": ".local-build/accessibility-dec22/accountkeys.pNo0KZ/temp",
+  "SQLITE_TMPDIR": ".local-build/accessibility-dec22/accountkeys.pNo0KZ/temp",
+  "filesystem": "btrfs",
+  "binary_sha256": "63355c89928768f726523de49df09a678b399879d9120e3507d04d8fe7d2288a",
+  "expected_duration": "Under 120 seconds with a 30 second timeout per session.",
+  "results": {
+    "control": {
+      "passes": 2,
+      "Tab": 9,
+      "Shift_Tab": 7
+    },
+    "account": {
+      "passes": 2,
+      "Tab": 18,
+      "Shift_Tab": 17,
+      "Return": 2
+    },
+    "window_px": [
+      640,
+      520
+    ],
+    "action_text_px": {
+      "Unmount": [
+        99,
+        27
+      ],
+      "Save a local copy…": [
+        205,
+        27
+      ],
+      "Allow changes": [
+        158,
+        27
+      ]
+    },
+    "within_arm_spread_px": 0,
+    "observations": "Identical action label allocations and text sizes in both account runs. Both opened and closed the account, reached all three enabled actions in order and skipped disabled Open in Files during reverse traversal. Remove was disabled. The isolated document portal could not mount. No document access was required."
+  }
+}

@@ -31,13 +31,19 @@ applies:
   changes the mount made locally that the provider never took, with a count and
   two answers, because there are two kinds of refusal behind that one number.
   A change that **failed** -- a quota, a permission, a connection that went
-  away -- is one the cloud never decided about: **Try again** (`retry-stuck`)
+  away -- is one the cloud never decided about: **Try again** (`retry-stuck-selected`)
   sends those once more. A change in **conflict** is one the cloud did decide
   about, and is never re-sent: the remote moved, and a stale retry would act on
-  whatever is there now. **Discard** (`discard-stuck`) abandons those so the
+  whatever is there now. **Discard** (`discard-stuck-selected`) abandons those so the
   mount shows what the cloud actually has. The row says how many are worth
   trying again and Try again is insensitive when none are, rather than lying
   about what pressing it would do.
+  These actions and **Keep both copies** (`keep-both-selected`) send
+  the label, account ID, provider, drive, root and mount path shown in
+  the window. An older daemon cannot process them. The window never
+  retries by label alone. The tray assigns a new Discard menu ID when
+  its target changes, so an old click cannot follow a row number to
+  another account.
 - **Remove** takes a connection out of Cirrove. Only an unmounted one: removal
   under a running mount would race it, and the button says "Unmount before
   removing" rather than letting the daemon refuse later. The confirmation
@@ -56,6 +62,9 @@ applies:
   Behind it: keeping something offline is a job rather than a request, because
   a fetch outlives the three-second control exchange; see
   [ADR 0011](adr/0011-long-work-is-a-job.md).
+  In development builds the [window and service](validation.md#selected-mount-for-offline-files-22-december-2026)
+  check the selected connection and mount when keeping a new file.
+  Upgrade both together. An older daemon can refuse the new request.
 - **Recent activity**, at the bottom, when there is any: what arrived,
   changed or went away in the cloud since the service started, and what was
   saved here with where it is on its way -- waiting, uploading, in the cloud,
@@ -68,7 +77,10 @@ applies:
   "recently change" every file it has, and the journal's latest saves); the
   window asks with every refresh, the tray asks after every account event and
   shows five lines under the account's entry, and `cirrove recent` prints the
-  same on the command line.
+  same on the command line. The tooltip counts the displayed entries.
+  The window and tray share the `hide-recent-activity` preference in the
+  configured state directory. It only suppresses presentation. The window
+  still uses the recent reply for failed saves and conflict recovery.
 
 Closing the window leaves the daemon running. One operation runs at a time,
 named in the row it belongs to.
@@ -123,11 +135,19 @@ disabled. No real settings, keyring, service or cloud provider is used.
 ./target/debug/cirrove-desktop --demo --demo-state incompatible-service
 ./target/debug/cirrove-desktop --demo --demo-state invalid-settings
 ./target/debug/cirrove-desktop --demo --demo-state long-names
+./target/debug/cirrove-desktop --demo --demo-state linked-warning
 ./target/debug/cirrove-desktop --demo --demo-details --light
 ./target/debug/cirrove-desktop --demo --dark --snapshot /tmp/cirrove-preview.png
 cargo test -p cirrove-desktop --locked
 cargo test -p cirrove-desktop --test window --locked -- --ignored --test-threads=1
 ```
+
+The development build's `linked-warning` preview combines a long account
+name, unavailable linked library updates and a local save with no edit
+permission. Expand the first account to inspect the full identity. Collapse
+it and Tab to Budget.xlsx to inspect the failed save. See the
+[visual walkthrough](desktop-visual-review-2026-12-22.md#reproduction-for-the-independent-reviewer)
+for both text sizes.
 
 The ignored window test needs a graphical display and a local Unix socket. It uses
 temporary account settings and a synthetic delayed status service, with no cloud
@@ -249,19 +269,31 @@ shows what Cirrove keeps offline and offers to change it:
 - a "Cirrove" column (View → Visible Columns) with the words: On demand, Kept
   offline, Kept offline (folder) for a pin inherited from a folder above, or
   the fetch percentage;
+- **Check OneDrive access…** for a single file, folder or folder
+  background in development builds with GTK alert dialogs. At the mount
+  root the extension sends `.` only to the access inquiry. It expects
+  the primary drive and an empty shortcut route. The action requests
+  `item-access` only on activation, checks `status` before and after the
+  inquiry and shows a read-only summary. The service verifies the selected
+  account, primary drive, root and mount path before lookup. Files also
+  checks the returned label, relative path and mount details, including
+  for folders and files without a usable version. This is separate from the
+  permanent deletion action. Before permanent deletion, Files checks the
+  same mount details for each file and rechecks the locations of all
+  remaining files before each request. The CLI equivalent of the access
+  dialog is `cirrove item-access
+  LABEL --path PATH`.
 - **Keep offline** / **Stop keeping offline** in the context menu of a
   selection or a folder background, recursive for folders. Un-keeping is
   offered only when every selected item is pinned in its own right: an
   inherited pin belongs to the folder above, which the user did not select.
 
-It speaks to the daemon the way the CLI does: `status` for the mounts (trusted
-for five seconds), `paths` for each entry's kind, pin cover and bytes on disk
--- the daemon answers up to 200 paths at once, and the menu asks that way; the
-badges go one at a time because Files asks about a listing's entries one at a
-time and waits for each -- and `pin`/`unpin` for the menu. Every call has a
-three-second timeout; a daemon that is not there, or an older one without
-`paths`, draws nothing rather than stalling Files. `cirrove paths <account>
-<paths...>` shows the same answers on the command line.
+Files caches the mounts from `status` for five seconds and invalidates
+them on mount changes. It requests kind, pin coverage and resident bytes
+in batches of up to 200 paths with `paths-selected`. The menu uses
+`pin-selected` and `unpin-selected`. Each call times out after three
+seconds. An older daemon without the selected lookup yields no badges.
+For a command-line comparison use `cirrove paths --label LABEL PATH...`.
 
 Two things about Files that the first version of this got wrong, kept here
 because the second version of any extension will meet them again. The badge
@@ -285,8 +317,13 @@ top of that, never about access.
 nautilus-python 4) has badges, the Cirrove column, the properties section and
 the context-menu pin. Dolphin on KF6 has the same kept/fetching badges and
 **Keep offline** / **Stop keeping offline** for selected files and folders.
-Its plugin is provider-neutral: it locates the mounted account through
-`status`, asks `paths`, sends `pin` or `unpin`, and follows `subscribe` for
+Both file managers also offer **Keep current version offline** for a
+single directly pinned file when the current version is only temporarily
+cached. This sends one `pin-selected` request with the original mount
+identity. **Stop keeping offline** remains a separate choice.
+
+Dolphin’s plugin is provider-neutral: it locates the mounted account through
+`status`, asks `paths-selected`, sends `pin-selected` or `unpin-selected`, and follows `subscribe` for
 changes. It therefore behaves the same for OneDrive and Google Drive. Dolphin
 does not yet have a Cirrove column or custom properties page. See the revised
 [ADR 0010](adr/0010-file-managers-and-dolphin.md).
@@ -332,8 +369,13 @@ The badges are Cirrove's own icons (`io.github.Dandiccf.Cirrove-kept` and `-fetc
 The package installs it under `/usr/share/nautilus-python/extensions/`; for
 development, copy it to `~/.local/share/nautilus-python/extensions/` and
 restart Files with `nautilus -q`. `scripts/test-nautilus-extension.py` drives
-its functions against a daemon that is only a socket; the classes Files calls
-are the thin part on top.
+its functions against a synthetic daemon. Set `CIRROVE_REQUIRE_NAUTILUS=1`
+when running the test with system Python to require the Nautilus bindings.
+The menu tests simulate a label moving to another account, a changed drive
+or mount path, and recovery-only mode. Files rechecks the mount after
+checking every selected file and before asking for confirmation. A change
+observed during the dialog or between requests stops the remaining batch.
+Already sent requests cannot be recalled.
 
 The Dolphin plugins install under Qt's `kf6/kfileitemaction` and
 `kf6/overlayicon` plugin directories. `cirrove-dolphin` carries them on Arch
@@ -577,3 +619,28 @@ admission for generated iCloud package children. A CLI-started replacement job
 can appear in the desktop transfer area. Its Stop action stops watching; it
 does not undo or discard an already queued replacement. The recorded original
 Trash receipt is historical evidence, not a promise of present recovery availability.
+
+## Keyboard and icon checks
+
+In the [isolated X11 session](benchmarks/desktop-surface-2026-12-22.json),
+Orca announced the two demo accounts, the Mount and Unmount controls and the
+disabled Open in Files button. Tab reached Recent activity and its five rows.
+Shift+Tab returned to Budget.xlsx and Orca reported the failed upload.
+The speech log checks what Orca sent to the synthesizer. Independent visual
+review and human listening remain separate.
+
+The [linked-library warning](benchmarks/desktop-linked-warning-normal-2026-12-22.png)
+uses the theme foreground when the account needs attention. In the
+[high-contrast capture with 150% text](benchmarks/desktop-linked-warning-large-2026-12-22.png)
+the warning and the recovery notice remain visible together. The
+[native test record](benchmarks/desktop-linked-warning-2026-12-22.json)
+covers two runs per mode. The sampled light and dark pixels gave a ratio
+of 12.58 in each capture, with zero spread within either mode. This covers
+one English account row under X11. Independent visual review remains open.
+
+The [launcher and dock](benchmarks/desktop-launcher-2026-12-22.png) showed
+matching icons. GNOME Software's standalone metadata preview showed a
+[generic icon](benchmarks/desktop-before-2026-12-22.png) until the AppStream
+entry declared the [themed icon](benchmarks/desktop-after-2026-12-22.png).
+GTK applied [both foreground colours](benchmarks/desktop-symbolic-2026-12-22.png)
+to the symbolic variant.

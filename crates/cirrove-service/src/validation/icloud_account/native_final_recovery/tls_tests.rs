@@ -656,7 +656,7 @@ async fn native_final_recovery_vetoes_all_upload_and_namespace_mutation_entrypoi
     };
     assert!(
         guard
-            .delete_permanently(&request.scope, OLD, Some("old-v1"), &cancel)
+            .delete_permanently(&request.scope, OLD, Some("old-v1"), None, &cancel)
             .await
             .is_err()
     );

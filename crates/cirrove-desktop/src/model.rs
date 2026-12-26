@@ -8,6 +8,7 @@ pub use failures::{ServiceFailure, SettingsFailure};
 pub enum ConnectionState {
     Connected,
     Updating,
+    LinkedUpdatesUnavailable,
     Limited,
     SignInRequired,
     Mounting,
@@ -16,13 +17,26 @@ pub enum ConnectionState {
     Unavailable,
     ServiceUnavailable,
     IncompatibleService,
+    NewerIndex,
+    NewerJournal,
     WaitingForService,
 }
 impl ConnectionState {
+    pub(crate) fn storage_warning(code: &str) -> Option<Self> {
+        match code {
+            "newer_metadata_schema" => Some(Self::NewerIndex),
+            "newer_journal_schema" => Some(Self::NewerJournal),
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
+            Self::NewerIndex => n("Newer local index"),
+            Self::NewerJournal => n("Newer upload journal"),
             Self::Connected => n("Connected"),
             Self::Updating => n("Updating or offline"),
+            Self::LinkedUpdatesUnavailable => n("Linked library updates unavailable"),
             Self::Limited => n("Provider is limiting requests"),
             Self::SignInRequired => n("Sign in again"),
             Self::Mounting => n("Mounting…"),
@@ -36,8 +50,14 @@ impl ConnectionState {
     }
     pub fn description(&self) -> &'static str {
         match self {
+            Self::NewerIndex | Self::NewerJournal => n(
+                "This service cannot read the newer format. Keep your local data and install a compatible version of Cirrove before restarting the service.",
+            ),
             Self::Connected => n(
                 "File contents download when opened. Cirrove checks for folder changes in the background.",
+            ),
+            Self::LinkedUpdatesUnavailable => n(
+                "Your main drive is connected. Cirrove cannot check some linked libraries for changes. Shared folders may still open, but listings can be out of date.",
             ),
             Self::Updating => {
                 n("Cirrove is checking for changes. Previously listed files may be out of date.")
@@ -129,10 +149,14 @@ pub struct AccountCard {
     pub unconfirmed_changes: u64,
     /// Whether the grant allows changes; a read-only drive shows as such.
     pub writable: bool,
+    pub writable_mount: Option<bool>,
+    /// The daemon may enforce read-only recovery despite a writable grant.
+    pub recovery_only: bool,
     /// Active daemon can list and export retained local bytes without admitting writes.
     pub local_recovery: bool,
     pub supports_writes: bool,
     pub provider_id: &'static str,
+    pub(crate) check_copy_folders: bool,
     /// Ordinary writes do not imply an irreversible provider deletion API.
     pub supports_permanent_delete: bool,
     pub supports_native_import: bool,
@@ -256,8 +280,10 @@ impl RunningJob {
 /// One pinned item, in the words the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeptOffline {
-    /// The provider item id. Not shown; it is what `unpin` takes, and it is the
-    /// only handle that stays right when a file is renamed in the cloud.
+    /// The recorded target drive, possibly reached through a shortcut.
+    /// Older services omit it, so their pins can only be displayed.
+    pub collection: String,
+    /// This id is unique only within the recorded account and collection.
     pub item: String,
     /// What to show: the item's path in the drive, or the id when the daemon
     /// could not resolve one. An id is unreadable, but it is honest, and it is
@@ -292,6 +318,7 @@ impl KeptOffline {
             )
         };
         Self {
+            collection: pin.collection.clone(),
             item: pin.item.clone(),
             name: pin.path.clone().unwrap_or_else(|| pin.item.clone()),
             detail,
@@ -300,6 +327,25 @@ impl KeptOffline {
     }
 }
 impl AccountCard {
+    pub(crate) fn selected_mount(&self) -> cirrove_service::SelectedMountRequest {
+        cirrove_service::SelectedMountRequest {
+            label: self.label.clone(),
+            account: self.id.clone(),
+            provider: self.provider_id.into(),
+            drive: self.collection_id.clone(),
+            root: self.root_id.clone(),
+            mount: self.mount_path.clone(),
+        }
+    }
+
+    pub(crate) fn can_resolve_changes(&self) -> bool {
+        self.controls_available
+            && self.enabled
+            && self.mounted
+            && self.writable
+            && !self.recovery_only
+    }
+
     pub fn can_import_native_package(&self) -> bool {
         self.supports_native_import
             && self.provider_id == "icloud"
@@ -339,6 +385,10 @@ impl AccountCard {
     }
     /// Discovery/watch selection must remain on the chosen account and location.
     pub fn same_native_import_connection(&self, selected: &Self) -> bool {
+        self.same_mount(selected)
+    }
+
+    pub(crate) fn same_mount(&self, selected: &Self) -> bool {
         self.id == selected.id
             && self.label == selected.label
             && self.collection_id == selected.collection_id
@@ -354,19 +404,21 @@ impl AccountCard {
     pub fn same_native_import_target(&self, selected: &Self) -> bool {
         self.can_import_native_package()
             && selected.can_import_native_package()
-            && self.id == selected.id
-            && self.label == selected.label
-            && self.collection_id == selected.collection_id
-            && self.root_id == selected.root_id
-            && self.username == selected.username
-            && self.tenant == selected.tenant
-            && self.mount_path == selected.mount_path
-            && self.provider_id == selected.provider_id
+            && self.same_mount(selected)
+    }
+
+    /// Compare the mount separately from the file's resolved target drive.
+    pub(crate) fn same_delete_mount(&self, selected: &Self) -> bool {
+        self.can_delete_permanently()
+            && selected.can_delete_permanently()
+            && self.same_mount(selected)
     }
 
     /// Recheck at each chooser/confirmation boundary, not only when rendering.
     pub fn can_delete_permanently(&self) -> bool {
         self.supports_permanent_delete
+            && self.writable_mount != Some(false)
+            && !self.recovery_only
             && matches!(self.provider_id, "onedrive" | "googledrive")
             && self.enabled
             && self.mounted
@@ -438,6 +490,54 @@ pub fn how_long_ago(now: u64, then: u64) -> Option<String> {
         _ => gettext("more than a week ago"),
     })
 }
+pub(crate) struct FailureLabels {
+    pub activity: &'static str,
+    pub recovery: &'static str,
+}
+
+pub(crate) fn failure_labels(
+    failure: Option<cirrove_service::journal::ReplacementFailure>,
+    creation: Option<cirrove_service::journal::CreationFailure>,
+) -> FailureLabels {
+    use cirrove_service::journal::{CreationFailure, ReplacementReason};
+    match (failure, creation) {
+        (None, Some(CreationFailure::MissingAddRight)) => FailureLabels {
+            activity: n("saved here · no permission to add files"),
+            recovery: n("No permission to add files"),
+        },
+        (None, Some(CreationFailure::PermissionBeforeDispatch)) => FailureLabels {
+            activity: n("saved here · permission check failed before upload"),
+            recovery: n("Permission check failed before upload"),
+        },
+        (None, Some(CreationFailure::Permission)) => FailureLabels {
+            activity: n("saved here · permission error"),
+            recovery: n("Permission error"),
+        },
+        (Some(f), None) if f.reason == ReplacementReason::Permission && f.missing_edit_right => {
+            FailureLabels {
+                activity: n("saved here · no edit permission"),
+                recovery: n("No edit permission"),
+            }
+        }
+        (Some(f), None) if f.reason == ReplacementReason::Checkout => FailureLabels {
+            activity: n("saved here · blocked by checkout"),
+            recovery: n("Blocked by checkout"),
+        },
+        (Some(f), None) if f.reason == ReplacementReason::ContentRestricted => FailureLabels {
+            activity: n("saved here · blocked by retention policy"),
+            recovery: n("Blocked by retention policy"),
+        },
+        (Some(f), None) if f.reason == ReplacementReason::RetentionUnavailable => FailureLabels {
+            activity: n("saved here · retention check unavailable"),
+            recovery: n("Retention check unavailable"),
+        },
+        _ => FailureLabels {
+            activity: n("saved here · upload failed"),
+            recovery: n("Upload failed"),
+        },
+    }
+}
+
 impl ActivityEntry {
     /// The lines for one account's answer, cloud changes first, latest first.
     pub fn from_reply(account: &str, reply: &cirrove_service::RecentReply) -> Vec<Self> {
@@ -490,7 +590,7 @@ impl ActivityEntry {
                     true,
                 ),
                 "failed" => (
-                    n("saved here · upload failed"),
+                    failure_labels(change.replacement_failure, change.creation_failure).activity,
                     "dialog-warning-symbolic",
                     true,
                 ),
@@ -708,7 +808,9 @@ impl Overview {
                     wastebasket: status.and_then(|s| s.wastebasket.clone()),
                     failed_uploads: status.map_or(0, |s| s.failed_uploads),
                     unconfirmed_changes: status.map_or(0, |s| s.unconfirmed_changes),
+                    writable_mount: status.and_then(|s| s.writable_mount),
                     writable: account.access == cirrove_auth::AccessMode::ReadWrite,
+                    recovery_only: status.is_some_and(|s| s.recovery_only),
                     local_recovery: status.is_some_and(|s| {
                         s.local_recovery
                             || (s.mounted && account.access == cirrove_auth::AccessMode::ReadWrite)
@@ -740,6 +842,11 @@ impl Overview {
                         .get("watch-native-import")
                         == Some(&1),
                     provider_id: account.registration.provider_id(),
+                    check_copy_folders: account.registration.provider_id() == "onedrive"
+                        && matches!(
+                            account.drive.drive_type.as_str(),
+                            "business" | "documentLibrary"
+                        ),
                     supports_permanent_delete: matches!(
                         account.registration,
                         cirrove_auth::AppRegistration::Microsoft { .. }
@@ -761,7 +868,7 @@ impl Overview {
                                 .collect()
                         })
                         .unwrap_or_default(),
-                    pin_budget: status.map(|s| s.pin_budget.explain()),
+                    pin_budget: status.and_then(|s| explain_pin_budget(&s.pin_budget)),
                 }
             })
             .collect();
@@ -784,6 +891,9 @@ impl Overview {
     }
 }
 fn connection_state(s: &AccountStatus) -> ConnectionState {
+    if let Some(warning) = ConnectionState::storage_warning(&s.state) {
+        return warning;
+    }
     if s.feeds.iter().any(|f| f.state == "sign_in_required") || s.state == "sign_in_required" {
         return ConnectionState::SignInRequired;
     }
@@ -793,6 +903,7 @@ fn connection_state(s: &AccountStatus) -> ConnectionState {
     match s.state.as_str() {
         "disabled" if !s.mounted => ConnectionState::Unmounted,
         "starting" => ConnectionState::Mounting,
+        "linked_updates_unavailable" if s.mounted => ConnectionState::LinkedUpdatesUnavailable,
         "ready"
             if s.mounted && !s.feeds.is_empty() && s.feeds.iter().all(|f| f.state == "ready") =>
         {
@@ -894,4 +1005,33 @@ pub fn native_import_source_fields_valid(
         }
         && parent.len() <= 4096
         && (parent.is_empty() || parent.split('/').all(component))
+}
+
+fn explain_pin_budget(budget: &cirrove_service::engine::PinBudget) -> Option<String> {
+    if budget.cache_bytes == 0 {
+        return None;
+    }
+    let mib = |b: u64| format!("{:.0}", b as f64 / (1024.0 * 1024.0));
+    if budget.free_bytes == 0 {
+        return Some(fill(
+            &gettext(
+                "Pinning has claimed all {} MiB it may use of a {} MiB cache. Unpin something, or raise cache_bytes for this account, before pinning more.",
+            ),
+            &[&mib(budget.pinnable_bytes), &mib(budget.cache_bytes)],
+        ));
+    }
+    let tenths = budget.used_per_mille();
+    Some(fill(
+        &gettext(
+            "Pinning holds {} of {} MiB it may use ({}.{}%), leaving {} MiB. The rest of the {} MiB cache stays available for ordinary reads.",
+        ),
+        &[
+            &mib(budget.reserved_bytes),
+            &mib(budget.pinnable_bytes),
+            &(tenths / 10).to_string(),
+            &(tenths % 10).to_string(),
+            &mib(budget.free_bytes),
+            &mib(budget.cache_bytes),
+        ],
+    ))
 }

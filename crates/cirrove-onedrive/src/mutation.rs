@@ -1,11 +1,11 @@
-use super::{ChildrenResponse, DriveItem, OneDrive, map_item};
+use super::{AccessItem, ChildrenResponse, DriveItem, OneDrive, map_item};
 use async_trait::async_trait;
 use cirrove_core::mutation::{
     MutationError, MutationIntent, MutationProvider, MutationReceipt, MutationReconciliation,
     MutationRequest, Result,
 };
-use cirrove_core::upload::UploadError;
-use cirrove_core::{CancellationToken, Change, ProviderError, ReadProvider};
+use cirrove_core::upload::{CreateDispatch, UploadError};
+use cirrove_core::{CancellationToken, Change, ProviderError};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
@@ -13,6 +13,9 @@ fn error(error: UploadError) -> MutationError {
     match error {
         UploadError::Provider(p) => p.into(),
         UploadError::Conflict => MutationError::Conflict,
+        UploadError::MetadataRestricted => MutationError::MetadataRestricted,
+        UploadError::DeletionRestricted => MutationError::DeletionRestricted,
+        UploadError::RetentionUnavailable => MutationError::RetentionUnavailable,
         UploadError::Quota => MutationError::Quota,
         UploadError::Locked => MutationError::Locked,
         UploadError::Invalid => MutationError::Invalid,
@@ -21,6 +24,40 @@ fn error(error: UploadError) -> MutationError {
     }
 }
 impl OneDrive {
+    async fn create_folder_receipt(
+        &self,
+        request: &MutationRequest,
+        parent: &str,
+        name: &str,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        self.check_mutation(request)?;
+        *dispatch = CreateDispatch::Checking;
+        let result = async {
+            self.upload_call(cancel, self.check_destination(&request.scope, parent))
+                .await?;
+            self.post_folder(&request.scope, parent, name, cancel, dispatch)
+                .await
+        }
+        .await;
+        let node = result.map_err(|failure| match failure {
+            UploadError::Provider(reason) if *dispatch == CreateDispatch::Checking => {
+                MutationError::CreateNotSent(reason)
+            }
+            UploadError::Uncertain if *dispatch == CreateDispatch::Checking => {
+                MutationError::CreateNotSent(ProviderError::Unavailable)
+            }
+            other => error(other),
+        })?;
+        let receipt = MutationReceipt::Upsert(node);
+        if request.accepts(&receipt) {
+            Ok(receipt)
+        } else {
+            Err(MutationError::Uncertain)
+        }
+    }
+
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
         request.validate()?;
         if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
@@ -59,10 +96,20 @@ impl MutationProvider for OneDrive {
         scope: &cirrove_core::Scope,
         item: &str,
         etag: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if cancel.is_cancelled() {
-            return Err(MutationError::Uncertain);
+        if scope.account != self.account
+            || scope.provider != "onedrive"
+            || scope.collection.is_empty()
+            || item.is_empty()
+        {
+            return Err(MutationError::Invalid);
+        }
+        let version = cirrove_core::mutation::permanent_delete_version(etag)?;
+        let deadline = deadline.ok_or(MutationError::Invalid)?;
+        if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+            return Err(ProviderError::Cancelled.into());
         }
         let url = self.resource_url(&[
             "drives",
@@ -76,19 +123,51 @@ impl MutationProvider for OneDrive {
         // person could ask to destroy the version they read and destroy one
         // they never saw.
         let response = self
-            .authorized_upload(Method::POST, url, None, etag)
+            .authorized_upload_tracked(
+                &mut CreateDispatch::Unknown,
+                Method::POST,
+                url,
+                None,
+                Some(version),
+                Some((deadline, cancel)),
+            )
             .await
             .map_err(error)?;
         match response.status() {
-            StatusCode::NO_CONTENT | StatusCode::OK => Ok(()),
-            StatusCode::NOT_FOUND => Ok(()),
+            // Only 204 confirms permanentDelete. Losing sight of the item
+            // cannot establish that this request removed it permanently.
+            StatusCode::NO_CONTENT => Ok(()),
             StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT => Err(MutationError::Conflict),
             StatusCode::LOCKED => Err(MutationError::Locked),
             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
                 Err(MutationError::Provider(ProviderError::Permission))
             }
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                // Respect the account delay without inferring an unsent delete.
+                let _ = self.throttle(&response).await;
+                Err(MutationError::Uncertain)
+            }
             _ => Err(MutationError::Uncertain),
         }
+    }
+
+    async fn mutate_tracking_create(
+        &self,
+        _operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        *dispatch = CreateDispatch::Unknown;
+        if prepared_item.is_some() {
+            return Err(MutationError::Invalid);
+        }
+        let MutationIntent::CreateFolder { parent, name } = &request.intent else {
+            return self.mutate(request, cancel).await;
+        };
+        self.create_folder_receipt(request, parent, name, cancel, dispatch)
+            .await
     }
 
     async fn mutate(
@@ -96,74 +175,86 @@ impl MutationProvider for OneDrive {
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt> {
-        self.check_mutation(request)?;
         if let MutationIntent::CreateFolder { parent, name } = &request.intent {
-            let receipt = MutationReceipt::Upsert(
-                self.create_folder(&request.scope, parent, name, cancel)
-                    .await
-                    .map_err(error)?,
-            );
-            return if request.accepts(&receipt) {
-                Ok(receipt)
-            } else {
-                Err(MutationError::Uncertain)
-            };
+            return self
+                .create_folder_receipt(request, parent, name, cancel, &mut CreateDispatch::Unknown)
+                .await;
         }
+        self.check_mutation(request)?;
         self.upload_call(cancel, async {
             let before = request.intent.before().ok_or(UploadError::Invalid)?;
-            if matches!(request.intent, MutationIntent::RemoveFile { .. }) {
-                let bytes = self
-                    .request_bytes(self.resource_url(&[
-                        "drives",
-                        &request.scope.collection,
-                        "items",
-                        &before.id,
-                    ])?)
-                    .await?;
-                let current: DriveItem =
-                    serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-                if current.id != before.id
-                    || current.file.is_none()
-                    || current.remote_item.is_some()
-                    || current.e_tag != before.etag
-                    || current
-                        .parent_reference
-                        .as_ref()
-                        .and_then(|p| p.drive_id.as_ref())
-                        != Some(&request.scope.collection)
-                {
-                    return Err(UploadError::Conflict);
+            // The journal can outlive a permission change or a move. Check
+            // the selected source before PATCH as well as before DELETE.
+            // A successful GET cannot establish write access. Keep If-Match.
+            let url =
+                self.resource_url(&["drives", &request.scope.collection, "items", &before.id])?;
+            let mut probe = url.clone();
+            probe
+                .query_pairs_mut()
+                .append_pair("$select", AccessItem::SELECT);
+            self.expand_write_rights(&mut probe);
+            let bytes = self.request_bytes(probe).await?;
+            let observed: AccessItem =
+                serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
+            let rights = observed.write_rights(self, &request.scope)?;
+            let checkout = observed.checkout_state(self.checkout_identity.as_ref());
+            let current = observed.item;
+            let parent = current.parent_reference.as_ref();
+            if current.id != before.id
+                || current.name.as_ref() != Some(&before.name)
+                || parent.and_then(|p| p.id.as_ref()) != before.parent_id.as_ref()
+                || parent.and_then(|p| p.drive_id.as_ref()) != Some(&request.scope.collection)
+                || current.e_tag != before.etag
+                || before.package
+                || current.ordinary_kind().as_ref() != Some(&before.kind)
+            {
+                return Err(UploadError::Conflict);
+            }
+            if matches!(
+                checkout?,
+                cirrove_core::CheckoutState::CheckedOut {
+                    holder_matches: false
                 }
+            ) {
+                return Err(ProviderError::Permission.into());
+            }
+            if rights.is_some_and(|r| match &request.intent {
+                // Graph also refused cross-parent moves with Delete alone,
+                // even when the request kept the current name.
+                MutationIntent::Relocate { .. } => !r.edit || !r.delete,
+                _ => !r.delete,
+            }) {
+                return Err(ProviderError::Permission.into());
+            }
+            if let MutationIntent::Relocate { parent, .. } = &request.intent
+                && (before.parent_id.as_ref() != Some(parent)
+                    || self
+                        .checkout_identity
+                        .as_ref()
+                        .is_some_and(|(_, tenant)| AccessItem::supports_item_rights(tenant)))
+            {
+                // Direct Write on a child can coexist with a read-only parent.
+                // Probe by ID, never by listing the drive or its children.
+                // The parent can report Add even if the child omits its mask.
+                self.check_destination(&request.scope, parent).await?;
+            }
+            // Check the resolved item, including linked drives. Keep the
+            // empty-folder observation last, immediately before DELETE.
+            let policy = self.write_retention(&request.scope, &before.id).await?;
+            match request.intent {
+                MutationIntent::Relocate { .. }
+                    if policy.metadata_update_allowed == Some(false) =>
+                {
+                    return Err(UploadError::MetadataRestricted);
+                }
+                MutationIntent::RemoveFile { .. } | MutationIntent::RemoveFolder { .. }
+                    if policy.delete_allowed == Some(false) =>
+                {
+                    return Err(UploadError::DeletionRestricted);
+                }
+                _ => {}
             }
             if matches!(request.intent, MutationIntent::RemoveFolder { .. }) {
-                let bytes = self
-                    .request_bytes(self.resource_url(&[
-                        "drives",
-                        &request.scope.collection,
-                        "items",
-                        &before.id,
-                    ])?)
-                    .await?;
-                let current: DriveItem =
-                    serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-                if current.id != before.id
-                    || current.folder.is_none()
-                    || current.file.is_some()
-                    // A OneNote notebook carries a folder facet. Removing one
-                    // through rmdir would be a surprise, so it is refused here
-                    // rather than left to the caller to notice.
-                    || current.package.is_some()
-                    || current.deleted.is_some()
-                    || current.remote_item.is_some()
-                    || current.e_tag != before.etag
-                    || current
-                        .parent_reference
-                        .as_ref()
-                        .and_then(|p| p.drive_id.as_ref())
-                        != Some(&request.scope.collection)
-                {
-                    return Err(UploadError::Conflict);
-                }
                 // Emptiness is checked separately, last, and from the children
                 // listing rather than the folder's own `childCount`. Graph's
                 // DELETE on a folder is recursive, and a folder's eTag and
@@ -190,12 +281,10 @@ impl MutationProvider for OneDrive {
                 let bytes = self.request_bytes(children).await?;
                 let page: ChildrenResponse =
                     serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-                if !page.value.is_empty() {
+                if !page.value.is_empty() || page.next.is_some() {
                     return Err(UploadError::Conflict);
                 }
             }
-            let url =
-                self.resource_url(&["drives", &request.scope.collection, "items", &before.id])?;
             let (method, body) = match &request.intent {
                 MutationIntent::Relocate { parent, name, .. } => (
                     Method::PATCH,
@@ -233,11 +322,12 @@ impl MutationProvider for OneDrive {
             }
             let item: DriveItem =
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-            if item
-                .parent_reference
-                .as_ref()
-                .and_then(|p| p.drive_id.as_ref())
-                != Some(&request.scope.collection)
+            if item.ordinary_kind().as_ref() != Some(&before.kind)
+                || item
+                    .parent_reference
+                    .as_ref()
+                    .and_then(|p| p.drive_id.as_ref())
+                    != Some(&request.scope.collection)
             {
                 return Err(UploadError::Uncertain);
             }
@@ -264,11 +354,31 @@ impl MutationProvider for OneDrive {
             // adopt somebody else's directory or replay creation after a lost reply.
             return Ok(MutationReconciliation::Indeterminate);
         };
-        let node = match self.node(&request.scope, &before.id, cancel).await {
-            Ok(node) => node,
+        let item: DriveItem = match self
+            .resource(
+                &["drives", &request.scope.collection, "items", &before.id],
+                cancel,
+            )
+            .await
+        {
+            Ok(item) => item,
             Err(ProviderError::NotFound) => return Ok(MutationReconciliation::Indeterminate),
             Err(error) => return Err(error.into()),
         };
+        if item.deleted.is_some()
+            || item
+                .parent_reference
+                .as_ref()
+                .and_then(|p| p.drive_id.as_ref())
+                .is_none()
+        {
+            return Ok(MutationReconciliation::Indeterminate);
+        }
+        let kind = item.ordinary_kind();
+        let node = item.into_requested_node(&request.scope, &before.id)?;
+        if before.package || kind.as_ref() != Some(&before.kind) {
+            return Ok(MutationReconciliation::Conflict);
+        }
         let receipt = MutationReceipt::Upsert(node.clone());
         if request.accepts(&receipt) {
             // Same immutable item identity at the requested location is enough

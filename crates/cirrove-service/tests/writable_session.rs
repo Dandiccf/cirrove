@@ -71,6 +71,15 @@ struct NativePublicationPause {
 }
 #[derive(Default)]
 struct Cloud {
+    add_right: Mutex<Option<Result<bool, ProviderError>>>,
+    retention: Mutex<HashMap<String, Result<RetentionSettings, ProviderError>>>,
+    retention_checks: Mutex<Vec<String>>,
+    omit_rights_for: Mutex<Option<String>>,
+    unavailable_for: Mutex<Option<String>>,
+    stalled_metadata_for: Mutex<Option<String>>,
+    checked_items: Mutex<Vec<String>>,
+    rights: Mutex<HashMap<String, ItemRights>>,
+    checkout: Mutex<HashMap<String, CheckoutState>>,
     native_publication_pause: Mutex<Option<NativePublicationPause>>,
     refused_write_target: Mutex<Option<String>>,
     admission_targets: Mutex<Vec<String>>,
@@ -123,6 +132,8 @@ impl MetadataProvider for Cloud {
     fn provider_id(&self) -> &'static str {
         if self.icloud_identity.load(Ordering::SeqCst) {
             "icloud"
+        } else if self.add_right.lock().unwrap().is_some() {
+            "onedrive"
         } else {
             "fixture"
         }
@@ -150,6 +161,66 @@ impl MetadataProvider for Cloud {
 }
 #[async_trait]
 impl ReadProvider for Cloud {
+    async fn item_retention(
+        &self,
+        _: &Scope,
+        id: &str,
+        _: &str,
+        _: &CancellationToken,
+    ) -> Result<RetentionSettings, ProviderError> {
+        self.retention_checks.lock().unwrap().push(id.into());
+        self.retention
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Ok(Default::default()))
+    }
+
+    async fn access_metadata(
+        &self,
+        scope: &Scope,
+        id: &str,
+        _: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Node, ItemAccessState), ProviderError> {
+        self.checked_items.lock().unwrap().push(id.into());
+        if self.stalled_metadata_for.lock().unwrap().as_deref() == Some(id) {
+            std::future::pending::<()>().await;
+        }
+        if self.unavailable_for.lock().unwrap().as_deref() == Some(id) {
+            return Err(ProviderError::Unavailable);
+        }
+        let add = self
+            .add_right
+            .lock()
+            .unwrap()
+            .clone()
+            .transpose()?
+            .filter(|_| self.omit_rights_for.lock().unwrap().as_deref() != Some(id));
+        Ok((
+            self.node(scope, id, cancel).await?,
+            ItemAccessState {
+                list_without_item: false,
+                item_rights: self.rights.lock().unwrap().get(id).copied().or_else(|| {
+                    add.map(|add| ItemRights {
+                        add,
+                        edit: true,
+                        delete: true,
+                    })
+                }),
+                checkout: self
+                    .checkout
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .copied()
+                    .unwrap_or(CheckoutState::Unknown),
+                pending_content_update: false,
+            },
+        ))
+    }
+
     async fn validate_write_target(
         &self,
         _: &Scope,
@@ -5054,6 +5125,7 @@ async fn real_recovery_export_uses_the_service_without_replaying_a_failed_save()
     })
     .await
     .unwrap();
+    assert_eq!(manager.status.read().await[0].writable_mount, Some(true));
     let id = captured.lock().unwrap().as_ref().unwrap().0;
     let socket = temp.path().join("runtime/control.sock");
     let server_socket = socket.clone();
@@ -6451,4 +6523,618 @@ async fn real_icloud_packages_are_single_readable_documents_and_delete_as_one_na
             engine.stop().await;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_create_refuses_missing_add_before_journalling_and_preserves_offline_saves() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Ok(false));
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+for attempt in [lambda: open("file", "xb"), lambda: os.mkdir("folder")]:
+    try: attempt()
+    except PermissionError: pass
+    else: raise AssertionError("accepted creation without add right")
+assert not os.listdir(".")
+"#,
+    )
+    .await;
+    {
+        let j = journal.lock().unwrap();
+        assert!(j.list(0, 10).unwrap().is_empty());
+        assert!(j.list_mutations(0, 10).unwrap().is_empty());
+        assert!(j.working_files().unwrap().is_empty());
+    }
+    assert_eq!(*cloud.checked_items.lock().unwrap(), ["root", "root"]);
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    cloud.hold_folder.store(true, Ordering::SeqCst);
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+os.mkdir("folder")
+with open("folder/local", "xb") as f: f.write(b"pending")
+"#,
+    )
+    .await;
+    assert_eq!(
+        *cloud.checked_items.lock().unwrap(),
+        ["root", "root", "root"]
+    );
+    cloud.folder_release.notify_one();
+    *cloud.add_right.lock().unwrap() = Some(Err(ProviderError::Unavailable));
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+with open("file", "xb") as f: f.write(b"offline")
+assert open("file", "rb").read()==b"offline"
+"#,
+    )
+    .await;
+    assert_eq!(cloud.checked_items.lock().unwrap().len(), 4);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_item_rights_restrict_only_the_selected_operation_before_local_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    replacement_fixture(&cloud);
+    let mut folder = root();
+    folder.name = "restricted".into();
+    folder.id = "folder".into();
+    folder.parent_id = Some("root".into());
+    folder.etag = Some("v1".into());
+    cloud
+        .remote
+        .lock()
+        .unwrap()
+        .files
+        .insert(folder.id.clone(), (folder, vec![]));
+    let no_edit = ItemRights {
+        add: true,
+        edit: false,
+        delete: true,
+    };
+    let no_delete = ItemRights {
+        add: true,
+        edit: true,
+        delete: false,
+    };
+    cloud.rights.lock().unwrap().extend([
+        ("source".into(), no_delete),
+        ("target".into(), no_edit),
+        (
+            "folder".into(),
+            ItemRights {
+                add: false,
+                ..no_delete
+            },
+        ),
+    ]);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+def denied(f,*args):
+    try: f(*args)
+    except PermissionError: return
+    raise AssertionError((f,args))
+assert open("document.txt","rb").read()==b"old"
+denied(open,"document.txt","r+b")
+denied(open,"document.txt","wb")
+denied(os.truncate,"document.txt",1)
+denied(os.rename,"document.txt","other")
+denied(os.unlink,"source.txt")
+denied(os.rename,"source.txt","renamed.txt")
+denied(os.rmdir,"restricted")
+denied(os.rename,"source.txt","restricted/new")
+denied(os.replace,"source.txt","document.txt")
+"#,
+    )
+    .await;
+    // A writable destination cannot compensate for missing Edit on the source.
+    cloud
+        .rights
+        .lock()
+        .unwrap()
+        .insert("folder".into(), no_delete);
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+for dest in ["restricted/document.txt", "restricted/changed.txt"]:
+    try: os.rename("document.txt",dest)
+    except PermissionError: pass
+    else: raise AssertionError(dest)
+assert not os.listdir("restricted")
+assert open("document.txt","rb").read()==b"old"
+"#,
+    )
+    .await;
+    cloud.rights.lock().unwrap().insert(
+        "folder".into(),
+        ItemRights {
+            add: false,
+            ..no_delete
+        },
+    );
+    cloud.rights.lock().unwrap().remove("source");
+    *cloud.add_right.lock().unwrap() = Some(Ok(false));
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+try: os.rename("source.txt", "renamed.txt")
+except PermissionError: pass
+else: raise AssertionError("rename without Add on the current folder")
+assert open("source.txt","rb").read()==b"new"
+"#,
+    )
+    .await;
+    // Missing file rights or metadata must not hide an explicit parent denial.
+    for missing in [
+        &cloud.omit_rights_for,
+        &cloud.unavailable_for,
+        &cloud.stalled_metadata_for,
+    ] {
+        *missing.lock().unwrap() = Some("source".into());
+        cloud.checked_items.lock().unwrap().clear();
+        application(
+            &mount,
+            r#"
+import os,sys
+os.chdir(sys.argv[1])
+try: os.rename("source.txt", "renamed.txt")
+except PermissionError: pass
+else: raise AssertionError("rename without Add on the current folder")
+assert open("source.txt","rb").read()==b"new"
+"#,
+        )
+        .await;
+        assert_eq!(*cloud.checked_items.lock().unwrap(), ["source", "root"]);
+        *missing.lock().unwrap() = None;
+    }
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+for dest in ["document.txt","restricted/new"]:
+    try: os.replace("source.txt",dest)
+    except PermissionError: pass
+    else: raise AssertionError(dest)
+assert sorted(os.listdir("."))==["document.txt","restricted","source.txt"]
+assert not os.listdir("restricted")
+assert open("document.txt","rb").read()==b"old"
+assert open("source.txt","rb").read()==b"new"
+"#,
+    )
+    .await;
+    {
+        let j = journal.lock().unwrap();
+        assert!(j.list(0, 10).unwrap().is_empty());
+        assert!(j.list_mutations(0, 10).unwrap().is_empty());
+        assert!(j.working_files().unwrap().is_empty());
+    }
+    cloud
+        .rights
+        .lock()
+        .unwrap()
+        .insert("source".into(), no_delete);
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+with open("source.txt","wb") as f: f.write(b"editable")
+assert open("source.txt","rb").read()==b"editable"
+"#,
+    )
+    .await;
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_pending_atomic_saves_check_the_document_instead_of_the_temporary_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    cloud.stall.store(true, Ordering::SeqCst);
+    replacement_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+os.replace("source.txt","document.txt")
+assert open("document.txt","rb").read()==b"new"
+"#,
+    )
+    .await;
+    let no_edit = ItemRights {
+        add: true,
+        edit: false,
+        delete: true,
+    };
+    for pass in 0..2 {
+        if pass == 1 {
+            cloud.rights.lock().unwrap().remove("target");
+            cloud
+                .rights
+                .lock()
+                .unwrap()
+                .insert("source".into(), no_edit);
+            application(
+                &mount,
+                r#"
+import os,sys
+os.chdir(sys.argv[1])
+with open("document.txt","r+b"): pass
+with open(".save","xb") as f: f.write(b"next")
+os.replace(".save","document.txt")
+assert open("document.txt","rb").read()==b"next"
+"#,
+            )
+            .await;
+        }
+        cloud
+            .rights
+            .lock()
+            .unwrap()
+            .insert("target".into(), no_edit);
+        cloud.checked_items.lock().unwrap().clear();
+        application(
+            &mount,
+            r#"
+import os,sys
+os.chdir(sys.argv[1])
+try: open("document.txt","r+b")
+except PermissionError: pass
+else: raise AssertionError("writable open despite revoked document Edit")
+assert open("document.txt","rb").read() in (b"new",b"next")
+"#,
+        )
+        .await;
+        assert_eq!(*cloud.checked_items.lock().unwrap(), ["target"]);
+    }
+    assert_eq!(cloud.remote.lock().unwrap().files["target"].1, b"old");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_offline_rename_stays_local_when_both_checks_are_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Err(ProviderError::Unavailable));
+    cloud.stall.store(true, Ordering::SeqCst);
+    replacement_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+os.rename("source.txt", "renamed.txt")
+assert sorted(os.listdir("."))==["document.txt","renamed.txt"]
+"#,
+    )
+    .await;
+    assert_eq!(*cloud.checked_items.lock().unwrap(), ["source", "root"]);
+    assert_eq!(
+        journal.lock().unwrap().list_mutations(0, 10).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        cloud.remote.lock().unwrap().files["source"].0.name,
+        "source.txt"
+    );
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_checkout_blocks_foreign_replacements_before_staging() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    replacement_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+
+    cloud.checkout.lock().unwrap().insert(
+        "target".into(),
+        CheckoutState::CheckedOut {
+            holder_matches: false,
+        },
+    );
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+assert open("document.txt","rb").read()==b"old"
+for f,args in [(open,("document.txt","r+b")), (open,("document.txt","wb")),
+               (os.truncate,("document.txt",1)), (os.replace,("source.txt","document.txt")),
+               (os.rename,("document.txt","new-name")), (os.unlink,("document.txt",))]:
+    try: f(*args)
+    except PermissionError: continue
+    raise AssertionError((f,args))
+assert open("document.txt","rb").read()==b"old"
+assert open("source.txt","rb").read()==b"new"
+"#,
+    )
+    .await;
+    {
+        let j = journal.lock().unwrap();
+        assert!(j.list(0, 10).unwrap().is_empty());
+        assert!(j.list_mutations(0, 10).unwrap().is_empty());
+        assert!(j.working_files().unwrap().is_empty());
+    }
+    cloud.checkout.lock().unwrap().insert(
+        "target".into(),
+        CheckoutState::CheckedOut {
+            holder_matches: true,
+        },
+    );
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+with open("document.txt","r+b") as f: assert f.read()==b"old"
+"#,
+    )
+    .await;
+    cloud.rights.lock().unwrap().insert(
+        "target".into(),
+        ItemRights {
+            add: true,
+            edit: false,
+            delete: true,
+        },
+    );
+    application(
+        &mount,
+        r#"
+import os,sys
+os.chdir(sys.argv[1])
+try: open("document.txt","r+b")
+except PermissionError: pass
+else: raise AssertionError("matching checkout bypassed missing Edit")
+"#,
+    )
+    .await;
+    session.shutdown().await.unwrap();
+}
+
+async fn restricted_operation(id: &str, policy: RetentionSettings, operations: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    *cloud.add_right.lock().unwrap() = Some(Ok(true));
+    replacement_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+
+    cloud
+        .retention
+        .lock()
+        .unwrap()
+        .insert(id.into(), Ok(policy));
+    *cloud.omit_rights_for.lock().unwrap() = Some(id.into());
+    let read = r#"
+import os,sys
+os.chdir(sys.argv[1])
+assert open("document.txt","rb").read()==b"old"
+assert open("source.txt","rb").read()==b"new"
+"#;
+    application(&mount, read).await;
+    assert!(cloud.retention_checks.lock().unwrap().is_empty());
+    application(
+        &mount,
+        &format!(
+            r#"
+{read}
+for f,args in [{operations}]:
+    try: f(*args)
+    except PermissionError: continue
+    raise AssertionError((f,args))
+{read}
+"#
+        ),
+    )
+    .await;
+    {
+        let j = journal.lock().unwrap();
+        assert!(j.list(0, 10).unwrap().is_empty());
+        assert!(j.list_mutations(0, 10).unwrap().is_empty());
+        assert!(j.working_files().unwrap().is_empty());
+    }
+    // A deletion or metadata restriction is not a content restriction.
+    // Unknown policy also preserves local editing while offline.
+    for result in [
+        Ok(RetentionSettings {
+            delete_allowed: Some(false),
+            metadata_update_allowed: Some(false),
+            ..Default::default()
+        }),
+        Err(ProviderError::Unavailable),
+    ] {
+        cloud
+            .retention
+            .lock()
+            .unwrap()
+            .insert("target".into(), result);
+        cloud.retention_checks.lock().unwrap().clear();
+        application(
+            &mount,
+            r#"
+import os,sys
+os.chdir(sys.argv[1])
+with open("document.txt","r+b") as f: assert f.read()==b"old"
+"#,
+        )
+        .await;
+        assert_eq!(
+            cloud.retention_checks.lock().unwrap().as_slice(),
+            ["target"]
+        );
+    }
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_retention_blocks_edit_before_staging() {
+    restricted_operation(
+        "target",
+        RetentionSettings {
+            content_update_allowed: Some(false),
+            ..Default::default()
+        },
+        r#"(open,("document.txt","r+b")), (open,("document.txt","wb")),
+        (os.truncate,("document.txt",1)), (os.replace,("source.txt","document.txt"))"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_retention_blocks_rename_before_staging() {
+    restricted_operation(
+        "target",
+        RetentionSettings {
+            metadata_update_allowed: Some(false),
+            ..Default::default()
+        },
+        r#"(os.rename,("document.txt","new-name"))"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_onedrive_retention_blocks_recycle_before_staging() {
+    restricted_operation(
+        "source",
+        RetentionSettings {
+            delete_allowed: Some(false),
+            ..Default::default()
+        },
+        r#"(os.unlink,("source.txt",)), (os.replace,("source.txt","document.txt"))"#,
+    )
+    .await;
 }

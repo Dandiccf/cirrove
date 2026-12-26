@@ -14,7 +14,8 @@ import time
 STATES = {
     "ready", "starting", "disabled", "indexing", "updating_or_offline",
     "offline", "unavailable", "throttled", "sign_in_required", "rebuilding",
-    "account_start_failed",
+    "account_start_failed", "linked_updates_unavailable",
+    "newer_metadata_schema", "newer_journal_schema",
 }
 
 

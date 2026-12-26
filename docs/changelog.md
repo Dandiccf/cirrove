@@ -3,15 +3,35 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
-## 0.5.1 — 2026-12-22
+## 0.5.1 — 2026-12-26
 
 - The Cirrove title is larger, the drive heading is smaller, and provider setup
   guides open from a menu in the header.
 - **Check for updates** is a labeled button. Open the arrow beside it to enable
   daily update checks while the Cirrove tray process is running. Cirrove
   announces each new release once and asks for confirmation before installing it.
-- Failed iCloud sign-ins show a translated message with Apple's HTTP status.
-  The desktop journal records the status for troubleshooting.
+- Hide recent activity in both the window and tray from the menu beside
+  **Check for updates**. The tray tooltip counts visible entries per drive.
+  Failed saves and recovery actions remain available when activity is hidden.
+- Connect to a known SharePoint library with `cirrove connect --drive-id`
+  without listing personal drives, release pins by drive with
+  `cirrove unpin --drive-id`, and preview conflict copies before queueing them
+  with `cirrove keep-both --check`. Overlapping offline pins retain their bytes
+  until every covering pin is released.
+- Inspect the named OneDrive sharing role with `cirrove item-access LABEL --path PATH`.
+  Cirrove refuses permanent OneDrive deletion when it cannot verify a direct
+  Write or Owner role (including group-only access) or when the file version is
+  missing or ambiguous.
+- Safer connection removal and local cleanup: `cirrove forget` now refuses when
+  failed saves, unapplied folder changes or unsent working files remain (even in
+  journals past 1,000 entries); `cirrove local-data --discard-removed` refuses
+  symlinks and active mounts beneath `removed/`; and a broken external mount
+  symlink on one saved drive no longer blocks other drives or `forget`.
+- Improved high-contrast, large-text and keyboard navigation across desktop
+  dialogs and notifications, completed German desktop localization, fixed
+  AppStream icon preview, tray menu XML and GNOME Files extension loading on
+  Ubuntu 24.04 (`Nautilus 4.0`), translated iCloud sign-in HTTP
+  status errors, and expanded token and path redaction in `cirrove diagnose`.
 
 ## 0.5.0 — 2026-12-21
 

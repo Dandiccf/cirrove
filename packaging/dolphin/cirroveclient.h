@@ -14,11 +14,14 @@ struct Mount {
   QString accountId;
   QString label;
   QString path;
+  // Empty for subscription-only mounts and ineligible status entries.
+  QJsonObject identity{};
 };
 
 struct LocatedPath {
   QString label;
   QString relative;
+  QJsonObject identity;
 };
 
 struct PathState {
@@ -28,6 +31,7 @@ struct PathState {
   qint64 size = 0;
   qint64 resident = 0;
   QString refusal;
+  bool cachedOnly = false;
 };
 
 QString controlSocketPath();
@@ -37,7 +41,7 @@ std::optional<LocatedPath> locate(const QList<Mount> &mounts,
 QList<PathState> statesFromReply(const QJsonObject &reply);
 QString overlayFor(const PathState &state);
 bool shouldUnpin(const QList<PathState> &states);
-QJsonObject pinBody(const QString &label, const QString &relative,
+QJsonObject pinBody(QJsonObject identity, const QString &relative,
                     bool recursive);
 
 std::optional<QJsonObject> requestSync(const QString &verb,

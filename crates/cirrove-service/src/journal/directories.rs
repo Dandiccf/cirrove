@@ -234,6 +234,7 @@ impl UploadJournal {
             base,
             working_file: None,
             prepared_item: None,
+            create_not_sent: false,
             local_ready: true,
         };
         object.unlinked = true;

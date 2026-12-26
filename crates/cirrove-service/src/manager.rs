@@ -21,6 +21,10 @@ use tokio::sync::RwLock;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AccountStatus {
+    /// Observed mount with an active writer. Never authorizes a particular item.
+    /// Older daemons omit this and clients still need the per-file checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writable_mount: Option<bool>,
     /// This running account supports local-only recovery listing and export.
     /// Does not imply retained changes exist or authorize cloud writes.
     #[serde(default)]
@@ -133,7 +137,11 @@ pub struct AccountStatus {
 /// chain into it -- a provider refusing the grant becoming a feed that says
 /// sign_in_required -- is held by
 /// `read_only::an_expired_grant_is_shown_as_needing_sign_in_and_not_as_being_offline`.
-fn account_state(mount_error: Option<&str>, feeds: &[crate::engine::FeedHealth]) -> String {
+fn account_state(
+    mount_error: Option<&str>,
+    feeds: &[crate::engine::FeedHealth],
+    mounted_onedrive: Option<&str>,
+) -> String {
     if let Some(error) = mount_error {
         return error.to_owned();
     }
@@ -142,6 +150,21 @@ fn account_state(mount_error: Option<&str>, feeds: &[crate::engine::FeedHealth])
     }
     if feeds.iter().any(|f| f.state == "sign_in_required") {
         return "sign_in_required".into();
+    }
+    // A folder-only grant can allow foreground reads while drive delta
+    // stays unavailable. Do not infer either revocation or full readiness.
+    if let Some(primary) = mounted_onedrive
+        && !primary.is_empty()
+        && feeds
+            .iter()
+            .any(|f| f.collection == primary && f.state == "ready")
+        && feeds.iter().any(|f| f.state == "unavailable")
+        && feeds.iter().all(|f| {
+            f.state == "ready"
+                || (f.state == "unavailable" && !f.collection.is_empty() && f.collection != primary)
+        })
+    {
+        return "linked_updates_unavailable".into();
     }
     if feeds.iter().any(|f| f.state != "ready") {
         return "updating_or_offline".into();
@@ -155,6 +178,35 @@ enum ProviderSelection {
     Injected(ProviderFactory),
 }
 impl ProviderSelection {
+    fn mount_providers(
+        &self,
+        account: &Account,
+        state: &Path,
+        writes: Option<WriteFactory>,
+    ) -> Result<(Arc<dyn ReadProvider>, Option<WriteFactory>)> {
+        // The configured OneDrive adapter implements both halves. A second
+        // instance would have an independent throttle, budget and token broker.
+        // Retain only the adapter across remounts, never the old write context.
+        if matches!(self, Self::ConfiguredOwned)
+            && matches!(
+                account.registration,
+                cirrove_auth::AppRegistration::Microsoft { .. }
+            )
+            && account.access == cirrove_auth::AccessMode::ReadWrite
+            && writes.is_some()
+        {
+            let graph = crate::accounts::onedrive_provider(account)?;
+            let writer = graph.clone();
+            let factory: WriteFactory = Arc::new(move |_, _| Ok(writer.clone()));
+            return Ok((graph, Some(factory)));
+        }
+        let read = match self {
+            Self::ConfiguredOwned => crate::accounts::provider_with_state(account, state)?,
+            Self::Injected(factory) => factory(account)?,
+        };
+        Ok((read, writes))
+    }
+
     fn owns_icloud_session(
         &self,
         registration: &cirrove_auth::AppRegistration,
@@ -371,6 +423,31 @@ fn chrono_date_at(secs: i64) -> String {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) async fn with_test_mount(
+        engine: Arc<Engine>,
+        writer: Option<crate::filesystem::WriteControl>,
+    ) -> Self {
+        let manager = Self::default();
+        let id = engine.account.id.clone();
+        manager.status.write().await.push(AccountStatus {
+            account_id: id.clone(),
+            label: engine.account.label.clone(),
+            enabled: true,
+            mounted: true,
+            provider: engine.provider.provider_id().into(),
+            drive_id: engine.account.drive.id.clone(),
+            root_id: engine.account.root_id.clone(),
+            mount_path: engine.account.mount_path.clone(),
+            ..Default::default()
+        });
+        if let Some(writer) = writer {
+            manager.writers.write().await.insert(id.clone(), writer);
+        }
+        manager.engines.write().await.insert(id, engine);
+        manager
+    }
+
     /// A stream of changes, primed by the caller with `events::prime`.
     ///
     /// The receiver this returns is the only thing keeping events flowing to a
@@ -479,8 +556,44 @@ impl Manager {
         let source = control.local_export_source(request.operation).await?;
         engine.start_local_export(control, source, destination.clone(), permit)
     }
-    /// The running engine for an account label, or for the only account when the
-    /// label is empty. `Err` carries a message a user can act on.
+    fn check_connection(engine: &Engine, selected: &crate::SelectedMountRequest) -> Result<()> {
+        let account = &engine.account;
+        anyhow::ensure!(
+            !selected.label.is_empty()
+                && selected.label == account.label
+                && selected.account == account.id
+                && selected.provider == engine.provider.provider_id()
+                && selected.drive == account.drive.id
+                && selected.root == account.root_id
+                && selected.mount.as_os_str() == account.mount_path.as_os_str()
+                && !engine.cancel.is_cancelled(),
+            "connection changed, review the account again"
+        );
+        Ok(())
+    }
+
+    async fn recovery_writer(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+    ) -> Result<(Arc<Engine>, crate::filesystem::WriteControl)> {
+        let engine = self.engine(label).await?;
+        let account = &engine.account;
+        if let Some(selected) = selected {
+            Self::check_connection(&engine, selected)?;
+        }
+        let control = self
+            .writers
+            .read()
+            .await
+            .get(&account.id)
+            .cloned()
+            .context("this account is mounted read-only")?;
+        anyhow::ensure!(control.belongs_to(&engine), "mount changed");
+        self.check_writable_mount(&engine, "").await?;
+        Ok((engine, control))
+    }
+
     /// Abandon every stuck removal on one account, and say what is left.
     ///
     /// Discarding, never retrying: a conflict means the remote moved under us,
@@ -489,28 +602,30 @@ impl Manager {
     /// intent so the mount shows what the provider actually has; deciding again
     /// is then an ordinary delete built from current state.
     pub async fn discard_stuck(&self, label: &str) -> Result<(u64, u64)> {
-        let id = self.account_id(label).await?;
-        let control = self
-            .writers
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .context("this account is mounted read-only, so it has no changes to clear")?;
+        self.discard_stuck_on(label, None).await
+    }
+
+    pub(crate) async fn discard_stuck_on(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+    ) -> Result<(u64, u64)> {
+        let (_, control) = self.recovery_writer(label, selected).await?;
         let discarded = control.discard_stuck().await?;
         Ok((discarded, control.stuck_changes().await.unwrap_or(0)))
     }
     /// Queue eligible stuck changes for another attempt.
     /// Returns `(queued, conflicts)`: changes queued again and conflicts kept for review.
     pub async fn retry_stuck(&self, label: &str) -> Result<(u64, u64)> {
-        let id = self.account_id(label).await?;
-        let control = self
-            .writers
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .context("this account is mounted read-only, so it has no changes to try again")?;
+        self.retry_stuck_on(label, None).await
+    }
+
+    pub(crate) async fn retry_stuck_on(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+    ) -> Result<(u64, u64)> {
+        let (_, control) = self.recovery_writer(label, selected).await?;
         Ok(control.retry_stuck().await?)
     }
     /// Remove these paths without the provider's recycle bin (ADR 0008).
@@ -525,6 +640,18 @@ impl Manager {
         paths: &[String],
         confirmed: bool,
     ) -> Result<Vec<crate::PermanentDeletion>> {
+        self.remove_confirmed(label, paths, confirmed, None).await
+    }
+
+    pub(crate) async fn remove_confirmed(
+        &self,
+        label: &str,
+        paths: &[String],
+        confirmed: bool,
+        target: Option<&crate::item_access::CheckedFile>,
+    ) -> Result<Vec<crate::PermanentDeletion>> {
+        // Start the budget before resolving a path, which can require network I/O.
+        let checked = target.map(|file| (file, crate::item_access::check_deadline()));
         if !confirmed {
             bail!("permanent deletion needs the person to have been asked; nothing was removed");
         }
@@ -536,16 +663,47 @@ impl Manager {
             .get(&id)
             .cloned()
             .context("this account is not running")?;
-        let provider = self
+        let writer = self
             .writers
             .read()
             .await
             .get(&id)
             .cloned()
-            .context("this account is mounted read-only, so nothing can be removed through it")?
+            .filter(|writer| writer.belongs_to(&engine))
+            .context("this account is mounted read-only or has changed; nothing was removed")?;
+        let provider = writer
             .provider()
             .context("this account's writers are not running yet")?;
-        Ok(engine.delete_permanently(paths, provider.as_ref()).await)
+        let selection = if let Some(target) = target {
+            anyhow::ensure!(
+                engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID
+                    && target.engine_instance == engine.instance
+                    && engine.account.label == label
+                    && paths == std::slice::from_ref(&target.path)
+                    && target.scope.account == engine.account.id,
+                "selected drive changed"
+            );
+            self.check_selected_mount(&engine, &target.path).await?;
+            let selected =
+                crate::filesystem::AccessSelection::resolve(writer, &engine, &target.path).await?;
+            anyhow::ensure!(
+                !selected.links.selected,
+                "select the original file instead of a shortcut"
+            );
+            anyhow::ensure!(
+                target.matches(&target.path, &selected.visible.0, &selected.visible.1),
+                "the selected file or version changed; nothing was removed"
+            );
+            Some((self, selected))
+        } else {
+            if engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID {
+                bail!("OneDrive permanent deletion requires a version-aware client");
+            }
+            None
+        };
+        Ok(engine
+            .delete_from_mount(paths, provider.as_ref(), checked, selection)
+            .await)
     }
     /// Keep both copies of every save the cloud refused: put the person's bytes
     /// beside the remote version under a new name.
@@ -560,36 +718,138 @@ impl Manager {
     /// that changed with the desktop's language would make one person's copy
     /// unrecognisable to the next.
     pub async fn keep_both(&self, label: &str) -> Result<(u64, u64)> {
-        let id = self.account_id(label).await?;
-        let control = self
-            .writers
-            .read()
+        let reply = self.keep_both_on(label, None).await?;
+        Ok((reply.kept, reply.considered))
+    }
+
+    pub(crate) async fn keep_both_on(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+    ) -> Result<crate::KeepBothReply> {
+        self.queue_copies(label, selected, None).await
+    }
+
+    pub(crate) async fn confirm_keep_both(
+        &self,
+        selected: &crate::SelectedMountRequest,
+        revision: [u8; 32],
+    ) -> Result<crate::KeepBothReply> {
+        self.queue_copies(&selected.label, Some(selected), Some(revision))
             .await
-            .get(&id)
-            .cloned()
-            .context("this account is mounted read-only, so it has no refused saves")?;
-        let engine = self
-            .engines
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .context("this account is not running")?;
-        let scope = engine.scope(&engine.account.drive.id);
-        let plans = control.keep_both_plans(1000).await.unwrap_or_default();
-        let total = plans.len() as u64;
+    }
+
+    async fn queue_copies(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+        revision: Option<[u8; 32]>,
+    ) -> Result<crate::KeepBothReply> {
+        let (engine, control) = self.recovery_writer(label, selected).await?;
+        let (report, ready) = self
+            .keep_both_candidates(&engine, &control, revision.is_some())
+            .await?;
+        if let Some(expected) = revision {
+            anyhow::ensure!(
+                report.passed > 0 && report.revision == Some(expected),
+                "saves or folder checks changed, review the copies again"
+            );
+        }
+        Ok(crate::KeepBothReply {
+            kept: control.keep_both(ready).await?,
+            considered: report.considered,
+            add_denied: report.add_denied,
+            add_unknown: report.add_unknown,
+            refusal: None,
+        })
+    }
+
+    pub(crate) async fn check_keep_both(
+        &self,
+        label: &str,
+        selected: Option<&crate::SelectedMountRequest>,
+    ) -> Result<crate::KeepBothCheck> {
+        let (engine, control) = self.recovery_writer(label, selected).await?;
+        anyhow::ensure!(
+            engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID
+                && matches!(
+                    engine.account.drive.drive_type.as_str(),
+                    "business" | "documentLibrary"
+                ),
+            "folder checks require a writable OneDrive work or school connection"
+        );
+        let (report, _) = self
+            .keep_both_candidates(&engine, &control, selected.is_some())
+            .await?;
+        Ok(report)
+    }
+
+    async fn keep_both_candidates(
+        &self,
+        engine: &Arc<Engine>,
+        control: &crate::filesystem::WriteControl,
+        bind_preview: bool,
+    ) -> Result<(crate::KeepBothCheck, Vec<(uuid::Uuid, String, String)>)> {
+        // Leave time for the journal and reply within the control socket deadline.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let plans = control.keep_both_plans(1000).await?;
+        // Equal counts can describe different failed saves. Bind the input
+        // identities and the actual copy destinations to this engine instance.
+        use sha2::{Digest, Sha256};
+        let mut comparison = bind_preview.then(Sha256::new);
+        if let Some(hash) = &mut comparison {
+            hash.update(engine.instance.as_bytes());
+            hash.update(serde_json::to_vec(&plans)?);
+        }
+        let mut reply = crate::KeepBothCheck {
+            considered: plans.len() as u64,
+            ..Default::default()
+        };
         let mut ready = Vec::new();
-        for plan in plans {
+        for (scope, plan) in plans {
+            engine.check_scope(&scope)?;
             let (parent, name) = match (plan.parent.clone(), plan.name.clone()) {
                 (Some(parent), Some(name)) => (parent, name),
                 _ => {
-                    // A replace names only the item. The index is the only place
-                    // that knows what it was called and where it lived.
                     let Some(item) = plan.item.as_deref() else {
                         continue;
                     };
-                    let Ok(node) = engine.node(&scope, item).await else {
-                        continue;
+                    let node = if scope.provider == cirrove_onedrive::PROVIDER_ID {
+                        // A writable former parent does not establish access to
+                        // the original. Compare without updating the cached
+                        // destination on a mismatch or following a moved file.
+                        let Some(indexed) = engine.cached_recovery_node(&scope, item)? else {
+                            continue;
+                        };
+                        if tokio::time::Instant::now() >= deadline {
+                            continue;
+                        }
+                        let Ok(Ok(current)) = tokio::time::timeout_at(
+                            deadline,
+                            engine.provider.node(&scope, item, &engine.cancel),
+                        )
+                        .await
+                        else {
+                            continue;
+                        };
+                        if current.kind != cirrove_core::NodeKind::File
+                            || current.package
+                            || current.target.is_some()
+                            || current.name.is_empty()
+                            || current.parent_id.as_deref().is_none_or(str::is_empty)
+                        {
+                            continue;
+                        }
+                        if current.name != indexed.name || current.parent_id != indexed.parent_id {
+                            reply.location_mismatch += 1;
+                            continue;
+                        }
+                        current
+                    } else {
+                        let Ok(node) = engine.node(&scope, item).await else {
+                            continue;
+                        };
+                        node
                     };
                     let Some(parent) = node.parent_id.clone() else {
                         continue;
@@ -597,10 +857,74 @@ impl Manager {
                     (parent, node.name.clone())
                 }
             };
+            // Resolving a save retires its export ID. Check the actual copy
+            // destination before touching that save, including failed creates
+            // which already carried a parent and skipped the source lookup.
+            if scope.provider == cirrove_onedrive::PROVIDER_ID
+                && matches!(
+                    engine.account.drive.drive_type.as_str(),
+                    "business" | "documentLibrary"
+                )
+            {
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                let Ok(Ok((folder, state))) = tokio::time::timeout_at(
+                    deadline,
+                    engine.provider.access_metadata(
+                        &scope,
+                        &parent,
+                        &engine.account.identity.tenant_id,
+                        &engine.cancel,
+                    ),
+                )
+                .await
+                else {
+                    continue;
+                };
+                if folder.id != parent
+                    || folder.kind != cirrove_core::NodeKind::Folder
+                    || folder.package
+                    || folder.target.is_some()
+                {
+                    continue;
+                }
+                // Only a verified folder can contribute a rights decision.
+                // Graph can omit the list item at the configured drive root.
+                match state.item_rights {
+                    Some(rights) if !rights.add => {
+                        reply.add_denied += 1;
+                        continue;
+                    }
+                    None if !engine.owns_recovery_root(&scope, &parent, deadline).await => {
+                        reply.add_unknown += 1;
+                        continue;
+                    }
+                    None => {
+                        reply.owner_fallback += 1;
+                        if let Some(hash) = &mut comparison {
+                            hash.update(plan.id.as_bytes());
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
             ready.push((plan.id, parent, conflicted_copy_name(&name)));
         }
-        let kept = control.keep_both(ready).await?;
-        Ok((kept, total))
+        // Name lookup may have awaited the provider. Revalidate before resolving any saves.
+        self.check_writable_mount(engine, "").await?;
+        reply.passed = ready.len() as u64;
+        if let Some(mut hash) = comparison {
+            hash.update(serde_json::to_vec(&(
+                &ready,
+                reply.add_denied,
+                reply.add_unknown,
+                reply.owner_fallback,
+                reply.location_mismatch,
+            ))?);
+            reply.revision = Some(hash.finalize().into());
+        }
+        Ok((reply, ready))
     }
     /// What changed lately on one account: the delta feed's recent deliveries
     /// and the journal's latest saves, latest first, `limit` of each. Names for
@@ -621,16 +945,18 @@ impl Manager {
                 refusal: None,
             });
         }
-        let id = self.account_id(label).await?;
-        let control = self.writers.read().await.get(&id).cloned();
+        let control = self.writers.read().await.get(&engine.account.id).cloned();
+        if let Some(writer) = &control {
+            anyhow::ensure!(writer.belongs_to(&engine), "mount changed");
+        }
         let mut local = match &control {
             Some(control) => control.recent_local(limit).await.unwrap_or_default(),
             None => Vec::new(),
         };
-        let scope = engine.scope(&engine.account.drive.id);
-        for change in &mut local {
+        // Each journal row names its own drive. Item IDs can repeat across libraries.
+        for (scope, change) in &mut local {
             if let Some(item) = &change.item
-                && let Ok(node) = engine.node(&scope, item).await
+                && let Ok(node) = engine.node(scope, item).await
             {
                 change.name = node.name;
             }
@@ -642,9 +968,12 @@ impl Manager {
             Some(control) => control.stuck_changes_named(limit).await.unwrap_or_default(),
             None => Vec::new(),
         };
-        for change in &mut stuck {
+        for (scope, change) in &mut stuck {
             if let Some(id) = change.path.take() {
-                change.path = engine.relative_path_of(&scope, &id).await;
+                // A drive-relative path in a library lacks the mount's shortcut prefix.
+                if scope.collection == engine.account.drive.id {
+                    change.path = engine.relative_path_of(scope, &id).await;
+                }
             }
         }
         // The same treatment for saves that failed. A create carries its own
@@ -657,26 +986,33 @@ impl Manager {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        for change in &mut failed {
+        for (scope, change) in &mut failed {
             if let Some(id) = change.path.take() {
                 // What the cloud has instead. A conflict says somebody else got
                 // there first and, until this, said nothing else; choosing
                 // between your version and theirs without being told anything
                 // about theirs is a guess, not a choice.
-                if let Ok(node) = engine.node(&scope, &id).await {
+                if let Ok(node) = engine.node(scope, &id).await {
                     if change.name.is_empty() {
                         change.name = node.name.clone();
                     }
                     change.instead = Some(describe_remote(&node));
+                } else if change.name.is_empty() {
+                    // Same fallback as the local activity row when the library
+                    // is no longer reachable and its index has no name.
+                    change.name = id.clone();
                 }
-                change.path = engine.relative_path_of(&scope, &id).await;
+                // A drive-relative path in a library lacks the mount's shortcut prefix.
+                if scope.collection == engine.account.drive.id {
+                    change.path = engine.relative_path_of(scope, &id).await;
+                }
             }
         }
         Ok(crate::RecentReply {
             remote,
-            local,
-            stuck,
-            failed,
+            local: local.into_iter().map(|(_, row)| row).collect(),
+            stuck: stuck.into_iter().map(|(_, row)| row).collect(),
+            failed: failed.into_iter().map(|(_, row)| row).collect(),
             refusal: None,
         })
     }
@@ -690,7 +1026,9 @@ impl Manager {
             [one] => Ok(one.account_id.clone()),
             [] if label.is_empty() => bail!("no accounts are configured"),
             [] => bail!("no account is labelled {label:?}"),
-            _ => bail!("more than one account is configured; name one with --label"),
+            _ => bail!(
+                "multiple accounts are configured. Specify the account label as shown in the command help"
+            ),
         }
     }
     /// What every running account is working on right now, by account id.
@@ -721,7 +1059,9 @@ impl Manager {
             [one] => *one,
             [] if label.is_empty() => bail!("no accounts are configured"),
             [] => bail!("no account is labelled {label:?}"),
-            _ => bail!("more than one account is configured; name one with --label"),
+            _ => bail!(
+                "multiple accounts are configured. Specify the account label as shown in the command help"
+            ),
         };
         let id = account.account_id.clone();
         let mounted = account.mounted;
@@ -735,6 +1075,143 @@ impl Manager {
         })
     }
 
+    async fn selected_pin_engine(
+        &self,
+        selected: &crate::SelectedPinRequest,
+    ) -> Result<Arc<Engine>> {
+        let engine = self.engine(&selected.label).await?;
+        let account = &engine.account;
+        anyhow::ensure!(
+            !selected.label.is_empty()
+                && selected.label == account.label
+                && selected.account == account.id
+                && selected.provider == engine.provider.provider_id()
+                && selected.drive == account.drive.id
+                && selected.root == account.root_id
+                && selected.mount == account.mount_path
+                && !engine.cancel.is_cancelled(),
+            "connection changed, select the file or folder again"
+        );
+        anyhow::ensure!(
+            !self.recovery_only,
+            "offline actions unavailable during recovery"
+        );
+        self.check_selected_mount(&engine, &selected.path).await?;
+        Ok(engine)
+    }
+
+    async fn check_selected_mount(&self, engine: &Engine, path: &str) -> Result<()> {
+        self.check_selected_paths(engine, std::iter::once(path))
+            .await
+    }
+
+    async fn check_selected_paths<'a>(
+        &self,
+        engine: &Engine,
+        paths: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let account = &engine.account;
+        let status = self.status.read().await;
+        for path in paths {
+            // A newly mounted child may now own this path even when every
+            // field of the parent connection is unchanged.
+            let target = account.mount_path.join(path);
+            let mut matches = status.iter().filter(|row| {
+                row.mounted
+                    && (row.label == account.label
+                        || row.account_id == account.id
+                        || (row.mount_path.starts_with(&account.mount_path)
+                            && target.starts_with(&row.mount_path)))
+            });
+            anyhow::ensure!(
+                matches
+                    .next()
+                    .is_some_and(|row| row.recovery_only == self.recovery_only
+                        && row.label == account.label
+                        && row.account_id == account.id
+                        && row.provider == engine.provider.provider_id()
+                        && row.drive_id == account.drive.id
+                        && row.root_id == account.root_id
+                        && row.mount_path == account.mount_path)
+                    && matches.next().is_none(),
+                "mount changed, select the file or folder again"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn check_writable_mount(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> Result<()> {
+        let current = self.engine(&engine.account.label).await?;
+        anyhow::ensure!(
+            !self.recovery_only
+                && !engine.cancel.is_cancelled()
+                && Arc::ptr_eq(engine, &current)
+                && self
+                    .writers
+                    .read()
+                    .await
+                    .get(&engine.account.id)
+                    .is_some_and(|writer| writer.belongs_to(engine)),
+            "writable mount changed"
+        );
+        self.check_selected_mount(engine, path).await
+    }
+
+    pub(crate) async fn apply_selected_pin(
+        &self,
+        selected: crate::SelectedPinRequest,
+        unpin: bool,
+    ) -> Result<crate::PinReply> {
+        anyhow::ensure!(
+            selected
+                .path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+                && !selected.path.contains('\0'),
+            "invalid path inside the selected mount"
+        );
+        let engine = self.selected_pin_engine(&selected).await?;
+        let request = crate::PinRequest {
+            label: selected.label.clone(),
+            path: Some(selected.path.clone()),
+            recursive: selected.recursive,
+            ..Default::default()
+        };
+        let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        let (scope, node) = if let Some(control) = &writer {
+            anyhow::ensure!(control.belongs_to(&engine), "mount changed");
+            if unpin {
+                control
+                    .resolve_visible_path(&engine, &selected.path)
+                    .await?
+            } else {
+                control.resolve_pin_path(&engine, &selected.path).await?
+            }
+        } else {
+            engine.resolve_request(&request).await?
+        };
+        // Path resolution may await the provider. Never transfer an action to
+        // a replacement engine, even if it has the same configuration.
+        let current = self.selected_pin_engine(&selected).await?;
+        let same_mode = match self.writers.read().await.get(&engine.account.id) {
+            Some(control) => writer.is_some() && control.belongs_to(&engine),
+            None => writer.is_none(),
+        };
+        anyhow::ensure!(
+            Arc::ptr_eq(&current, &engine) && same_mode && !engine.cancel.is_cancelled(),
+            "mount changed"
+        );
+        if unpin {
+            engine.apply_unpin_resolved(scope, node).await
+        } else {
+            engine.apply_pin_resolved(&request, scope, node).await
+        }
+    }
+
     /// Apply pin controls against the namespace visible through the mount.
     /// Writable accounts can retain a natural local name after the provider has
     /// assigned an ID-qualified projection, so their paths must pass through the
@@ -744,6 +1221,7 @@ impl Manager {
         if let Some(path) = request.path.as_deref() {
             let control = { self.writers.read().await.get(&engine.account.id).cloned() };
             if let Some(control) = control {
+                anyhow::ensure!(control.belongs_to(&engine), "mount changed");
                 return match control.resolve_pin_path(&engine, path).await {
                     Ok((scope, node)) => engine.apply_pin_resolved(request, scope, node).await,
                     Err(error) => Ok(crate::PinReply {
@@ -754,6 +1232,16 @@ impl Manager {
             }
         }
         engine.apply_pin_request(request).await
+    }
+
+    pub(crate) async fn unpin_recorded(
+        &self,
+        request: &crate::RecordedPinRequest,
+    ) -> Result<crate::PinReply> {
+        self.engine(&request.label)
+            .await?
+            .unpin_recorded(request)
+            .await
     }
 
     pub async fn apply_unpin_request(
@@ -778,6 +1266,114 @@ impl Manager {
         engine.apply_unpin_request(request).await
     }
 
+    pub(crate) async fn item_access(
+        &self,
+        request: &crate::item_access::ItemAccessRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<crate::item_access::ItemAccessReply> {
+        let engine = self.engine(&request.label).await?;
+        anyhow::ensure!(
+            engine.account.label == request.label,
+            "connection label changed"
+        );
+        // A label can move to another account between the source and
+        // destination. Stop before resolving any path on that connection.
+        anyhow::ensure!(
+            request
+                .expected_engine
+                .is_none_or(|id| !id.is_nil() && id == engine.instance)
+                && !engine.cancel.is_cancelled(),
+            "connection changed during access check"
+        );
+        if let Some(selected) = &request.selection {
+            let account = &engine.account;
+            anyhow::ensure!(
+                selected.account == account.id
+                    && selected.drive == account.drive.id
+                    && selected.root == account.root_id
+                    && selected.mount.as_os_str() == account.mount_path.as_os_str()
+                    && engine.provider.provider_id() == "onedrive",
+                "connection changed, select the file or folder again"
+            );
+        }
+        self.check_selected_mount(&engine, &request.path).await?;
+        let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        let mut selection = if let Some(writer) = writer {
+            Some(crate::filesystem::AccessSelection::resolve(writer, &engine, &request.path).await?)
+        } else {
+            None
+        };
+        let visible = selection.as_ref().map(|selected| selected.visible.clone());
+        let links = selection
+            .as_ref()
+            .map(|selected| selected.links.clone())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            request.expected_item.is_none()
+                || (request.groups && request.expected_engine.is_some()),
+            "item comparison requires a group inquiry on the original connection"
+        );
+        let groups = request.groups.then(|| crate::item_access::GroupInquiry {
+            deadline: deadline - std::time::Duration::from_millis(100),
+            expected_item: request.expected_item.as_deref(),
+        });
+        let mut reply = engine
+            .inspect_item(&request.path, visible, links, groups)
+            .await?;
+        if reply.folder_scope.is_some()
+            && let Some(selected) = &selection
+        {
+            reply.failed_creation_permission = selected.failed_creation_permission().await?;
+        }
+        reply.pending_local_changes = self
+            .recheck_access(&engine, &request.path, selection.as_mut())
+            .await?;
+        if reply.pending_local_changes
+            && let Some(file) = reply.target.take()
+        {
+            // Withhold the checked identity even from clients that predate
+            // this flag. The diagnostic can still compare destination roles.
+            reply.move_source = Some(crate::item_access::MoveSource {
+                path: file.path,
+                scope: file.scope,
+            });
+        }
+        reply.inquiry = Some(Box::new(request.clone()));
+        Ok(reply)
+    }
+
+    /// Revalidate the selection and report any outstanding local changes.
+    pub(crate) async fn recheck_access(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        mut selection: Option<&mut crate::filesystem::AccessSelection>,
+    ) -> Result<bool> {
+        let pending = if let Some(selected) = selection.as_mut() {
+            selected.recheck(engine, path).await?;
+            selected.pending_item_changes().await?
+        } else {
+            false
+        };
+        let current = self.engine(&engine.account.label).await?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&current, engine) && !engine.cancel.is_cancelled(),
+            "connection changed during access check"
+        );
+        self.check_selected_mount(engine, path).await?;
+        let writers = self.writers.read().await;
+        anyhow::ensure!(
+            match (writers.get(&engine.account.id), selection) {
+                (Some(writer), Some(selected)) =>
+                    !self.recovery_only && selected.still_current(writer),
+                (None, None) => true,
+                _ => false,
+            },
+            "mount mode or local selection changed during access check"
+        );
+        Ok(pending)
+    }
+
     pub async fn path_states(
         &self,
         label: &str,
@@ -793,6 +1389,47 @@ impl Manager {
         cached: bool,
     ) -> Result<Vec<crate::PathState>> {
         let engine = self.engine(label).await?;
+        self.engine_path_states(&engine, paths, cached).await
+    }
+
+    pub(crate) async fn selected_path_states(
+        &self,
+        selection: &crate::SelectedMountRequest,
+        paths: &[String],
+        cached: bool,
+    ) -> Result<Vec<crate::PathState>> {
+        anyhow::ensure!(
+            (cached || !self.recovery_only)
+                && !paths.is_empty()
+                && paths.len() <= crate::PATHS_PER_REQUEST
+                && paths.iter().all(|path| path.is_empty()
+                    || (!path.contains('\0')
+                        && path.split('/').all(|part| !matches!(part, "" | "." | "..")))),
+            "invalid path selection"
+        );
+        let engine = self.engine(&selection.label).await?;
+        Self::check_connection(&engine, selection)?;
+        self.check_selected_paths(&engine, paths.iter().map(String::as_str))
+            .await?;
+        let states = self.engine_path_states(&engine, paths, cached).await?;
+        // Never look up the data by label a second time. Revalidate only
+        // after all reads finish, including changes to nested mounts.
+        anyhow::ensure!(
+            Arc::ptr_eq(&engine, &self.engine(&selection.label).await?)
+                && !engine.cancel.is_cancelled(),
+            "connection changed"
+        );
+        self.check_selected_paths(&engine, paths.iter().map(String::as_str))
+            .await?;
+        Ok(states)
+    }
+
+    async fn engine_path_states(
+        &self,
+        engine: &Arc<Engine>,
+        paths: &[String],
+        cached: bool,
+    ) -> Result<Vec<crate::PathState>> {
         let control = { self.writers.read().await.get(&engine.account.id).cloned() };
         let Some(control) = control else {
             return if cached {
@@ -801,12 +1438,13 @@ impl Manager {
                 engine.path_states(paths).await
             };
         };
+        anyhow::ensure!(control.belongs_to(engine), "mount changed");
         let mut resolved = Vec::with_capacity(paths.len());
         for path in paths {
             resolved.push((
                 path.clone(),
                 control
-                    .resolve_visible_path_mode(&engine, path, cached)
+                    .resolve_visible_path_mode(engine, path, cached)
                     .await
                     .map_err(|error| error.to_string()),
             ));
@@ -816,6 +1454,7 @@ impl Manager {
 }
 struct Running {
     config: Account,
+    write_factory: Option<WriteFactory>,
     engine: Arc<Engine>,
     session: Option<CloudSession>,
     /// Present only for a mount that carries a write grant. Drained before the
@@ -1002,9 +1641,23 @@ impl Manager {
                                 }
                                 running.insert(account.id.clone(), active);
                             }
-                            Err(_) => {
-                                launch_errors
-                                    .insert(account.id.clone(), "account_start_failed".to_string());
+                            Err(error) => {
+                                // Only typed version refusals justify downgrade advice.
+                                // Never pass a provider error or a local path to status.
+                                let code = if matches!(
+                                    error.downcast_ref::<cirrove_store::StoreError>(),
+                                    Some(cirrove_store::StoreError::SchemaVersion)
+                                ) {
+                                    "newer_metadata_schema"
+                                } else if matches!(
+                                    error.downcast_ref::<crate::journal::JournalError>(),
+                                    Some(crate::journal::JournalError::Schema)
+                                ) {
+                                    "newer_journal_schema"
+                                } else {
+                                    "account_start_failed"
+                                };
+                                launch_errors.insert(account.id.clone(), code.to_string());
                             }
                         }
                     }
@@ -1015,6 +1668,7 @@ impl Manager {
                     let mut statuses = vec![];
                     for account in &settings.accounts {
                         let mut status = AccountStatus {
+                            writable_mount: Some(false),
                             local_recovery: false,
                             recovery_only: self.recovery_only,
                             wastebasket: None,
@@ -1113,7 +1767,7 @@ impl Manager {
                                             let writable = prepare_write(
                                                 &active.engine,
                                                 &state,
-                                                writes.as_ref().filter(|_| !self.recovery_only),
+                                                active.write_factory.as_ref(),
                                             )
                                             .await?;
                                             if writable.is_none() && !self.recovery_only {
@@ -1147,6 +1801,17 @@ impl Manager {
                                         Some("mount observation unavailable".into());
                                 }
                             }
+                            status.writable_mount = Some(
+                                status.mounted
+                                    && account.enabled
+                                    && !self.recovery_only
+                                    && active.session.is_some()
+                                    && active.mount_error.is_none()
+                                    && !active.engine.cancel.is_cancelled()
+                                    && active.engine.account.access
+                                        == cirrove_auth::AccessMode::ReadWrite
+                                    && active.writers.is_some(),
+                            );
                             status.local_recovery = account.enabled
                                 && !active.engine.cancel.is_cancelled()
                                 && (active.engine.account.access
@@ -1201,8 +1866,13 @@ impl Manager {
 
                             status.wastebasket = active.engine.wastebasket().await;
 
-                            status.state =
-                                account_state(active.mount_error.as_deref(), &status.feeds);
+                            status.state = account_state(
+                                active.mount_error.as_deref(),
+                                &status.feeds,
+                                (status.mounted
+                                    && status.provider == cirrove_onedrive::PROVIDER_ID)
+                                    .then_some(status.drive_id.as_str()),
+                            );
                         }
                         statuses.push(status);
                     }
@@ -1243,22 +1913,19 @@ impl Manager {
         // Resolve the read provider using the original grant/session. Only the
         // in-memory engine policy is restricted; Running.config stays desired.
         let owned = factory.owns_icloud_session(&account.registration, recovery_only);
-        let (graph, owner) = if owned {
+        let writes = writes.filter(|_| !recovery_only).cloned();
+        let (graph, owner, write_factory) = if owned {
             let directory = state.join("accounts").join(&account.id);
             crate::private_dir(&directory)?;
             let owner = Arc::new(crate::accounts::account_lock(&directory)?);
             (
                 crate::accounts::provider_with_owned_state(&account, &state, owner.clone())?,
                 Some(owner),
+                writes,
             )
         } else {
-            let graph = match factory {
-                ProviderSelection::ConfiguredOwned => {
-                    crate::accounts::provider_with_state(&account, &state)?
-                }
-                ProviderSelection::Injected(factory) => factory(&account)?,
-            };
-            (graph, None)
+            let (graph, write_factory) = factory.mount_providers(&account, &state, writes)?;
+            (graph, None, write_factory)
         };
         let mut effective = account.clone();
         if recovery_only {
@@ -1270,8 +1937,7 @@ impl Manager {
         };
         // The grant selects write mode; ownership and the index must exist
         // before a factory can resolve identities or retain operation state.
-        let writable = match prepare_write(&engine, &state, writes.filter(|_| !recovery_only)).await
-        {
+        let writable = match prepare_write(&engine, &state, write_factory.as_ref()).await {
             Ok(prepared) => prepared,
             Err(error) => {
                 engine.stop().await;
@@ -1296,6 +1962,7 @@ impl Manager {
         };
         Ok(Running {
             config: account,
+            write_factory,
             engine,
             session,
             writers,
@@ -1365,8 +2032,8 @@ async fn mount_checked(
 /// FUSE session can remain mounted with ENOTCONN after its process has exited.
 /// Detach only that exact account's disconnected mount; never a live/foreign one.
 async fn recover_disconnected_mount(account: &Account) -> Result<()> {
-    let mounts = tokio::fs::read_to_string("/proc/self/mountinfo").await?;
-    let Some((kind, source)) = mount_record_at(&mounts, &account.mount_path) else {
+    let mounts = tokio::fs::read("/proc/self/mountinfo").await?;
+    let Some((kind, source)) = mount_record_at_bytes(&mounts, &account.mount_path)? else {
         return Ok(());
     };
     if kind != "fuse.cirrove" || source != format!("cirrove:{}", account.id) {
@@ -1410,17 +2077,17 @@ pub fn validate_mount_directory(path: &Path) -> Result<()> {
     {
         bail!("mount path must be absolute and normalized");
     }
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+    let mounts = std::fs::read("/proc/self/mountinfo")?;
     // Reject mounts at or below this path, including other cloud clients. No
     // filesystem probes into a potentially stalled foreign FUSE filesystem.
-    if mount_at(&mounts, path).is_some() {
+    if mount_at_bytes(&mounts, path)?.is_some() {
         bail!("mount path is already mounted");
     }
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
         if current != path
-            && mount_at(&mounts, &current).is_some_and(|kind| kind.starts_with("fuse"))
+            && mount_at_bytes(&mounts, &current)?.is_some_and(|kind| kind.starts_with("fuse"))
         {
             bail!("mount path cannot be inside another FUSE mount");
         }
@@ -1438,23 +2105,41 @@ pub fn validate_mount_directory(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn mount_at_bytes(mounts: &[u8], path: &Path) -> Result<Option<String>> {
+    Ok(mount_record_at_bytes(mounts, path)?.map(|(kind, _)| kind))
+}
+fn mount_record_at_bytes(mounts: &[u8], path: &Path) -> Result<Option<(String, String)>> {
+    for line in mounts.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let (target, fs_type, fs_source) = crate::accounts::parse_mountinfo_line(line)?;
+        if target == path {
+            return Ok(Some((
+                String::from_utf8_lossy(fs_type).into_owned(),
+                String::from_utf8_lossy(fs_source).into_owned(),
+            )));
+        }
+    }
+    Ok(None)
+}
+#[cfg(test)]
 fn mount_at<'a>(mounts: &'a str, path: &Path) -> Option<&'a str> {
     mount_record_at(mounts, path).map(|(kind, _)| kind)
 }
 fn mount_record_at<'a>(mounts: &'a str, path: &Path) -> Option<(&'a str, &'a str)> {
-    let encoded = path
-        .to_string_lossy()
-        .replace('\\', "\\134")
-        .replace(' ', "\\040")
-        .replace('\t', "\\011")
-        .replace('\n', "\\012");
-    mounts.lines().find_map(|line| {
-        let (fields, filesystem) = line.split_once(" - ")?;
-        if fields.split_whitespace().nth(4) != Some(encoded.as_str()) {
+    mounts.as_bytes().split(|&b| b == b'\n').find_map(|line| {
+        if line.is_empty() {
             return None;
         }
-        let mut parts = filesystem.split_whitespace();
-        Some((parts.next()?, parts.next()?))
+        let (target, fs_type, fs_source) = crate::accounts::parse_mountinfo_line(line).ok()?;
+        if target != path {
+            return None;
+        }
+        Some((
+            std::str::from_utf8(fs_type).ok()?,
+            std::str::from_utf8(fs_source).ok()?,
+        ))
     })
 }
 #[cfg(test)]
@@ -1462,6 +2147,22 @@ fn mount_record_at<'a>(mounts: &'a str, path: &Path) -> Option<(&'a str, &'a str
 mod tests {
     use super::*;
     use crate::engine::FeedHealth;
+
+    #[tokio::test]
+    async fn ambiguous_account_does_not_prescribe_an_invalid_label_flag() {
+        let manager = Manager::default();
+        for label in ["first", "second"] {
+            manager.status.write().await.push(AccountStatus {
+                label: label.into(),
+                ..Default::default()
+            });
+        }
+        let Err(error) = manager.engine("").await else {
+            panic!("selected an ambiguous account")
+        };
+        assert!(error.to_string().contains("label"));
+        assert!(!error.to_string().contains("with --label"));
+    }
 
     #[test]
     fn owned_poll_selection_limits_writeback_to_normal_configured_icloud() {
@@ -1652,10 +2353,15 @@ mod tests {
         let fs = CloudFs::new_experimental_writable(engine.clone(), Arc::new(Mutex::new(journal)))
             .await
             .unwrap();
-        let manager = Manager::default();
+        let manager = Arc::new(Manager::default());
         manager.status.write().await.push(AccountStatus {
             account_id: account.id.clone(),
             label: account.label.clone(),
+            mounted: true,
+            provider: "onedrive".into(),
+            drive_id: account.drive.id.clone(),
+            root_id: account.root_id.clone(),
+            mount_path: account.mount_path.clone(),
             ..Default::default()
         });
         manager
@@ -1667,7 +2373,7 @@ mod tests {
             .writers
             .write()
             .await
-            .insert(account.id, fs.write_control().unwrap());
+            .insert(account.id.clone(), fs.write_control().unwrap());
         let request = crate::PinRequest {
             label: account.label,
             item: None,
@@ -1676,11 +2382,45 @@ mod tests {
             bytes: None,
         };
 
+        let service = Some(manager.clone());
+        let selected = serde_json::json!({
+            "account":account.id, "label":request.label, "provider":"onedrive",
+            "drive":account.drive.id, "root":account.root_id, "mount":account.mount_path,
+            "path":request.path, "recursive":false
+        });
+        // The label alone still refers to a valid engine. A mismatched
+        // selection must stop before resolving a path or reserving space.
+        for (field, stale) in [
+            ("account", "old-id"),
+            ("provider", "other"),
+            ("label", ""),
+            ("drive", "another"),
+            ("root", "another"),
+            ("mount", "/previous"),
+            ("path", "../other"),
+            ("path", "/outside"),
+        ] {
+            let mut changed = selected.clone();
+            changed[field] = stale.into();
+            let reply = crate::handle_control("pin-selected", &changed.to_string(), &service)
+                .await
+                .unwrap();
+            assert!(!reply.accepted && reply.refusal.is_some());
+            assert!(engine.pin_status().await.unwrap().is_empty());
+            assert_eq!(provider.lookups.load(Ordering::SeqCst), 0);
+        }
+
         // Pin the latest selected remote version, then re-pin those same kept
         // bytes offline without making a gratuitous metadata request.
         for offline in [false, true] {
             provider.offline.store(offline, Ordering::SeqCst);
-            let reply = manager.apply_pin_request(&request).await.unwrap();
+            let reply = if offline {
+                manager.apply_pin_request(&request).await.unwrap()
+            } else {
+                crate::handle_control("pin-selected", &selected.to_string(), &service)
+                    .await
+                    .unwrap()
+            };
             assert!(reply.accepted, "{:?}", reply.refusal);
             let id = reply.job.unwrap();
             tokio::time::timeout(Duration::from_secs(3), async {
@@ -1699,6 +2439,132 @@ mod tests {
             assert_eq!(pins[0].resident, reply.reserved);
             assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
         }
+        // A badge for the wrong connection can also reverse the offered
+        // offline action. Exercise the wire request with the engine offline.
+        let socket = temp.path().join("run/control.sock");
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(crate::serve_managed(
+            temp.path().join("control.db"),
+            socket.clone(),
+            stop.clone(),
+            service.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !socket.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut identity = selected.clone();
+        identity.as_object_mut().unwrap().remove("recursive");
+        identity.as_object_mut().unwrap().remove("path");
+        let lookup = serde_json::json!({"selection":identity, "paths":[request.path]});
+        let ask = |body: serde_json::Value| {
+            crate::request::<_, crate::PathsReply>(
+                &socket,
+                "paths-selected",
+                Some(body),
+                "offline badges",
+            )
+        };
+        let current = ask(lookup.clone()).await.unwrap();
+        assert!(current.refusal.is_none());
+        assert_eq!(current.states.len(), 1);
+        assert_eq!(current.states[0].pinned.as_deref(), Some("direct"));
+        let cached = |body: serde_json::Value| {
+            crate::request::<_, crate::PathsReply>(
+                &socket,
+                "paths-cached-selected",
+                Some(body),
+                "cached badges",
+            )
+        };
+        let local = cached(lookup.clone()).await.unwrap();
+        assert!(local.refusal.is_none());
+        assert_eq!(local.states.len(), 1);
+        assert_eq!(local.states[0].pinned.as_deref(), Some("direct"));
+        for bad in ["../other", "/outside", "Nested//file", "foo/./x", "x\0"] {
+            let mut stale = lookup.clone();
+            stale["paths"] = serde_json::json!([request.path, bad]);
+            let local = cached(stale.clone()).await.unwrap();
+            assert!(local.refusal.is_some() && local.states.is_empty());
+            let reply = ask(stale).await.unwrap();
+            assert!(reply.refusal.is_some() && reply.states.is_empty());
+        }
+        for field in ["account", "provider", "label", "drive", "root", "mount"] {
+            let mut stale = lookup.clone();
+            stale["selection"][field] = "changed".into();
+            let local = cached(stale.clone()).await.unwrap();
+            assert!(local.refusal.is_some() && local.states.is_empty());
+            let reply = ask(stale).await.unwrap();
+            assert!(
+                reply.refusal.is_some() && reply.states.is_empty(),
+                "{field}"
+            );
+            let mut changed = selected.clone();
+            changed[field] = "changed".into();
+            let reply = crate::handle_control("unpin-selected", &changed.to_string(), &service)
+                .await
+                .unwrap();
+            assert!(!reply.accepted && reply.refusal.is_some());
+            assert_eq!(engine.pin_status().await.unwrap().len(), 1);
+        }
+        // Keep the engine alive while withdrawing the mount. Neither action
+        // may act on a selection that no longer describes the visible mount.
+        for change in [
+            "unmounted",
+            "recovery",
+            "root",
+            "path",
+            "child",
+            "duplicate",
+        ] {
+            let original = manager.status.read().await[0].clone();
+            {
+                let mut status = manager.status.write().await;
+                match change {
+                    "unmounted" => status[0].mounted = false,
+                    "recovery" => status[0].recovery_only = true,
+                    "root" => status[0].root_id = "other".into(),
+                    "path" => status[0].mount_path = temp.path().join("new"),
+                    _ => {
+                        let mut other = original.clone();
+                        other.label = "second".into();
+                        other.mount_path = original.mount_path.join("Nested");
+                        if change == "child" {
+                            other.account_id = "second-id".into();
+                        } else {
+                            other.mount_path = temp.path().join("other");
+                        }
+                        status.push(other);
+                    }
+                }
+            }
+            let reply = ask(lookup.clone()).await.unwrap();
+            assert!(
+                reply.refusal.is_some() && reply.states.is_empty(),
+                "{change}"
+            );
+            for verb in ["pin-selected", "unpin-selected"] {
+                let reply = crate::handle_control(verb, &selected.to_string(), &service)
+                    .await
+                    .unwrap();
+                assert!(
+                    !reply.accepted && reply.refusal.is_some(),
+                    "{verb} accepted {change}"
+                );
+            }
+            *manager.status.write().await = vec![original];
+        }
+        stop.cancel();
+        server.await.unwrap().unwrap();
+        let reply = crate::handle_control("unpin-selected", &selected.to_string(), &service)
+            .await
+            .unwrap();
+        assert!(reply.accepted && reply.refusal.is_none());
+        assert!(engine.pin_status().await.unwrap().is_empty());
+        assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
     }
 
     fn feed(state: &str) -> FeedHealth {
@@ -1712,6 +2578,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unavailable_linked_feed_keeps_the_primary_drive_distinct() {
+        let primary = Some("collection-ready");
+        let feeds = [feed("unavailable"), feed("ready")];
+        assert_eq!(
+            account_state(None, &feeds, primary),
+            "linked_updates_unavailable"
+        );
+        assert_eq!(
+            account_state(Some("mount failed"), &feeds, primary),
+            "mount failed"
+        );
+        for other in [None, Some("collection-unavailable"), Some("absent")] {
+            assert_eq!(account_state(None, &feeds, other), "updating_or_offline");
+        }
+        for state in ["offline", "throttled", "indexing", "sign_in_required"] {
+            let mixed = [feed("ready"), feed("unavailable"), feed(state)];
+            let expected = if state == "sign_in_required" {
+                state
+            } else {
+                "updating_or_offline"
+            };
+            assert_eq!(account_state(None, &mixed, primary), expected);
+        }
+        assert_eq!(account_state(None, &[feed("ready")], primary), "ready");
+    }
+
     /// The state a user can act on must not be hidden by a noisier one.
     ///
     /// An account with two collections is ordinary -- a personal drive and a
@@ -1723,20 +2616,20 @@ mod tests {
     #[test]
     fn a_feed_needing_sign_in_is_not_hidden_by_one_that_is_merely_offline() {
         assert_eq!(
-            account_state(None, &[feed("offline"), feed("sign_in_required")]),
+            account_state(None, &[feed("offline"), feed("sign_in_required")], None),
             "sign_in_required"
         );
         assert_eq!(
-            account_state(None, &[feed("sign_in_required"), feed("ready")]),
+            account_state(None, &[feed("sign_in_required"), feed("ready")], None),
             "sign_in_required",
             "a healthy second collection must not vouch for the one that is not"
         );
         assert_eq!(
-            account_state(None, &[feed("ready"), feed("throttled")]),
+            account_state(None, &[feed("ready"), feed("throttled")], None),
             "updating_or_offline"
         );
         assert_eq!(
-            account_state(None, &[feed("ready"), feed("ready")]),
+            account_state(None, &[feed("ready"), feed("ready")], None),
             "ready"
         );
     }
@@ -1745,16 +2638,17 @@ mod tests {
     /// is not a connection problem.
     #[test]
     fn a_mount_error_outranks_the_feeds_and_no_feeds_is_starting() {
-        assert_eq!(account_state(None, &[]), "starting");
+        assert_eq!(account_state(None, &[], None), "starting");
         assert_eq!(
-            account_state(Some("mount point is not empty"), &[feed("ready")]),
+            account_state(Some("mount point is not empty"), &[feed("ready")], None),
             "mount point is not empty",
             "a mount that could not be made must say so rather than report the feeds behind it"
         );
         assert_eq!(
             account_state(
                 Some("mount point is not empty"),
-                &[feed("sign_in_required")]
+                &[feed("sign_in_required")],
+                None
             ),
             "mount point is not empty"
         );
@@ -1785,6 +2679,30 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(path.join("local.txt")).unwrap(),
             "preserve"
+        );
+    }
+    #[test]
+    fn mount_record_at_detects_empty_source_mounts() {
+        let mounts = "45 25 0:50 / /home/alice/Cloud/ForeignTmpfs rw,relatime - tmpfs  rw\n";
+        assert_eq!(
+            mount_record_at(mounts, Path::new("/home/alice/Cloud/ForeignTmpfs")),
+            Some(("tmpfs", ""))
+        );
+        assert_eq!(
+            mount_record_at_bytes(
+                mounts.as_bytes(),
+                Path::new("/home/alice/Cloud/ForeignTmpfs")
+            )
+            .unwrap(),
+            Some(("tmpfs".into(), String::new()))
+        );
+        assert!(
+            mount_record_at_bytes(
+                b"malformed line\n",
+                Path::new("/home/alice/Cloud/ForeignTmpfs")
+            )
+            .is_err(),
+            "malformed mountinfo lines must fail closed instead of pretending nothing is mounted"
         );
     }
 }

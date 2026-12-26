@@ -636,6 +636,41 @@ impl UploadJournal {
     ) -> Result<Option<NamespaceObject>> {
         by_remote(&self.db, scope, item)
     }
+    /// A working edit may not have a queue entry yet. A sealed save may
+    /// already have cleared the dirty bit while still awaiting a receipt.
+    pub(crate) fn pending_item_changes(&self, scope: &Scope, item: &str) -> Result<bool> {
+        if scope.account != self.account {
+            return Err(JournalError::Account);
+        }
+        let queued: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM write_resources r JOIN write_queue q ON q.id=r.id
+             WHERE r.resource=?1 AND q.complete=0)",
+            [mutations::item_key(scope, item)?],
+            |row| row.get(0),
+        )?;
+        if queued {
+            return Ok(true);
+        }
+        let Some(object) = self.namespace_by_remote(scope, item)? else {
+            return Ok(false);
+        };
+        if let Some(id) = object.working_file
+            && self.working_file(id)?.dirty
+        {
+            return Ok(true);
+        }
+        // A successor queued under a local identity can acquire its remote
+        // binding later. Follow the object's own chain as well.
+        if let Some(id) = object.latest {
+            return Ok(self.db.query_row(
+                "SELECT complete=0 FROM write_queue WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )?);
+        }
+        Ok(false)
+    }
+
     /// Establish local identity for a file without reading or reserving its bytes.
     /// The caller obtains version-checked metadata, outside the journal lock.
     pub fn observe_namespace_file(&mut self, scope: Scope, node: Node) -> Result<NamespaceObject> {

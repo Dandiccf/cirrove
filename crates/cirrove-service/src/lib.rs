@@ -8,6 +8,7 @@ pub mod engine;
 pub mod events;
 pub mod filesystem;
 pub mod icloud_writes;
+pub mod item_access;
 pub mod jobs;
 pub mod journal;
 pub mod manager;
@@ -168,8 +169,8 @@ pub struct PinRequest {
     pub path: Option<String>,
     #[serde(default)]
     pub recursive: bool,
-    /// Bytes to reserve. `None` means the daemon decides from what it can see,
-    /// which is the only figure that agrees with the walk.
+    /// Minimum reservation in bytes. Files and folders always reserve
+    /// at least the indexed content size plus one checksum per block.
     #[serde(default)]
     pub bytes: Option<u64>,
 }
@@ -456,6 +457,16 @@ pub struct PathsRequest {
     #[serde(default)]
     pub paths: Vec<String>,
 }
+/// A label alone cannot identify the mount a file manager is displaying.
+/// Older services refuse this verb rather than resolving the same relative
+/// name in an unrelated account.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedPathsRequest {
+    selection: SelectedMountRequest,
+    paths: Vec<String>,
+}
+
 /// A directory listing's worth. More is a client that should batch.
 pub const PATHS_PER_REQUEST: usize = 200;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -479,6 +490,9 @@ pub struct PathState {
     /// "kept" from "reserved and not fetched yet". Zero for a folder.
     #[serde(default)]
     pub resident: u64,
+    /// All file bytes are cached, but the pin does not protect this whole revision.
+    #[serde(default)]
+    pub cached_only: bool,
     /// Why there is no state: the path does not exist, or is not indexed and
     /// the provider could not be asked.
     #[serde(default)]
@@ -500,6 +514,69 @@ pub async fn paths(socket: &Path, request: &PathsRequest) -> Result<PathsReply> 
 pub struct DiscardRequest {
     #[serde(default)]
     pub label: String,
+}
+
+/// Account-wide recovery decisions must follow the mount the user saw.
+/// Separate verbs ensure older daemons cannot ignore these fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedMountRequest {
+    pub label: String,
+    pub account: String,
+    pub provider: String,
+    pub drive: String,
+    pub root: String,
+    pub mount: PathBuf,
+}
+
+fn recovery_target(
+    verb: &str,
+    body: &str,
+) -> serde_json::Result<(String, Option<SelectedMountRequest>)> {
+    if verb.ends_with("-selected") {
+        let selection: SelectedMountRequest = serde_json::from_str(body)?;
+        Ok((selection.label.clone(), Some(selection)))
+    } else {
+        let request: DiscardRequest = serde_json::from_str(body)?;
+        Ok((request.label, None))
+    }
+}
+
+pub async fn keep_both_selected(
+    socket: &Path,
+    body: &SelectedMountRequest,
+) -> Result<KeepBothReply> {
+    request(
+        socket,
+        "keep-both-selected",
+        Some(body),
+        "Cirrove keep-both",
+    )
+    .await
+}
+pub async fn retry_stuck_selected(
+    socket: &Path,
+    body: &SelectedMountRequest,
+) -> Result<RetryReply> {
+    request(
+        socket,
+        "retry-stuck-selected",
+        Some(body),
+        "Cirrove retry-stuck",
+    )
+    .await
+}
+pub async fn discard_stuck_selected(
+    socket: &Path,
+    body: &SelectedMountRequest,
+) -> Result<DiscardReply> {
+    request(
+        socket,
+        "discard-stuck-selected",
+        Some(body),
+        "Cirrove discard-stuck",
+    )
+    .await
 }
 
 /// What the daemon did about the stuck changes, and what is left.
@@ -591,19 +668,125 @@ pub async fn delete_permanently(
     .await
 }
 
+/// Read-only snapshot. Passed includes the subset relying on direct ownership.
+/// A separate verb and required fields prevent fallback to the mutating request.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct KeepBothCheck {
+    /// Comparison only. The daemon repeats the checks before queuing copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<[u8; 32]>,
+    pub considered: u64,
+    pub passed: u64,
+    pub owner_fallback: u64,
+    pub add_denied: u64,
+    pub add_unknown: u64,
+    /// The online file and its index entry disagree on the name or parent.
+    #[serde(default)]
+    pub location_mismatch: u64,
+    pub refusal: Option<String>,
+}
+
+impl KeepBothCheck {
+    /// Disjoint counts. Ownership is a subset of passed checks.
+    pub fn other_checks(&self) -> Option<u64> {
+        self.considered
+            .checked_sub(self.passed)?
+            .checked_sub(self.add_denied)?
+            .checked_sub(self.add_unknown)?
+            .checked_sub(self.location_mismatch)
+    }
+}
+
+pub async fn check_keep_both(socket: &Path, label: &str) -> Result<KeepBothCheck> {
+    check_keep_both_request(
+        socket,
+        "keep-both-check",
+        &DiscardRequest {
+            label: label.to_owned(),
+        },
+    )
+    .await
+}
+
+pub async fn check_keep_both_selected(
+    socket: &Path,
+    selection: &SelectedMountRequest,
+) -> Result<KeepBothCheck> {
+    let report = check_keep_both_request(socket, "keep-both-check-selected", selection).await?;
+    anyhow::ensure!(
+        report.passed == 0 || report.revision.is_some(),
+        "update the service to confirm this preview"
+    );
+    Ok(report)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmCopies {
+    selection: SelectedMountRequest,
+    revision: [u8; 32],
+}
+
+/// A distinct verb keeps older services from treating the preview as an
+/// unconditional account-wide request.
+pub async fn confirm_keep_both(
+    socket: &Path,
+    selection: SelectedMountRequest,
+    revision: [u8; 32],
+) -> Result<KeepBothReply> {
+    request(
+        socket,
+        "keep-both-confirm",
+        Some(ConfirmCopies {
+            selection,
+            revision,
+        }),
+        "Cirrove confirm recovery",
+    )
+    .await
+}
+
+async fn check_keep_both_request(
+    socket: &Path,
+    verb: &str,
+    body: &impl Serialize,
+) -> Result<KeepBothCheck> {
+    let report: KeepBothCheck =
+        request(socket, verb, Some(body), "Cirrove keep-both check")
+            .await
+            .map_err(|error| {
+                if error.is::<serde_json::Error>() {
+                    anyhow::anyhow!("Invalid recovery preview reply. Check or update the service. No copies were requested.")
+                } else {
+                    error
+                }
+            })?;
+    if let Some(reason) = &report.refusal {
+        anyhow::bail!("{reason}");
+    }
+    anyhow::ensure!(
+        report.considered <= 1000
+            && report.owner_fallback <= report.passed
+            && report.other_checks().is_some(),
+        "invalid recovery check counts"
+    );
+    Ok(report)
+}
+
 /// What keeping both copies did.
 ///
-/// `considered` is every save the cloud refused; `kept` is how many now have a
-/// copy queued beside the remote version. They differ when a save names an item
-/// the index no longer knows -- the file it was replacing has since been moved
-/// or removed -- and the difference is reported rather than hidden, because the
-/// person is about to be told their work is safe.
+/// The two folder counters cover disjoint subsets of the unqueued saves.
+/// Missing items, timeouts and other failures do not imply a rights decision.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct KeepBothReply {
     #[serde(default)]
     pub kept: u64,
     #[serde(default)]
     pub considered: u64,
+    #[serde(default)]
+    pub add_denied: u64,
+    #[serde(default)]
+    pub add_unknown: u64,
     #[serde(default)]
     pub refusal: Option<String>,
 }
@@ -1138,9 +1321,39 @@ pub async fn stop_job(socket: &Path, body: &StopJobRequest) -> Result<StopJobRep
 pub async fn pin(socket: &Path, body: &PinRequest) -> Result<PinReply> {
     request(socket, "pin", Some(body), "Cirrove pin").await
 }
+/// The chooser and file managers bind offline actions to a mount. Dedicated
+/// verbs prevent older daemons from silently ignoring that selection.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedPinRequest {
+    pub label: String,
+    pub account: String,
+    pub provider: String,
+    pub drive: String,
+    pub root: String,
+    pub mount: PathBuf,
+    pub path: String,
+    pub recursive: bool,
+}
+pub async fn pin_selected(socket: &Path, body: &SelectedPinRequest) -> Result<PinReply> {
+    request(socket, "pin-selected", Some(body), "Cirrove pin").await
+}
 /// Ask the daemon to release a pin and reclaim the space it held.
 pub async fn unpin(socket: &Path, body: &PinRequest) -> Result<PinReply> {
     request(socket, "unpin", Some(body), "Cirrove unpin").await
+}
+/// Exact local identity from status. A separate verb prevents older daemons
+/// from silently discarding the drive and releasing all copies with this ID.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedPinRequest {
+    pub label: String,
+    pub account: String,
+    pub collection: String,
+    pub item: String,
+}
+pub async fn unpin_recorded(socket: &Path, body: &RecordedPinRequest) -> Result<PinReply> {
+    request(socket, "unpin-recorded", Some(body), "Cirrove unpin").await
 }
 async fn request<B: Serialize, R: for<'a> Deserialize<'a>>(
     socket: &Path,
@@ -1185,18 +1398,40 @@ async fn handle_control(
             ..Default::default()
         });
     };
-    let request: PinRequest = match verb {
-        "pin" | "unpin" => serde_json::from_str(body).context("malformed request body")?,
+    let reply = match verb {
+        "pin-selected" | "unpin-selected" => {
+            let request: SelectedPinRequest =
+                serde_json::from_str(body).context("malformed request body")?;
+            manager
+                .apply_selected_pin(request, verb == "unpin-selected")
+                .await
+        }
+        "unpin-recorded" => {
+            let request: RecordedPinRequest =
+                serde_json::from_str(body).context("malformed request body")?;
+            manager.unpin_recorded(&request).await
+        }
+        "pin" | "unpin" => {
+            let request: PinRequest =
+                serde_json::from_str(body).context("malformed request body")?;
+            if request.item.is_some() == request.path.is_some() {
+                return Ok(PinReply {
+                    refusal: Some("specify exactly one item or path".into()),
+                    ..Default::default()
+                });
+            }
+            if verb == "pin" {
+                manager.apply_pin_request(&request).await
+            } else {
+                manager.apply_unpin_request(&request).await
+            }
+        }
         other => {
             return Ok(PinReply {
                 refusal: Some(format!("unknown control request {other:?}")),
                 ..Default::default()
             });
         }
-    };
-    let reply = match verb {
-        "pin" => manager.apply_pin_request(&request).await,
-        _ => manager.apply_unpin_request(&request).await,
     };
     match reply {
         Ok(reply) => Ok(reply),
@@ -1306,11 +1541,19 @@ impl Capabilities {
                 // So a client can ask rather than guess. An older daemon omits
                 // the key and its refusal of the verb is the same answer.
                 ("discard-stuck".to_string(), 1),
+                ("discard-stuck-selected".to_string(), 1),
                 ("paths".to_string(), 1),
                 ("paths-cached".to_string(), 1),
+                ("paths-selected".to_string(), 1),
+                ("paths-cached-selected".to_string(), 1),
                 ("recent".to_string(), 1),
                 ("retry-stuck".to_string(), 1),
+                ("retry-stuck-selected".to_string(), 1),
+                ("keep-both-check".to_string(), 1),
+                ("keep-both-check-selected".to_string(), 1),
+                ("keep-both-confirm".to_string(), 1),
                 ("keep-both".to_string(), 1),
+                ("keep-both-selected".to_string(), 1),
                 ("export-save".to_string(), 1),
                 ("import-native-package".to_string(), 1),
                 ("watch-native-import".to_string(), 1),
@@ -1324,6 +1567,8 @@ impl Capabilities {
                 ("abandon-native-stage".to_string(), 1),
                 ("native-stage-abandonment".to_string(), 1),
                 ("import-native-package-account-binding".to_string(), 1),
+                ("item-access".to_string(), 1),
+                ("delete-checked".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
                 (NEXTCLOUD_WRITES_CAPABILITY.to_string(), 1),
@@ -1490,9 +1735,9 @@ pub async fn serve_managed(
                             // refusal sentence that will be reworded.
                             return write_reply(&mut stream,&Capabilities::current()).await;
                         }
-                        if verb=="discard-stuck" {
-                            let reply=match (serde_json::from_str::<DiscardRequest>(body),&manager) {
-                                (Ok(r),Some(m))=>match m.discard_stuck(&r.label).await {
+                        if matches!(verb,"discard-stuck"|"discard-stuck-selected") {
+                            let reply=match (recovery_target(verb,body),&manager) {
+                                (Ok((label,selection)),Some(m))=>match m.discard_stuck_on(&label,selection.as_ref()).await {
                                     Ok((discarded,remaining))=>DiscardReply{discarded,remaining,refusal:None},
                                     Err(error)=>DiscardReply{refusal:Some(error.to_string()),..Default::default()},
                                 },
@@ -1501,14 +1746,28 @@ pub async fn serve_managed(
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
-                        if verb=="retry-stuck" {
-                            let reply=match (serde_json::from_str::<DiscardRequest>(body),&manager) {
-                                (Ok(r),Some(m))=>match m.retry_stuck(&r.label).await {
+                        if matches!(verb,"retry-stuck"|"retry-stuck-selected") {
+                            let reply=match (recovery_target(verb,body),&manager) {
+                                (Ok((label,selection)),Some(m))=>match m.retry_stuck_on(&label,selection.as_ref()).await {
                                     Ok((queued,conflicts))=>RetryReply{queued,conflicts,refusal:None},
                                     Err(error)=>RetryReply{refusal:Some(error.to_string()),..Default::default()},
                                 },
                                 (Ok(_),None)=>RetryReply{refusal:Some("this service manages no accounts".into()),..Default::default()},
                                 (Err(_),_)=>RetryReply{refusal:Some("malformed request body".into()),..Default::default()},
+                            };
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb=="item-access" {
+                            let reply=item_access::handle(body,manager.as_deref()).await;
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb=="delete-checked" {
+                            let reply=match (serde_json::from_str::<item_access::CheckedDelete>(body),&manager) {
+                                (Ok(r),Some(m)) if r.confirmed => match m.remove_confirmed(&r.label,std::slice::from_ref(&r.target.path),true,Some(&r.target)).await {
+                                    Ok(deletions)=>PermanentDeleteReply{deletions,refusal:None},
+                                    Err(error)=>PermanentDeleteReply{refusal:Some(error.to_string()),..Default::default()},
+                                },
+                                _=>PermanentDeleteReply{refusal:Some("missing confirmation, active account or file identity".into()),..Default::default()},
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
@@ -1671,10 +1930,26 @@ pub async fn serve_managed(
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
-                        if verb=="keep-both" {
-                            let reply=match (serde_json::from_str::<DiscardRequest>(body),&manager) {
-                                (Ok(r),Some(m))=>match m.keep_both(&r.label).await {
-                                    Ok((kept,considered))=>KeepBothReply{kept,considered,refusal:None},
+                        if matches!(verb,"keep-both-check"|"keep-both-check-selected") {
+                            let reply=match (recovery_target(verb,body),&manager) {
+                                (Ok((label,selection)),Some(m))=>m.check_keep_both(&label,selection.as_ref()).await.unwrap_or_else(|error| KeepBothCheck{refusal:Some(error.to_string()),..Default::default()}),
+                                (Ok(_),None)=>KeepBothCheck{refusal:Some("this service manages no accounts".into()),..Default::default()},
+                                (Err(_),_)=>KeepBothCheck{refusal:Some("malformed request body".into()),..Default::default()},
+                            };
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb=="keep-both-confirm" {
+                            let reply=match (serde_json::from_str::<ConfirmCopies>(body),&manager) {
+                                (Ok(r),Some(m))=>m.confirm_keep_both(&r.selection,r.revision).await.unwrap_or_else(|error| KeepBothReply{refusal:Some(error.to_string()),..Default::default()}),
+                                (Ok(_),None)=>KeepBothReply{refusal:Some("this service manages no accounts".into()),..Default::default()},
+                                (Err(_),_)=>KeepBothReply{refusal:Some("malformed request body".into()),..Default::default()},
+                            };
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if matches!(verb,"keep-both"|"keep-both-selected") {
+                            let reply=match (recovery_target(verb,body),&manager) {
+                                (Ok((label,selection)),Some(m))=>match m.keep_both_on(&label,selection.as_ref()).await {
+                                    Ok(reply)=>reply,
                                     Err(error)=>KeepBothReply{refusal:Some(error.to_string()),..Default::default()},
                                 },
                                 (Ok(_),None)=>KeepBothReply{refusal:Some("this service manages no accounts".into()),..Default::default()},
@@ -1690,6 +1965,16 @@ pub async fn serve_managed(
                                 },
                                 (Ok(_),None)=>RecentReply{refusal:Some("this service manages no accounts".into()),..Default::default()},
                                 (Err(_),_)=>RecentReply{refusal:Some("malformed request body".into()),..Default::default()},
+                            };
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb=="paths-selected" || verb=="paths-cached-selected" {
+                            let reply=match (serde_json::from_str::<SelectedPathsRequest>(body),&manager) {
+                                (Ok(r),Some(m))=>match m.selected_path_states(&r.selection,&r.paths,verb=="paths-cached-selected").await {
+                                    Ok(states)=>PathsReply{states,refusal:None},
+                                    Err(_)=>PathsReply{refusal:Some("cannot verify selected paths on this mount".into()),..Default::default()},
+                                },
+                                _=>PathsReply{refusal:Some("selected paths unavailable".into()),..Default::default()},
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
@@ -1824,6 +2109,121 @@ mod tests {
             mount_path: PathBuf::from(format!("/mnt/{label}")),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn item_access_is_read_only_and_fails_closed_without_a_manager() {
+        let (_dir, socket, cancel, task) = serving(None).await;
+        assert_eq!(
+            capabilities(&socket)
+                .await
+                .unwrap()
+                .capabilities
+                .get("item-access"),
+            Some(&1)
+        );
+        let reply = item_access::item_access(
+            &socket,
+            &item_access::ItemAccessRequest {
+                expected_item: None,
+                expected_engine: None,
+                selection: None,
+                groups: false,
+                label: "example".into(),
+                path: "folder/a file.txt".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(reply.refusal.is_some());
+        assert!(!reply.can_ask_to_destroy());
+        assert!(
+            serde_json::from_str::<item_access::ItemAccessRequest>(
+                r#"{"label":"example","path":"file","confirmed":true}"#
+            )
+            .is_err()
+        );
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_verbs_require_the_complete_selected_mount() {
+        let (_dir, socket, cancel, task) = serving(None).await;
+        let caps = capabilities(&socket).await.unwrap();
+        let selection = SelectedMountRequest {
+            label: "Work".into(),
+            account: uuid::Uuid::new_v4().to_string(),
+            provider: "onedrive".into(),
+            drive: "drive".into(),
+            root: "root".into(),
+            mount: "/mnt/work".into(),
+        };
+        assert_eq!(caps.capabilities.get("keep-both-confirm"), Some(&1));
+        for revision in [
+            serde_json::Value::Null,
+            serde_json::json!([1]),
+            serde_json::json!(vec![1; 33]),
+        ] {
+            let body = serde_json::json!({"selection":selection,"revision":revision});
+            let reply = ask(&socket, &format!("keep-both-confirm {body}\n")).await;
+            let parsed: KeepBothReply = serde_json::from_str(&reply).unwrap();
+            assert_eq!(parsed.refusal.as_deref(), Some("malformed request body"));
+        }
+        let absent = confirm_keep_both(&socket, selection.clone(), [1; 32])
+            .await
+            .unwrap();
+        assert_eq!(
+            absent.refusal.as_deref(),
+            Some("this service manages no accounts")
+        );
+        for verb in [
+            "keep-both-check-selected",
+            "keep-both-selected",
+            "retry-stuck-selected",
+            "discard-stuck-selected",
+        ] {
+            assert_eq!(caps.capabilities.get(verb), Some(&1));
+            let complete = serde_json::to_value(&selection).unwrap();
+            for key in [
+                "account", "provider", "drive", "root", "mount", "label", "unknown",
+            ] {
+                let mut invalid = complete.clone();
+                if key == "unknown" {
+                    invalid[key] = true.into();
+                } else {
+                    invalid.as_object_mut().unwrap().remove(key);
+                }
+                let reply = ask(&socket, &format!("{verb} {invalid}\n")).await;
+                let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                assert_eq!(parsed["refusal"], "malformed request body");
+            }
+        }
+        assert_eq!(
+            check_keep_both_selected(&socket, &selection)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "this service manages no accounts"
+        );
+        for refusal in [
+            keep_both_selected(&socket, &selection)
+                .await
+                .unwrap()
+                .refusal,
+            retry_stuck_selected(&socket, &selection)
+                .await
+                .unwrap()
+                .refusal,
+            discard_stuck_selected(&socket, &selection)
+                .await
+                .unwrap()
+                .refusal,
+        ] {
+            assert_eq!(refusal.as_deref(), Some("this service manages no accounts"));
+        }
+        cancel.cancel();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1986,6 +2386,15 @@ mod tests {
             "the refusal must say what is missing, so a client author can fix it \
              rather than guess: {refusal}"
         );
+        let checked = serde_json::json!({
+            "label":"work", "confirmed": false,
+            "target":{"scope":{"account":"a","provider":"onedrive","collection":"drive"},
+                      "path":"Note.txt","item":"id","version":"v1"}
+        });
+        let reply = ask(&socket, &format!("delete-checked {checked}\n")).await;
+        let parsed: PermanentDeleteReply = serde_json::from_str(&reply).unwrap();
+        assert!(parsed.deletions.is_empty());
+        assert!(parsed.refusal.unwrap_or_default().contains("confirmation"));
         cancel.cancel();
         task.await.unwrap().unwrap();
     }

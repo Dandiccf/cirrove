@@ -8,6 +8,12 @@ Cloud location to open the drives. A folder pin includes descendants. Folio's v1
 provides a details row for availability. File badges would require a Folio API
 extension.
 
+In development builds Folio provides the path when an action is activated.
+Cirrove binds the request to the account and mount reported at that time.
+It cannot compare that selection with the account at menu opening.
+The service must support `pin-selected` and `unpin-selected`. A refusal
+does not trigger a retry with a label alone.
+
 ## Install the plugin
 
 Use the running Cirrove daemon and Python 3. From the Cirrove checkout, with at
@@ -33,7 +39,7 @@ folder where the pin was set. Press **F5** to refresh a cached detail row.
 
 The installer preserves user edits and unknown files in the plugin directory.
 For isolated tests, pass `--data-home` and `--socket` with absolute paths. The
-companion daemon needs `paths-cached: 1`. An older or unreachable daemon produces
+companion daemon needs `paths-cached-selected: 1`. An older or unreachable daemon produces
 no availability rows or active actions. Browsing and previews in Folio still
 follow its normal behavior, including reading file content when requested.
 

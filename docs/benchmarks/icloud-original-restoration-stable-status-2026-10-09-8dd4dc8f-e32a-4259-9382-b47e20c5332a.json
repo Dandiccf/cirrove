@@ -1,0 +1,66 @@
+{
+  "HOLD_lifted": false,
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/pfclone-8a6af95d-ac8d-458a-8b70-3f8f66c3493f/evidence/restore-original-f88f32b0-2201-4a96-ac08-ced73387ceba/independent-status-8dd4dc8f-e32a-4259-9382-b47e20c5332a",
+  "TMPDIR": "/home/dandiccf/Storage/ct/pfclone-8a6af95d-ac8d-458a-8b70-3f8f66c3493f/evidence/restore-original-f88f32b0-2201-4a96-ac08-ced73387ceba/independent-status-8dd4dc8f-e32a-4259-9382-b47e20c5332a",
+  "active": false,
+  "active_measurement": false,
+  "arms": [
+    {
+      "command": [
+        "/usr/bin/cirrove",
+        "status",
+        "--socket",
+        "/run/user/1000/cirrove/control.sock"
+      ],
+      "name": "single_local_IPC_status"
+    }
+  ],
+  "baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/current-installed-coherent-backup-migration-preparation-20261008-private-v1/current-aa02b8d1-authority-successor-private-v1/root-installed-account-status-v1.json",
+    "sha256": "d175e5d073a953322c327bdf74dd288227d4b0338a9bf2c590ae1828bcf6cc9a",
+    "size": 5898
+  },
+  "binary": {
+    "path": "/usr/bin/cirrove",
+    "sha256": "a227bc09ee12f326aef00c953d50f38771d328523d7a874ddeba7217e9f4ff16",
+    "size": 25511816
+  },
+  "cleanup_reserve": 15,
+  "command_budget_seconds": 30,
+  "endpoint": "one_reduced_local_IPC_account_status_comparison",
+  "expected_duration_seconds": 5,
+  "gate488_closed": false,
+  "original_SQL": false,
+  "original_window": {
+    "cleanup_reserve": 15,
+    "monotonic_end": 530485.973264668,
+    "monotonic_start": 530395.973264668,
+    "seconds": 90,
+    "wall_end": 1791505858.8501852,
+    "wall_start": 1791505768.8501852
+  },
+  "prediction": "Same OneDrive ready and two Google sign_in_required accounts, all three enabled and mounted; no unrelated authentication repair.",
+  "provider_calls_by_caller": 0,
+  "question": "Does the explicitly restored unchanged old package preserve its original three local account identities, mounts, enabled and authentication states?",
+  "restoration_terminal": {
+    "path": "/home/dandiccf/Storage/ct/pfclone-8a6af95d-ac8d-458a-8b70-3f8f66c3493f/evidence/restore-original-f88f32b0-2201-4a96-ac08-ced73387ceba/terminal-v1.json",
+    "sha256": "b4e430b218c0f5191f5fce159fb025f59b85f0b0b2591c3571ed9a19f9f5e75c",
+    "size": 1706
+  },
+  "run": "8dd4dc8f-e32a-4259-9382-b47e20c5332a",
+  "seconds": 90,
+  "service_actions": false,
+  "status": "closed_local_status_comparison",
+  "success": true,
+  "temp_filesystem": {
+    "fstype": "ext4",
+    "mountpoint": "/home/dandiccf/Storage",
+    "source": "/dev/nvme1n1p1"
+  },
+  "terminal": {
+    "path": "/home/dandiccf/Storage/ct/pfclone-8a6af95d-ac8d-458a-8b70-3f8f66c3493f/evidence/restore-original-f88f32b0-2201-4a96-ac08-ced73387ceba/independent-status-8dd4dc8f-e32a-4259-9382-b47e20c5332a/terminal-v1.json",
+    "sha256": "ff0c45063dc934aa06247fc2da7814e52b92cc7a464bf8ac737c5bb8551169a3",
+    "size": 1721
+  },
+  "version": 1
+}

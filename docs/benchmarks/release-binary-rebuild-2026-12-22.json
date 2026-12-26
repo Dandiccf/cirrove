@@ -1,0 +1,79 @@
+{
+  "question": "Do independent locked builds of the published v0.5.0 source under distinct paths produce identical installed Rust executables?",
+  "prediction": "All four pairs will match under the pinned compiler and identical system libraries. Absolute build paths are the main competing explanation for a mismatch.",
+  "endpoint": "cmp and SHA-256 for each pair of unmodified release executables, excluding package containers, debug packages and Dolphin. One pair on one host, no inference about other builders or released asset provenance.",
+  "registered_before_run": true,
+  "expected_duration_seconds": 2100,
+  "tag": "v0.5.0",
+  "commit": "3b83c7e31c624048596042efceee742c7f4b290b",
+  "source": "git archive v0.5.0",
+  "archive_sha256": "ff77eae93faa11a0255e08efb16eaa314bf6cafa12ae2c98c9813061d796ab9f",
+  "lock_sha256": "993e417eeb802e1aba6b7bd9e5bbe002a2491fbbc6c7cc97e2cecedad16dbd0d",
+  "command": [
+    "cargo",
+    "build",
+    "--frozen",
+    "--release",
+    "--workspace"
+  ],
+  "compiler": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
+  "binary_sha256": {
+    "cargo": "da77c8b33849312255ccde3179198ada4c8deb370488d050286146b1d1b27e14",
+    "rustc": "859254978c0a0402c32f949f6de0d99aee73be8d15f45aac00ae1448aac51e74"
+  },
+  "system": "Linux x86_64",
+  "libraries": {
+    "gtk4": "4.24.2",
+    "libadwaita-1": "1.10.0",
+    "glib-2.0": "2.90.2"
+  },
+  "arms": {
+    "a": {
+      "filesystem": "btrfs",
+      "environment": {
+        "TMPDIR": ".local-build/repro-050-dec22/a/tmp",
+        "SQLITE_TMPDIR": ".local-build/repro-050-dec22/a/tmp",
+        "CARGO_TARGET_DIR": ".local-build/repro-050-dec22/a/target",
+        "CARGO_INCREMENTAL": "0",
+        "SOURCE_DATE_EPOCH": "1797887794",
+        "CARGO_BUILD_JOBS": "12"
+      },
+      "state": "finished",
+      "pid": 54029,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "50fc072488bfb76e46a05c2cbe15327ee6bfd7089245b969e80f29701ee621e0",
+        "cirroved": "512b9b6a9ce917748b580bcf92fcc422d758077347dd826a2ab75c084d6b22ec",
+        "cirrove-desktop": "11bb3891a598b3303379e4a787142885670128f039c65e22c0db37f8b2ed5763",
+        "cirrove-tray": "708884eec4fa664bb3b9b29a47022104baf143c4e180fe806ac3d1770fffd637"
+      }
+    },
+    "b": {
+      "filesystem": "btrfs",
+      "environment": {
+        "TMPDIR": ".local-build/repro-050-dec22/b/tmp",
+        "SQLITE_TMPDIR": ".local-build/repro-050-dec22/b/tmp",
+        "CARGO_TARGET_DIR": ".local-build/repro-050-dec22/b/target",
+        "CARGO_INCREMENTAL": "0",
+        "SOURCE_DATE_EPOCH": "1797887794",
+        "CARGO_BUILD_JOBS": "12"
+      },
+      "state": "finished",
+      "pid": 67905,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "50fc072488bfb76e46a05c2cbe15327ee6bfd7089245b969e80f29701ee621e0",
+        "cirroved": "512b9b6a9ce917748b580bcf92fcc422d758077347dd826a2ab75c084d6b22ec",
+        "cirrove-desktop": "11bb3891a598b3303379e4a787142885670128f039c65e22c0db37f8b2ed5763",
+        "cirrove-tray": "708884eec4fa664bb3b9b29a47022104baf143c4e180fe806ac3d1770fffd637"
+      }
+    }
+  },
+  "active_measurement": false,
+  "byte_identical": {
+    "cirrove": true,
+    "cirroved": true,
+    "cirrove-desktop": true,
+    "cirrove-tray": true
+  }
+}

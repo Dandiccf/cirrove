@@ -802,6 +802,7 @@ impl MutationProvider for Guard {
         _: &Scope,
         _: &str,
         _: Option<&str>,
+        _deadline: Option<tokio::time::Instant>,
         _: &CancellationToken,
     ) -> cirrove_core::mutation::Result<()> {
         self.refuse_namespace()

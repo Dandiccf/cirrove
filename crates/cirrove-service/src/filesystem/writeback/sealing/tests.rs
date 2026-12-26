@@ -117,6 +117,7 @@ async fn native_seal_workers_are_bounded_and_same_generation_fsyncs_coalesce() {
                 target: None,
                 package: false,
             },
+            None,
         )
         .await
         .unwrap();
@@ -127,7 +128,10 @@ async fn native_seal_workers_are_bounded_and_same_generation_fsyncs_coalesce() {
     let mut third_node = ordinary.node.clone();
     third_node.id.clear();
     third_node.name = "third.txt".into();
-    let third = writer.create(file.scope.clone(), third_node).await.unwrap();
+    let third = writer
+        .create(file.scope.clone(), third_node, None)
+        .await
+        .unwrap();
     writer
         .write(third.id, 0, b"third".to_vec(), false)
         .await

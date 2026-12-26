@@ -222,3 +222,26 @@ fn ambiguous_dual_receipts_cannot_confirm_either_source_kind() {
         path
     ));
 }
+
+#[test]
+fn active_pages_include_older_failures_once_by_operation_not_name() {
+    use cirrove_desktop::recovery::{Selection, active};
+    let recent = save();
+    let older = "00000000-0000-4000-8000-000000000022";
+    let reply: cirrove_service::RecentReply = serde_json::from_value(serde_json::json!({
+        "local":[recent],
+        "failed":[
+            {"state":"conflict","what":"save","operation":recent.operation,"sequence":7,"name":recent.name,"size":3},
+            {"state":"failed","what":"save new file","operation":older,"sequence":2,"name":recent.name,"size":0},
+            {"state":"failed","what":"save","name":"legacy.txt"}
+        ]
+    })).unwrap();
+    let page = active::page(active::Cursor::default(), Some(reply.clone()), None).unwrap();
+    assert_eq!(page.selections.len(), 2);
+    assert!(matches!(&page.selections[0], Selection::Saved(s) if s == &recent));
+    assert!(matches!(&page.selections[1], Selection::Saved(s)
+        if s.operation.unwrap().to_string()==older && s.sequence==2 && s.size==0 && s.name==recent.name));
+    let mut excessive = reply;
+    excessive.failed.resize(201, excessive.failed[0].clone());
+    assert!(active::page(active::Cursor::default(), Some(excessive), None).is_err());
+}

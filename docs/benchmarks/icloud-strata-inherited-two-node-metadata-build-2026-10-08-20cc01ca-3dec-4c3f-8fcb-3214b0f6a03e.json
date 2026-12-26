@@ -1,0 +1,55 @@
+{
+  "active": false,
+  "active_measurement": false,
+  "actual_build_success": false,
+  "automatic_retries": 0,
+  "cleanup_seconds": 10,
+  "commands": 1,
+  "endpoint": "Original rustc closure, exact source/dependency pins and new helper ELF; no runtime observation.",
+  "failure_classification": "Compiler E0599: ReadProvider trait import missing; no helper ELF or provider execution.",
+  "helper": null,
+  "helper_executed": false,
+  "immutable_preregistration": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v1/preregistration-initial.json",
+    "sha256": "029bb104528fb298511fe9197f4873c429bd0273f53a0140a90cbd44d3699ff2",
+    "size": 1590
+  },
+  "independent_audit": {
+    "passed": 15,
+    "receipt": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v1/audit-independent-build-refusal-terminal-v1.json",
+      "sha256": "c4d1262fce53f2492a439b257f330c2b181a76704bfee00f86964ae630cdc692",
+      "size": 4260
+    },
+    "total": 15
+  },
+  "installed_actions": false,
+  "installed_baseline": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-authorities-v1/installed-baseline-v1.json",
+    "sha256": "779f346116f63c52be4bd8130c67ba949b4cd87b12eb300b9e1f71c072cf1dc3",
+    "size": 4488
+  },
+  "maximum_work_seconds": 600,
+  "prediction": "One original rustc link exits0, freezes one new500 ELF and preserves dependencies, runtime573 and installed19.",
+  "provider_calls": 0,
+  "provider_mutations": false,
+  "question": "Can one private helper link against exact current normal573 CargoJSON rlibs without production changes or helper execution?",
+  "ready": false,
+  "registered_utc": "2026-10-08T14:22:48.484925+00:00",
+  "run": "20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e",
+  "source_count": 573,
+  "source_peer": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/audit-independent-two-node-metadata-source-v2.json",
+    "sha256": "5c05405d7c0edb868d6adbbc0abfd1eb724967d55942b4446d221f3b18ecb516",
+    "size": 5197
+  },
+  "status": "closed_offline_link_failure",
+  "subject_run": "8bbfa670-42ac-4f04-91d1-a6cbd6afc018",
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/strata-inherited-two-node-metadata-20cc01ca-3dec-4c3f-8fcb-3214b0f6a03e-preparation-private-v1/root-build-execution-v1/terminal-v1.json",
+    "sha256": "1c39b29c47d252565c57d5b5573f0029fe18eaaa88b4170623709680b53768d5",
+    "size": 201746
+  },
+  "version": 1,
+  "window": null
+}

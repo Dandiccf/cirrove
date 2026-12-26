@@ -42,6 +42,25 @@ fn seed(db: &mut Store, nodes: &[Node]) {
 }
 
 #[test]
+fn observed_folder_outside_the_feed_needs_a_listing_before_reporting_absence() {
+    let mut db = Store::open(":memory:").unwrap();
+    let mut indexed = node(1);
+    indexed.kind = NodeKind::Folder;
+    seed(&mut db, &[indexed.clone()]);
+    db.observe_node(&scope(), &indexed).unwrap();
+    assert_eq!(db.child(&scope(), &indexed.id, "file").unwrap(), Some(None));
+
+    let mut linked = node(2);
+    linked.kind = NodeKind::Folder;
+    db.observe_node(&scope(), &linked).unwrap();
+    assert_eq!(db.child(&scope(), &linked.id, "file").unwrap(), None);
+    assert_eq!(db.children(&scope(), &linked.id).unwrap(), None);
+    db.observe_directory(&scope(), &linked.id, &[]).unwrap();
+    assert_eq!(db.child(&scope(), &linked.id, "file").unwrap(), Some(None));
+    assert_eq!(db.children(&scope(), &linked.id).unwrap(), Some(vec![]));
+}
+
+#[test]
 fn a_complete_root_only_feed_does_not_make_unvisited_folders_empty() {
     let mut db = Store::open(":memory:").unwrap();
     seed(&mut db, &[]);

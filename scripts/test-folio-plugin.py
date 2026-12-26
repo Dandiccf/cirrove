@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Exercise the installed Folio commands with a synthetic Cirrove socket."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,10 +11,15 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = {"account_id": "fixture", "label": "Test drive", "mount_path": "/fixtures/Cirrove Drive",
-           "mounted": True, "state": "sign_in_required"}
+           "mounted": True, "state": "sign_in_required", "recovery_only": False,
+           "provider": "onedrive", "drive_id": "drive", "root_id": "root"}
+IDENTITY = {"label": "Test drive", "account": "fixture", "provider": "onedrive", "drive": "drive",
+            "root": "root", "mount": ACCOUNT["mount_path"]}
+MUTATIONS = {"pin", "unpin", "pin-selected", "unpin-selected"}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -26,16 +32,16 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"capabilities": self.server.capabilities}
         elif verb == "status":
             reply = {"protocol_version": 1, "accounts": self.server.accounts}
-        elif verb == "paths-cached":
+        elif verb == "paths-cached-selected":
             reply = {"states": [{"path": path, **self.server.state} for path in body["paths"]]}
-        elif verb in ("pin", "unpin"):
-            reply = {"accepted": True}
+        elif verb in MUTATIONS:
+            reply = self.server.response
         else:
             raise AssertionError(f"Unexpected control verb: {verb}")
         self.wfile.write(json.dumps(reply).encode() + b"\n")
 
 
-class FolioPlugin(unittest.TestCase):
+class SyntheticSocket(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="cirrove-folio-")
         self.addCleanup(tmp.cleanup)
@@ -43,8 +49,9 @@ class FolioPlugin(unittest.TestCase):
         self.address = self.directory / "control.sock"
         self.server = socketserver.UnixStreamServer(str(self.address), Handler)
         self.server.accounts = [ACCOUNT]
-        self.server.capabilities = {"paths-cached": 1}
+        self.server.capabilities = {"paths-cached-selected": 1}
         self.server.requests = []
+        self.server.response = {"accepted": True}
         self.server.state = {"kind": "file", "item": "fictional-id", "can_pin": True,
                              "pinned": "inherited", "resident": 1, "size": 2}
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -52,6 +59,63 @@ class FolioPlugin(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
+
+
+class FolioCommands(SyntheticSocket):
+    """Run the source hooks against the synthetic socket without installing anything."""
+    def setUp(self):
+        super().setUp()
+        spec = importlib.util.spec_from_file_location("cirrove_provider", ROOT / "packaging/strata/cirrove-provider.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.dict(sys.modules, {"cirrove_provider": module}):
+            spec = importlib.util.spec_from_file_location("folio", ROOT / "packaging/folio/cirrove-folio.py")
+            self.folio = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.folio)
+        self.client = module.Provider(str(self.address))
+
+    def test_file_actions_bind_to_the_fresh_mount(self):
+        path = ACCOUNT["mount_path"] + "/child"
+        self.server.state.update(pinned="direct")
+        for action in ("pin", "unpin"):
+            self.server.accounts = [{**ACCOUNT, "drive_id": action + "-drive"}]
+            self.assertIn("notice", self.folio.run(self.client, action, path))
+            expected = {**IDENTITY, "drive": action + "-drive", "path": "child", "recursive": False}
+            self.assertEqual(self.server.requests[-1], (action + "-selected", expected))
+
+    def test_selected_requests_do_not_retry_an_unsupported_verb(self):
+        self.server.state.update(kind="folder", pinned="direct")
+        for provider in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud"):
+            self.server.accounts = [{**ACCOUNT, "provider": provider}]
+            for action in ("pin", "unpin"):
+                self.server.requests.clear()
+                self.server.response = {"refusal": "unsupported"}
+                result = self.folio.run(self.client, action, ACCOUNT["mount_path"] + "/child")
+                expected = {**IDENTITY, "provider": provider, "path": "child", "recursive": True}
+                self.assertIn("error", result)
+                self.assertEqual([(v, body) for v, body in self.server.requests if v in MUTATIONS],
+                                 [(action + "-selected", expected)])
+
+    def test_unsafe_scope_never_sends_an_offline_action(self):
+        path = ACCOUNT["mount_path"] + "/child"
+        self.server.state.update(pinned="direct")
+        for rows in ([ACCOUNT, ACCOUNT], [{**ACCOUNT, "recovery_only": True}],
+                     [{**ACCOUNT, "root_id": ""}], [{**ACCOUNT, "drive_id": None}],
+                     [ACCOUNT, {**ACCOUNT, "account_id": "", "mount_path": path}]):
+            self.server.accounts = rows
+            for action in ("pin", "unpin"):
+                self.assertIn("error", self.folio.run(self.client, action, path))
+        self.assertFalse(any(v in MUTATIONS for v, _ in self.server.requests))
+
+    def test_recovery_keeps_details_but_not_actions(self):
+        self.server.accounts = [{**ACCOUNT, "recovery_only": True}]
+        self.assertEqual(self.folio.run(self.client, "poll"), {"actions": []})
+        self.assertTrue(self.folio.run(self.client, "details", ACCOUNT["mount_path"] + "/child"))
+
+
+class FolioPlugin(SyntheticSocket):
+    def setUp(self):
+        super().setUp()
         self.plugin = self.directory / "folio/plugins/cirrove"
         self.install()
         self.manifest = json.loads((self.plugin / "manifest.json").read_text())
@@ -78,7 +142,7 @@ class FolioPlugin(unittest.TestCase):
         self.assertEqual(details["under"], [ACCOUNT["mount_path"] + "/"])
         self.assertEqual(self.hook(details["command"], ACCOUNT["mount_path"] + "/File with spaces"),
                          [["Cirrove availability", "Über einen Ordner für offline vorgemerkt · Download 50%"]])
-        self.assertEqual(self.server.requests[-1], ("paths-cached", {"label": "Test drive", "paths": ["File with spaces"]}))
+        self.assertEqual(self.server.requests[-1], ("paths-cached-selected", {"selection": IDENTITY, "paths": ["File with spaces"]}))
         self.server.state.update(kind="folder", pinned="direct")
         self.assertEqual(self.hook(details["command"], ACCOUNT["mount_path"] + "/folder"),
                          [["Cirrove availability", "Offline-Vormerkung für Ordner"]])
@@ -96,12 +160,12 @@ class FolioPlugin(unittest.TestCase):
         self.assertIn("error", self.action("pin", ACCOUNT["mount_path"]))
         self.server.state.update(can_pin=False)
         self.assertIn("error", self.action("pin", path))
-        self.assertTrue(all(verb not in {"pin", "unpin"} for verb, _ in self.server.requests))
+        self.assertTrue(all(verb not in MUTATIONS for verb, _ in self.server.requests))
         self.server.state.update(kind="folder", can_pin=True, pinned="direct")
         self.assertIn("notice", self.action("pin", path))
-        self.assertEqual(self.server.requests[-1], ("pin", {"label": "Test drive", "path": "child", "recursive": True}))
+        self.assertEqual(self.server.requests[-1], ("pin-selected", {**IDENTITY, "path": "child", "recursive": True}))
         self.assertIn("notice", self.action("unpin", path))
-        self.assertEqual(self.server.requests[-1], ("unpin", {"label": "Test drive", "path": "child", "recursive": False}))
+        self.assertEqual(self.server.requests[-1], ("unpin-selected", {**IDENTITY, "path": "child", "recursive": True}))
         self.server.accounts = [{**ACCOUNT, "mounted": False}]
         self.assertIn("error", self.action("pin", path))
 

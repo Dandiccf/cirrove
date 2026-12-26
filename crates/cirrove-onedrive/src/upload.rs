@@ -2,14 +2,15 @@
 //! Graph bearer headers and never appear in errors or Debug output.
 #[cfg(test)]
 mod tests;
-use super::{DriveItem, OneDrive, map_item};
+use super::{AccessItem, DriveItem, OneDrive, map_item};
 use async_trait::async_trait;
 use cirrove_core::upload::{
-    Reconciliation, Result, UploadError, UploadIntent, UploadProgress, UploadProvider,
-    UploadRequest, UploadStep,
+    CreateDispatch, Reconciliation, Result, UploadError, UploadIntent, UploadProgress,
+    UploadProvider, UploadRequest, UploadStep,
 };
 use cirrove_core::{
-    CancellationToken, Change, Node, NodeKind, Priority, ProviderError, ReadProvider, Scope,
+    CancellationToken, Change, CheckoutState, Node, NodeKind, Priority, ProviderError,
+    ReadProvider, Scope,
 };
 use reqwest::{Method, Response, StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
@@ -20,7 +21,17 @@ use std::{
     future::Future,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::time::Instant;
+use tokio::{io::AsyncReadExt, time::Instant};
+
+pub(super) enum GraphBody {
+    Json(serde_json::Value),
+    Content(Vec<u8>),
+}
+
+struct CheckedTarget {
+    location: Option<(String, String)>,
+    business_in_tenant: bool,
+}
 
 // Sixteen 320 KiB units: below Graph's 60 MiB maximum and bounded in memory.
 const ALIGNMENT: u64 = 320 * 1024;
@@ -103,6 +114,44 @@ fn next_range(ranges: &[String], size: u64) -> Result<(u64, u32)> {
     Ok((offset, length as u32))
 }
 impl OneDrive {
+    // Fetch current rights with the version check, including after an offline
+    // save or session restart. A missing mask does not establish a grant.
+    pub(super) fn expand_write_rights(&self, url: &mut Url) {
+        if let Some((_, tenant)) = &self.checkout_identity {
+            AccessItem::expand_rights(url, tenant);
+        }
+    }
+
+    // Resolve only the destination by ID. A folder-only share need not
+    // grant access to the drive root. Called within the upload budget.
+    pub(super) async fn check_destination(&self, scope: &Scope, parent: &str) -> Result<()> {
+        if self.destination_lacks_add(scope, parent).await? {
+            return Err(ProviderError::Permission.into());
+        }
+        Ok(())
+    }
+
+    async fn destination_lacks_add(&self, scope: &Scope, parent: &str) -> Result<bool> {
+        let mut url = self.resource_url(&["drives", &scope.collection, "items", parent])?;
+        url.query_pairs_mut().append_pair(
+            "$select",
+            "id,name,parentReference,file,folder,package,remoteItem,deleted,sharepointIds",
+        );
+        self.expand_write_rights(&mut url);
+        let bytes = self.request_bytes(url).await?;
+        let observed: AccessItem =
+            serde_json::from_slice(&bytes).map_err(|_| protocol("invalid destination metadata"))?;
+        let rights = observed.write_rights(self, scope)?;
+        let folder = observed.item;
+        if folder.id != parent
+            || folder.check_drive(&scope.collection).is_err()
+            || folder.ordinary_kind() != Some(NodeKind::Folder)
+        {
+            return Err(UploadError::Conflict);
+        }
+        Ok(rights.is_some_and(|r| !r.add))
+    }
+
     /// Fail on name collision. An uncertain response must be reconciled by the
     /// caller; this method never retries a folder creation after a lost response.
     pub async fn create_folder(
@@ -123,16 +172,32 @@ impl OneDrive {
         {
             return Err(UploadError::Invalid);
         }
+        self.upload_call(cancel, self.check_destination(scope, parent))
+            .await?;
+        self.post_folder(scope, parent, name, cancel, &mut CreateDispatch::Checking)
+            .await
+    }
+
+    pub(super) async fn post_folder(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Node> {
         self.upload_call(cancel, async {
             let url =
                 self.resource_url(&["drives", &scope.collection, "items", parent, "children"])?;
             let response = self
-                .authorized_upload(
+                .authorized_upload_tracked(
+                    dispatch,
                     Method::POST,
                     url,
-                    Some(json!({
+                    Some(GraphBody::Json(json!({
                         "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail"
-                    })),
+                    }))),
+                    None,
                     None,
                 )
                 .await?;
@@ -142,11 +207,12 @@ impl OneDrive {
             }
             let item: DriveItem =
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-            if item
-                .parent_reference
-                .as_ref()
-                .and_then(|p| p.drive_id.as_deref())
-                != Some(scope.collection.as_str())
+            if item.ordinary_kind() != Some(NodeKind::Folder)
+                || item
+                    .parent_reference
+                    .as_ref()
+                    .and_then(|p| p.drive_id.as_deref())
+                    != Some(scope.collection.as_str())
             {
                 return Err(UploadError::Uncertain);
             }
@@ -185,6 +251,20 @@ impl OneDrive {
         Ok(url)
     }
     fn load_session(&self, request: &UploadRequest, checkpoint: &SecretString) -> Result<Session> {
+        let session = self.decode_session(request, checkpoint)?;
+        if session.expires_at <= now() {
+            return Err(UploadError::SessionGone);
+        }
+        Ok(session)
+    }
+
+    // An expired session still binds the original location. Only load_session
+    // may supply a URL for transport.
+    fn decode_session(
+        &self,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+    ) -> Result<Session> {
         if checkpoint.expose_secret().len() > MAX_RESPONSE {
             return Err(UploadError::CheckpointInvalid);
         }
@@ -195,9 +275,6 @@ impl OneDrive {
         }
         self.session_url(&session.url)
             .map_err(|_| UploadError::CheckpointInvalid)?;
-        if session.expires_at <= now() {
-            return Err(UploadError::SessionGone);
-        }
         let ready = session.commit_target.is_some()
             && session.offset == request.size
             && session.length == 0;
@@ -220,12 +297,7 @@ impl OneDrive {
         call: impl Future<Output = Result<T>>,
     ) -> Result<T> {
         let _permit = self.budget.acquire(Priority::Upload, cancel).await?;
-        if let Some(deadline) = *self.cooldown.lock().await {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !remaining.is_zero() {
-                return Err(ProviderError::Throttled(remaining).into());
-            }
-        }
+        self.check_cooldown().await?;
         tokio::select! {biased;
             _=cancel.cancelled()=>Err(UploadError::Uncertain),
             result=tokio::time::timeout(Duration::from_secs(125),call)=>result.unwrap_or(Err(UploadError::Uncertain)),
@@ -238,9 +310,40 @@ impl OneDrive {
         body: Option<serde_json::Value>,
         etag: Option<&str>,
     ) -> Result<Response> {
+        self.authorized_upload_tracked(
+            &mut CreateDispatch::Unknown,
+            method,
+            url,
+            body.map(GraphBody::Json),
+            etag,
+            None,
+        )
+        .await
+    }
+    pub(super) async fn authorized_upload_tracked(
+        &self,
+        dispatch: &mut CreateDispatch,
+        method: Method,
+        url: Url,
+        body: Option<GraphBody>,
+        etag: Option<&str>,
+        deletion: Option<(Instant, &CancellationToken)>,
+    ) -> Result<Response> {
         // A definite 401 can refresh once; transport failures are never retried here.
         for retry in 0..2 {
-            let token = self.tokens.access_token().await?;
+            // Only preparation is cancellable for a checked deletion. Never
+            // drop the response future at the deadline once a POST has begun.
+            let prepare = self.graph_token();
+            let token = if let Some((deadline, cancel)) = deletion {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+                    _ = tokio::time::sleep_until(deadline) => return Err(ProviderError::Cancelled.into()),
+                    result = prepare => result?,
+                }
+            } else {
+                prepare.await?
+            };
             let mut builder = self
                 .client
                 .request(method.clone(), url.clone())
@@ -248,14 +351,23 @@ impl OneDrive {
             if let Some(etag) = etag {
                 builder = builder.header("If-Match", etag);
             }
-            if let Some(body) = &body {
-                builder = builder.json(body);
-            } else {
-                builder = builder
+            builder = match &body {
+                Some(GraphBody::Json(value)) => builder.json(value),
+                Some(GraphBody::Content(bytes)) => builder
+                    .header("Content-Type", "application/octet-stream")
+                    .body(bytes.clone()),
+                None => builder
                     .header("Content-Type", "application/octet-stream")
                     .header("Content-Length", "0")
-                    .body(Vec::<u8>::new());
+                    .body(Vec::<u8>::new()),
+            };
+            if deletion.is_some_and(|(deadline, cancel)| {
+                Instant::now() >= deadline || cancel.is_cancelled()
+            }) {
+                return Err(ProviderError::Cancelled.into());
             }
+            // From here even cancellation before a response is ambiguous.
+            *dispatch = CreateDispatch::Unknown;
             let response = builder.send().await.map_err(|_| UploadError::Uncertain)?;
             if response.status() != StatusCode::UNAUTHORIZED || retry == 1 {
                 return Ok(response);
@@ -277,10 +389,10 @@ impl OneDrive {
             }
             StatusCode::INSUFFICIENT_STORAGE => return Err(UploadError::Quota),
             StatusCode::LOCKED => return Err(UploadError::Locked),
-            StatusCode::NOT_FOUND | StatusCode::GONE if session => {
-                return Err(UploadError::SessionGone);
-            }
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if session => {
+            // SessionGone can lead to automatic reconciliation and a new
+            // upload. A 403 must stop the worker even for a session URL:
+            // a readable item does not establish that writing is permitted.
+            StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND | StatusCode::GONE if session => {
                 return Err(UploadError::SessionGone);
             }
             StatusCode::UNAUTHORIZED => return Err(ProviderError::Authentication.into()),
@@ -360,7 +472,18 @@ impl OneDrive {
     }
     fn receipt(&self, request: &UploadRequest, bytes: &[u8]) -> Result<Node> {
         let item: DriveItem = serde_json::from_slice(bytes).map_err(|_| UploadError::Uncertain)?;
-        if item.size != Some(request.size)
+        let node = Self::upload_evidence(request, item)?;
+        if node.size != request.size {
+            return Err(UploadError::Uncertain);
+        }
+        Ok(node)
+    }
+
+    // Read-back after a lost response needs the same identity evidence as a
+    // receipt. map_item defaults a missing size to zero for directory views.
+    fn upload_evidence(request: &UploadRequest, item: DriveItem) -> Result<Node> {
+        if item.ordinary_kind() != Some(NodeKind::File)
+            || item.size.is_none()
             || item
                 .parent_reference
                 .as_ref()
@@ -378,11 +501,129 @@ impl OneDrive {
             }
             UploadIntent::Replace { item, .. } => &node.id == item,
         };
-        if !matches || node.kind != NodeKind::File || node.content_revision().is_none() {
+        if !matches || node.content_revision().is_none() {
             return Err(UploadError::Uncertain);
         }
         Ok(node)
     }
+    // A session can survive an access change or a process restart. Read
+    // through the account before sending another range or publishing bytes.
+    // Called inside upload_call, without taking another budget slot.
+    async fn checked_upload_target(&self, request: &UploadRequest) -> Result<CheckedTarget> {
+        let (item, expected_etag) = match &request.intent {
+            UploadIntent::Create { parent, .. } => {
+                if self.destination_lacks_add(&request.scope, parent).await? {
+                    return Err(UploadError::MissingAddRight);
+                }
+                return Ok(CheckedTarget {
+                    location: None,
+                    business_in_tenant: false,
+                });
+            }
+            UploadIntent::Replace {
+                item,
+                expected_etag,
+            } => (item, expected_etag),
+        };
+        let mut url = self.resource_url(&["drives", &request.scope.collection, "items", item])?;
+        url.query_pairs_mut()
+            .append_pair("$select", AccessItem::SELECT);
+        self.expand_write_rights(&mut url);
+        let bytes = self.request_bytes(url).await?;
+        let observed: AccessItem =
+            serde_json::from_slice(&bytes).map_err(|_| protocol("invalid replacement metadata"))?;
+        let current = &observed.item;
+        if current.id != *item
+            || current.e_tag.as_ref() != Some(expected_etag)
+            || current
+                .parent_reference
+                .as_ref()
+                .and_then(|p| p.drive_id.as_ref())
+                != Some(&request.scope.collection)
+            || current.ordinary_kind() != Some(NodeKind::File)
+        {
+            return Err(UploadError::Conflict);
+        }
+        if matches!(
+            observed.checkout_state(self.checkout_identity.as_ref()),
+            Err(_)
+                | Ok(CheckoutState::CheckedOut {
+                    holder_matches: false
+                })
+        ) {
+            return Err(UploadError::Checkout);
+        }
+        if observed
+            .write_rights(self, &request.scope)?
+            .is_some_and(|r| !r.edit)
+        {
+            return Err(UploadError::MissingEditRight);
+        }
+        // Unlike the session path, the direct path requires positive evidence
+        // for both the target drive type and the matching directory tenant.
+        let business_in_tenant = current
+            .parent_reference
+            .as_ref()
+            .and_then(|p| p.drive_type.as_deref())
+            == Some("business")
+            && observed
+                .sharepoint_ids
+                .as_ref()
+                .and_then(|ids| ids.get("tenantId"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(super::permissions::directory_id)
+                .is_some_and(|id| {
+                    id != super::permissions::PERSONAL_TENANT && self.checkout_identity.is_some()
+                });
+        let current = observed.item;
+        let parent = current
+            .parent_reference
+            .and_then(|p| p.id)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| protocol("replacement has no parent"))?;
+        let name = current
+            .name
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| protocol("replacement has no name"))?;
+        Ok(CheckedTarget {
+            location: Some((parent, name)),
+            business_in_tenant,
+        })
+    }
+
+    // Check only after validating the current version and recorded location.
+    // Never use a deletion flag, a record lock or an earlier inquiry as
+    // evidence about changing this file's contents.
+    async fn check_replacement_policy(&self, request: &UploadRequest) -> Result<()> {
+        if let UploadIntent::Replace { item, .. } = &request.intent
+            && self
+                .write_retention(&request.scope, item)
+                .await?
+                .content_update_allowed
+                == Some(false)
+        {
+            return Err(UploadError::ContentRestricted);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn write_retention(
+        &self,
+        scope: &Scope,
+        item: &str,
+    ) -> Result<cirrove_core::RetentionSettings> {
+        let Some((_, tenant)) = &self.checkout_identity else {
+            return Ok(Default::default());
+        };
+        match self.retention_in_budget(scope, item, tenant).await {
+            Ok(policy) => Ok(policy),
+            Err(ProviderError::Permission | ProviderError::Protocol(_)) => {
+                Err(UploadError::RetentionUnavailable)
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+
     fn upload_target(&self, request: &UploadRequest, action: &str) -> Result<Url> {
         Ok(match &request.intent {
             UploadIntent::Create { parent, name } => self.resource_url(&[
@@ -400,57 +641,175 @@ impl OneDrive {
     }
 }
 
-#[async_trait]
-impl UploadProvider for OneDrive {
-    async fn begin_upload(
+impl OneDrive {
+    async fn begin_tracked(
         &self,
         request: &UploadRequest,
         cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+        original: Option<&(String, String)>,
+        payload: Option<Vec<u8>>,
     ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
         self.check_upload(request)?;
-        self.upload_call(cancel, async {
+        // A shared cooldown can stop the call before the future is polled.
+        // Never reconcile that unsent create by name and digest.
+        if matches!(request.intent, UploadIntent::Create { .. }) {
+            *dispatch = CreateDispatch::Checking;
+        }
+        let result = self.upload_call(cancel, async {
             let etag = match &request.intent {
                 UploadIntent::Replace { expected_etag, .. } => Some(expected_etag.as_str()),
                 _ => None,
             };
-            if request.size == 0 {
+            let target = self.checked_upload_target(request).await?;
+            let commit_target = target.location;
+            if original.is_some() && commit_target.as_ref() != original {
+                return Err(UploadError::Conflict);
+            }
+            self.check_replacement_policy(request).await?;
+            // Choose one transport before dispatch. Never turn a refusal or
+            // uncertain session outcome into a second write.
+            let direct = payload.filter(|_| target.business_in_tenant);
+            if request.size == 0 || direct.is_some() {
                 let mut url = self.upload_target(request, "content")?;
                 if matches!(request.intent, UploadIntent::Create { .. }) {
                     url.query_pairs_mut().append_pair("@microsoft.graph.conflictBehavior", "fail");
                 }
-                let response = self.authorized_upload(Method::PUT, url, None, etag).await?;
+                let check_receipt = direct.is_some();
+                let response = self.authorized_upload_tracked(
+                    dispatch, Method::PUT, url, direct.map(GraphBody::Content), etag, None,
+                ).await?;
                 let (status, bytes) = self.upload_body(response, false).await?;
                 if status == StatusCode::ACCEPTED {
                     return Err(UploadError::Uncertain);
                 }
-                return Ok(UploadStep::Complete(self.receipt(request, &bytes)?));
-            }
-            let commit_target = if let UploadIntent::Replace { item, expected_etag } = &request.intent {
-                let bytes = self.request_bytes(self.resource_url(&["drives", &request.scope.collection, "items", item])?).await?;
-                let current: DriveItem = serde_json::from_slice(&bytes)
-                    .map_err(|_| protocol("invalid replacement metadata"))?;
-                if current.id != *item || current.e_tag.as_ref() != Some(expected_etag) || current.file.is_none() {
-                    return Err(UploadError::Conflict);
+                let node = self.receipt(request, &bytes)?;
+                if check_receipt {
+                    let (parent, name) = commit_target.as_ref().ok_or(UploadError::Uncertain)?;
+                    if node.parent_id.as_ref() != Some(parent) || node.name != *name
+                        || node.etag.as_deref().is_none_or(|tag| tag.is_empty() || Some(tag) == etag)
+                    {
+                        return Err(UploadError::Uncertain);
+                    }
                 }
-                let parent = current.parent_reference.and_then(|p| p.id)
-                    .ok_or_else(|| protocol("replacement has no parent"))?;
-                let name = current.name.ok_or_else(|| protocol("replacement has no name"))?;
-                Some((parent, name))
-            } else {
-                None
-            };
+                return Ok(UploadStep::Complete(node));
+            }
             let body = match &request.intent {
                 UploadIntent::Create { name, .. } => json!({"item":{"name":name,"@microsoft.graph.conflictBehavior":"fail"}}),
                 UploadIntent::Replace { .. } => json!({"deferCommit":true,"item":{"@microsoft.graph.conflictBehavior":"replace"}}),
             };
-            let response = self.authorized_upload(Method::POST, self.upload_target(request, "createUploadSession")?, Some(body), etag).await?;
+            let response = self.authorized_upload_tracked(dispatch, Method::POST, self.upload_target(request, "createUploadSession")?, Some(GraphBody::Json(body)), etag, None).await?;
             let (status, bytes) = self.upload_body(response, false).await?;
             if status != StatusCode::OK {
                 return Err(UploadError::Uncertain);
             }
             let reply = serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
             self.progress(request, reply, None, true, commit_target, false)
-        }).await
+        }).await;
+        match result {
+            Err(UploadError::Uncertain) if *dispatch == CreateDispatch::Checking => {
+                Err(UploadError::CreateNotSent(ProviderError::Unavailable))
+            }
+            Err(UploadError::Provider(reason)) if *dispatch == CreateDispatch::Checking => {
+                Err(UploadError::CreateNotSent(reason))
+            }
+            other => other,
+        }
+    }
+}
+#[async_trait]
+impl UploadProvider for OneDrive {
+    fn requires_begin_payload(&self, request: &UploadRequest) -> bool {
+        matches!(request.intent, UploadIntent::Replace { .. })
+            && (1..=ALIGNMENT).contains(&request.size)
+            && self.checkout_identity.is_some()
+            && self
+                .mounted_drive
+                .as_ref()
+                .is_some_and(|drive| !drive.is_empty() && drive != &request.scope.collection)
+    }
+
+    async fn begin_upload_from_payload_for_operation(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        payload: std::fs::File,
+        cancel: &CancellationToken,
+    ) -> Result<UploadStep> {
+        self.check_upload(request)?;
+        if !self.requires_begin_payload(request) {
+            return self.begin_upload(request, cancel).await;
+        }
+        let mut bytes = Vec::with_capacity(request.size as usize);
+        tokio::fs::File::from_std(payload)
+            .take(request.size + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| UploadError::Invalid)?;
+        if bytes.len() as u64 != request.size
+            || hex::encode(Sha256::digest(&bytes)) != request.sha256
+        {
+            return Err(UploadError::Invalid);
+        }
+        self.begin_tracked(
+            request,
+            cancel,
+            &mut CreateDispatch::Unknown,
+            None,
+            Some(bytes),
+        )
+        .await
+    }
+
+    async fn begin_upload(
+        &self,
+        request: &UploadRequest,
+        cancel: &CancellationToken,
+    ) -> Result<UploadStep> {
+        self.begin_tracked(request, cancel, &mut CreateDispatch::Unknown, None, None)
+            .await
+    }
+    async fn begin_upload_tracking_create(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        self.begin_tracked(request, cancel, dispatch, None, None)
+            .await
+    }
+    async fn restart_verified_upload(
+        &self,
+        request: &UploadRequest,
+        checkpoint: Option<&SecretString>,
+        session_gone: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<UploadProgress>> {
+        if !matches!(request.intent, UploadIntent::Replace { .. }) || request.size == 0 {
+            return Ok(None);
+        }
+        let original = self
+            .decode_session(request, checkpoint.ok_or(UploadError::Conflict)?)?
+            .commit_target
+            .ok_or(UploadError::Conflict)?;
+        if !session_gone {
+            return Err(UploadError::Uncertain);
+        }
+        match self
+            .begin_tracked(
+                request,
+                cancel,
+                &mut CreateDispatch::Unknown,
+                Some(&original),
+                None,
+            )
+            .await?
+        {
+            UploadStep::Continue(progress) => Ok(Some(progress)),
+            _ => Err(UploadError::Uncertain),
+        }
     }
     async fn inspect_upload(
         &self,
@@ -499,6 +858,11 @@ impl UploadProvider for OneDrive {
         }
         let end = offset + bytes.len() as u64;
         self.upload_call(cancel, async {
+            if self.checked_upload_target(request).await?.location != session.commit_target {
+                return Err(UploadError::Conflict);
+            }
+            self.check_replacement_policy(request).await?;
+            self.check_cooldown().await?;
             let response = self
                 .uploads
                 .put(self.session_url(&session.url)?)
@@ -559,8 +923,13 @@ impl UploadProvider for OneDrive {
             // The drive type, not the account's primary drive, determines the
             // commit endpoint (a linked library may have different semantics).
             let drive = self.drive(&request.scope.collection, cancel).await?;
+            if self.checked_upload_target(request).await?.location != session.commit_target {
+                return Err(UploadError::Conflict);
+            }
+            self.check_replacement_policy(request).await?;
             let (response, session_response) = match drive.drive_type.as_str() {
                 "business" | "documentLibrary" => {
+                    self.check_cooldown().await?;
                     let response = self.uploads.post(self.session_url(&session.url)?)
                         .header("Content-Length", "0")
                         .header("If-Match", expected_etag)
@@ -588,33 +957,34 @@ impl UploadProvider for OneDrive {
     async fn reconcile_upload(
         &self,
         request: &UploadRequest,
-        _checkpoint: Option<&SecretString>,
+        checkpoint: Option<&SecretString>,
         cancel: &CancellationToken,
     ) -> Result<Reconciliation> {
         self.check_upload(request)?;
-        let node_result = match &request.intent {
+        let drive = request.scope.collection.as_str();
+        let initial: std::result::Result<DriveItem, ProviderError> = match &request.intent {
             UploadIntent::Create { parent, name } => {
-                let wire: std::result::Result<DriveItem, ProviderError> = self
-                    .resource(
-                        &[
-                            "drives",
-                            &request.scope.collection,
-                            "items",
-                            &format!("{parent}:"),
-                            name,
-                        ],
-                        cancel,
-                    )
-                    .await;
-                wire.and_then(|wire| match map_item(wire)? {
-                    Change::Upsert(node) => Ok(node),
-                    _ => Err(ProviderError::NotFound),
-                })
+                self.resource(
+                    &["drives", drive, "items", &format!("{parent}:"), name],
+                    cancel,
+                )
+                .await
             }
-            UploadIntent::Replace { item, .. } => self.node(&request.scope, item, cancel).await,
+            UploadIntent::Replace { item, .. } => {
+                self.resource(&["drives", drive, "items", item], cancel)
+                    .await
+            }
         };
-        let node = match node_result {
-            Ok(node) => node,
+        let node = match initial {
+            Ok(item)
+                if item.check_drive(drive).is_ok()
+                    && (item.folder.is_some()
+                        || item.package.is_some()
+                        || item.remote_item.is_some()) =>
+            {
+                return Ok(Reconciliation::Conflict);
+            }
+            Ok(item) => Self::upload_evidence(request, item)?,
             Err(ProviderError::NotFound) => {
                 return Ok(if matches!(request.intent, UploadIntent::Create { .. }) {
                     Reconciliation::Uncommitted
@@ -627,9 +997,19 @@ impl UploadProvider for OneDrive {
         if let UploadIntent::Replace { expected_etag, .. } = &request.intent
             && node.etag.as_ref() == Some(expected_etag)
         {
+            if let Some(saved) = checkpoint {
+                let Ok(session) = self.decode_session(request, saved) else {
+                    return Ok(Reconciliation::Conflict);
+                };
+                if !session.commit_target.is_some_and(|(parent, name)| {
+                    node.parent_id.as_ref() == Some(&parent) && node.name == name
+                }) {
+                    return Ok(Reconciliation::Conflict);
+                }
+            }
             return Ok(Reconciliation::Uncommitted);
         }
-        if node.kind != NodeKind::File || node.size != request.size {
+        if node.size != request.size {
             return Ok(Reconciliation::Conflict);
         }
         // Only uncertain completions require a streamed read-back. Matching size
@@ -652,8 +1032,14 @@ impl UploadProvider for OneDrive {
         }
         // Recheck metadata even for empty files, and retain the matching content
         // version in the receipt instead of acknowledging an intervening edit.
-        let after = self.node(&request.scope, &node.id, cancel).await?;
-        if after.content_revision() != node.content_revision() || after.size != node.size {
+        let final_item = self
+            .resource(&["drives", drive, "items", &node.id], cancel)
+            .await?;
+        let after = Self::upload_evidence(request, final_item)?;
+        if after.id != node.id
+            || after.content_revision() != node.content_revision()
+            || after.size != node.size
+        {
             return Err(UploadError::Uncertain);
         }
         if hex::encode(hash.finalize()) == request.sha256 {

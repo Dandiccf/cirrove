@@ -109,7 +109,7 @@ impl Settings {
                 if header.version == 2 {
                     let settings: Self = serde_json::from_slice(&bytes)
                         .context("invalid Cirrove account settings")?;
-                    settings.validate()?;
+                    settings.validate_for_state(state)?;
                     return Ok(settings);
                 }
                 let mut value: serde_json::Value =
@@ -142,7 +142,7 @@ impl Settings {
                 }
                 let settings: Self =
                     serde_json::from_value(value).context("invalid Cirrove account settings")?;
-                settings.validate()?;
+                settings.validate_for_state(state)?;
                 Ok(settings)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -215,8 +215,15 @@ impl Settings {
         }
         Ok(())
     }
-    fn save(&self, state: &Path) -> Result<()> {
+    fn validate_for_state(&self, state: &Path) -> Result<()> {
         self.validate()?;
+        for account in &self.accounts {
+            ensure_mount_outside_state_for_saved_account(state, &account.mount_path)?;
+        }
+        Ok(())
+    }
+    fn save(&self, state: &Path) -> Result<()> {
+        self.validate_for_state(state)?;
         let tmp = state.join(format!(".accounts-{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
             let mut file = OpenOptions::new()
@@ -590,6 +597,16 @@ fn settle(account: &mut Account, enabled: bool, granted: Option<AccessMode>) {
     }
 }
 
+async fn verify_microsoft_connection(graph: &OneDrive, original: &Account) -> Result<()> {
+    let root = graph
+        .root(&original.drive.id, &CancellationToken::new())
+        .await?;
+    if root.id != original.root_id {
+        bail!("OneDrive root identity changed");
+    }
+    Ok(())
+}
+
 /// Sign in again for an existing account, optionally changing its permission mode.
 ///
 /// `access: None` preserves what the account already has, which is the ordinary
@@ -622,38 +639,13 @@ pub async fn reauthenticate(
     if original.is_dropbox_mounted_share() && requested == AccessMode::ReadWrite {
         bail!("Dropbox shared-folder connections are read-only");
     }
-    let _operation = account_operation(&state, &original.id)?;
-    // A marker here means an earlier run disabled this account and never put it
-    // back. Its `enabled` is the account's own wish; what settings currently say
-    // is that run's leftover, and adopting it would carry the damage forward.
-    let was_enabled = interrupted_desired_state(&state, &original.id).unwrap_or(original.enabled);
-    if was_enabled != original.enabled {
+    let (_operation, desired) = suspend_validated_account(&state, &original)?;
+    if desired.enabled != original.enabled {
         println!(
             "{label} was left disabled by an interrupted sign-in; restoring it after this one."
         );
     }
-    write_restore_marker(&state, &original.id, was_enabled)?;
-    {
-        let _lock = config_lock(&state)?;
-        let mut settings = Settings::load(&state)?;
-        let account = settings
-            .accounts
-            .iter_mut()
-            .find(|a| a.id == original.id)
-            .context("account removed")?;
-        account.enabled = false;
-        settings.save(&state)?;
-    }
-    // Held from here on. Disabling is durable because it is how the daemon is
-    // asked to release the mount; restoring it is this guard's only job.
-    let desired = DesiredState {
-        state: state.clone(),
-        id: original.id.clone(),
-        enabled: was_enabled,
-        access: Some(original.access),
-        completed: false,
-    };
-    if was_enabled {
+    if desired.enabled {
         println!(
             "{label} is disabled while you sign in. If this does not finish, run \
              `cirrove enable {label}` to put it back."
@@ -690,9 +682,8 @@ pub async fn reauthenticate(
         let tokens = Arc::new(StaticToken(credentials.access_token()));
         match original.registration {
             AppRegistration::Microsoft { .. } => {
-                OneDrive::new(original.id.clone(), tokens)?
-                    .root(&original.drive.id, &CancellationToken::new())
-                    .await?;
+                let graph = OneDrive::new(original.id.clone(), tokens)?;
+                verify_microsoft_connection(&graph, &original).await?;
             }
             AppRegistration::Google { .. } => {
                 let root =
@@ -849,7 +840,7 @@ pub async fn reauthenticate_icloud_with_session(
         .finish(session)
         .await
 }
-/// The native grant was checked against `original` before this local operation.
+/// Check the exact settings snapshot under both locks before suspending a mount.
 /// Refuse a changed account before saving credentials or changing desired state.
 fn suspend_validated_account(state: &Path, original: &Account) -> Result<(File, DesiredState)> {
     let operation = account_operation(state, &original.id)?;
@@ -1033,7 +1024,9 @@ pub fn onedrive_provider(account: &Account) -> Result<Arc<OneDrive>> {
         account.credential_id.clone(),
         Arc::new(DesktopVault),
     )?;
-    let graph = OneDrive::new(account.id.clone(), Arc::new(broker))?;
+    let graph = OneDrive::new(account.id.clone(), Arc::new(broker))?
+        .with_mounted_drive(&account.drive.id)
+        .with_checkout_identity(&account.identity.graph_user_id, &account.identity.tenant_id);
     // The read-session path is the default since 2026-09-10. This is the escape
     // hatch, not an opt-in: a tenant that misbehaves under sessions can be put
     // back on per-block revalidation without a rebuild, and the variable is read
@@ -1068,7 +1061,9 @@ fn base_provider(account: &Account) -> Result<OneDrive> {
         account.credential_id.clone(),
         Arc::new(DesktopVault),
     )?;
-    Ok(OneDrive::new(account.id.clone(), Arc::new(broker))?)
+    Ok(OneDrive::new(account.id.clone(), Arc::new(broker))?
+        .with_mounted_drive(&account.drive.id)
+        .with_checkout_identity(&account.identity.graph_user_id, &account.identity.tenant_id))
 }
 /// Refuse to migrate a store that a running daemon is using.
 ///
@@ -1372,6 +1367,7 @@ pub async fn connect_icloud_with_session_and_access(
     }
     let apple_id = apple_id.trim().to_lowercase();
     let subject = probe_session_key(&apple_id)?;
+    ensure_mount_outside_state(&state, &mount_path)?;
     crate::manager::validate_mount_directory(&mount_path)?;
     let mount_path = std::fs::canonicalize(mount_path)?;
     {
@@ -1513,7 +1509,16 @@ pub async fn begin_connect(
     mount_path: PathBuf,
     access: AccessMode,
 ) -> Result<PendingConnection> {
-    begin_connect_with_secret(state, label, app, mount_path, access, None, false).await
+    begin_connect_with_secret(
+        state,
+        label,
+        app,
+        mount_path,
+        access,
+        None,
+        DriveSelection::List,
+    )
+    .await
 }
 
 pub async fn begin_connect_dropbox_shared(
@@ -1530,7 +1535,7 @@ pub async fn begin_connect_dropbox_shared(
         mount_path,
         AccessMode::ReadOnly,
         None,
-        true,
+        DriveSelection::DropboxShares,
     )
     .await
 }
@@ -1585,7 +1590,7 @@ pub async fn begin_connect_google_with_access(
         mount_path,
         access,
         client.secret,
-        false,
+        DriveSelection::List,
     )
     .await
 }
@@ -1615,10 +1620,17 @@ pub async fn begin_connect_google_with_existing_app(
         mount_path,
         access,
         secret,
-        false,
+        DriveSelection::List,
     )
     .await
 }
+enum DriveSelection<'a> {
+    List,
+    Microsoft(&'a str),
+    Site(&'a cirrove_onedrive::SharePointSite),
+    DropboxShares,
+}
+
 async fn begin_connect_with_secret(
     state: PathBuf,
     label: String,
@@ -1626,7 +1638,7 @@ async fn begin_connect_with_secret(
     mount_path: PathBuf,
     access: AccessMode,
     secret: Option<secrecy::SecretString>,
-    dropbox_shared: bool,
+    selection: DriveSelection<'_>,
 ) -> Result<PendingConnection> {
     app.validate()?;
     let secret = if matches!(
@@ -1651,6 +1663,7 @@ async fn begin_connect_with_secret(
     if !mount_path.is_absolute() {
         bail!("mount path must be absolute");
     }
+    ensure_mount_outside_state(&state, &mount_path)?;
     crate::manager::validate_mount_directory(&mount_path)?;
     let mount_path = std::fs::canonicalize(mount_path)?;
     {
@@ -1675,7 +1688,12 @@ async fn begin_connect_with_secret(
     let (provider, drives) = match app {
         AppRegistration::Microsoft { .. } => {
             let graph = OneDrive::new(id.clone(), tokens)?;
-            let drives = graph.drives(&CancellationToken::new()).await?;
+            let cancel = CancellationToken::new();
+            let drives = match selection {
+                DriveSelection::Site(site) => graph.drives_with_site(site, &cancel).await?,
+                DriveSelection::Microsoft(id) => graph.connection_drives(Some(id), &cancel).await?,
+                _ => graph.connection_drives(None, &cancel).await?,
+            };
             (ConnectionProvider::Microsoft(graph), drives)
         }
         AppRegistration::Google { .. } => {
@@ -1691,7 +1709,7 @@ async fn begin_connect_with_secret(
                 web_url: "https://www.dropbox.com/home".into(),
             };
             let dropbox = DropboxProvider::new(id.clone(), drive.id.clone(), tokens)?;
-            if dropbox_shared {
+            if matches!(selection, DriveSelection::DropboxShares) {
                 let shares = dropbox.mounted_shares(&CancellationToken::new()).await?;
                 anyhow::ensure!(
                     !shares.is_empty(),
@@ -1727,15 +1745,89 @@ async fn begin_connect_with_secret(
         drives,
     })
 }
+/// Details shown next to each offered drive in the window and terminal.
+pub fn drive_choice_subtitles(drives: &[DriveInfo]) -> Vec<String> {
+    let mut names = std::collections::HashMap::new();
+    for drive in drives {
+        *names.entry(drive.name.trim()).or_insert(0usize) += 1;
+    }
+    drives
+        .iter()
+        .map(|drive| {
+            let mut detail = drive.drive_type.clone();
+            let location = reqwest::Url::parse(&drive.web_url).ok().filter(|url| {
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            });
+            let show_id = location.is_none() || names[drive.name.trim()] > 1;
+            if let Some(mut url) = location {
+                url.set_query(None);
+                url.set_fragment(None);
+                detail.push_str(" · ");
+                detail.push_str(url.as_str());
+            }
+            if show_id {
+                detail.push_str(" · ");
+                detail.push_str(&drive.id);
+            }
+            detail
+        })
+        .collect()
+}
+
+/// A drive ID is an opaque identifier, not a sharing link or a path.
+pub fn valid_microsoft_drive_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..")
+        && !id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#'))
+}
+
+/// A known library can be accessible even when the user has no home drive.
+pub async fn begin_connect_microsoft(
+    state: PathBuf,
+    label: String,
+    app: AppRegistration,
+    mount_path: PathBuf,
+    access: AccessMode,
+    drive_id: Option<&str>,
+) -> Result<PendingConnection> {
+    if !matches!(app, AppRegistration::Microsoft { .. }) {
+        bail!("expected a Microsoft registration");
+    }
+    if drive_id.is_some_and(|id| !valid_microsoft_drive_id(id)) {
+        bail!("enter a Microsoft drive ID, not a URL or path");
+    }
+    let selection = drive_id.map_or(DriveSelection::List, DriveSelection::Microsoft);
+    begin_connect_with_secret(state, label, app, mount_path, access, None, selection).await
+}
+
 pub async fn connect(
     state: PathBuf,
     label: String,
     app: AppRegistration,
     mount_path: PathBuf,
     drive_id: Option<String>,
+    site: Option<cirrove_onedrive::SharePointSite>,
     access: AccessMode,
 ) -> Result<()> {
-    let pending = begin_connect(state, label, app, mount_path, access).await?;
+    let pending = if let Some(site) = site {
+        anyhow::ensure!(
+            matches!(app, AppRegistration::Microsoft { .. }) && drive_id.is_none(),
+            "site selection requires Microsoft and excludes a drive ID"
+        );
+        begin_connect_with_secret(
+            state,
+            label,
+            app,
+            mount_path,
+            access,
+            None,
+            DriveSelection::Site(&site),
+        )
+        .await?
+    } else {
+        begin_connect_microsoft(state, label, app, mount_path, access, drive_id.as_deref()).await?
+    };
     let identity = pending.identity();
     println!(
         "Signed in: {} ({})\nTenant: {}",
@@ -1745,14 +1837,12 @@ pub async fn connect(
         Some(drive) => drive,
         None => {
             let drives = pending.drives();
-            for (index, drive) in drives.iter().enumerate() {
-                println!(
-                    "{}. {} · {}\n   {}",
-                    index + 1,
-                    drive.name,
-                    drive.drive_type,
-                    drive.web_url
-                );
+            for (index, (drive, detail)) in drives
+                .iter()
+                .zip(drive_choice_subtitles(drives))
+                .enumerate()
+            {
+                println!("{}. {} · {}", index + 1, drive.name, detail);
             }
             // The ids, for an error that can actually be acted on. By the time
             // this question is asked the browser half has already succeeded, so
@@ -2006,18 +2096,21 @@ pub fn local_data(state: &Path) -> Result<LocalData> {
         })
         .collect();
     let mut set_aside = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(state.join("removed")) {
+    let removed = state.join("removed");
+    let real_removed_dir = std::fs::symlink_metadata(&removed)
+        .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if real_removed_dir && let Ok(entries) = std::fs::read_dir(&removed) {
         for entry in entries.flatten() {
             if !entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // forget names these "<account id>-<unix seconds>".
-            let removed_at = name
-                .rsplit('-')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(removed_at) = valid_set_aside_name(&name) else {
+                continue;
+            };
             set_aside.push(SetAside {
                 bytes: directory_bytes(&entry.path()),
                 name,
@@ -2028,6 +2121,11 @@ pub fn local_data(state: &Path) -> Result<LocalData> {
     set_aside.sort_by_key(|a| a.removed_at);
     let accounts_total = directory_bytes(&state.join("accounts"));
     let live_total: u64 = live.iter().map(|(_, b)| *b).sum();
+    let removed_total = if real_removed_dir {
+        directory_bytes(&removed)
+    } else {
+        0
+    };
     Ok(LocalData {
         state_dir: state.to_path_buf(),
         live,
@@ -2036,9 +2134,284 @@ pub fn local_data(state: &Path) -> Result<LocalData> {
         // nor a set-aside one.
         other_bytes: directory_bytes(state)
             .saturating_sub(accounts_total)
-            .saturating_sub(directory_bytes(&state.join("removed")))
+            .saturating_sub(removed_total)
             .saturating_add(accounts_total.saturating_sub(live_total)),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathInspectability {
+    Complete,
+    SymlinkLoop,
+    Inaccessible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MountCheckMode {
+    Connect,
+    SavedAccount,
+    DiscardSetAside,
+}
+
+fn resolve_path_following_symlinks(
+    path: &Path,
+    allow_dot_components: bool,
+) -> Result<(PathBuf, PathInspectability)> {
+    use std::collections::VecDeque;
+    use std::path::Component;
+
+    enum PathStep {
+        Root,
+        Parent,
+        Normal(std::ffi::OsString),
+    }
+
+    if !path.is_absolute()
+        || (!allow_dot_components
+            && path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::CurDir)))
+    {
+        bail!("path must be absolute and normalized");
+    }
+    let mut queue: VecDeque<PathStep> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::RootDir | Component::Prefix(_) => Some(PathStep::Root),
+            Component::CurDir => None,
+            Component::ParentDir => Some(PathStep::Parent),
+            Component::Normal(s) => Some(PathStep::Normal(s.to_os_string())),
+        })
+        .collect();
+    let mut resolved = PathBuf::from("/");
+    let mut hops = 0usize;
+    let mut missing_depth = 0usize;
+
+    let drain_remaining = |mut acc: PathBuf, remaining: VecDeque<PathStep>| {
+        for rem in remaining {
+            match rem {
+                PathStep::Root => acc = PathBuf::from("/"),
+                PathStep::Parent => {
+                    let _ = acc.pop();
+                }
+                PathStep::Normal(s) => acc.push(s),
+            }
+        }
+        acc
+    };
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            PathStep::Root => {
+                resolved = PathBuf::from("/");
+                missing_depth = 0;
+            }
+            PathStep::Parent => {
+                let _ = resolved.pop();
+                missing_depth = missing_depth.saturating_sub(1);
+            }
+            PathStep::Normal(part) => {
+                if missing_depth > 0 {
+                    resolved.push(part);
+                    missing_depth += 1;
+                    continue;
+                }
+                let candidate = resolved.join(&part);
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > 40 {
+                            return Ok((
+                                drain_remaining(candidate, queue),
+                                PathInspectability::SymlinkLoop,
+                            ));
+                        }
+                        let Ok(target) = std::fs::read_link(&candidate) else {
+                            return Ok((
+                                drain_remaining(candidate, queue),
+                                PathInspectability::Inaccessible,
+                            ));
+                        };
+                        let mut steps = Vec::new();
+                        for comp in target.components() {
+                            match comp {
+                                Component::RootDir | Component::Prefix(_) => {
+                                    steps.push(PathStep::Root);
+                                }
+                                Component::CurDir => {}
+                                Component::ParentDir => steps.push(PathStep::Parent),
+                                Component::Normal(s) => {
+                                    steps.push(PathStep::Normal(s.to_os_string()));
+                                }
+                            }
+                        }
+                        for next in steps.into_iter().rev() {
+                            queue.push_front(next);
+                        }
+                    }
+                    Ok(_) => {
+                        resolved = candidate;
+                    }
+                    Err(err) => {
+                        if !matches!(
+                            err.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) {
+                            return Ok((
+                                drain_remaining(candidate, queue),
+                                PathInspectability::Inaccessible,
+                            ));
+                        }
+                        resolved = candidate;
+                        missing_depth = 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok((resolved, PathInspectability::Complete))
+}
+
+fn check_mount_outside_state(state: &Path, mount_path: &Path, mode: MountCheckMode) -> Result<()> {
+    let (resolved_state, state_status) = resolve_path_following_symlinks(state, true)?;
+    if state_status != PathInspectability::Complete {
+        bail!("state path contains a cyclic or inaccessible symbolic link");
+    }
+    let (resolved_mount, mount_status) = resolve_path_following_symlinks(mount_path, false)?;
+    match (mode, mount_status) {
+        (
+            MountCheckMode::Connect,
+            PathInspectability::SymlinkLoop | PathInspectability::Inaccessible,
+        )
+        | (MountCheckMode::DiscardSetAside, PathInspectability::Inaccessible) => {
+            bail!("mount path contains a cyclic or inaccessible symbolic link");
+        }
+        _ => {}
+    }
+    let resolved_overlaps = mount_status == PathInspectability::Complete
+        && (resolved_mount.starts_with(&resolved_state)
+            || resolved_state.starts_with(&resolved_mount));
+    if resolved_overlaps
+        || mount_path.starts_with(&resolved_state)
+        || resolved_state.starts_with(mount_path)
+    {
+        bail!("mount path cannot overlap Cirrove's state directory");
+    }
+    Ok(())
+}
+
+pub fn ensure_mount_outside_state(state: &Path, mount_path: &Path) -> Result<()> {
+    check_mount_outside_state(state, mount_path, MountCheckMode::Connect)
+}
+
+fn ensure_mount_outside_state_for_saved_account(state: &Path, mount_path: &Path) -> Result<()> {
+    check_mount_outside_state(state, mount_path, MountCheckMode::SavedAccount)
+}
+
+fn valid_set_aside_name(name: &str) -> Option<u64> {
+    let (account_id, stamp) = name.rsplit_once('-')?;
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let removed_at = stamp.parse::<u64>().ok()?;
+    uuid::Uuid::parse_str(account_id).ok()?;
+    Some(removed_at)
+}
+
+pub(crate) fn decode_mountinfo_bytes(encoded: &[u8]) -> PathBuf {
+    let mut out = Vec::with_capacity(encoded.len());
+    let mut i = 0;
+    while i < encoded.len() {
+        if encoded[i] == b'\\'
+            && i + 3 < encoded.len()
+            && encoded[i + 1..=i + 3]
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'7'))
+        {
+            let val = (encoded[i + 1] - b'0') * 64
+                + (encoded[i + 2] - b'0') * 8
+                + (encoded[i + 3] - b'0');
+            out.push(val);
+            i += 4;
+        } else {
+            out.push(encoded[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+pub(crate) fn parse_mountinfo_line(line: &[u8]) -> Result<(PathBuf, &[u8], &[u8])> {
+    let sep = line
+        .windows(3)
+        .position(|w| w == b" - ")
+        .context("malformed /proc/self/mountinfo line: missing separator")?;
+    let before = &line[..sep];
+    let after = &line[sep + 3..];
+    // Linux show_mountinfo separates fields strictly with ASCII space (0x20)
+    // and escapes only space, tab, newline and backslash; splitting on Unicode
+    // whitespace would misalign fields when root contains NBSP or VT/FF/CR.
+    let mut fields = before.split(|&b| b == b' ');
+    let _mount_id = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing mount_id")?;
+    let _parent_id = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing parent_id")?;
+    let _dev = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing device")?;
+    let _root = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing root")?;
+    let raw_target = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing mount_point")?;
+    let _opts = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing mount_options")?;
+
+    let mut fs_fields = after.split(|&b| b == b' ');
+    let fs_type = fs_fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing fs_type")?;
+    // Linux permits an empty mount_source (e.g. `mount -t tmpfs "" <dir>`),
+    // rendered as two spaces between fs_type and super_options (`tmpfs  rw`).
+    let fs_source = fs_fields
+        .next()
+        .context("malformed /proc/self/mountinfo: missing mount_source")?;
+    let _super_opts = fs_fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .context("malformed /proc/self/mountinfo: missing super_options")?;
+    Ok((decode_mountinfo_bytes(raw_target), fs_type, fs_source))
+}
+
+pub fn ensure_no_mounts_under_removed(
+    mountinfo: impl AsRef<[u8]>,
+    canonical_removed: &Path,
+) -> Result<()> {
+    for line in mountinfo.as_ref().split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let (mount_point, _, _) = parse_mountinfo_line(line)?;
+        if mount_point.starts_with(canonical_removed) {
+            bail!(
+                "refusing to discard set-aside data: active mount at {}",
+                mount_point.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Delete the data of connections that were already removed.
@@ -2048,30 +2421,208 @@ pub fn local_data(state: &Path) -> Result<LocalData> {
 /// version of this command would be one that could be talked into deleting a
 /// drive someone is still using.
 pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
     let _lock = config_lock(state)?;
-    let removed = state.join("removed");
-    let mut count = 0;
-    let mut bytes = 0;
-    let Ok(entries) = std::fs::read_dir(&removed) else {
-        return Ok((0, 0));
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+    let settings = Settings::load(state)?;
+    let state_fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(state)
+        .with_context(|| format!("could not open state directory {}", state.display()))?;
+    let expected_uid = std::fs::metadata("/proc/self")?.uid();
+    let state_stat = fstat(&state_fd).map_err(std::io::Error::from)?;
+    if state_stat.st_uid != expected_uid || (state_stat.st_mode & 0o077) != 0 {
+        bail!("state directory must be owned by the current user with mode 0700");
+    }
+
+    let removed_path = state.join("removed");
+    match statat(&state_fd, "removed", AtFlags::SYMLINK_NOFOLLOW) {
+        Err(err) if err == rustix::io::Errno::NOENT => return Ok((0, 0)),
+        Err(err) => {
+            return Err(std::io::Error::from(err))
+                .with_context(|| format!("could not inspect {}", removed_path.display()));
+        }
+        Ok(stat) => {
+            if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+                bail!(
+                    "refusing to discard set-aside data: {} is not a real directory",
+                    removed_path.display()
+                );
+            }
+        }
+    }
+
+    let removed_fd = openat(
+        &state_fd,
+        "removed",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
+    .with_context(|| format!("could not open {}", removed_path.display()))?;
+    let removed_stat = fstat(&removed_fd).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(removed_stat.st_mode) != FileType::Directory
+        || removed_stat.st_uid != expected_uid
+        || (removed_stat.st_mode & 0o077) != 0
+    {
+        bail!(
+            "refusing to discard set-aside data: {} must be a private directory (mode 0700)",
+            removed_path.display()
+        );
+    }
+    if removed_stat.st_dev != state_stat.st_dev {
+        bail!(
+            "refusing to discard set-aside data: {} crosses a filesystem boundary",
+            removed_path.display()
+        );
+    }
+
+    let canonical_removed = std::fs::canonicalize(&removed_path)?;
+    let canonical_meta = std::fs::symlink_metadata(&canonical_removed)?;
+    if canonical_meta.dev() != removed_stat.st_dev as u64
+        || canonical_meta.ino() != removed_stat.st_ino as u64
+    {
+        bail!("refusing to discard set-aside data: removed/ changed during inspection");
+    }
+    for account in &settings.accounts {
+        check_mount_outside_state(state, &account.mount_path, MountCheckMode::DiscardSetAside)?;
+        if account.mount_path.starts_with(&canonical_removed)
+            || canonical_removed.starts_with(&account.mount_path)
+        {
+            bail!("refusing to discard set-aside data: configured mount overlaps removed/");
+        }
+    }
+    let mountinfo =
+        std::fs::read("/proc/self/mountinfo").context("could not inspect /proc/self/mountinfo")?;
+    ensure_no_mounts_under_removed(&mountinfo, &canonical_removed)?;
+
+    let scan_fd = openat(
+        &removed_fd,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let mut targets = Vec::new();
+    for entry in Dir::read_from(&scan_fd).map_err(std::io::Error::from)? {
+        let entry = entry.map_err(std::io::Error::from)?;
+        let raw_name = entry.file_name().to_bytes();
+        if raw_name == b"." || raw_name == b".." {
             continue;
         }
-        let path = entry.path();
-        // Refuse anything that is not directly inside removed/, which a
-        // symlink or a crafted name could otherwise make it follow.
-        if path.parent() != Some(removed.as_path()) {
-            continue;
+        let Ok(name) = std::str::from_utf8(raw_name) else {
+            bail!(
+                "refusing to discard set-aside data: unexpected non-UTF-8 entry in {}",
+                removed_path.display()
+            );
+        };
+        if valid_set_aside_name(name).is_none() {
+            bail!(
+                "refusing to discard set-aside data: unexpected entry {:?} in {}",
+                name,
+                removed_path.display()
+            );
         }
-        let size = directory_bytes(&path);
-        std::fs::remove_dir_all(&path)
-            .with_context(|| format!("could not delete {}", path.display()))?;
+        let entry_stat =
+            statat(&removed_fd, name, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+        if FileType::from_raw_mode(entry_stat.st_mode) != FileType::Directory {
+            bail!(
+                "refusing to discard set-aside data: {:?} in {} is not a real directory",
+                name,
+                removed_path.display()
+            );
+        }
+        if entry_stat.st_dev != removed_stat.st_dev || entry_stat.st_uid != expected_uid {
+            bail!(
+                "refusing to discard set-aside data: {:?} crosses device or owner boundary",
+                name
+            );
+        }
+        targets.push(name.to_owned());
+    }
+    drop(scan_fd);
+
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for target in &targets {
+        bytes += remove_set_aside_tree_at(
+            removed_fd.as_fd(),
+            std::ffi::OsStr::new(target),
+            removed_stat.st_dev as u64,
+            expected_uid,
+        )
+        .with_context(|| format!("could not delete {}", removed_path.join(target).display()))?;
         count += 1;
-        bytes += size;
     }
     Ok((count, bytes))
+}
+
+fn remove_set_aside_tree_at(
+    parent_fd: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+    expected_dev: u64,
+    expected_uid: u32,
+) -> Result<u64> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat, unlinkat};
+    use std::os::fd::AsFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let stat = statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+    if stat.st_dev as u64 != expected_dev || stat.st_uid != expected_uid {
+        bail!("refusing to cross filesystem or owner boundary while discarding set-aside data");
+    }
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    if kind == FileType::Directory {
+        let dir_fd = openat(
+            parent_fd,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let open_stat = fstat(&dir_fd).map_err(std::io::Error::from)?;
+        if open_stat.st_dev as u64 != expected_dev
+            || open_stat.st_ino != stat.st_ino
+            || open_stat.st_uid != expected_uid
+        {
+            bail!("directory changed while discarding set-aside data");
+        }
+        let iter_fd = openat(
+            &dir_fd,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let mut children = Vec::new();
+        for entry in Dir::read_from(&iter_fd).map_err(std::io::Error::from)? {
+            let entry = entry.map_err(std::io::Error::from)?;
+            let raw = entry.file_name().to_bytes();
+            if raw == b"." || raw == b".." {
+                continue;
+            }
+            children.push(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(raw)));
+        }
+        drop(iter_fd);
+        let mut total = 0u64;
+        for child in &children {
+            total += remove_set_aside_tree_at(dir_fd.as_fd(), child, expected_dev, expected_uid)?;
+        }
+        drop(dir_fd);
+        unlinkat(parent_fd, name, AtFlags::REMOVEDIR).map_err(std::io::Error::from)?;
+        Ok(total)
+    } else {
+        let size = if kind == FileType::RegularFile {
+            u64::try_from(stat.st_size).unwrap_or(0)
+        } else {
+            0
+        };
+        unlinkat(parent_fd, name, AtFlags::empty()).map_err(std::io::Error::from)?;
+        Ok(size)
+    }
 }
 
 /// How many changes an account still holds that have not reached the cloud.
@@ -2103,16 +2654,8 @@ fn unsent_uploads(directory: &Path, owner: &str) -> Result<usize> {
     }
     let open = crate::journal::UploadJournal::open(&journal, owner, u64::MAX)
         .context("could not read the account's pending uploads")?;
-    let rows = open.list(0, 10_000)?;
-    Ok(rows
-        .iter()
-        .filter(|r| {
-            !matches!(
-                r.state,
-                crate::journal::UploadState::Uploaded | crate::journal::UploadState::Failed
-            )
-        })
-        .count())
+    open.unsent_work()
+        .context("could not count the account's unsent changes")
 }
 pub async fn keyring_check() -> Result<()> {
     let key = format!("selftest-{}", uuid::Uuid::new_v4());
@@ -2231,6 +2774,8 @@ impl OfflineRecovery {
                     item: None,
                     saved_at: (record.saved_at > 0).then_some(record.saved_at),
                     transferred: record.transferred_bytes,
+                    replacement_failure: record.replacement_failure,
+                    creation_failure: record.creation_failure,
                 })
             })
             .collect()
@@ -2287,7 +2832,120 @@ impl OfflineRecovery {
 mod tests {
     use super::*;
 
+    #[test]
+    fn same_name_drive_choices_show_the_bound_ids_in_provider_order() {
+        let drive = |id: &str, name: &str, url: &str| DriveInfo {
+            id: id.into(),
+            name: name.into(),
+            drive_type: "documentLibrary".into(),
+            web_url: url.into(),
+        };
+        let choices = [
+            drive("b!second", "Documents", ""),
+            drive("b!first", "Documents", ""),
+            drive(
+                "b!third",
+                "Documents",
+                "https://example.invalid/team?private=1#detail",
+            ),
+            drive("b!other", "Other", "https://example.invalid/other"),
+            drive("b!only", "Only", ""),
+        ];
+        let details = drive_choice_subtitles(&choices);
+        assert_ne!(details[0], details[1]);
+        assert_eq!(
+            details,
+            [
+                "documentLibrary · b!second",
+                "documentLibrary · b!first",
+                "documentLibrary · https://example.invalid/team · b!third",
+                "documentLibrary · https://example.invalid/other",
+                "documentLibrary · b!only",
+            ]
+        );
+    }
+
+    #[test]
+    fn microsoft_drive_id_excludes_links_and_paths_before_sign_in() {
+        for id in ["b!Abc_9-xyz", "0123456789ABCDEF"] {
+            assert!(valid_microsoft_drive_id(id));
+        }
+        for id in [
+            "",
+            ".",
+            "..",
+            "a b",
+            "a\nb",
+            "a/b",
+            "a\\b",
+            "https://example.invalid",
+            "id?query",
+            "id#fragment",
+        ] {
+            assert!(!valid_microsoft_drive_id(id));
+        }
+    }
+
     const DRIVE_LISTING: &str = "  --drive-id b!abc   (Dokumente)";
+
+    #[test]
+    fn microsoft_reauthentication_leaves_a_reconfigured_library_untouched() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("state");
+        crate::private_dir(&state)?;
+        let mut original = fixture_account(AccessMode::ReadOnly);
+        original.enabled = true;
+        let mut changed = original.clone();
+        changed.drive.id = "different-library".into();
+        changed.root_id = "different-root".into();
+        Settings {
+            version: 2,
+            accounts: vec![changed],
+        }
+        .save(&state)?;
+        let before = std::fs::read(state.join("accounts.json"))?;
+        assert!(suspend_validated_account(&state, &original).is_err());
+        assert_eq!(std::fs::read(state.join("accounts.json"))?, before);
+        assert!(!restore_marker(&state, &original.id).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn microsoft_reauthentication_requires_the_saved_library_root() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut original = fixture_account(AccessMode::ReadOnly);
+        original.drive.id = "library".into();
+        original.drive.drive_type = "documentLibrary".into();
+        original.root_id = "saved-root".into();
+        for (root, accepted) in [("saved-root", true), ("other-root", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}/v1.0/", listener.local_addr()?);
+            let graph = OneDrive::synthetic_loopback(original.id.clone(), &endpoint)?;
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    assert!(headers.len() < 8192);
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                assert!(headers.starts_with(b"GET /v1.0/drives/library/root "));
+                let body = serde_json::json!({
+                    "id": root, "name": "Documents", "folder": {},
+                    "parentReference": {"driveId": "library"}
+                })
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+            let result = verify_microsoft_connection(&graph, &original).await;
+            server.await?;
+            assert_eq!(result.is_ok(), accepted, "saved root identity must match");
+        }
+        Ok(())
+    }
 
     #[test]
     fn no_terminal_names_the_flag_rather_than_blaming_a_parse() {
@@ -3942,6 +4600,181 @@ mod tests {
             cache_bytes: 8 * 1024 * 1024,
         }
     }
+    #[test]
+    fn forget_refuses_failed_saves_and_unbounded_rows_beyond_one_thousand() -> Result<()> {
+        use crate::journal::{UploadJournal, UploadState};
+        use cirrove_core::{Scope, upload::UploadIntent};
+
+        let temp = tempfile::tempdir()?;
+        let state_buf = temp.path().join("state");
+        let state = state_buf.as_path();
+        private_dir(state)?;
+        let account = fixture_account(AccessMode::ReadWrite);
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(state)?;
+        let journal_dir = state.join("accounts").join(&account.id).join("journal");
+        let scope = Scope {
+            account: account.id.clone(),
+            provider: "onedrive".into(),
+            collection: "drive".into(),
+        };
+        {
+            let mut journal = UploadJournal::open(&journal_dir, &account.id, 16 * 1024 * 1024)?;
+            journal.enqueue(
+                scope,
+                UploadIntent::Create {
+                    parent: "root".into(),
+                    name: "refused-save.txt".into(),
+                },
+                &b"only copy"[..],
+            )?;
+            let claimed = journal.claim_next()?.expect("claimed");
+            journal.stop_attempt(
+                claimed.id,
+                claimed.attempt.expect("attempt"),
+                UploadState::Failed,
+            )?;
+        }
+        assert_eq!(
+            unsent_changes(state, &account.label)?,
+            1,
+            "a failed save has never reached the cloud and must count as unsent"
+        );
+        assert!(
+            forget(state, &account.label, false).is_err(),
+            "forget without --discard-unsent must refuse when a failed save remains"
+        );
+
+        // Also check >1,000 delivered rows followed by 1 pending save at row 1,001.
+        let temp2 = tempfile::tempdir()?;
+        let state2_buf = temp2.path().join("state");
+        let state2 = state2_buf.as_path();
+        private_dir(state2)?;
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(state2)?;
+        let journal_dir2 = state2.join("accounts").join(&account.id).join("journal");
+        {
+            let mut journal = UploadJournal::open(&journal_dir2, &account.id, 32 * 1024 * 1024)?;
+            let scope2 = Scope {
+                account: account.id.clone(),
+                provider: "onedrive".into(),
+                collection: "drive".into(),
+            };
+            for i in 0..1000 {
+                let rec = journal.enqueue(
+                    scope2.clone(),
+                    UploadIntent::Create {
+                        parent: "root".into(),
+                        name: format!("delivered-{i}.txt"),
+                    },
+                    &b"ok"[..],
+                )?;
+                let claimed = journal.claim_next()?.expect("claimed");
+                assert_eq!(claimed.id, rec.id);
+                let node: cirrove_core::Node = serde_json::from_value(serde_json::json!({
+                    "id": format!("remote-{i}"),
+                    "parent_id": "root",
+                    "name": format!("delivered-{i}.txt"),
+                    "kind": "file",
+                    "size": 2,
+                    "modified_unix": 1,
+                    "etag": "e1",
+                    "content_version": "c1"
+                }))?;
+                journal.acknowledge(claimed.id, claimed.attempt.expect("attempt"), node)?;
+            }
+            journal.enqueue(
+                scope2,
+                UploadIntent::Create {
+                    parent: "root".into(),
+                    name: "pending-1001.txt".into(),
+                },
+                &b"unsent after 1000"[..],
+            )?;
+        }
+        assert_eq!(
+            unsent_changes(state2, &account.label)?,
+            1,
+            "row 1,001 pending save must not be hidden by a 1,000-row page cap"
+        );
+        assert!(
+            forget(state2, &account.label, false).is_err(),
+            "forget must refuse when row 1,001 is still pending"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forget_allows_removal_after_keep_both_resolves_original_and_copy_uploads() -> Result<()> {
+        use crate::journal::{UploadJournal, UploadState};
+        use cirrove_core::{Scope, upload::UploadIntent};
+
+        let temp = tempfile::tempdir()?;
+        let state_buf = temp.path().join("state");
+        let state = state_buf.as_path();
+        private_dir(state)?;
+        let account = fixture_account(AccessMode::ReadWrite);
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(state)?;
+        let journal_dir = state.join("accounts").join(&account.id).join("journal");
+        {
+            let mut journal = UploadJournal::open(&journal_dir, &account.id, 16 * 1024 * 1024)?;
+            let scope = Scope {
+                account: account.id.clone(),
+                provider: "onedrive".into(),
+                collection: "drive".into(),
+            };
+            journal.enqueue(
+                scope,
+                UploadIntent::Replace {
+                    item: "item-1".into(),
+                    expected_etag: "e0".into(),
+                },
+                &b"edited"[..],
+            )?;
+            let claimed = journal.claim_next()?.expect("claimed");
+            journal.stop_attempt(
+                claimed.id,
+                claimed.attempt.expect("attempt"),
+                UploadState::Conflict,
+            )?;
+            let queued =
+                journal.keep_both(claimed.id, "root".into(), "report (local copy).txt".into())?;
+            let copy = journal.claim_next()?.expect("queued copy");
+            assert_eq!(copy.id, queued.id);
+            let node: cirrove_core::Node = serde_json::from_value(serde_json::json!({
+                "id": "remote-copy",
+                "parent_id": "root",
+                "name": "report (local copy).txt",
+                "kind": "file",
+                "size": 6,
+                "modified_unix": 2,
+                "etag": "e2",
+                "content_version": "c2"
+            }))?;
+            journal.acknowledge(copy.id, copy.attempt.expect("attempt"), node)?;
+        }
+        assert_eq!(
+            unsent_changes(state, &account.label)?,
+            0,
+            "a resolved original whose replacement copy uploaded must not block removal"
+        );
+        assert!(
+            forget(state, &account.label, false).is_ok(),
+            "forget must succeed cleanly once keep-both copy is uploaded"
+        );
+        Ok(())
+    }
+
     mod reauth_manager_retained_coupling {
         include!("accounts/reauth_manager_retained_coupling.rs");
     }

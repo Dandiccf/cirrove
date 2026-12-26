@@ -76,7 +76,7 @@ fn two_drives() -> (Store, Scope) {
 fn an_item_in_the_accounts_own_drive_keeps_its_path() {
     let (store, drive) = two_drives();
     assert_eq!(
-        relative_path(&store, &drive, "own-root", "mine"),
+        relative_path(&store, &drive, Some("own-root"), "mine"),
         Some("Notes.txt".to_owned())
     );
 }
@@ -85,7 +85,7 @@ fn an_item_in_the_accounts_own_drive_keeps_its_path() {
 fn an_item_in_another_subscribed_drive_is_not_nameless() {
     let (store, drive) = two_drives();
     assert_eq!(
-        relative_path(&store, &drive, "own-root", "file"),
+        relative_path(&store, &drive, Some("own-root"), "file"),
         Some("Unternehmen/Umlaufbeschluss.pdf".to_owned()),
         "an item under a root the account is not configured with still has a \
          path; without this it resolves to nothing and a person is shown a \
@@ -96,7 +96,7 @@ fn an_item_in_another_subscribed_drive_is_not_nameless() {
 #[test]
 fn a_root_contributes_no_name_of_its_own() {
     let (store, drive) = two_drives();
-    let path = relative_path(&store, &drive, "own-root", "file").unwrap();
+    let path = relative_path(&store, &drive, Some("own-root"), "file").unwrap();
     assert!(
         !path.starts_with("root/"),
         "the drive root is where the path starts, not a folder in it: {path}"
@@ -113,5 +113,8 @@ fn a_chain_that_is_genuinely_broken_still_resolves_to_nothing() {
     store
         .observe_directory(&drive, "never-seen", &[orphan])
         .unwrap();
-    assert_eq!(relative_path(&store, &drive, "own-root", "orphan"), None);
+    assert_eq!(
+        relative_path(&store, &drive, Some("own-root"), "orphan"),
+        None
+    );
 }

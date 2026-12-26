@@ -22,6 +22,10 @@ use std::{
 use tokio::sync::RwLock;
 
 struct Fixture {
+    folder_only: AtomicBool,
+    first_range: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
+    library_changes: AtomicU64,
+    byte_offset: u64,
     nodes: RwLock<HashMap<(String, String), Node>>,
     reads: AtomicU64,
     offline: AtomicBool,
@@ -93,6 +97,9 @@ fn account(path: std::path::PathBuf) -> Account {
 }
 impl Fixture {
     fn new() -> Arc<Self> {
+        Self::with_byte_offset(0)
+    }
+    fn with_byte_offset(byte_offset: u64) -> Arc<Self> {
         let mut nodes = HashMap::new();
         for node in [
             file("root", None, NodeKind::Folder, 0),
@@ -124,6 +131,10 @@ impl Fixture {
             nodes.insert(("library".into(), node.id.clone()), node);
         }
         Arc::new(Self {
+            folder_only: AtomicBool::new(false),
+            first_range: None,
+            library_changes: AtomicU64::new(0),
+            byte_offset,
             nodes: RwLock::new(nodes),
             reads: AtomicU64::new(0),
             offline: AtomicBool::new(false),
@@ -196,6 +207,12 @@ impl MetadataProvider for Fixture {
             return Err(ProviderError::Throttled(Duration::from_secs(1)));
         }
         self.online()?;
+        if scope.collection == "library" {
+            self.library_changes.fetch_add(1, Ordering::SeqCst);
+            if self.folder_only.load(Ordering::SeqCst) {
+                return Err(ProviderError::Permission);
+            }
+        }
         let page = ChangePage {
             changes: self
                 .nodes
@@ -252,6 +269,12 @@ impl ReadProvider for Fixture {
             return Err(ProviderError::Cancelled);
         }
         self.online()?;
+        if self.folder_only.load(Ordering::SeqCst)
+            && scope.collection == "library"
+            && parent == "library-root"
+        {
+            return Err(ProviderError::Permission);
+        }
         let page = DirectoryPage {
             nodes: self
                 .nodes
@@ -276,7 +299,14 @@ impl ReadProvider for Fixture {
         length: u32,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, ProviderError> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        let first = self.reads.fetch_add(1, Ordering::SeqCst) == 0;
+        if first && let Some((entered, resume)) = &self.first_range {
+            entered.notify_one();
+            tokio::select! {
+                _=cancel.cancelled()=>return Err(ProviderError::Cancelled),
+                _=resume.notified()=>{},
+            }
+        }
         if self.stall.load(Ordering::SeqCst) {
             cancel.cancelled().await;
             return Err(ProviderError::Cancelled);
@@ -294,7 +324,7 @@ impl ReadProvider for Fixture {
             0
         };
         Ok((offset..offset + count)
-            .map(|position| ((position + revision_offset) % 251) as u8)
+            .map(|position| ((position + revision_offset + self.byte_offset) % 251) as u8)
             .collect())
     }
 }
@@ -1033,6 +1063,7 @@ async fn real_manager_remounts_enabled_drives_and_keeps_disabled_drives_unmounte
                 if statuses.first().is_some_and(|s| {
                     s.mounted == mounted && (expected.is_empty() || s.state == expected)
                 }) {
+                    assert_eq!(statuses[0].writable_mount, Some(false));
                     break;
                 }
                 drop(statuses);
@@ -2910,8 +2941,9 @@ async fn a_pin_from_the_command_line_reaches_the_daemon_and_keeps_the_bytes() {
     .await
     .expect("account did not become ready");
 
-    let socket = state.join("control.sock");
-    let server = tokio::spawn(cirrove_service::serve_managed(
+    // Leave room for a private, disk-backed TMPDIR in sockaddr_un.sun_path.
+    let socket = state.join("s");
+    let mut server = tokio::spawn(cirrove_service::serve_managed(
         state.join("metadata.db"),
         socket.clone(),
         cancel.clone(),
@@ -2919,7 +2951,10 @@ async fn a_pin_from_the_command_line_reaches_the_daemon_and_keeps_the_bytes() {
     ));
     tokio::time::timeout(Duration::from_secs(10), async {
         while cirrove_service::status(&socket).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                result = &mut server => panic!("control server exited during startup: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
         }
     })
     .await
@@ -2975,6 +3010,48 @@ async fn a_pin_from_the_command_line_reaches_the_daemon_and_keeps_the_bytes() {
         reads.reads.load(Ordering::SeqCst) > before,
         "a pin that fetches nothing is an accounting entry; the provider was never read"
     );
+
+    // Exercise status, selection, the new verb and daemon dispatch together.
+    assert!(!pinned.collection.is_empty());
+    let release = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args([
+            "unpin",
+            "--item",
+            &pinned.item,
+            "--drive-id",
+            &pinned.collection,
+            "--socket",
+        ])
+        .arg(&socket)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        release.status.success(),
+        "{}",
+        String::from_utf8_lossy(&release.stderr)
+    );
+    assert!(
+        manager
+            .engine("")
+            .await
+            .unwrap()
+            .pin_status()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The manager publishes its account snapshot every five seconds.
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !cirrove_service::status(&socket).await.unwrap().accounts[0]
+            .pins
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("released pin remained in account status");
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), worker).await;
@@ -3080,6 +3157,94 @@ async fn keep_offline(
         assert!(ended.is_none(), "keeping offline did not finish: {ended:?}");
     }
     reply
+}
+
+/// Exercise the kernel path with deliberately colliding metadata. A cached
+/// unpinned file can still be readable, so check the pin independently.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a working /dev/fuse and fusermount3; run explicitly"]
+async fn real_two_accounts_keep_same_path_bytes_and_pins_separate_offline() {
+    const PATH: &str = "folder/deep.txt";
+    for pinned in 0..2 {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let providers = [Fixture::new(), Fixture::with_byte_offset(73)];
+        let configs = [0, 1].map(|i| {
+            let mount = temp.path().join(format!("mount-{i}"));
+            std::fs::create_dir(&mount).unwrap();
+            let mut config = account(mount);
+            config.id = format!("00000000-0000-4000-8000-00000000001{i}");
+            config.label = format!("user-{i}");
+            config.identity.graph_user_id = config.label.clone();
+            config.cache_bytes = 128 * 1024 * 1024;
+            config
+        });
+        for offline in [false, true] {
+            let mut mounts = Vec::new();
+            for (i, provider) in providers.iter().enumerate() {
+                provider.offline.store(offline, Ordering::SeqCst);
+                let engine =
+                    reopened_engine(configs[i].clone(), provider.clone(), state.clone()).await;
+                engine.start().await.unwrap();
+                if !offline {
+                    ready(&engine).await;
+                    if i == pinned {
+                        assert!(
+                            keep_offline(
+                                &engine,
+                                &cirrove_service::PinRequest {
+                                    path: Some(PATH.into()),
+                                    ..Default::default()
+                                }
+                            )
+                            .await
+                            .accepted
+                        );
+                    }
+                }
+                let session = CloudFs::new(engine.clone())
+                    .unwrap()
+                    .mount(&configs[i].mount_path)
+                    .unwrap();
+                mounts.push((engine, session));
+            }
+            let before = providers.each_ref().map(|p| p.reads.load(Ordering::SeqCst));
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let reads = configs.each_ref().map(|config| {
+                let path = config.mount_path.join(PATH);
+                let barrier = barrier.clone();
+                tokio::task::spawn_blocking(move || {
+                    barrier.wait();
+                    std::fs::read(path)
+                })
+            });
+            let [first, second] = reads;
+            let (a, b) = tokio::join!(first, second);
+            for (i, (engine, session)) in mounts.into_iter().enumerate() {
+                session.umount_and_join().unwrap();
+                let states = engine.path_states(&[PATH.into()]).await.unwrap();
+                assert!(states[0].refusal.is_none());
+                assert_eq!(states[0].item, "deep.txt");
+                assert_eq!(states[0].resident, 17);
+                assert_eq!(
+                    states[0].pinned.as_deref(),
+                    (i == pinned).then_some("direct")
+                );
+                engine.stop().await;
+            }
+            for (result, offset) in [(a, 0), (b, 73)] {
+                let bytes = result.unwrap().unwrap();
+                assert_eq!(bytes.len(), 17);
+                assert_bytes(&bytes, offset);
+            }
+            if offline {
+                assert_eq!(
+                    before,
+                    providers.each_ref().map(|p| p.reads.load(Ordering::SeqCst))
+                );
+            }
+        }
+    }
 }
 
 async fn pin_fixture(
@@ -3838,4 +4003,569 @@ async fn real_virtual_allocations_do_not_duplicate_cloud_or_cached_bytes() {
     );
     session.umount_and_join().unwrap();
     engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires kernel FUSE, synthetic folder-only grant"]
+async fn real_folder_only_share_keeps_pinned_bytes_when_linked_root_is_denied() {
+    folder_only_scenario(false).await;
+}
+
+// Advance only the retry timer. Mount operations and database work use real I/O.
+#[tokio::test]
+#[ignore = "requires kernel FUSE, synthetic folder-only grant"]
+async fn real_folder_only_share_recovers_without_remounting() {
+    folder_only_scenario(true).await;
+}
+
+async fn assert_shared_aliases(mount: &std::path::Path, added: bool, revision_offset: u64) {
+    let path = mount.to_owned();
+    tokio::task::spawn_blocking(move || {
+        for alias in ["Documents-again", "Documents"] {
+            let folder = path.join(alias);
+            let mut names: Vec<_> = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            if added {
+                assert_eq!(names, ["later.txt", "shared.txt", "unopened.txt"]);
+            } else {
+                assert_eq!(names, ["shared.txt", "unopened.txt"]);
+            }
+            let bytes = std::fs::read(folder.join("shared.txt")).unwrap();
+            assert_eq!(bytes.len(), 29);
+            assert_bytes(&bytes, revision_offset);
+        }
+        assert!(!path.join("private.txt").try_exists().unwrap());
+    })
+    .await
+    .unwrap();
+}
+
+async fn folder_only_scenario(restore_in_place: bool) {
+    use cirrove_service::{PinRequest, accounts::Settings, manager::Manager, private_dir};
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let state = temp.path().join("state");
+    private_dir(&state).unwrap();
+    let mut config = account(mount.clone());
+    config.cache_bytes = 128 * 1024 * 1024;
+    std::fs::write(
+        state.join("accounts.json"),
+        serde_json::to_vec(&Settings {
+            version: 2,
+            accounts: vec![config],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let mut provider = Fixture::new();
+    let fixture = Arc::get_mut(&mut provider).unwrap();
+    for node in [
+        file("library-root", None, NodeKind::Folder, 0),
+        file("private.txt", Some("library-root"), NodeKind::File, 17),
+        file("shared", Some("library-root"), NodeKind::Folder, 0),
+        file("unopened.txt", Some("shared"), NodeKind::File, 19),
+    ] {
+        fixture
+            .nodes
+            .get_mut()
+            .insert(("library".into(), node.id.clone()), node);
+    }
+
+    provider.push.store(restore_in_place, Ordering::SeqCst);
+    for (pass, (offline, restricted)) in [
+        (false, true),
+        (true, true),
+        (false, true),
+        (false, false),
+        (false, true),
+        (true, true),
+        (false, true),
+        (true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let completed = pass >= 3;
+        let added = pass >= 4;
+        if pass == 4 {
+            let child = file("later.txt", Some("shared"), NodeKind::File, 23);
+            provider
+                .nodes
+                .write()
+                .await
+                .insert(("library".into(), child.id.clone()), child);
+        }
+        let replaced = pass >= 6;
+        if pass == 6 {
+            let mut nodes = provider.nodes.write().await;
+            let file = nodes
+                .get_mut(&("library".into(), "shared.txt".into()))
+                .unwrap();
+            file.etag = Some("version-2".into());
+            file.content_version = Some("content-2".into());
+        }
+        provider.folder_only.store(restricted, Ordering::SeqCst);
+        provider.offline.store(offline, Ordering::SeqCst);
+        let before = provider.reads.load(Ordering::SeqCst);
+        let cancel = CancellationToken::new();
+        let adapter = provider.clone();
+        let (manager, worker) = Manager::start_with_provider(
+            state.clone(),
+            cancel.clone(),
+            Arc::new(move |_| Ok(adapter.clone())),
+        );
+        let observed = tokio::time::timeout(Duration::from_secs(18), async {
+            loop {
+                let statuses = manager.status.read().await;
+                if let Some(row) = statuses.first()
+                    && row.mounted
+                    && row.feeds.len() == 2
+                    && row.feeds.iter().all(|feed| {
+                        matches!(feed.state.as_str(), "offline" | "ready" | "unavailable")
+                    })
+                {
+                    break row.clone();
+                }
+                drop(statuses);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("both primary and linked feed should report health");
+        assert_eq!(observed.writable_mount, Some(false));
+        let engine = manager.engine("fixture").await.unwrap();
+        let linked = engine.scope("library");
+        if offline {
+            assert_eq!(observed.state, "updating_or_offline");
+            assert!(observed.feeds.iter().all(|feed| feed.state == "offline"));
+        } else if !restricted {
+            assert_eq!(observed.state, "ready");
+            assert!(observed.feeds.iter().all(|feed| feed.state == "ready"));
+            let root = engine.children(&linked, "library-root").await.unwrap();
+            assert!(root.iter().any(|entry| entry.id == "private.txt"));
+        } else {
+            assert_eq!(observed.state, "linked_updates_unavailable");
+            assert!(
+                observed
+                    .feeds
+                    .iter()
+                    .any(|f| f.collection == "home" && f.state == "ready")
+            );
+            assert!(
+                observed
+                    .feeds
+                    .iter()
+                    .any(|f| f.collection == "library" && f.state == "unavailable")
+            );
+            // After a complete feed the engine can serve an indexed directory.
+            // Check the provider separately from the mounted aliases.
+            assert!(matches!(
+                provider
+                    .children(&linked, "library-root", None, &cancel)
+                    .await,
+                Err(ProviderError::Permission)
+            ));
+            if !completed {
+                assert!(matches!(
+                    engine.children(&linked, "library-root").await,
+                    Err(ProviderError::Permission)
+                ));
+            }
+        }
+        if added && !offline {
+            let mut visible = false;
+            for _ in 0..22 {
+                let mut entries = tokio::fs::read_dir(mount.join("Documents")).await.unwrap();
+                while let Some(entry) = entries.next_entry().await.unwrap() {
+                    visible |= entry.file_name() == "later.txt";
+                }
+                if visible && replaced {
+                    visible = Store::open(&engine.db)
+                        .unwrap()
+                        .node(&linked, "shared.txt")
+                        .unwrap()
+                        .is_some_and(|node| node.content_version.as_deref() == Some("content-2"));
+                }
+                if visible {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            if !visible {
+                cancel.cancel();
+                worker.await.unwrap();
+                panic!("shared folder did not refresh after losing the library feed");
+            }
+        }
+        if replaced {
+            let node = Store::open(&engine.db)
+                .unwrap()
+                .node(&linked, "shared.txt")
+                .unwrap()
+                .unwrap();
+            assert_eq!(node.content_version.as_deref(), Some("content-2"));
+            let keys = cirrove_service::content::block_keys(&linked, &node).unwrap();
+            assert_eq!(keys.len(), 1);
+            if !offline {
+                let path = "Documents-again/shared.txt".to_owned();
+                let status = engine
+                    .path_states(std::slice::from_ref(&path))
+                    .await
+                    .unwrap();
+                let present = engine.cache_path().join(&keys[0]).exists();
+                eprintln!(
+                    "Replacement before explicit pin: resident={}, block={present}",
+                    status[0].resident
+                );
+                assert_eq!(status[0].resident, if present { 29 } else { 0 });
+                if !present {
+                    assert_eq!(engine.pin_status().await.unwrap()[0].resident, 0);
+                }
+                assert!(
+                    keep_offline(
+                        &engine,
+                        &PinRequest {
+                            path: Some(path),
+                            ..Default::default()
+                        }
+                    )
+                    .await
+                    .accepted
+                );
+            }
+            let protected = Store::open(&engine.db).unwrap().protected_blocks().unwrap();
+            assert!(
+                protected.contains(&keys[0]),
+                "replacement block unprotected"
+            );
+            assert!(engine.cache_path().join(&keys[0]).exists());
+            assert_eq!(
+                engine.pin_status().await.unwrap()[0].resident,
+                cirrove_service::content::stored_bytes(29)
+            );
+        }
+        assert_shared_aliases(&mount, added, if replaced { 17 } else { 0 }).await;
+        if pass == 0 {
+            assert!(provider.reads.load(Ordering::SeqCst) > before);
+            assert!(
+                keep_offline(
+                    &engine,
+                    &PinRequest {
+                        path: Some("Documents/shared.txt".into()),
+                        ..Default::default()
+                    }
+                )
+                .await
+                .accepted
+            );
+        }
+        let states = engine
+            .path_states(&[
+                "Documents-again/shared.txt".into(),
+                "Documents/unopened.txt".into(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(states[0].pinned.as_deref(), Some("direct"));
+        assert_eq!(states[0].resident, 29);
+        assert!(states[1].pinned.is_none() && states[1].refusal.is_none());
+        assert_eq!(states[1].resident, 0);
+        if offline {
+            assert_eq!(provider.reads.load(Ordering::SeqCst), before);
+            assert!(
+                tokio::fs::read(mount.join("Documents/unopened.txt"))
+                    .await
+                    .is_err()
+            );
+        }
+        let store = Store::open(&engine.db).unwrap();
+        assert!(store.cursor(&engine.scope("home")).unwrap().is_some());
+        assert_eq!(
+            store.cursor(&linked).unwrap().map(|cursor| cursor.0),
+            completed.then(|| "checkpoint".to_owned())
+        );
+        assert_eq!(
+            store.node(&linked, "private.txt").unwrap().is_some(),
+            completed
+        );
+        drop(store);
+        if restore_in_place {
+            let reads = provider.reads.load(Ordering::SeqCst);
+            let hints = provider.hints.read().await["library"].clone();
+            assert_eq!(provider.library_changes.load(Ordering::SeqCst), 1);
+            provider.folder_only.store(false, Ordering::SeqCst);
+            for _ in 0..32 {
+                hints.changed();
+            }
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(240)).await;
+            tokio::time::resume();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(provider.library_changes.load(Ordering::SeqCst), 1);
+            assert!(
+                Store::open(&engine.db)
+                    .unwrap()
+                    .cursor(&linked)
+                    .unwrap()
+                    .is_none()
+            );
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(65)).await;
+            tokio::time::resume();
+            tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    if manager.status.read().await.first().is_some_and(|row| {
+                        row.mounted
+                            && row.state == "ready"
+                            && row.feeds.len() == 2
+                            && row.feeds.iter().all(|feed| feed.state == "ready")
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("library recovers at its own retry deadline");
+            assert!(Arc::ptr_eq(
+                &engine,
+                &manager.engine("fixture").await.unwrap()
+            ));
+            assert!(provider.library_changes.load(Ordering::SeqCst) >= 2);
+            {
+                let db = Store::open(&engine.db).unwrap();
+                assert!(db.cursor(&linked).unwrap().is_some());
+                assert!(db.node(&linked, "private.txt").unwrap().is_some());
+            }
+            assert_shared_aliases(&mount, false, 0).await;
+            let states = engine
+                .path_states(&["Documents-again/shared.txt".into()])
+                .await
+                .unwrap();
+            assert_eq!(states[0].pinned.as_deref(), Some("direct"));
+            assert_eq!(states[0].resident, 29);
+            assert_eq!(provider.reads.load(Ordering::SeqCst), reads);
+        }
+        drop(engine);
+        cancel.cancel();
+        worker.await.unwrap();
+        assert!(std::fs::read_dir(&mount).unwrap().next().is_none());
+        if restore_in_place {
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires kernel FUSE, synthetic folder-only grant"]
+async fn real_folder_only_share_preserves_overlapping_pins() {
+    use cirrove_service::PinRequest;
+    let folder = PinRequest {
+        path: Some("Documents".into()),
+        recursive: true,
+        ..Default::default()
+    };
+    let file = PinRequest {
+        path: Some("Documents-again/shared.txt".into()),
+        ..Default::default()
+    };
+    for (first, last) in [(&folder, &file), (&file, &folder)] {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let state = temp.path().join("state");
+        let mut config = account(mount.clone());
+        config.cache_bytes = 128 * 1024 * 1024;
+        let mut provider = Fixture::new();
+        Arc::get_mut(&mut provider).unwrap().first_range = Some(Default::default());
+        let size = BLOCK_SIZE as u64 + 29;
+        provider
+            .nodes
+            .write()
+            .await
+            .get_mut(&("library".into(), "shared.txt".into()))
+            .unwrap()
+            .size = size;
+        let stored = cirrove_service::content::stored_bytes(size);
+        provider.folder_only.store(true, Ordering::SeqCst);
+        let engine = Engine::new(config.clone(), provider.clone(), state.clone())
+            .await
+            .unwrap();
+        engine.start().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let feeds = engine.health().await;
+                if feeds
+                    .iter()
+                    .any(|f| f.collection == "home" && f.state == "ready")
+                    && feeds
+                        .iter()
+                        .any(|f| f.collection == "library" && f.state == "unavailable")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let linked = engine.scope("library");
+        assert!(matches!(
+            engine.children(&linked, "library-root").await,
+            Err(ProviderError::Permission)
+        ));
+        assert_eq!(engine.children(&linked, "shared").await.unwrap().len(), 1);
+        let (entered, resume) = provider.first_range.as_ref().unwrap();
+        let initial = engine.apply_pin_request(first).await.unwrap();
+        assert!(initial.accepted && initial.reserved == stored);
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
+            .await
+            .unwrap();
+        let alias = PinRequest {
+            path: Some(
+                if first.recursive {
+                    "Documents-again"
+                } else {
+                    "Documents/shared.txt"
+                }
+                .into(),
+            ),
+            recursive: first.recursive,
+            bytes: Some(stored + 4096),
+            ..Default::default()
+        };
+        let duplicate =
+            tokio::time::timeout(Duration::from_secs(3), engine.apply_pin_request(&alias))
+                .await
+                .unwrap()
+                .unwrap();
+        resume.notify_one();
+        assert!(!duplicate.accepted && duplicate.job.is_none() && duplicate.refusal.is_some());
+        assert_eq!(engine.pin_budget().await.unwrap().reserved_bytes, stored);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                engine.jobs.wait(&initial.job.unwrap())
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        let pin = keep_offline(&engine, last).await;
+        assert!(pin.accepted && pin.reserved == stored);
+        assert!(engine.apply_unpin_request(last).await.unwrap().accepted);
+        engine.stop().await;
+        drop(engine);
+
+        provider.offline.store(true, Ordering::SeqCst);
+        let before = provider.reads.load(Ordering::SeqCst);
+        // A warm disk alone can mask lost protection. Force startup
+        // reclamation to evict a block if no surviving pin owns it.
+        config.cache_bytes = BLOCK_SIZE as u64 + 32;
+        let engine = reopened_engine(config, provider.clone(), state).await;
+        engine.start().await.unwrap();
+        let session = CloudFs::new(engine.clone()).unwrap().mount(&mount).unwrap();
+        let a = tokio::fs::read(mount.join("Documents/shared.txt")).await;
+        let b = tokio::fs::read(mount.join("Documents-again/shared.txt")).await;
+        let after_aliases = provider.reads.load(Ordering::SeqCst);
+        let other = tokio::fs::read(mount.join("small.txt")).await;
+        session.umount_and_join().unwrap();
+        let bytes = a.unwrap();
+        assert_eq!(bytes.len() as u64, size);
+        assert_bytes(&bytes, 0);
+        assert_eq!(bytes, b.unwrap());
+        assert!(other.is_err());
+        assert_eq!(after_aliases, before);
+        let pins = engine.pin_status().await.unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].recursive, first.recursive);
+        assert_eq!(pins[0].resident, stored);
+        let protected = Store::open(&engine.db).unwrap().protected_blocks().unwrap();
+        assert_eq!(protected.len(), 2);
+        let blocks: Vec<_> = protected
+            .iter()
+            .map(|key| engine.cache_path().join(key))
+            .collect();
+        assert!(blocks.iter().all(|block| block.is_file()));
+        assert!(engine.apply_unpin_request(first).await.unwrap().accepted);
+        assert!(
+            Store::open(&engine.db)
+                .unwrap()
+                .protected_blocks()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(blocks.iter().any(|block| !block.try_exists().unwrap()));
+        engine.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn newer_local_formats_stop_launch_without_changing_the_database() {
+    use cirrove_service::{accounts::Settings, manager::Manager, private_dir};
+    for (name, expected) in [
+        ("other", "account_start_failed"),
+        ("journal/uploads.db", "newer_journal_schema"),
+        ("metadata.db", "newer_metadata_schema"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mut config = account(temp.path().join("mount"));
+        config.access = cirrove_auth::AccessMode::ReadWrite;
+        let dir = state.join("accounts").join(&config.id);
+        private_dir(&dir.join("journal")).unwrap();
+        let path = dir.join(name);
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE sentinel(x TEXT); INSERT INTO sentinel VALUES ('PRIVATE'); PRAGMA user_version=999;"
+        ).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(
+            state.join("accounts.json"),
+            serde_json::to_vec(&Settings {
+                version: 2,
+                accounts: vec![config],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let (manager, worker) = Manager::start_with_providers(
+            state,
+            cancel.clone(),
+            Arc::new(move |_| {
+                if name == "other" {
+                    anyhow::bail!("PRIVATE unsupported database schema version");
+                }
+                Ok(Fixture::new())
+            }),
+            Some(Arc::new(|_, _| panic!("must not start writing"))),
+        );
+        let status = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some(row) = manager.status.read().await.first() {
+                    break row.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        cancel.cancel();
+        worker.await.unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert!(!status.mounted && !status.local_recovery && status.writable_mount == Some(false));
+        assert_eq!(status.state, expected);
+    }
 }

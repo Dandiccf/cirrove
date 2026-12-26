@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, Default)]
 pub struct TrayState {
     accounts: BTreeMap<String, AccountRow>,
+    // Shells may keep old menu IDs across redraws. Never reuse a discard slot.
+    next_discard_slot: i32,
     /// Set when the subscription dropped. Rendered, not hidden: a tray that
     /// silently keeps showing its last icon after losing the daemon is telling
     /// the user something it does not know.
@@ -57,6 +59,7 @@ struct AccountRow {
     /// somebody clears it -- and before this it was a number in `cirrove status`
     /// that nobody was going to read.
     stuck: u64,
+    discard: Option<(i32, cirrove_service::SelectedMountRequest)>,
     /// Saves that did not reach the cloud. Like `stuck`, a number that must
     /// reach a person; unlike it, the remedy is re-saving, not discarding.
     failed: u64,
@@ -99,9 +102,15 @@ impl TrayState {
                 ..
             } => {
                 let row = self.accounts.entry(account_id).or_default();
+                if !mounted || row.label != label || row.stuck != stuck_changes {
+                    row.discard = None;
+                }
                 row.label = label;
                 row.state = state;
                 row.mounted = mounted;
+                if !mounted {
+                    row.recent.clear();
+                }
                 row.stuck = stuck_changes;
                 row.failed = failed_uploads;
             }
@@ -112,17 +121,20 @@ impl TrayState {
                 mounted,
             } => {
                 let row = self.accounts.entry(account_id).or_default();
+                if !mounted || row.label != label || row.mount_path != mount_path {
+                    row.discard = None;
+                }
                 row.label = label;
                 row.mount_path = mount_path;
                 row.mounted = mounted;
+                if !mounted {
+                    row.recent.clear();
+                }
             }
             Event::AccountRemoved { account_id, .. } => {
                 self.accounts.remove(&account_id);
             }
-            // Nothing to apply: the re-priming events that follow carry the
-            // state. Dropping it here is correct precisely because the channel
-            // guarantees that.
-            Event::Lagged { .. } => {}
+            Event::Lagged { .. } => self.clear_discard_actions(),
             // Priming finished. Nothing to render that the priming events did
             // not already say; it exists so a client can tell an established
             // subscription from a silent one.
@@ -137,6 +149,69 @@ impl TrayState {
 
     pub fn set_disconnected(&mut self, disconnected: bool) {
         self.disconnected = disconnected;
+        if disconnected {
+            self.clear_activity();
+            self.clear_discard_actions();
+        }
+    }
+
+    fn clear_discard_actions(&mut self) {
+        for row in self.accounts.values_mut() {
+            row.discard = None;
+        }
+    }
+
+    // Account and mount events lack the provider, drive and root. Offer the
+    // action only once a status response also identifies the displayed mount.
+    fn bind_discard(&mut self, status: &cirrove_service::manager::AccountStatus) {
+        let Some(row) = self.accounts.get_mut(&status.account_id) else {
+            return;
+        };
+        if self.disconnected
+            || !row.mounted
+            || row.stuck == 0
+            || row.stuck != status.stuck_changes
+            || row.label != status.label
+            || row.mount_path != status.mount_path
+            || !status.mounted
+            || !status.enabled
+            || status.recovery_only
+            || status.account_id.is_empty()
+            || status.label.is_empty()
+            || status.provider.is_empty()
+            || status.drive_id.is_empty()
+            || status.root_id.is_empty()
+            || !status.mount_path.is_absolute()
+        {
+            row.discard = None;
+            return;
+        }
+        let request = cirrove_service::SelectedMountRequest {
+            label: status.label.clone(),
+            account: status.account_id.clone(),
+            provider: status.provider.clone(),
+            drive: status.drive_id.clone(),
+            root: status.root_id.clone(),
+            mount: status.mount_path.clone(),
+        };
+        if row.discard.as_ref().is_some_and(|(_, old)| *old == request) {
+            return;
+        }
+        row.discard = Some((self.next_discard_slot, request));
+        self.next_discard_slot = self.next_discard_slot.saturating_add(1);
+    }
+
+    fn clear_activity(&mut self) {
+        for row in self.accounts.values_mut() {
+            row.recent.clear();
+        }
+    }
+
+    fn for_display(mut self, state_dir: &std::path::Path) -> Self {
+        if !crate::preferences::show_activity(state_dir) {
+            self.clear_activity();
+        }
+        self
     }
 
     /// Record something the tray tried and could not do. See [`TrayState`].
@@ -163,11 +238,10 @@ impl TrayState {
         if self.accounts.is_empty() {
             return Health::Idle;
         }
-        if self
-            .accounts
-            .values()
-            .any(|a| a.state == "sign_in_required")
-        {
+        if self.accounts.values().any(|a| {
+            a.state == "sign_in_required"
+                || crate::model::ConnectionState::storage_warning(&a.state).is_some()
+        }) {
             return Health::NeedsAttention;
         }
         // A change the daemon gave up on means the mount and the cloud disagree
@@ -250,11 +324,13 @@ impl TrayState {
         if self.accounts.is_empty() {
             lines.push("No Cirrove accounts".into());
         } else {
-            lines.extend(
-                self.accounts
-                    .values()
-                    .map(|a| format!("{}: {}", a.label, summary(a))),
-            );
+            lines.extend(self.accounts.values().map(|a| {
+                let mut line = format!("{}: {}", a.label, summary(a));
+                if !a.recent.is_empty() {
+                    line.push_str(&format!(" · Recent activity: {}", a.recent.len()));
+                }
+                line
+            }));
         }
         lines.join("\n")
     }
@@ -346,7 +422,13 @@ fn summary(account: &AccountRow) -> String {
         ("ready", false) => "not mounted".into(),
         ("sign_in_required", _) => "sign-in required".into(),
         ("starting", _) => "starting".into(),
+        ("linked_updates_unavailable", _) => {
+            crate::i18n::gettext("Linked library updates unavailable")
+        }
         ("updating_or_offline", _) => "updating or offline".into(),
+        (code, _) if let Some(warning) = crate::model::ConnectionState::storage_warning(code) => {
+            crate::i18n::gettext(warning.label())
+        }
         // A mount error is already a sanitized local message.
         (other, _) => other.into(),
     };
@@ -504,6 +586,7 @@ mod staging {
 
 /// The D-Bus object a shell reads.
 pub struct StatusNotifierItem {
+    state_dir: PathBuf,
     state: Arc<Mutex<TrayState>>,
     /// Where the tray staged its own icons, or empty if it could not. See
     /// `stage_icons`.
@@ -591,9 +674,8 @@ impl StatusNotifierItem {
         0
     }
 
-    /// Where a shell reads the menu. `ItemIsMenu` stays false so a left click
-    /// still activates -- opening the folder -- and the menu is the right-click
-    /// gesture, which is what a user expects of a status icon.
+    /// The shell reads the menu here on right click. Left click activates
+    /// the item and opens the folder when exactly one drive is mounted.
     #[zbus(property)]
     fn menu(&self) -> zbus::zvariant::OwnedObjectPath {
         zbus::zvariant::ObjectPath::from_static_str_unchecked(menu::MENU_PATH).into()
@@ -604,7 +686,7 @@ impl StatusNotifierItem {
     /// milestone 5 lists as separate work.
     #[zbus(property)]
     fn tool_tip(&self) -> ToolTip {
-        let state = self.read();
+        let state = self.read().for_display(&self.state_dir);
         (
             state.icon_name().to_string(),
             Vec::new(),
@@ -613,9 +695,7 @@ impl StatusNotifierItem {
         )
     }
 
-    /// False: there is no dbusmenu yet, so a click should activate rather than
-    /// open a menu that does not exist. Saying true here makes a shell open an
-    /// empty menu, which looks like a broken tray rather than a plain one.
+    /// False keeps left click bound to Activate even when a menu is available.
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
         false
@@ -681,6 +761,7 @@ pub async fn publish(
     redraw: Arc<tokio::sync::Notify>,
 ) -> Result<zbus::Connection> {
     let item = StatusNotifierItem {
+        state_dir: state_dir.clone(),
         state: state.clone(),
         icon_theme_path: stage_icons()
             .map(|p| p.to_string_lossy().into_owned())
@@ -920,7 +1001,29 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
     // has not come up yet is a tray that never runs on half the desktops it is
     // installed on, so it waits instead and registers when one appears.
     tokio::spawn(follow_watcher(connection.clone()));
-    tokio::spawn(crate::daily_updates::watch(state_dir, connection.clone()));
+    tokio::spawn(crate::daily_updates::watch(
+        state_dir.clone(),
+        connection.clone(),
+    ));
+
+    // Shells cache the menu even when the daemon has no new account events.
+    // Invalidate that cache on a preference change. Each D-Bus read also checks
+    // the marker directly so a new request never waits for the next tick.
+    {
+        let connection = connection.clone();
+        let revision = revision.clone();
+        let mut visible = crate::preferences::show_activity(&state_dir);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let next = crate::preferences::show_activity(&state_dir);
+                if visible != next {
+                    visible = next;
+                    notify(&connection, &revision).await;
+                }
+            }
+        });
+    }
 
     loop {
         match cirrove_service::Subscription::open(&socket).await {
@@ -941,7 +1044,14 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
                         } => Some((account_id.clone(), label.clone())),
                         _ => None,
                     };
-                    apply(&state, event);
+                    if let Some(account) = apply(&state, event)
+                        && let Ok(status) = cirrove_service::status(&socket).await
+                        && let Some(selected) =
+                            status.accounts.iter().find(|a| a.account_id == account)
+                        && let Ok(mut state) = state.lock()
+                    {
+                        state.bind_discard(selected);
+                    }
                     if let Some((account_id, label)) = ask {
                         let lines = recent_lines(&socket, &label).await;
                         if let Ok(mut state) = state.lock() {
@@ -1003,25 +1113,30 @@ async fn recent_lines(socket: &std::path::Path, label: &str) -> Vec<String> {
         )
     });
     let local = reply.local.iter().map(|change| {
-        format!(
-            "{} · {}",
-            change.name,
-            match change.state.as_str() {
-                "uploaded" => "saved, in the cloud",
-                "conflict" => "saved, the cloud refused it",
-                "failed" => "saved, upload failed",
-                _ => "saved, uploading",
+        let label = match change.state.as_str() {
+            "uploaded" => "saved, in the cloud",
+            "conflict" => "saved, the cloud refused it",
+            "failed" => {
+                crate::model::failure_labels(change.replacement_failure, change.creation_failure)
+                    .activity
             }
-        )
+            _ => "saved, uploading",
+        };
+        format!("{} · {}", change.name, crate::i18n::gettext(label))
     });
     remote.chain(local).take(5).collect()
 }
 
-fn apply(state: &Arc<Mutex<TrayState>>, event: Event) {
-    match state.lock() {
-        Ok(mut state) => state.apply(event),
-        Err(poisoned) => poisoned.into_inner().apply(event),
-    }
+fn apply(state: &Arc<Mutex<TrayState>>, event: Event) -> Option<String> {
+    let account = event.account_id().map(str::to_owned);
+    let mut state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.apply(event);
+    let id = account?;
+    let row = state.accounts.get(&id)?;
+    (row.stuck > 0 && row.mounted && row.mount_path.is_absolute() && row.discard.is_none())
+        .then_some(id)
 }
 
 fn set_disconnected(state: &Arc<Mutex<TrayState>>, disconnected: bool) {
@@ -1054,6 +1169,19 @@ async fn notify(connection: &zbus::Connection, revision: &std::sync::atomic::Ato
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltip_counts_only_visible_recent_entries_without_names() {
+        let mut state = TrayState::default();
+        state.apply(account("one", "ready", true));
+        state.set_recent("one", vec!["private-name".into(), "other-name".into()]);
+        let tip = state.tooltip();
+        assert!(!tip.contains("private-name") && !tip.contains("other-name"));
+        assert!(tip.contains("Recent activity: 2"), "{tip}");
+        state.apply(account("one", "ready", false));
+        assert!(state.recent_at(0).is_empty());
+        assert!(!state.tooltip().contains("Recent activity"));
+    }
 
     /// A failure the tray itself hit has to reach the icon, not only a log.
     ///
@@ -1241,6 +1369,37 @@ mod tests {
         assert_eq!(state.health(), Health::NeedsAttention);
         assert_eq!(state.sni_status(), "NeedsAttention");
         assert_eq!(state.icon_name(), "io.github.Dandiccf.Cirrove-attention");
+    }
+
+    #[test]
+    fn newer_local_formats_need_attention_even_with_another_ready_account() {
+        for (code, message) in [
+            ("newer_metadata_schema", "Newer local index"),
+            ("newer_journal_schema", "Newer upload journal"),
+        ] {
+            let mut state = TrayState::default();
+            state.apply(account("a", "ready", true));
+            state.apply(account("b", code, false));
+            assert_eq!(state.health(), Health::NeedsAttention);
+            assert!(state.tooltip().contains(message));
+            state.apply(account("b", "ready", true));
+            assert_eq!(state.health(), Health::Ready);
+        }
+    }
+
+    #[test]
+    fn unavailable_linked_updates_clear_on_recovery() {
+        let mut state = TrayState::default();
+        state.apply(account("a", "linked_updates_unavailable", true));
+        assert_eq!(state.health(), Health::Working);
+        assert!(
+            state
+                .tooltip()
+                .contains("Linked library updates unavailable")
+        );
+        state.apply(account("a", "ready", true));
+        assert_eq!(state.health(), Health::Ready);
+        assert!(!state.tooltip().contains("unavailable"));
     }
 
     #[test]

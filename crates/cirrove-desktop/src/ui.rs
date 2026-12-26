@@ -34,6 +34,15 @@ struct Operation {
     id: String,
     text: &'static str,
 }
+// A generated hyphen at a line break looks like part of an address or path.
+// Escape the entire string including all provider and account text.
+fn literal_text(text: &str) -> String {
+    format!(
+        r#"<span insert_hyphens="false">{}</span>"#,
+        glib::markup_escape_text(text)
+    )
+}
+
 struct AccountRow {
     row: adw::ExpanderRow,
     icon: gtk::Image,
@@ -76,6 +85,12 @@ struct AccountRow {
     kept_rows: RefCell<Vec<adw::ActionRow>>,
     keep_add: gtk::MenuButton,
 }
+struct ActivityRow {
+    row: adw::ActionRow,
+    symbol: gtk::Image,
+    timestamp: gtk::Label,
+}
+
 pub struct Window {
     pub window: glib::WeakRef<adw::ApplicationWindow>,
     backend: Backend,
@@ -84,7 +99,7 @@ pub struct Window {
     group: adw::PreferencesGroup,
     /// What changed lately, across accounts; hidden while there is nothing.
     activity: adw::PreferencesGroup,
-    activity_rows: RefCell<Vec<adw::ActionRow>>,
+    activity_rows: RefCell<Vec<ActivityRow>>,
     empty: gtk::Box,
     empty_icon: gtk::Image,
     empty_title: gtk::Label,
@@ -110,12 +125,473 @@ pub struct Window {
     waiting: RefCell<HashMap<String, Instant>>,
     closed: Cell<bool>,
 }
+
+/// Never substitute replacement characters in a file operation.
+fn selected_file_path(mount: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    path.strip_prefix(mount).ok()?.to_str().map(str::to_owned)
+}
+
+#[cfg(unix)]
+#[test]
+fn deletion_selection_never_substitutes_a_different_filename() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+    let mount = Path::new("/mount");
+    let valid = mount.join("report�");
+    assert_eq!(
+        selected_file_path(mount, &valid).as_deref(),
+        Some("report�")
+    );
+    let invalid = mount.join(OsStr::from_bytes(b"report\xff"));
+    assert_eq!(selected_file_path(mount, &invalid), None);
+}
+
 /// Now, in unix seconds, for the relative times in the activity list.
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn collect_scrolled_windows(widget: &gtk::Widget, out: &mut Vec<gtk::ScrolledWindow>) {
+    if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+        out.push(scroll.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        collect_scrolled_windows(&current, out);
+        child = current.next_sibling();
+    }
+}
+
+fn find_dialog_buttons_any(widget: &gtk::Widget, label: &str, out: &mut Vec<gtk::Button>) {
+    if let Some(button) = widget.downcast_ref::<gtk::Button>()
+        && button.label().as_deref() == Some(label)
+    {
+        out.push(button.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        find_dialog_buttons_any(&current, label, out);
+        child = current.next_sibling();
+    }
+}
+
+fn find_dialog_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    if let Some(button) = widget.downcast_ref::<gtk::Button>()
+        && button.is_mapped()
+        && button.label().as_deref() == Some(label)
+    {
+        return Some(button.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_dialog_button(&current, label) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
+fn sync_dialog_scroll_focus(dialog: &adw::AlertDialog) {
+    let mut scrolls = Vec::new();
+    collect_scrolled_windows(dialog.upcast_ref(), &mut scrolls);
+    for scroll in scrolls {
+        let adj = scroll.vadjustment();
+        let update = |s: &gtk::ScrolledWindow, a: &gtk::Adjustment| {
+            let overflows = a.upper() > a.page_size() + 1.0 && a.page_size() > 0.0;
+            if s.is_focusable() != overflows {
+                s.set_focusable(overflows);
+            }
+        };
+        if !scroll.has_css_class("cirrove-dialog-scroll") {
+            scroll.add_css_class("cirrove-dialog-scroll");
+            let weak_scroll = scroll.downgrade();
+            adj.connect_changed(move |a| {
+                if let Some(s) = weak_scroll.upgrade() {
+                    let overflows = a.upper() > a.page_size() + 1.0 && a.page_size() > 0.0;
+                    if s.is_focusable() != overflows {
+                        s.set_focusable(overflows);
+                    }
+                }
+            });
+            let weak_scroll = scroll.downgrade();
+            adj.connect_page_size_notify(move |a| {
+                if let Some(s) = weak_scroll.upgrade() {
+                    let overflows = a.upper() > a.page_size() + 1.0 && a.page_size() > 0.0;
+                    if s.is_focusable() != overflows {
+                        s.set_focusable(overflows);
+                    }
+                }
+            });
+        }
+        update(&scroll, &adj);
+    }
+}
+
+fn disable_label_hyphens(widget: &gtk::Widget) {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        let attrs = label.attributes().unwrap_or_default();
+        attrs.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        label.set_attributes(Some(&attrs));
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        disable_label_hyphens(&current);
+        child = current.next_sibling();
+    }
+}
+
+fn reset_dialog_scroll_top(dialog: &adw::AlertDialog) {
+    let mut scrolls = Vec::new();
+    collect_scrolled_windows(dialog.upcast_ref(), &mut scrolls);
+    for scroll in scrolls {
+        let adj = scroll.vadjustment();
+        if adj.value() > 0.0 {
+            adj.set_value(0.0);
+        }
+    }
+}
+
+fn mark_dialog_scroll_focus(win: &adw::ApplicationWindow, dialog: &adw::AlertDialog) {
+    let focused = gtk::prelude::RootExt::focus(win);
+    let mut scrolls = Vec::new();
+    collect_scrolled_windows(dialog.upcast_ref(), &mut scrolls);
+    for scroll in scrolls {
+        let is_focused =
+            scroll.is_focusable() && focused.as_ref() == Some(scroll.upcast_ref::<gtk::Widget>());
+        if is_focused {
+            if !scroll.has_css_class("cirrove-dialog-scroll-focused") {
+                scroll.add_css_class("cirrove-dialog-scroll-focused");
+            }
+        } else if scroll.has_css_class("cirrove-dialog-scroll-focused") {
+            scroll.remove_css_class("cirrove-dialog-scroll-focused");
+        }
+    }
+}
+
+fn collect_focusable_targets(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    if !widget.is_visible() || !widget.is_sensitive() {
+        return;
+    }
+    if widget.downcast_ref::<gtk::Button>().is_some()
+        || widget.downcast_ref::<adw::ComboRow>().is_some()
+    {
+        if widget.is_mapped() && widget.is_focusable() && widget.can_focus() {
+            out.push(widget.clone());
+        }
+        return;
+    }
+    if widget.downcast_ref::<gtk::ScrolledWindow>().is_some()
+        && widget.is_mapped()
+        && widget.is_focusable()
+        && widget.can_focus()
+    {
+        out.push(widget.clone());
+    }
+    let before = out.len();
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        collect_focusable_targets(&current, out);
+        child = current.next_sibling();
+    }
+    if out.len() == before
+        && widget.downcast_ref::<gtk::ScrolledWindow>().is_none()
+        && widget.is_mapped()
+        && widget.is_focusable()
+        && widget.can_focus()
+    {
+        out.push(widget.clone());
+    }
+}
+
+fn cycle_dialog_focus(
+    win: &adw::ApplicationWindow,
+    dlg: &adw::AlertDialog,
+    dir: gtk::DirectionType,
+) -> bool {
+    let cur = gtk::prelude::RootExt::focus(win);
+    if cur
+        .as_ref()
+        .is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
+    {
+        return false;
+    }
+    sync_dialog_scroll_focus(dlg);
+    let mut targets = Vec::new();
+    collect_focusable_targets(dlg.upcast_ref(), &mut targets);
+    if targets.is_empty() {
+        return false;
+    }
+    let idx = cur.as_ref().and_then(|c| {
+        targets.iter().position(|t| t == c).or_else(|| {
+            targets.iter().rposition(|t| {
+                t.downcast_ref::<gtk::ScrolledWindow>().is_none()
+                    && (c.is_ancestor(t) || t.is_ancestor(c))
+            })
+        })
+    });
+    let n = targets.len();
+    gtk::prelude::GtkWindowExt::set_focus_visible(win, true);
+    for step in 1..=n {
+        let cand = match dir {
+            gtk::DirectionType::TabBackward => idx.map_or(n - step, |i| (i + n - (step % n)) % n),
+            _ => idx.map_or(step - 1, |i| (i + step) % n),
+        };
+        if targets[cand]
+            .downcast_ref::<gtk::ScrolledWindow>()
+            .is_some()
+        {
+            gtk::prelude::GtkWindowExt::set_focus(win, Some(&targets[cand]));
+        } else {
+            let _ = targets[cand].grab_focus();
+        }
+        let after = gtk::prelude::RootExt::focus(win);
+        if n == 1 || (after.is_some() && after != cur) {
+            mark_dialog_scroll_focus(win, dlg);
+            return true;
+        }
+    }
+    false
+}
+
+/// Keep non-overflowing alert scroll containers out of Tab order, cycle Tab
+/// and Shift+Tab across all dialog controls without dead or stuck stops, and
+/// keep initial focus on the safe response even when libadwaita reflows its
+/// vertical button stack into a horizontal bar in short windows.
+pub(super) fn guard_alert_dialog(
+    dialog: &adw::AlertDialog,
+    window: &adw::ApplicationWindow,
+    safe_label: Option<String>,
+) {
+    let is_active_dialog = |win: &adw::ApplicationWindow, dlg: &adw::AlertDialog| {
+        win.visible_dialog().as_ref() == Some(dlg.upcast_ref::<adw::Dialog>())
+    };
+    let interacted = Rc::new(Cell::new(false));
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let interacted = interacted.clone();
+        let weak_win = window.downgrade();
+        let weak_dlg = dialog.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(win) = weak_win.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(dlg) = weak_dlg.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !is_active_dialog(&win, &dlg) {
+                return glib::Propagation::Proceed;
+            }
+            interacted.set(true);
+            let mods = state.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SUPER_MASK,
+            );
+            let dir = if !mods
+                && (key == gtk::gdk::Key::ISO_Left_Tab
+                    || ((key == gtk::gdk::Key::Tab || key == gtk::gdk::Key::KP_Tab)
+                        && state.contains(gtk::gdk::ModifierType::SHIFT_MASK)))
+            {
+                Some(gtk::DirectionType::TabBackward)
+            } else if !mods && (key == gtk::gdk::Key::Tab || key == gtk::gdk::Key::KP_Tab) {
+                Some(gtk::DirectionType::TabForward)
+            } else {
+                None
+            };
+            if let Some(dir) = dir
+                && cycle_dialog_focus(&win, &dlg, dir)
+            {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(keys.clone());
+
+    let clicks = gtk::GestureClick::new();
+    clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let interacted = interacted.clone();
+        let weak_win = window.downgrade();
+        let weak_dlg = dialog.downgrade();
+        clicks.connect_pressed(move |_, _, _, _| {
+            if let (Some(win), Some(dlg)) = (weak_win.upgrade(), weak_dlg.upgrade())
+                && is_active_dialog(&win, &dlg)
+            {
+                interacted.set(true);
+            }
+        });
+    }
+    window.add_controller(clicks.clone());
+
+    let h0 = {
+        let weak_dlg = dialog.downgrade();
+        let interacted_move = interacted.clone();
+        window.connect_closure(
+            "move-focus",
+            false,
+            glib::closure_local!(
+                move |win: adw::ApplicationWindow, dir: gtk::DirectionType| {
+                    let Some(dlg) = weak_dlg.upgrade() else {
+                        return;
+                    };
+                    if !is_active_dialog(&win, &dlg) {
+                        return;
+                    }
+                    interacted_move.set(true);
+                    if matches!(
+                        dir,
+                        gtk::DirectionType::TabForward | gtk::DirectionType::TabBackward
+                    ) && cycle_dialog_focus(&win, &dlg, dir)
+                    {
+                        win.stop_signal_emission_by_name("move-focus");
+                    }
+                }
+            ),
+        )
+    };
+    let hook_safe_buttons = {
+        let interacted = interacted.clone();
+        let safe_label = safe_label.clone();
+        let weak_win = window.downgrade();
+        move |dlg: &adw::AlertDialog| {
+            let Some(label) = safe_label.as_deref() else {
+                return;
+            };
+            let mut buttons = Vec::new();
+            find_dialog_buttons_any(dlg.upcast_ref(), label, &mut buttons);
+            for btn in buttons {
+                if !btn.has_css_class("cirrove-safe-hooked") {
+                    btn.add_css_class("cirrove-safe-hooked");
+                    let interacted_map = interacted.clone();
+                    let weak_dlg = dlg.downgrade();
+                    let weak_win_map = weak_win.clone();
+                    btn.connect_map(move |b| {
+                        if !interacted_map.get() {
+                            if let Some(d) = weak_dlg.upgrade() {
+                                sync_dialog_scroll_focus(&d);
+                                reset_dialog_scroll_top(&d);
+                            }
+                            if let Some(w) = weak_win_map.upgrade() {
+                                gtk::prelude::GtkWindowExt::set_focus_visible(&w, true);
+                            }
+                            if !b.is_focus() {
+                                let _ = b.grab_focus();
+                            }
+                            if let Some(d) = weak_dlg.upgrade() {
+                                reset_dialog_scroll_top(&d);
+                            }
+                        }
+                    });
+                }
+                if !interacted.get() && btn.is_mapped() {
+                    if let Some(w) = weak_win.upgrade() {
+                        gtk::prelude::GtkWindowExt::set_focus_visible(&w, true);
+                    }
+                    if !btn.is_focus() {
+                        let _ = btn.grab_focus();
+                    }
+                }
+            }
+        }
+    };
+    hook_safe_buttons(dialog);
+
+    let h2 = {
+        let weak_dlg = dialog.downgrade();
+        let interacted_notify = interacted.clone();
+        let hook_notify = hook_safe_buttons.clone();
+        let restoring = Cell::new(false);
+        gtk::prelude::GtkWindowExt::connect_focus_widget_notify(window, move |win| {
+            if restoring.get() {
+                return;
+            }
+            let Some(dlg) = weak_dlg.upgrade() else {
+                return;
+            };
+            if !is_active_dialog(win, &dlg) {
+                return;
+            }
+            restoring.set(true);
+            sync_dialog_scroll_focus(&dlg);
+            if !interacted_notify.get() {
+                hook_notify(&dlg);
+            }
+            mark_dialog_scroll_focus(win, &dlg);
+            restoring.set(false);
+        })
+    };
+
+    let closed = Rc::new(Cell::new(false));
+    {
+        let weak_win = window.downgrade();
+        let closed = closed.clone();
+        let handlers = RefCell::new(Some((h0, h2)));
+        dialog.connect_closed(move |_| {
+            closed.set(true);
+            if let Some(win) = weak_win.upgrade() {
+                win.remove_controller(&keys);
+                win.remove_controller(&clicks);
+                if let Some((id0, id2)) = handlers.borrow_mut().take() {
+                    win.disconnect(id0);
+                    win.disconnect(id2);
+                }
+            }
+        });
+    }
+
+    let last_layout = Rc::new(Cell::new(None));
+    let frames = Cell::new(0u8);
+    let weak_dlg = dialog.downgrade();
+    window.add_tick_callback(move |win, _| {
+        if closed.get() {
+            return glib::ControlFlow::Break;
+        }
+        let Some(dlg) = weak_dlg.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !is_active_dialog(win, &dlg) {
+            return glib::ControlFlow::Continue;
+        }
+        sync_dialog_scroll_focus(&dlg);
+        hook_safe_buttons(&dlg);
+        mark_dialog_scroll_focus(win, &dlg);
+        if !interacted.get() {
+            gtk::prelude::GtkWindowExt::set_focus_visible(win, true);
+            if frames.get() < 4 {
+                reset_dialog_scroll_top(&dlg);
+            }
+            if let Some(label) = safe_label.as_deref()
+                && let Some(cancel) = find_dialog_button(dlg.upcast_ref(), label)
+                && cancel.width() > 0
+            {
+                let rect = cancel
+                    .compute_bounds(&dlg)
+                    .map(|b| (b.x().round() as i32, b.y().round() as i32))
+                    .unwrap_or((0, 0));
+                let layout = (win.width(), win.height(), rect.0, rect.1);
+                if last_layout.get() != Some(layout) || !cancel.is_focus() {
+                    last_layout.set(Some(layout));
+                    let _ = cancel.grab_focus();
+                    if frames.get() < 4 {
+                        reset_dialog_scroll_top(&dlg);
+                    }
+                }
+            }
+        }
+        let next = frames.get().saturating_add(1);
+        frames.set(next);
+        if interacted.get() || next >= 24 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 /// A button that is only an icon, with the name a screen reader says and the
@@ -191,7 +667,6 @@ impl Window {
             .xalign(0.0)
             .build();
         version.add_css_class("caption");
-        version.add_css_class("dim-label");
         wordmark.append(&app_title);
         wordmark.append(&version);
         brand.append(&wordmark);
@@ -309,7 +784,6 @@ impl Window {
             .max_width_chars(54)
             .wrap(true)
             .build();
-        empty_description.add_css_class("dim-label");
         empty_content.append(&empty_icon);
         empty_content.append(&empty_title);
         empty_content.append(&empty_description);
@@ -429,17 +903,25 @@ impl Window {
             );
             menu.append_item(&item);
         }
+        // Keep the header usable at large text sizes, including when the
+        // translated update action needs most of the available width.
+        let guides_label = gettext("Setup guides");
         let button = gtk::MenuButton::builder()
-            .label(gettext("Setup guides"))
+            .icon_name("help-browser-symbolic")
+            .tooltip_text(&guides_label)
             .menu_model(&menu)
             .valign(gtk::Align::Center)
             .build();
+        button.update_property(&[gtk::accessible::Property::Label(&guides_label)]);
         header.pack_start(&button);
 
         let action = gio::SimpleAction::new("open-guide", Some(glib::VariantTy::UINT32));
-        action.set_enabled(!matches!(self.backend, Backend::Demo));
+        let demo = matches!(self.backend, Backend::Demo);
         let ui = Rc::downgrade(self);
         action.connect_activate(move |_, target| {
+            if demo {
+                return;
+            }
             let Some(index) = target.and_then(|target| target.get::<u32>()) else {
                 return;
             };
@@ -610,55 +1092,106 @@ impl Window {
             widget.grab_focus();
         }
     }
-    /// Rebuilt on every render: at most a few rows, and a diff would be more
-    /// code than the rows.
+    /// Updated in place on every render so periodic refreshes never tear down
+    /// a row the user is currently reading or navigating by keyboard.
     fn render_activity(&self, entries: &[crate::model::ActivityEntry]) {
+        // The same reply supplies failed saves and recovery controls. Hide only
+        // the optional listing, including when an older refresh finishes late.
+        let entries = match &self.backend {
+            Backend::Live { state, .. } if !crate::preferences::show_activity(state) => &[],
+            _ => entries,
+        };
+        let shown = &entries[..entries.len().min(12)];
         let mut rows = self.activity_rows.borrow_mut();
-        for row in rows.drain(..) {
-            self.activity.remove(&row);
+        while rows.len() > shown.len() {
+            if let Some(removed) = rows.pop() {
+                self.activity.remove(&removed.row);
+            }
         }
-        for entry in entries.iter().take(12) {
+        while rows.len() < shown.len() {
             let row = adw::ActionRow::builder()
-                .title(&entry.name)
-                .subtitle(fill(
-                    &gettext("{} · {}"),
-                    &[&entry.account, &gettext(&entry.what)],
-                ))
                 .use_markup(false)
                 .title_lines(1)
                 .subtitle_lines(2)
                 .build();
-            let symbol = gtk::Image::from_icon_name(entry.icon_name);
+            row.add_css_class("cirrove-activity");
+            let symbol = gtk::Image::new();
+            row.add_prefix(&symbol);
+            let timestamp = gtk::Label::new(None);
+            timestamp.add_css_class("caption");
+            timestamp.add_css_class("dim-label");
+            row.add_suffix(&timestamp);
+            self.activity.add(&row);
+            rows.push(ActivityRow {
+                row,
+                symbol,
+                timestamp,
+            });
+        }
+        let now = now_unix();
+        for (slot, entry) in rows.iter().zip(shown.iter()) {
+            if slot.row.title().as_str() != entry.name {
+                slot.row.set_title(&entry.name);
+            }
+            let subtitle = fill(
+                &gettext("{} · {}"),
+                &[&entry.account, &gettext(&entry.what)],
+            );
+            if slot.row.subtitle().as_deref() != Some(subtitle.as_str()) {
+                slot.row.set_subtitle(&subtitle);
+            }
+            disable_label_hyphens(slot.row.upcast_ref());
+            if slot.symbol.icon_name().as_deref() != Some(entry.icon_name) {
+                slot.symbol.set_icon_name(Some(entry.icon_name));
+            }
+            for class in ["success", "accent", "dim-label"] {
+                slot.symbol.remove_css_class(class);
+            }
             if entry.warning {
-                row.add_css_class("warning");
+                if !slot.row.has_css_class("warning") {
+                    slot.row.add_css_class("warning");
+                }
             } else {
-                symbol.add_css_class(match entry.icon_name {
+                if slot.row.has_css_class("warning") {
+                    slot.row.remove_css_class("warning");
+                }
+                slot.symbol.add_css_class(match entry.icon_name {
                     "object-select-symbolic" => "success",
                     "go-up-symbolic" => "accent",
                     _ => "dim-label",
                 });
             }
-            row.add_prefix(&symbol);
-            if let Some(when) = entry
+            let when = entry
                 .at_unix
-                .and_then(|at| crate::model::how_long_ago(now_unix(), at))
-            {
-                let timestamp = gtk::Label::new(Some(&when));
-                timestamp.add_css_class("caption");
-                timestamp.add_css_class("dim-label");
-                row.add_suffix(&timestamp);
+                .and_then(|at| crate::model::how_long_ago(now, at));
+            match when {
+                Some(text) => {
+                    if slot.timestamp.text().as_str() != text {
+                        slot.timestamp.set_label(&text);
+                    }
+                    if !slot.timestamp.is_visible() {
+                        slot.timestamp.set_visible(true);
+                    }
+                }
+                None => {
+                    if !slot.timestamp.text().is_empty() {
+                        slot.timestamp.set_label("");
+                    }
+                    if slot.timestamp.is_visible() {
+                        slot.timestamp.set_visible(false);
+                    }
+                }
             }
-            self.activity.add(&row);
-            rows.push(row);
         }
-        self.activity.set_visible(!entries.is_empty());
+        self.activity.set_visible(!shown.is_empty());
     }
     fn account_row(self: &Rc<Self>, id: &str) -> AccountRow {
         let row = adw::ExpanderRow::builder()
-            .use_markup(false)
+            .use_markup(true)
             .title_lines(1)
             .subtitle_lines(2)
             .build();
+        row.add_css_class("cirrove-account");
         // Use a stock icon here for the same reason as the first-launch card:
         // a desktop that was already running while the package was installed
         // can retain an icon-theme cache without Cirrove's newly installed
@@ -707,9 +1240,9 @@ impl Window {
             .build();
         let identity = adw::ActionRow::builder()
             .title(gettext("Cloud account"))
-            .use_markup(false)
+            .use_markup(true)
             .subtitle_selectable(true)
-            .subtitle_lines(2)
+            .subtitle_lines(0)
             .build();
         // An optional Apple session renewal belongs with the account.
         // Only a required sign-in belongs next to the mount button.
@@ -909,6 +1442,29 @@ impl Window {
             .use_markup(false)
             .build();
         recovery.add_suffix(&export);
+        // GTK scrolls to the focused button, which can leave the recovery
+        // instructions outside the viewport. Include the row when it fits.
+        for button in [&keep_both, &export] {
+            button.connect_has_focus_notify(|button| {
+                if !button.has_focus() {
+                    return;
+                }
+                let weak = button.downgrade();
+                glib::idle_add_local_once(move || {
+                    let Some(button) = weak.upgrade().filter(|b| b.has_visible_focus()) else {
+                        return;
+                    };
+                    if let Some(row) = button.ancestor(adw::ActionRow::static_type())
+                        && let Some(viewport) = row
+                            .ancestor(gtk::Viewport::static_type())
+                            .and_downcast::<gtk::Viewport>()
+                        && row.height() <= viewport.height()
+                    {
+                        viewport.scroll_to(&row, None);
+                    }
+                });
+            });
+        }
         let weak = Rc::downgrade(self);
         let key = id.to_owned();
         export.connect_clicked(move |_| {
@@ -1043,7 +1599,7 @@ impl Window {
         }
     }
     fn update_row(self: &Rc<Self>, row: &AccountRow, card: &AccountCard, late: bool) {
-        row.row.set_title(&card.title);
+        row.row.set_title(&glib::markup_escape_text(&card.title));
         row.icon.set_tooltip_text(Some(&card.title));
         let live = matches!(self.backend, Backend::Live { .. });
         let operation = self.operation.borrow();
@@ -1075,10 +1631,24 @@ impl Window {
         } else {
             fill(&gettext("{} · {}"), &[&summary, &card.username])
         };
-        row.row.set_subtitle(&subtitle);
+        row.row.set_subtitle(&literal_text(&subtitle));
         row.icon
             .set_css_classes(&["cirrove-drive", card.provider_id]);
-        let (symbol, tone) = if needs_recovery || card.state.warning() || late {
+        let warning = needs_recovery || card.state.warning() || late;
+        // Never ellipsize a warning or a pending confirmation to fit the
+        // default two-line account summary at large text sizes.
+        row.row
+            .set_subtitle_lines(if warning || card.unconfirmed_changes > 0 {
+                0
+            } else {
+                2
+            });
+        if warning {
+            row.row.add_css_class("cirrove-attention");
+        } else {
+            row.row.remove_css_class("cirrove-attention");
+        }
+        let (symbol, tone) = if warning {
             ("dialog-warning-symbolic", "warning")
         } else if card.unconfirmed_changes > 0 || card.state.busy() || writing.is_some() {
             ("view-refresh-symbolic", "accent")
@@ -1138,14 +1708,18 @@ impl Window {
             .set_visible(writing.is_some() || card.state.busy());
         row.location
             .set_subtitle(&card.mount_path.to_string_lossy());
-        row.identity.set_title(&match card.provider_id {
-            "googledrive" => gettext("Google account"),
-            "icloud" => gettext("Apple Account"),
-            "dropbox" => gettext("Dropbox account"),
-            "nextcloud" => gettext("Nextcloud account"),
-            _ => gettext("Microsoft account"),
-        });
-        row.identity.set_subtitle(&card.username);
+        row.identity
+            .set_title(&glib::markup_escape_text(&match card.provider_id {
+                "googledrive" => gettext("Google account"),
+                "icloud" => gettext("Apple Account"),
+                "dropbox" => gettext("Dropbox account"),
+                "nextcloud" => gettext("Nextcloud account"),
+                _ => gettext("Microsoft account"),
+            }));
+        // Keep the full drive name available to keyboard users even when
+        // the single-line header only shows its beginning.
+        row.identity
+            .set_subtitle(&literal_text(&format!("{}\n{}", card.username, card.title)));
         row.access.set_subtitle(&if card.writable {
             gettext("Changes made in this drive are uploaded to the cloud.")
         } else {
@@ -1192,8 +1766,9 @@ impl Window {
                 card.cache_bytes as f64 / 1024_f64.powi(3)
             )],
         ));
+        let can_resolve = card.can_resolve_changes();
         row.unconfirmed.set_visible(card.unconfirmed_changes > 0);
-        row.unconfirmed.set_subtitle(&if card.writable {
+        row.unconfirmed.set_subtitle(&if card.writable && !card.recovery_only {
             fill(
                 &gettext("{} changes have no confirmed cloud result yet. Cirrove is checking their outcome before continuing. Local recovery data is retained."),
                 &[&card.unconfirmed_changes.to_string()],
@@ -1213,28 +1788,28 @@ impl Window {
         };
         // "They will not be retried" was true of all of them and is now true of
         // only some: a change that failed is one the cloud never decided about.
-        let mut refused = if !card.writable {
+        let mut refused = if !card.writable || card.recovery_only {
             gettext(
                 "Local changes are retained while this connection is read-only. Recover a copy before deciding how to continue.",
             )
         } else if card.retryable == 0 {
             fill(
                 &gettext(
-                    "{} that the cloud would not accept. The cloud has decided about these, so they are not re-sent; discarding removes the local copies and the cloud keeps its version.",
+                    "{} in conflict. Discard cancels eligible removal requests and leaves failed saves intact.",
                 ),
                 &[&counted],
             )
         } else if card.retryable == card.stuck {
             fill(
                 &gettext(
-                    "{} that did not reach the cloud. Try again sends them once more; discarding removes the local copies and the cloud keeps its version.",
+                    "{} failed. Try again retries eligible changes. Discard only cancels removal requests.",
                 ),
                 &[&counted],
             )
         } else {
             fill(
                 &gettext(
-                    "{} that the cloud would not accept, {} of which are worth trying again. The rest the cloud has decided about and are not re-sent; discarding removes the local copies and the cloud keeps its version.",
+                    "{} refused. Try again retries {} eligible changes. Discard only cancels removal requests.",
                 ),
                 &[&counted, &card.retryable.to_string()],
             )
@@ -1259,22 +1834,31 @@ impl Window {
             }
         }
         row.refused.set_subtitle(&refused);
-        row.discard.set_visible(card.writable);
-        row.discard
-            .set_sensitive(idle && card.mounted && card.writable);
-        row.retry.set_visible(card.writable);
+        disable_label_hyphens(row.refused.upcast_ref());
+        row.discard.set_visible(can_resolve);
+        row.discard.set_sensitive(idle && can_resolve);
+        row.retry.set_visible(can_resolve);
         row.retry
-            .set_sensitive(idle && card.mounted && card.writable && card.retryable > 0);
+            .set_sensitive(idle && can_resolve && card.retryable > 0);
         row.retry.set_tooltip_text(Some(&if card.retryable > 0 {
             gettext("Send these to the cloud again")
         } else {
-            gettext("The cloud has decided about these; sending them again would act on what is there now")
+            gettext("Conflicting changes require review before you can try again")
         }));
         row.unsent.set_visible(card.failed_uploads > 0);
-        let mut unsent = if !card.writable {
+        let mut unsent = if !card.writable || card.recovery_only {
             gettext(
                 "Local saves are retained while this connection is read-only. Saving a recovery copy does not upload or discard them.",
             )
+        } else if card.mounted && card.local_recovery {
+            if card.failed_uploads == 1 {
+                gettext("One save remains local. Export a copy before trying again.")
+            } else {
+                fill(
+                    &gettext("{} saves remain local. Export copies before trying again."),
+                    &[&card.failed_uploads.to_string()],
+                )
+            }
         } else {
             fill(
                 &gettext(
@@ -1308,6 +1892,7 @@ impl Window {
             }
         }
         row.unsent.set_subtitle(&unsent);
+        disable_label_hyphens(row.unsent.upcast_ref());
         row.wastebasket.set_visible(card.wastebasket.is_some());
         if let Some(name) = &card.wastebasket {
             row.wastebasket.set_subtitle(&fill(
@@ -1316,7 +1901,9 @@ impl Window {
                 ),
                 &[name],
             ));
+            disable_label_hyphens(row.wastebasket.upcast_ref());
         }
+        disable_label_hyphens(row.location.upcast_ref());
         row.destruction
             .set_visible(card.supports_permanent_delete && card.writable);
         row.destroy
@@ -1328,9 +1915,9 @@ impl Window {
             idle && (offline_recovery || (card.enabled && card.mounted && card.local_recovery)),
         );
         row.recovery.set_title(&gettext("Recover local changes"));
-        row.keep_both.set_visible(card.writable);
+        row.keep_both.set_visible(can_resolve);
         row.keep_both
-            .set_sensitive(idle && card.mounted && card.writable && card.failed_uploads > 0);
+            .set_sensitive(idle && can_resolve && card.failed_uploads > 0);
         row.keep_both.set_tooltip_text(Some(&gettext(
             "Put your version beside the cloud's, under a new name, instead of losing one of them",
         )));
@@ -1347,9 +1934,8 @@ impl Window {
     }
     /// Rebuild one account's list of kept-offline items.
     ///
-    /// Rebuilt rather than diffed: the list is short, it changes only when
-    /// someone pins or unpins, and a diff would have to key on an item id that
-    /// is also the thing whose row moved. The rows are tracked so they can be
+    /// Keep a row for each recording, even when two drives reuse the same
+    /// item id and path. The rows are tracked so they can be
     /// removed again; an ExpanderRow has no way to ask what is in it.
     fn render_kept_offline(self: &Rc<Self>, row: &AccountRow, card: &AccountCard, idle: bool) {
         let mut rows = row.kept_rows.borrow_mut();
@@ -1436,29 +2022,42 @@ impl Window {
             rows.push(entry);
         }
         for pin in &card.kept_offline {
+            let linked = !pin.collection.is_empty() && pin.collection != card.collection_id;
+            let name = if linked {
+                format!("{} · {} {}", pin.name, gettext("Drive"), pin.collection)
+            } else {
+                pin.name.clone()
+            };
+            let mut detail = if pin.recursive {
+                fill(&gettext("{} · everything inside it"), &[&pin.detail])
+            } else {
+                pin.detail.clone()
+            };
+            if pin.collection.is_empty() {
+                detail.push('\n');
+                detail.push_str(&gettext("This Cirrove service version is incompatible. Update the desktop and service together, then retry."));
+            }
             let entry = adw::ActionRow::builder()
-                .title(&pin.name)
-                .subtitle(if pin.recursive {
-                    fill(&gettext("{} · everything inside it"), &[&pin.detail])
-                } else {
-                    pin.detail.clone()
-                })
+                .title(&name)
+                .subtitle(detail)
                 .use_markup(false)
                 .subtitle_lines(0)
                 .build();
+            if linked {
+                entry.add_prefix(&gtk::Image::from_icon_name("emblem-symbolic-link-symbolic"));
+            }
             let stop = gtk::Button::builder()
                 .label(gettext("Stop keeping"))
                 .valign(gtk::Align::Center)
-                .sensitive(idle && card.controls_available)
+                .sensitive(idle && card.controls_available && !pin.collection.is_empty())
                 .build();
             stop.add_css_class("flat");
             let weak = Rc::downgrade(self);
             let key = card.id.clone();
-            let item = pin.item.clone();
-            let name = pin.name.clone();
+            let pin = pin.clone();
             stop.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.stop_keeping(&key, &item, &name);
+                    ui.stop_keeping(&key, &pin, &name);
                 }
             });
             entry.add_suffix(&stop);
@@ -1679,6 +2278,7 @@ impl Window {
             dialog.add_response("continue", &gettext("Continue to Google"));
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
+            guard_alert_dialog(&dialog, &window, Some(gettext("Cancel")));
             let weak = Rc::downgrade(self);
             let id = id.to_owned();
             dialog.choose(Some(&window), gtk::gio::Cancellable::NONE, move |answer| {
@@ -1731,13 +2331,13 @@ impl Window {
                     }
                     Some(cirrove_auth::AccessMode::ReadOnly) => {
                         if google {
-                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Google Account.".into()
+                            gettext("Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Google Account.")
                         } else if dropbox {
                             gettext("Signed in. This Dropbox drive is now read-only.")
                         } else if nextcloud {
                             gettext("Signed in. This Nextcloud drive is now read-only.")
                         } else {
-                            "Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Microsoft account.".into()
+                            gettext("Signed in. Cirrove will not change anything in this drive. To withdraw the earlier permission, remove Cirrove's access in your Microsoft account.")
                         }
                     }
                     None => gettext("Signed in again."),
@@ -1748,13 +2348,20 @@ impl Window {
             ui.refresh();
         });
     }
-    /// Release one pin. Named by the path so the message is readable, acted on
-    /// by the item id so a file renamed in the cloud since the list was drawn
-    /// still unpins the right thing.
-    pub fn stop_keeping(self: &Rc<Self>, id: &str, item: &str, name: &str) {
+    /// Release the selected recording, even if its path has since changed.
+    fn stop_keeping(self: &Rc<Self>, id: &str, selected: &crate::model::KeptOffline, name: &str) {
         let Some(card) = self.card(id) else {
             return;
         };
+        if !card.controls_available
+            || selected.collection.is_empty()
+            || !card
+                .kept_offline
+                .iter()
+                .any(|pin| pin.collection == selected.collection && pin.item == selected.item)
+        {
+            return;
+        }
         let Backend::Live {
             runtime, socket, ..
         } = &self.backend
@@ -1765,17 +2372,16 @@ impl Window {
             return;
         }
         let socket = socket.clone();
-        let request = cirrove_service::PinRequest {
-            label: card.label.clone(),
-            item: Some(item.to_owned()),
-            path: None,
-            recursive: false,
-            bytes: None,
+        let request = cirrove_service::RecordedPinRequest {
+            label: card.label,
+            account: card.id,
+            collection: selected.collection.clone(),
+            item: selected.item.clone(),
         };
         let shown = name.to_owned();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::unpin(&socket, &request)
+            let result = cirrove_service::unpin_recorded(&socket, &request)
                 .await
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
@@ -1831,7 +2437,6 @@ impl Window {
             .modal(true)
             .build();
         let weak = Rc::downgrade(self);
-        let key = id.to_owned();
         let window = self.window.upgrade();
         chooser.open(
             window.as_ref(),
@@ -1847,66 +2452,215 @@ impl Window {
                 let Some(path) = file.path() else {
                     return;
                 };
-                ui.confirm_destruction(&key, &path);
+                ui.confirm_destruction(card, &path);
             },
         );
     }
 
     /// The second question. Choosing a file in a chooser is not consent to
     /// destroy it, and the daemon will not act until a client says it asked.
-    fn confirm_destruction(self: &Rc<Self>, id: &str, path: &std::path::Path) {
-        let Some(card) = self.card(id).filter(AccountCard::can_delete_permanently) else {
+    #[doc(hidden)]
+    pub fn confirm_destruction(self: &Rc<Self>, card: AccountCard, path: &std::path::Path) {
+        if !self.delete_mount_is_current(&card) {
             return;
-        };
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
+        }
         if path.is_dir() {
             self.notify(&gettext(
                 "A folder cannot be deleted permanently: the cloud's delete is recursive and nothing can tell whether a file arrived in it a moment ago.",
             ));
             return;
         }
-        let Ok(relative) = path.strip_prefix(&card.mount_path) else {
+        let Some(relative) = selected_file_path(&card.mount_path, path) else {
             self.notify(&gettext("Choose a file inside this drive's folder."));
             return;
         };
-        let relative = relative.to_string_lossy().into_owned();
-        let dialog = adw::AlertDialog::new(
-            Some(&fill(&gettext("Delete {} permanently?"), &[&relative])),
-            Some(&gettext(
-                "It does not go to the drive's recycle bin, and it cannot be recovered from this computer or from the cloud. Deleting it the ordinary way would be recoverable.",
-            )),
-        );
-        dialog.add_response("cancel", &gettext("Cancel"));
-        dialog.add_response("delete", &gettext("Delete permanently"));
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let weak = Rc::downgrade(self);
-        let key = id.to_owned();
-        dialog.choose(Some(&window), gtk::gio::Cancellable::NONE, move |answer| {
-            if answer != "delete" {
-                return;
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.destroy_path(&key, &relative);
-            }
-        });
-    }
-
-    /// The half that needs no dialogue, so a test can reach it.
-    pub fn destroy_path(self: &Rc<Self>, id: &str, relative: &str) {
-        let Some(card) = self.card(id).filter(AccountCard::can_delete_permanently) else {
+        if card.provider_id != "onedrive" {
+            self.ask_to_destroy(card, relative, None);
             return;
-        };
+        }
         let Backend::Live {
             runtime, socket, ..
         } = &self.backend
         else {
             return;
         };
-        if !self.begin_operation(id, n("Deleting permanently…")) {
+        if !self.begin_operation(&card.id, n("Checking file access…")) {
+            return;
+        }
+        let socket = socket.clone();
+        let request = cirrove_service::item_access::ItemAccessRequest {
+            expected_item: None,
+            expected_engine: None,
+            selection: Some(cirrove_service::item_access::AccessMount {
+                account: card.id.clone(),
+                drive: card.collection_id.clone(),
+                root: card.root_id.clone(),
+                mount: card.mount_path.clone(),
+            }),
+            groups: false,
+            label: card.label.clone(),
+            path: relative.clone(),
+        };
+        let (send, receive) = tokio::sync::oneshot::channel();
+        runtime.spawn(async move {
+            let result = cirrove_service::item_access::item_access(&socket, &request).await;
+            let _ = send.send(result.ok());
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = receive.await.ok().flatten();
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.closed.get()) else {
+                return;
+            };
+            ui.end_operation();
+            // The inquiry may finish with only a toast. Restore controls now
+            // even if the next service refresh is still several seconds away.
+            if let Some(view) = ui.current() {
+                ui.render(view);
+            }
+            if let Some(check) = &reply {
+                if check.pending_content_update {
+                    ui.notify(&gettext("OneDrive reports a pending content update. Wait for it to finish before deleting this file permanently."));
+                    return;
+                }
+                if check.pending_local_changes {
+                    ui.notify(&gettext(
+                        "Resolve local changes to this file before deleting it permanently.",
+                    ));
+                    return;
+                }
+                if check.checked_out == Some(true) {
+                    ui.notify(&gettext(
+                        "Cirrove does not permanently delete checked-out OneDrive files. Nothing was deleted.",
+                    ));
+                    return;
+                }
+                if check.retention.delete_allowed == Some(false) {
+                    ui.notify(&gettext(
+                        "The OneDrive retention policy prevents deletion. Nothing was deleted.",
+                    ));
+                    return;
+                }
+                if check.retention_check_failed {
+                    ui.notify(&gettext(
+                        "Could not check the OneDrive retention policy. Nothing was deleted.",
+                    ));
+                    return;
+                }
+                if check.item_rights.is_some_and(|rights| !rights.delete) {
+                    ui.notify(&gettext(
+                        "SharePoint reports no delete right for this file. Nothing was deleted.",
+                    ));
+                    return;
+                }
+                if check.refusal.is_none()
+                    && check.target.is_some()
+                    && check.engine_instance.is_none()
+                {
+                    ui.notify(&gettext(
+                        "Update the service before permanently deleting OneDrive files. Nothing was deleted.",
+                    ));
+                    return;
+                }
+            }
+            let target = reply
+                .filter(|check| check.can_ask_to_destroy())
+                .and_then(|check| {
+                    check
+                        .target
+                        .map(|file| (file, check.direct_role_expires_ms))
+                });
+            if let Some((target, expiry)) = target
+                && target.scope.account == card.id
+                && target.path == relative
+            {
+                ui.ask_to_destroy(card, relative, Some((target, expiry)));
+            } else {
+                ui.notify(&gettext("Could not verify a direct OneDrive write role and a writable file. Nothing was deleted."));
+            }
+        });
+    }
+
+    fn delete_mount_is_current(&self, selected: &AccountCard) -> bool {
+        if self
+            .card(&selected.id)
+            .is_some_and(|now| now.same_delete_mount(selected))
+        {
+            return true;
+        }
+        self.notify(&gettext("Nothing was removed."));
+        false
+    }
+
+    /// Also used by the native window test to exercise the confirmation callback.
+    #[doc(hidden)]
+    pub fn ask_to_destroy(
+        self: &Rc<Self>,
+        card: AccountCard,
+        relative: String,
+        target: Option<(cirrove_service::item_access::CheckedFile, Option<i64>)>,
+    ) {
+        if !self.delete_mount_is_current(&card) {
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&literal_text(&fill(
+                &gettext("Delete {} permanently?"),
+                &[&relative],
+            ))),
+            Some(&gettext(
+                "It does not go to the drive's recycle bin, and it cannot be recovered from this computer or from the cloud. Deleting it the ordinary way would be recoverable.",
+            )),
+        );
+        dialog.set_heading_use_markup(true);
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("delete", &gettext("Delete permanently"));
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        guard_alert_dialog(&dialog, &window, Some(gettext("Cancel")));
+        let weak = Rc::downgrade(self);
+        dialog.choose(Some(&window), gtk::gio::Cancellable::NONE, move |answer| {
+            if answer != "delete" {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                if target.as_ref().is_some_and(|(_, expiry)| cirrove_service::item_access::role_expired(*expiry)) {
+                    ui.notify(&gettext("The OneDrive role check is no longer valid. Select the files again. Nothing was deleted."));
+                    return;
+                }
+                ui.destroy_path(&card, &relative, target.map(|(file, _)| file));
+            }
+        });
+    }
+
+    /// The half that needs no dialogue, so a test can reach it.
+    pub fn destroy_path(
+        self: &Rc<Self>,
+        card: &AccountCard,
+        relative: &str,
+        target: Option<cirrove_service::item_access::CheckedFile>,
+    ) {
+        if !self.delete_mount_is_current(card) {
+            return;
+        }
+        if (card.provider_id == "onedrive") != target.is_some()
+            || target
+                .as_ref()
+                .is_some_and(|t| t.scope.account != card.id || t.path != relative)
+        {
+            return;
+        }
+        let Backend::Live {
+            runtime, socket, ..
+        } = &self.backend
+        else {
+            return;
+        };
+        if !self.begin_operation(&card.id, n("Deleting permanently…")) {
             return;
         }
         let socket = socket.clone();
@@ -1914,9 +2668,13 @@ impl Window {
         let paths = vec![relative.to_owned()];
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::delete_permanently(&socket, &label, paths)
-                .await
-                .map_err(|error| format!("{error:#}"));
+            let result = match target {
+                Some(file) => {
+                    cirrove_service::item_access::delete_checked(&socket, &label, file).await
+                }
+                None => cirrove_service::delete_permanently(&socket, &label, paths).await,
+            }
+            .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });
         let weak = Rc::downgrade(self);
@@ -1957,11 +2715,11 @@ impl Window {
         };
         let chooser = gtk::FileDialog::builder()
             .title(if folder {
-                "Keep a folder offline"
+                gettext("Keep a folder offline")
             } else {
-                "Keep a file offline"
+                gettext("Keep a file offline")
             })
-            .accept_label("Keep offline")
+            .accept_label(gettext("Keep offline"))
             .initial_folder(&gtk::gio::File::for_path(&card.mount_path))
             .modal(true)
             .build();
@@ -1982,6 +2740,13 @@ impl Window {
             let Some(path) = file.path() else {
                 return;
             };
+            if !ui
+                .card(&key)
+                .is_some_and(|now| now.mounted && now.same_mount(&card))
+            {
+                ui.notify(&gettext("Choose a file inside this drive's folder."));
+                return;
+            }
             ui.keep_path(&key, &path);
         };
         if folder {
@@ -1993,7 +2758,7 @@ impl Window {
     /// The half of `keep_offline` that does not need a dialog, so a test can
     /// reach it: turn a filesystem path into a mount-relative one and pin it.
     pub fn keep_path(self: &Rc<Self>, id: &str, path: &std::path::Path) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card(id).filter(|c| c.mounted && c.controls_available) else {
             return;
         };
         let Backend::Live {
@@ -2002,15 +2767,14 @@ impl Window {
         else {
             return;
         };
-        let Ok(relative) = path.strip_prefix(&card.mount_path) else {
+        let Some(relative) = selected_file_path(&card.mount_path, path) else {
             self.notify(&gettext("Choose a file inside this drive's folder."));
             return;
         };
-        let relative = relative.to_string_lossy().into_owned();
         if relative.is_empty() {
-            self.notify(
+            self.notify(&gettext(
                 "Keeping the whole drive offline is not offered; choose a folder inside it.",
-            );
+            ));
             return;
         }
         let recursive = path.is_dir();
@@ -2019,16 +2783,19 @@ impl Window {
         }
         let key = id.to_owned();
         let socket = socket.clone();
-        let request = cirrove_service::PinRequest {
-            label: card.label.clone(),
-            item: None,
-            path: Some(relative.clone()),
+        let request = cirrove_service::SelectedPinRequest {
+            label: card.label,
+            account: card.id,
+            provider: card.provider_id.into(),
+            drive: card.collection_id,
+            root: card.root_id,
+            mount: card.mount_path,
+            path: relative.clone(),
             recursive,
-            bytes: None,
         };
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::pin(&socket, &request)
+            let result = cirrove_service::pin_selected(&socket, &request)
                 .await
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
@@ -2042,22 +2809,26 @@ impl Window {
             ui.end_operation();
             match result {
                 Ok(Ok(reply)) => match reply.refusal {
+                    Some(refusal) if refusal.starts_with("unknown control request") => ui.notify(&gettext("This Cirrove service version is incompatible. Update the desktop and service together, then retry.")),
                     Some(refusal) => ui.notify(&refusal),
                     None if !reply.accepted => ui.notify(&fill(&gettext("{} was not kept offline."), &[&relative])),
                     // An incomplete walk is not an error: the pin is recorded
                     // and honoured for what is indexed, and fills in as the
                     // index does. Saying so beats silence when the number of
                     // files looks too small.
-                    None if recursive && !reply.complete => ui.notify(&format!(
-                        "Keeping {relative} offline. {} file(s) so far; the rest follow as Cirrove finishes listing the folder.",
-                        reply.files
+                    None if recursive && !reply.complete => ui.notify(&fill(
+                        &gettext("Keeping {} offline. {} file(s) so far; the rest follow as Cirrove finishes listing the folder."),
+                        &[&relative, &reply.files.to_string()],
                     )),
-                    None => ui.notify(&format!(
-                        "Keeping {relative} offline, {}.",
-                        cirrove_service::human_bytes(reply.reserved)
+                    None => ui.notify(&fill(
+                        &gettext("Keeping {} offline, {}."),
+                        &[&relative, &cirrove_service::human_bytes(reply.reserved)],
                     )),
                 },
-                Ok(Err(error)) => ui.notify(&format!("Could not keep {relative} offline: {error}")),
+                Ok(Err(error)) => ui.notify(&fill(
+                    &gettext("Could not keep {} offline: {}"),
+                    &[&relative, &error],
+                )),
                 Err(_) => ui.notify(&gettext("The service did not answer.")),
             }
             // Open the section the fetch will report into. Expanding a section
@@ -2144,7 +2915,7 @@ impl Window {
     pub fn discard(self: &Rc<Self>, id: &str) {
         let Some(card) = self
             .card(id)
-            .filter(|c| c.mounted && c.writable && c.stuck > 0)
+            .filter(|c| c.can_resolve_changes() && c.stuck > 0)
         else {
             return;
         };
@@ -2158,10 +2929,10 @@ impl Window {
             return;
         }
         let socket = socket.clone();
-        let label = card.label.clone();
+        let request = card.selected_mount();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::discard_stuck(&socket, &label)
+            let result = cirrove_service::discard_stuck_selected(&socket, &request)
                 .await
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
@@ -2175,43 +2946,161 @@ impl Window {
             ui.end_operation();
             match result {
                 Ok(Ok(reply)) => match reply.refusal {
-                    Some(refusal) => ui.notify(&format!("Nothing discarded: {refusal}")),
-                    None if reply.remaining == 0 => {
-                        ui.notify(&format!("Discarded {} change(s).", reply.discarded));
+                    Some(refusal) => {
+                        ui.notify(&fill(&gettext("Nothing discarded: {}"), &[&refusal]))
                     }
-                    None => ui.notify(&format!(
-                        "Discarded {} change(s); {} could not be unwound and remain.",
-                        reply.discarded, reply.remaining
+                    None if reply.remaining == 0 => {
+                        ui.notify(&fill(
+                            &gettext("Discarded {} change(s)."),
+                            &[&reply.discarded.to_string()],
+                        ));
+                    }
+                    None => ui.notify(&fill(
+                        &gettext("Discarded {} change(s); {} could not be unwound and remain."),
+                        &[&reply.discarded.to_string(), &reply.remaining.to_string()],
                     )),
                 },
-                Ok(Err(error)) => ui.notify(&format!("Could not discard: {error}")),
+                Ok(Err(error)) => ui.notify(&fill(&gettext("Could not discard: {}"), &[&error])),
                 Err(_) => ui.notify(&gettext("Could not discard the refused changes.")),
             }
             ui.refresh();
         });
     }
-    /// Ask the daemon to try the refused changes again.
-    ///
-    /// Only the ones worth trying: a change that failed is one the cloud never
-    /// decided about, and a change in conflict is one it did. The button is
-    /// insensitive when every refusal is the second kind, and the answer says
-    /// how many were left alone, because a person who pressed "Try again" and
-    /// saw nothing move deserves to know why.
-    /// Keep both copies of every save the cloud refused.
-    ///
-    /// The other two answers to a refusal each cost something: trying again
-    /// sends the person's version over whatever the cloud has now, and
-    /// discarding throws the person's version away. This one costs nothing --
-    /// their bytes are still in the journal, sealed and checked against their
-    /// digest, so they go beside the cloud's version under a new name and the
-    /// person decides afterwards, with both in front of them.
+    /// Check folder access before offering an account-wide recovery.
     pub fn keep_both_saves(self: &Rc<Self>, id: &str) {
         let Some(card) = self
             .card(id)
-            .filter(|c| c.mounted && c.writable && c.failed_uploads > 0)
+            .filter(|c| c.can_resolve_changes() && c.failed_uploads > 0)
         else {
             return;
         };
+        if !card.check_copy_folders {
+            return self.queue_both(&card, None);
+        }
+        let Backend::Live {
+            runtime, socket, ..
+        } = &self.backend
+        else {
+            return;
+        };
+        if !self.begin_operation(id, n("Checking folder permissions…")) {
+            return;
+        }
+        let socket = socket.clone();
+        let request = card.selected_mount();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        runtime.spawn(async move {
+            let _ = send.send(cirrove_service::check_keep_both_selected(&socket, &request).await);
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = receive.await;
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.closed.get()) else {
+                return;
+            };
+            ui.end_operation();
+            if let Some(view) = ui.current() {
+                ui.render(view);
+            }
+            match result {
+                Ok(Ok(report))
+                    if ui.copy_selection_matches(&card)
+                        && report.considered == card.failed_uploads.min(1000) =>
+                {
+                    ui.present_copy_check(card, report)
+                }
+                _ => ui.notify(&gettext(
+                    "Could not check folder permissions. Check the connection and service version.",
+                )),
+            }
+            ui.refresh();
+        });
+    }
+
+    fn copy_selection_matches(&self, selected: &AccountCard) -> bool {
+        self.card(&selected.id).is_some_and(|c| {
+            c.same_mount(selected)
+                && c.can_resolve_changes()
+                && c.failed_uploads == selected.failed_uploads
+                && c.check_copy_folders == selected.check_copy_folders
+        })
+    }
+
+    fn present_copy_check(
+        self: &Rc<Self>,
+        card: AccountCard,
+        report: cirrove_service::KeepBothCheck,
+    ) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let mut lines = vec![fill(
+            &gettext("Passed preliminary checks: {} of {}"),
+            &[&report.passed.to_string(), &report.considered.to_string()],
+        )];
+        for (count, message) in [
+            (
+                report.owner_fallback,
+                n("Included as owner without reported Add rights: {}"),
+            ),
+            (report.add_denied, n("New files disallowed: {}")),
+            (report.add_unknown, n("Permission to add files unknown: {}")),
+            (
+                report.location_mismatch,
+                n("Name or folder differs from the index: {}"),
+            ),
+            (
+                report.other_checks().expect("validated recovery counts"),
+                n("Other or incomplete checks: {}"),
+            ),
+        ] {
+            if count > 0 {
+                lines.push(fill(&gettext(message), &[&count.to_string()]));
+            }
+        }
+        if report.location_mismatch > 0 {
+            lines.push(gettext(
+                "Wait for the file list to update, then check again.",
+            ));
+        }
+        lines.push(gettext("Export edits first with “Save a local copy…”."));
+        if report.passed > 0 {
+            lines.push(gettext(
+                "Cirrove rechecks up to 1,000 refused saves before queuing copies.",
+            ));
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("Check folder permissions")),
+            Some(&lines.join("\n")),
+        );
+        if report.passed == 0 {
+            dialog.add_response("close", &gettext("Close"));
+            dialog.set_close_response("close");
+            guard_alert_dialog(&dialog, &window, Some(gettext("Close")));
+        } else {
+            dialog.add_response("cancel", &gettext("Cancel"));
+            dialog.add_response("queue", &gettext("Recheck and queue"));
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            guard_alert_dialog(&dialog, &window, Some(gettext("Cancel")));
+            let weak = Rc::downgrade(self);
+            dialog.connect_response(Some("queue"), move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.queue_both(&card, report.revision);
+                }
+            });
+        }
+        dialog.present(Some(&window));
+    }
+
+    fn queue_both(self: &Rc<Self>, card: &AccountCard, revision: Option<[u8; 32]>) {
+        if card.check_copy_folders != revision.is_some() || !self.copy_selection_matches(card) {
+            self.notify(&gettext(
+                "Could not check folder permissions. Check the connection and service version.",
+            ));
+            return;
+        }
+        let id = &card.id;
         let Backend::Live {
             runtime, socket, ..
         } = &self.backend
@@ -2222,12 +3111,16 @@ impl Window {
             return;
         }
         let socket = socket.clone();
-        let label = card.label.clone();
+        let request = card.selected_mount();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::keep_both(&socket, &label)
-                .await
-                .map_err(|error| format!("{error:#}"));
+            let result = match revision {
+                Some(checked) => {
+                    cirrove_service::confirm_keep_both(&socket, request, checked).await
+                }
+                None => cirrove_service::keep_both_selected(&socket, &request).await,
+            }
+            .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });
         let weak = Rc::downgrade(self);
@@ -2243,13 +3136,39 @@ impl Window {
                     match (&reply.refusal, reply.kept, missed) {
                         (Some(refusal), _, _) => ui.notify(refusal),
                         (None, kept, 0) => ui.notify(&fill(
-                            &gettext("Copying {} save(s) to the cloud beside the version already there."),
+                            &gettext("Copies queued for upload: {}. Check progress to confirm completion."),
                             &[&kept.to_string()],
                         )),
+                        (None, kept, missed) if reply.add_denied > 0 || reply.add_unknown > 0 => {
+                            let body = fill(
+                                &gettext("Queued for upload: {}\nStill local: {}\nNew files disallowed: {}\nPermission to add files unknown: {}\n\nExport your edits with “Save a local copy…” before retrying."),
+                                &[
+                                    &kept.to_string(),
+                                    &missed.to_string(),
+                                    &reply.add_denied.to_string(),
+                                    &reply.add_unknown.to_string(),
+                                ],
+                            );
+                            if let Some(window) = ui.window.upgrade() {
+                                // Restore the initiating control before the modal takes
+                                // focus so GTK can return to it after dismissal.
+                                if let Some(view) = ui.current() {
+                                    ui.render(view);
+                                }
+                                let dialog = adw::AlertDialog::new(
+                                    Some(&gettext("Check folder permissions")),
+                                    Some(&body),
+                                );
+                                dialog.add_response("close", &gettext("Close"));
+                                dialog.set_close_response("close");
+                                guard_alert_dialog(&dialog, &window, Some(gettext("Close")));
+                                dialog.present(Some(&window));
+                            }
+                        }
                         // The exceptions are named rather than swallowed: the
                         // person is being told their work is safe.
                         (None, kept, missed) => ui.notify(&fill(
-                            &gettext("Copying {} save(s) beside the version already there. {} could not be copied, because the file each was replacing is no longer in the drive."),
+                            &gettext("Copies queued for upload: {}. {} saves remain local. Check the original folder and your access."),
                             &[&kept.to_string(), &missed.to_string()],
                         )),
                     }
@@ -2266,7 +3185,7 @@ impl Window {
     pub fn retry_refused(self: &Rc<Self>, id: &str) {
         let Some(card) = self
             .card(id)
-            .filter(|c| c.mounted && c.writable && c.retryable > 0)
+            .filter(|c| c.can_resolve_changes() && c.retryable > 0)
         else {
             return;
         };
@@ -2280,10 +3199,10 @@ impl Window {
             return;
         }
         let socket = socket.clone();
-        let label = card.label.clone();
+        let request = card.selected_mount();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = cirrove_service::retry_stuck(&socket, &label)
+            let result = cirrove_service::retry_stuck_selected(&socket, &request)
                 .await
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
@@ -2299,7 +3218,7 @@ impl Window {
                 Ok(Ok(reply)) => match (&reply.refusal, reply.queued, reply.conflicts) {
                     (Some(refusal), _, _) => ui.notify(refusal),
                     (None, queued, 0) => ui.notify(&fill(
-                        &gettext("Trying {} change(s) again."),
+                        &gettext("Retrying {} changes."),
                         &[&queued.to_string()],
                     )),
                     // One line, no `\` continuation: xgettext reads these as C,
@@ -2307,7 +3226,7 @@ impl Window {
                     // and the message id would carry eighteen spaces no
                     // translation could ever match.
                     (None, queued, conflicts) => ui.notify(&fill(
-                        &gettext("Trying {} change(s) again. {} the cloud already decided about; those are not re-sent, because the file has moved on since. Discard them to let the drive show what the cloud has."),
+                        &gettext("Retrying {} changes. {} conflicts remain on hold. Discard only cancels removal requests."),
                         &[&queued.to_string(), &conflicts.to_string()],
                     )),
                 },
@@ -2350,7 +3269,10 @@ impl Window {
             };
             match result {
                 Ok(Ok(unsent)) => ui.confirm_removal(&id, unsent),
-                Ok(Err(error)) => ui.notify(&format!("Could not check this connection: {error}")),
+                Ok(Err(error)) => ui.notify(&fill(
+                    &gettext("Could not check this connection: {}"),
+                    &[&error],
+                )),
                 Err(_) => ui.notify(&gettext("Could not check this connection.")),
             }
         });
@@ -2362,22 +3284,29 @@ impl Window {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let dialog = adw::AlertDialog::new(Some(&format!("Remove {}?", card.title)), None);
-        dialog.add_response("cancel", "Cancel");
+        let dialog = adw::AlertDialog::new(
+            Some(&literal_text(&fill(&gettext("Remove {}?"), &[&card.title]))),
+            None,
+        );
+        dialog.set_heading_use_markup(true);
+        let cancel = gettext("Cancel");
+        dialog.add_response("cancel", &cancel);
         if unsent > 0 {
-            dialog.set_body(&format!(
-                "{unsent} change(s) made in this drive have not reached the cloud. Removing the connection discards them. To keep them, mount the drive again and let them upload first. Nothing already in the cloud is touched."
+            dialog.set_body(&fill(
+                &gettext("{} change(s) made in this drive have not reached the cloud. Removing the connection discards them. To keep them, mount the drive again and let them upload first. Nothing already in the cloud is touched."),
+                &[&unsent.to_string()],
             ));
-            dialog.add_response("remove", "Remove and discard");
+            dialog.add_response("remove", &gettext("Remove and discard"));
         } else {
-            dialog.set_body(
+            dialog.set_body(&gettext(
                 "Its sign-in and local index are set aside rather than deleted, and nothing in the cloud is touched.",
-            );
-            dialog.add_response("remove", "Remove");
+            ));
+            dialog.add_response("remove", &gettext("Remove"));
         }
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        guard_alert_dialog(&dialog, &window, Some(cancel));
         let weak = Rc::downgrade(self);
         let id = id.to_owned();
         let discard = unsent > 0;
@@ -2402,6 +3331,7 @@ impl Window {
         }
         let state = state.clone();
         let label = card.label.clone();
+        let title = card.title.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn_blocking(move || {
             let result = accounts::forget(&state, &label, discard_unsent)
@@ -2416,8 +3346,11 @@ impl Window {
             };
             ui.end_operation();
             match result {
-                Ok(Ok(message)) => ui.notify(&message),
-                Ok(Err(error)) => ui.notify(&format!("Could not remove: {error}")),
+                Ok(Ok(_)) => ui.notify(&fill(
+                    &gettext("Removed {}. Local data was set aside."),
+                    &[&title],
+                )),
+                Ok(Err(error)) => ui.notify(&fill(&gettext("Could not remove: {}"), &[&error])),
                 Err(_) => ui.notify(&gettext("Could not remove the connection.")),
             }
             ui.refresh();
@@ -2456,6 +3389,48 @@ impl Window {
         });
     }
     fn notify(&self, message: &str) {
-        self.toast.add_toast(adw::Toast::new(message));
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        let title = gtk::Label::builder()
+            .label(message)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(28)
+            .xalign(0.0)
+            .margin_start(10)
+            .margin_end(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .attributes(&attributes)
+            .build();
+        title.add_css_class("heading");
+        title.update_property(&[gtk::accessible::Property::Label(message)]);
+        title.connect_map(|label| {
+            let remaining = Cell::new(5u8);
+            label.add_tick_callback(move |lbl, _| {
+                if !lbl.is_mapped() {
+                    return glib::ControlFlow::Break;
+                }
+                let (_, text_h) = lbl.layout().pixel_size();
+                if lbl.width() > 0 && text_h > lbl.height() && lbl.height_request() < text_h {
+                    lbl.set_height_request(text_h);
+                    lbl.queue_resize();
+                }
+                let left = remaining.get().saturating_sub(1);
+                remaining.set(left);
+                if left == 0 && lbl.width() > 0 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        });
+        let toast = adw::Toast::builder().custom_title(&title).build();
+        self.toast.add_toast(toast);
+        gtk::prelude::AccessibleExt::announce(
+            self.toast.upcast_ref::<gtk::Widget>(),
+            message,
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
     }
 }

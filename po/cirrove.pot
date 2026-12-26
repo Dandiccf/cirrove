@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cirrove\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-06 08:35+0200\n"
+"POT-Creation-Date: 2026-12-25 22:42+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,235 +16,6 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:24
-msgid "Connected"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:25
-msgid "Updating or offline"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:26
-msgid "Provider is limiting requests"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:27
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:588
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:844
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1038
-msgid "Sign in again"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:28
-msgid "Mounting…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:29
-msgid "Unmounting…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:30
-msgid "Unmounted"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:31
-msgid "Connection needs attention"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:32
-msgid "Service unavailable"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:33
-msgid "Service update required"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:34
-msgid "Waiting for service"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:40
-msgid ""
-"File contents download when opened. Cirrove checks for folder changes in the "
-"background."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:43
-msgid ""
-"Cirrove is checking for changes. Previously listed files may be out of date."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:46
-msgid ""
-"The cloud provider has asked Cirrove to wait. It will retry automatically."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:49
-msgid "This account needs a new sign-in before cloud access can resume."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:51
-msgid "Waiting for the service to confirm the mount."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:52
-msgid "Waiting for the service to release this mount."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:53
-msgid "This connection is saved and can be mounted again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:55
-msgid ""
-"The mount or a cloud library is unavailable. Check the connection and mount "
-"location."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:58
-msgid ""
-"The Cirrove service could not be reached. This is saved configuration, not a "
-"current mount status."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:61
-msgid ""
-"The running service cannot confirm this account's identity. Update the "
-"service before using mount controls."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:64
-msgid "Waiting for the service to observe the saved account settings."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:186
-msgid "{} of {} files · {} of {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:198
-msgid ""
-"Document replaced and available in Files. Original Trash receipt recorded."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:201
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1953
-msgid "Stopped watching the replacement; its saved operation remains retained."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:203
-msgid "Replacing native document…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:208
-msgid "Document imported and available in Files."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:209
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:218
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1919
-msgid "Stopping…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:211
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1954
-msgid ""
-"Stopped watching the import. An already queued document may still finish "
-"uploading."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:213
-msgid "Importing document · {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:220
-msgid "Stopped after {} of {} files. Nothing is kept offline for it."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:224
-msgid "Kept {} of {} files, then stopped: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:379
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:595
-msgid "Mount"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:381
-msgid "Unmount"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:383
-msgid "Cancel mount"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:429
-msgid "just now"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:430
-msgid "1 minute ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:431
-msgid "{} minutes ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:432
-msgid "1 hour ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:433
-msgid "{} hours ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:434
-msgid "yesterday"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:435
-msgid "{} days ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:436
-msgid "more than a week ago"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:450
-msgid "removed in the cloud"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:452
-msgid "changed in the cloud"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:459
-msgid "saved here · in the cloud"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:460
-msgid "saved here · waiting to upload"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:461
-msgid "saved here · uploading"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:463
-msgid "saved here · checking cloud confirmation"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:468
-msgid "saved here · the cloud refused it"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:469
-msgid "saved here · upload failed"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:475
-msgid "{} · {} of {}"
-msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model/failures.rs:28
 msgid ""
@@ -311,806 +82,472 @@ msgid ""
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model/failures.rs:84
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2038
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2812
 msgid ""
 "This Cirrove service version is incompatible. Update the desktop and service "
 "together, then retry."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:151
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:158
-msgid "Cirrove"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:35
+msgid "Newer local index"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:159
-msgid "Cloud drives"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:36
+msgid "Newer upload journal"
 msgstr ""
 
-msgid "1 item kept offline."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:37
+msgid "Connected"
 msgstr ""
 
-msgid "Changes made in this drive are uploaded to the cloud."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:38
+msgid "Updating or offline"
 msgstr ""
 
-msgid "Changes need attention"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:39
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/tray/mod.rs:426
+msgid "Linked library updates unavailable"
 msgstr ""
 
-msgid "Connecting a drive needs the running service. This is the interface preview."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:40
+msgid "Provider is limiting requests"
 msgstr ""
 
-msgid "Files from the drive you select will appear in the chosen folder."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:41
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1201
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1395
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1219
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1250
+msgid "Sign in again"
 msgstr ""
 
-msgid "Make read-only"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:42
+msgid "Mounting…"
 msgstr ""
 
-msgid "Mount this connection to choose a file"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:43
+msgid "Unmounting…"
 msgstr ""
 
-msgid "Nothing is kept offline yet."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:44
+msgid "Unmounted"
 msgstr ""
 
-msgid "Open in Files"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:45
+msgid "Connection needs attention"
 msgstr ""
 
-msgid "Read-only: files can be opened but not changed."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:46
+msgid "Service unavailable"
 msgstr ""
 
-msgid "Refresh connection status"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:47
+msgid "Service update required"
 msgstr ""
 
-msgid "Send these to the cloud again"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:48
+msgid "Waiting for service"
 msgstr ""
 
-msgid "Setup guides"
-msgstr ""
-
-msgid "Could not open the setup guide."
-msgstr ""
-
-msgid "Setup guide"
-msgstr ""
-
-msgid "The cloud has decided about these; sending them again would act on what is there now"
-msgstr ""
-
-msgid "The connection could not be saved."
-msgstr ""
-
-msgid "Unmount before removing"
-msgstr ""
-
-msgid "Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores are allowed."
-msgstr ""
-
-msgid "{} of {} mounted"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:167
-msgid "Cirrove service is unavailable"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:168
-msgid "Retry"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:177
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:54
 msgid ""
-"No tray icon: this desktop has no tray. On GNOME, install the AppIndicator "
-"extension; most other desktops provide one."
+"This service cannot read the newer format. Keep your local data and install "
+"a compatible version of Cirrove before restarting the service."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:189
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:57
 msgid ""
-"A newer version of Cirrove is installed. Log out and back in, or restart the "
-"Cirrove service, to start using it."
+"File contents download when opened. Cirrove checks for folder changes in the "
+"background."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:200
-msgid "Your clouds, in Files"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:206
-msgid "Manage your saved cloud connections."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:220
-msgid "Recent activity"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:242
-msgid "Loading connections…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:248
-msgid "Reading your saved accounts and service status."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:275
-msgid "OneDrive setup guide"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:279
-msgid "Google Drive setup guide"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:291
-msgid "Interface preview · sample accounts"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:293
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:452
-msgid "Could not read connection status. Try again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:470
-msgid "No drives connected"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:472
-msgid "Account settings unavailable"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:481
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:60
 msgid ""
-"Connect a cloud drive and its files appear in Files, downloaded as you open "
-"them."
+"Your main drive is connected. Cirrove cannot check some linked libraries for "
+"changes. Shared folders may still open, but listings can be out of date."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:551
-msgid "{} · {} · {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:555
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:948
-msgid "{} · {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:600
-msgid "Connection status"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:605
-msgid "Location in Files"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:611
-msgid "Cloud account"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:617
-msgid "Access"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:626
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:215
-msgid "Allow changes"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:631
-msgid "Local cache"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:637
-msgid "Checking cloud confirmation"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:643
-msgid "Changes the cloud refused"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:653
-msgid "Try again"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:657
-msgid "Discard"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:664
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1316
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:199
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:253
-msgid "Kept offline"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:675
-msgid "File…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:680
-msgid "Folder…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:693
-msgid "Keep a file or folder offline"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:707
-msgid "A wastebasket folder is in this drive"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:716
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:59
-msgid "Import an iWork document"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:717
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:63
 msgid ""
-"Create a new iCloud document from a local Pages, Numbers or Keynote ZIP "
-"archive. Existing documents are never replaced."
+"Cirrove is checking for changes. Previously listed files may be out of date."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:720
-msgid "Import document…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:732
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:134
-msgid "Saved iWork imports"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:733
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:66
 msgid ""
-"Find retained imports and check an existing operation without submitting "
-"another copy."
+"The cloud provider has asked Cirrove to wait. It will retry automatically."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:736
-msgid "Saved imports…"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:69
+msgid "This account needs a new sign-in before cloud access can resume."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:748
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1659
-msgid "Delete a file permanently"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:71
+msgid "Waiting for the service to confirm the mount."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:750
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:72
+msgid "Waiting for the service to release this mount."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:73
+msgid "This connection is saved and can be mounted again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:75
 msgid ""
-"Skips the drive's recycle bin, so there is no way back. An ordinary delete "
-"in any file manager is recoverable and stays that way."
+"The mount or a cloud library is unavailable. Check the connection and mount "
+"location."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:756
-msgid "Choose a file…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:762
-msgid "Remove this connection"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:764
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:78
 msgid ""
-"Its sign-in and local index are set aside; nothing in the cloud is touched."
+"The Cirrove service could not be reached. This is saved configuration, not a "
+"current mount status."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:770
-msgid "Remove"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:788
-msgid "Saves that did not reach the cloud"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:795
-msgid "Keep both copies"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:800
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:89
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:117
-msgid "Save a local copy…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:804
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1167
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:53
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:68
-msgid "Recover local changes"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:806
-msgid "Save a copy outside the cloud without retrying the upload."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:943
-msgid "Still waiting for service"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:951
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:81
 msgid ""
-"The request is saved, but the service has not confirmed it. You can change "
-"the mount preference or check the service."
+"The running service cannot confirm this account's identity. Update the "
+"service before using mount controls."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:985
-msgid "Google account"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:84
+msgid "Waiting for the service to observe the saved account settings."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:986
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:821
-msgid "Apple Account"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:210
+msgid "{} of {} files · {} of {}"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:987
-msgid "Microsoft account"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1001
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:222
 msgid ""
-"Sign in again to change Cirrove's local access policy. Apple session "
-"permissions stay unchanged; native document packages remain protected."
+"Document replaced and available in Files. Original Trash receipt recorded."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1003
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:225
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2893
+msgid "Stopped watching the replacement; its saved operation remains retained."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:227
+msgid "Replacing native document…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:232
+msgid "Document imported and available in Files."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:233
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:242
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2859
+msgid "Stopping…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:235
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2894
 msgid ""
-"Sign in again asking only to read. Cirrove stops making changes; withdraw "
-"the earlier permission separately in your Google Account"
+"Stopped watching the import. An already queued document may still finish "
+"uploading."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1011
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:237
+msgid "Importing document · {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:244
+msgid "Stopped after {} of {} files. Nothing is kept offline for it."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:248
+msgid "Kept {} of {} files, then stopped: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:431
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1226
+msgid "Mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:433
+msgid "Unmount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:435
+msgid "Cancel mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:483
+msgid "just now"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:484
+msgid "1 minute ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:485
+msgid "{} minutes ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:486
+msgid "1 hour ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:487
+msgid "{} hours ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:488
+msgid "yesterday"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:489
+msgid "{} days ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:490
+msgid "more than a week ago"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:505
+msgid "saved here · no permission to add files"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:506
+msgid "No permission to add files"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:509
+msgid "saved here · permission check failed before upload"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:510
+msgid "Permission check failed before upload"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:513
+msgid "saved here · permission error"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:514
+msgid "Permission error"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:518
+msgid "saved here · no edit permission"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:519
+msgid "No edit permission"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:523
+msgid "saved here · blocked by checkout"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:524
+msgid "Blocked by checkout"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:527
+msgid "saved here · blocked by retention policy"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:528
+msgid "Blocked by retention policy"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:531
+msgid "saved here · retention check unavailable"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:532
+msgid "Retention check unavailable"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:535
+msgid "saved here · upload failed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:536
+msgid "Upload failed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:552
+msgid "removed in the cloud"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:554
+msgid "changed in the cloud"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:569
+msgid "saved here · in the cloud"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:574
+msgid "saved here · waiting to upload"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:578
+msgid "saved here · uploading"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:580
+msgid "saved here · checking cloud confirmation"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:588
+msgid "saved here · the cloud refused it"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:602
+msgid "{} · {} of {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:1018
 msgid ""
-"Sign in again asking only to read. Cirrove stops making changes; withdraw "
-"the earlier permission separately in your Microsoft account"
+"Pinning has claimed all {} MiB it may use of a {} MiB cache. Unpin "
+"something, or raise cache_bytes for this account, before pinning more."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1013
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:1026
 msgid ""
-"Sign in again asking to make changes, so files in this drive can be saved"
+"Pinning holds {} of {} MiB it may use ({}.{}%), leaving {} MiB. The rest of "
+"the {} MiB cache stays available for ordinary reads."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1026
-msgid "Up to {} GiB · downloaded as needed"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1035
-msgid ""
-"{} changes have no confirmed cloud result yet. Cirrove is checking their "
-"outcome before continuing. Local recovery data is retained."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1039
-msgid ""
-"{} changes have no confirmed cloud result. Recovery data is retained; read-"
-"only mode does not retry these changes."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1047
-msgid "1 change"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1049
-msgid "{} changes"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1055
-msgid ""
-"Local changes are retained while this connection is read-only. Recover a "
-"copy before deciding how to continue."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1060
-msgid ""
-"{} that the cloud would not accept. The cloud has decided about these, so "
-"they are not re-sent; discarding removes the local copies and the cloud "
-"keeps its version."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1067
-msgid ""
-"{} that did not reach the cloud. Try again sends them once more; discarding "
-"removes the local copies and the cloud keeps its version."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1074
-msgid ""
-"{} that the cloud would not accept, {} of which are worth trying again. The "
-"rest the cloud has decided about and are not re-sent; discarding removes the "
-"local copies and the cloud keeps its version."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1093
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1142
-msgid ", and {} more"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1113
-msgid ""
-"Local saves are retained while this connection is read-only. Saving a "
-"recovery copy does not upload or discard them."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1118
-msgid ""
-"{} did not reach the cloud. The file is on this computer; the cloud has an "
-"older version or none. Open the file and save it again to try once more."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1121
-msgid "1 save"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1123
-msgid "{} saves"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1152
-msgid ""
-"{} was made by a file manager before Cirrove refused to hold one, and "
-"whatever is in it is still in your cloud drive. Nothing can be added to it "
-"now. Removing it is yours to decide; Cirrove will not."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1172
-msgid ""
-"Put your version beside the cloud's, under a new name, instead of losing one "
-"of them"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1228
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:149
-msgid "Check saved import"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1253
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:168
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:219
-msgid "Stop"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1255
-msgid "Dismiss"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1279
-msgid "{} · everything inside it"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1287
-msgid "Stop keeping"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1314
-msgid "Transfers and kept offline"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1322
-msgid "Importing {} · {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1325
-msgid "Keeping {} offline · {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1334
-msgid "{} items kept offline."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1387
-msgid "Saving mount preference…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1435
-msgid "Cirrove is busy with this drive. Wait a moment and try again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1438
-msgid ""
-"This connection is no longer configured. It may have been removed in another "
-"window."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1441
-msgid ""
-"Your saved connections could not be read, so the change was not made. Check "
-"the settings location, then try again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1444
-msgid ""
-"The change could not be saved. Check that the settings location is writable "
-"and has space, then try again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1451
-msgid ""
-"The task saving this change stopped unexpectedly. Retry or reopen Cirrove."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1502
-msgid "read and write"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1504
-msgid "read-only"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1507
-msgid "Continue to Google sign-in?"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1510
-msgid ""
-"Google grants {} access to Drive files across your account. Cirrove mounts "
-"only the drive you chose. Your name, email, file names, metadata and opened "
-"content are stored locally; credentials stay in your desktop keyring. With "
-"write access, ordinary-file edits go directly to Google, not to a Cirrove "
-"server. Removing this connection retains recoverable local data until you "
-"discard it."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1515
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1712
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:121
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:85
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:113
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:818
-msgid "Cancel"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1516
-msgid "Continue to Google"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1539
-msgid "Signing in in your browser…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1576
-msgid "The sign-in did not finish: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1577
-msgid "The sign-in did not finish."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1595
-msgid "Releasing…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1624
-msgid "{} is still kept offline: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1628
-msgid "{} is no longer kept offline."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1630
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1877
-msgid "{} was not kept offline."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1633
-msgid "Could not release {}: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1636
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1777
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1892
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1968
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2092
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2149
-msgid "The service did not answer."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1660
-msgid "Choose"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1697
-msgid ""
-"A folder cannot be deleted permanently: the cloud's delete is recursive and "
-"nothing can tell whether a file arrived in it a moment ago."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1702
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1837
-msgid "Choose a file inside this drive's folder."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1707
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:809
-#, python-brace-format
-msgid "Delete {} permanently?"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1709
-msgid ""
-"It does not go to the drive's recycle bin, and it cannot be recovered from "
-"this computer or from the cloud. Deleting it the ordinary way would be "
-"recoverable."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1713
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:818
-msgid "Delete permanently"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1740
-msgid "Deleting permanently…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1767
-msgid "{} is gone. It was not put in the recycle bin."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1771
-msgid "Nothing was removed."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1774
-msgid "Could not delete permanently: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1848
-msgid "Keeping offline…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1956
-msgid "Stopping. {} will not be kept offline."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1965
-msgid "Could not stop {}: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1988
-msgid "Discarding refused changes…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2019
-msgid "Could not discard the refused changes."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2052
-msgid "Keeping both copies…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2077
-msgid "Copying {} save(s) to the cloud beside the version already there."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2083
-msgid ""
-"Copying {} save(s) beside the version already there. {} could not be copied, "
-"because the file each was replacing is no longer in the drive."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2089
-msgid "Could not keep both copies: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2110
-msgid "Trying the refused changes again…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2133
-msgid "Trying {} change(s) again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2141
-msgid ""
-"Trying {} change(s) again. {} the cloud already decided about; those are not "
-"re-sent, because the file has moved on since. Discard them to let the drive "
-"show what the cloud has."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2146
-msgid "Could not try again: {}"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2185
-msgid "Could not check this connection."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2231
-msgid "Removing…"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2252
-msgid "Could not remove the connection."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2283
-msgid ""
-"This drive's folder is not there. It may have been unmounted; refresh and "
-"try again."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2285
-msgid ""
-"No application is set up to open a folder on this desktop. Install a file "
-"manager, or open the folder path yourself."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:68
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:183
-msgid "Choose an empty folder"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:151
-msgid "Connect a drive"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:166
-msgid "Drive"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:168
-msgid "A name for this connection, and the folder its files appear in."
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:172
-msgid "Provider"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:175
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:36
 msgid "Google Drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:176
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:40
 msgid "iCloud Drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:180
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:103
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:266
+msgid "Choose an empty folder"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:198
+msgid ""
+"Connecting a drive needs the running service. This is the interface preview."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:226
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:737
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:740
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:792
+msgid "Connect a drive"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:244
+msgid "Provider"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:250
 msgid "Name"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:182
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:252
+msgid ""
+"Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores "
+"are allowed."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:265
 msgid "Folder in Files"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:191
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:373
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:275
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:545
 msgid "Microsoft sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:192
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:379
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:276
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:559
 msgid ""
 "The application (client) ID of your app registration; the OneDrive setup "
 "guide explains where it comes from."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:195
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:278
+msgid "Setup guide"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:282
 msgid "Application (client) ID"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:199
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:286
 msgid "Tenant"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:203
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:290
+msgid "Drive ID (optional)"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:291
+msgid ""
+"Enter a Microsoft Graph drive ID for a SharePoint library or leave blank to "
+"list drives."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:294
+msgid "Enter a drive ID instead of a link or path."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:307
 msgid "Apple Account email"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:207
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:825
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:311
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1182
 msgid "Apple Account password"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:211
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:828
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:315
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1185
 msgid "Trusted-device code"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:217
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:319
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1265
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1731
+msgid "Allow changes"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:321
 msgid "Files saved in this drive are uploaded. Off, the drive is read-only."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:221
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:325
 msgid "Use another Google OAuth app"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:223
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:327
 msgid "Using the Google app from an existing connection"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:225
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:329
 msgid "Using the Cirrove Google app (approved testers only for now)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:243
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:343
+msgid "Connect a Dropbox shared folder"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:344
+msgid ""
+"Choose a shared folder already mounted in your Dropbox. Shared folders are "
+"read-only in Cirrove."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:348
+msgid "Nextcloud server URL"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:368
 msgid ""
 "Google grants account-wide Drive access: read-only, or read/write with Allow "
 "changes. Cirrove mounts only your chosen drive. Your name, email, file "
@@ -1119,7 +556,7 @@ msgid ""
 "discarded."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:251
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:376
 msgid ""
 "Experimental iCloud Drive. Read-only is the default. Allow changes enables "
 "ordinary-file edits; native document packages remain protected. Access is "
@@ -1129,132 +566,219 @@ msgid ""
 "undocumented; this connection is still under validation."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:266
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:366
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:391
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:534
 msgid "Sign in with Microsoft"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:283
-msgid "Choose a drive"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:362
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:665
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:526
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:982
 msgid "Sign in to iCloud"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:364
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:528
 msgid "Sign in with Google"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:369
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:530
+msgid "Sign in with Dropbox"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:532
+msgid "Sign in to Nextcloud"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:537
 msgid "Apple sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:371
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:539
 msgid "Google sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:376
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:541
+msgid "Dropbox sign-in"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:543
+msgid "Nextcloud sign-in"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:548
 msgid ""
 "Use your regular Apple Account password. A trusted-device code may be "
 "required. Allow changes applies only to ordinary files."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:378
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:550
 msgid ""
 "My Drive and Shared Drives can be connected. Allow changes enables edits to "
 "ordinary files. Google Docs and Sheets appear as read-only export packages."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:388
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:553
+msgid ""
+"Approve access in your browser. Allow changes lets Cirrove save and manage "
+"ordinary files in your Dropbox drive."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:555
+msgid "Dropbox sign-in is unavailable in this build."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:558
+msgid ""
+"Enter your Nextcloud server's HTTPS address and approve access in your "
+"browser. Allow changes controls whether Cirrove saves files to this drive."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:587
 msgid "Google Desktop OAuth client JSON"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:430
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:635
 msgid "Folder for this drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:507
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:710
 msgid ""
 "Your browser opens the Google sign-in. Choose the account there; this window "
 "continues when it is done."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:508
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:711
+msgid "Your browser opens the Dropbox sign-in."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:712
 msgid ""
 "Your browser opens the Microsoft sign-in. Choose the account there; this "
 "window continues when it is done."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:601
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:960
-msgid "Signing in to iCloud…"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:789
+msgid "Your Dropbox drive could not be found."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:644
-msgid "Verify code and connect"
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:804
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:860
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2346
+msgid "The sign-in did not finish."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:652
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:827
+msgid "Your browser opens the Nextcloud sign-in."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:850
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:969
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1076
 msgid ""
 "Connected {0} with changes allowed for ordinary files. Its files appear in "
 "{1}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:655
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:852
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:972
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1079
 msgid "Connected {0} read-only. Its files appear in {1}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:668
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1045
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:885
 msgid "Apple received too many sign-in requests (HTTP {}). Try again later."
 msgstr ""
 
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:886
 msgid "Apple returned a sign-in server error (HTTP {}). Try again later."
 msgstr ""
 
-msgid "Apple did not complete sign-in (HTTP {}). Check your Apple Account password and try again."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:888
+msgid ""
+"Apple did not start sign-in (HTTP {}). Try again later or check your account "
+"on iCloud.com."
 msgstr ""
 
-msgid "Apple did not start sign-in (HTTP {}). Try again later or check your account on iCloud.com."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:891
+msgid ""
+"Apple did not complete sign-in (HTTP {}). Check your Apple Account password "
+"and try again."
 msgstr ""
 
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:918
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1317
+msgid "Signing in to iCloud…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:961
+msgid "Verify code and connect"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:985
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1402
 msgid "The iCloud sign-in did not finish."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:806
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1024
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:996
+msgid "Choose a drive"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:998
+msgid "Files from the drive you select will appear in the chosen folder."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1022
+msgid "Dropbox shared folder · Read-only"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1051
+msgid "Saving the connection…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1084
+msgid "Connected {}. Its files appear in {}."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1092
+msgid "The connection could not be saved."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1163
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1381
 msgid "This connection changed. Close this dialog and try again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:813
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1170
 msgid "Sign in to iCloud again"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:920
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1178
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1714
+msgid "Apple Account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1277
 msgid ""
 "After sign-in, Cirrove will keep this drive read-only. Pending local changes "
 "are retained. This is a local Cirrove policy, not a narrower Apple "
 "permission."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:923
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1280
 msgid ""
 "After sign-in, Cirrove will allow ordinary-file changes and resume pending "
 "changes. Native document packages remain protected. This is a local Cirrove "
 "policy, not a narrower Apple permission."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1003
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1360
 msgid "Verify code"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1010
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1367
 msgid "iCloud is signed in again with changes allowed for ordinary files."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1012
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1369
 msgid "iCloud is signed in again with read-only access."
 msgstr ""
 
@@ -1270,78 +794,97 @@ msgstr ""
 msgid "Choose an archive stored on this computer."
 msgstr ""
 
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:59
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1355
+msgid "Import an iWork document"
+msgstr ""
+
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:61
 msgid ""
 "Choose a wrapped Pages, Numbers or Keynote archive, or explicitly choose a "
-"flat Numbers or Pages export. Import creates a new document, up to 64 MiB. It does "
-"not replace or edit an existing document."
+"flat Numbers or Pages export. Import creates a new document, up to 64 MiB. "
+"It does not replace or edit an existing document."
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:66
 msgid "Local archive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:72
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:76
 msgid "Document folder"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:75
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:79
 msgid "Archive layout"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:77
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:81
 msgid "Document folder (wrapped)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:78
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:82
 msgid "Flat Numbers export"
 msgstr ""
 
-#: crates/cirrove-desktop/src/ui/native_import.rs:79
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:83
 msgid "Flat Pages export"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:83
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:88
 msgid "Destination folder"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:86
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:91
 msgid "New document name"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:112
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:117
 msgid ""
 "For a wrapped archive, use its exact document folder name and the same "
 "extension for the new name. A flat export has no document folder. Choose "
 "Flat Numbers for a .numbers name or Flat Pages for a .pages name. Leave the "
-"destination blank for the top level, or "
-"enter a folder such as Documents/Reports."
+"destination blank for the top level, or enter a folder such as Documents/"
+"Reports."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:122
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:126
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:66
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:303
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2277
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2281
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2619
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2624
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3081
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3085
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3292
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1700
+msgid "Cancel"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:128
 msgid "Import"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:263
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:272
 msgid "Starting document import…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:292
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:301
 msgid "Import started. Progress appears with this connection's transfers."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:293
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:302
 msgid "The service did not start the import."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:294
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/native_import.rs:303
 msgid ""
 "Could not confirm the import. Check this connection's transfers before "
 "trying again."
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:18
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:30
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:243
 msgid "Loading saved versions…"
 msgstr ""
 
@@ -1351,121 +894,1115 @@ msgid ""
 "again."
 msgstr ""
 
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:53
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:281
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1438
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1917
+msgid "Recover local changes"
+msgstr ""
+
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:55
 msgid ""
-"Saved versions are complete local saves. Working files may contain an "
-"interrupted write. Exporting does not upload or discard anything."
+"Working files may be incomplete. Exporting leaves the originals unchanged."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:63
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:78
-msgid "{} — saved version {}, {} bytes"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:71
-msgid "{} — working file, {} bytes"
-msgstr ""
-
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:80
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:107
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:61
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:297
 msgid "No recoverable versions on this page."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:87
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:115
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:196
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:68
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:305
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:233
 msgid "Next page"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:108
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:145
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:70
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:307
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1434
+msgid "Save a local copy…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:93
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:340
 msgid "Save a local copy outside your cloud drives"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:123
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:159
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:108
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:354
 msgid "Choose a local folder outside your cloud drives."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:148
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:152
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:202
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:134
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:138
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:397
 msgid "Saving a local copy"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:166
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:155
 msgid ""
 "Local recovery data stays in Cirrove. Existing destination files will not be "
 "replaced."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:215
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:302
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:159
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:418
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2002
+msgid "Stop"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:205
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:500
 msgid "{} of {} bytes copied"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:235
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:225
 msgid ""
 "Working-file copy saved to {}. An interrupted write may be incomplete; the "
 "original local data is unchanged."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:235
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:319
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:225
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:517
 msgid "Verified copy saved to {}. The cloud operation is unchanged."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:237
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:227
 msgid ""
 "Export was not confirmed. Inspect the destination before trying again. The "
 "original saved version was not discarded."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/offline_recovery.rs:239
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:329
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:193
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:12
+msgid "Check for updates"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:24
+msgid "Check for updates daily"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:28
+msgid "Show recent activity in window and tray"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:31
+msgid "Desktop settings"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:58
+msgid "Could not save the activity setting."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:80
+msgid "Could not save the update setting."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:102
+msgid "Cirrove is up to date."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:103
+msgid "Could not check for updates. Try again later."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:124
+msgid "Cirrove {} is available"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:127
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:41
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3077
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3079
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3162
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3164
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:228
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1082
 msgid "Close"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:57
-msgid "Could not load local versions. The service may be unavailable."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:129
+msgid "Open release page"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:70
-msgid ""
-"The first page includes the latest 200 saves. Working files are listed in "
-"pages and may contain unfinished edits. Exporting does not upload or discard "
-"anything."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:131
+msgid "Install update…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:86
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:146
+msgid "Could not open the release page."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/package_updates.rs:161
+msgid "Could not open a terminal. Use the release page to install the update."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:37
+msgid "Local copy saved"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:39
+msgid "Export not confirmed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:99
+msgid "{} — saved version {}, {} bytes"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:101
 msgid "{} — working version {}, {} bytes"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:100
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:270
+msgid "Could not load local versions. The service may be unavailable."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:283
+msgid ""
+"Up to 200 recent and 200 refused saves. Working files may be incomplete."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:290
 msgid ""
 "Working files could not be loaded. This service may need updating; available "
 "saved versions are shown."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:216
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:414
 msgid ""
 "The selected local version stays in Cirrove. Existing destination files will "
 "not be replaced."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:322
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:520
 msgid ""
 "Working copy saved to {}. It contains the selected working version, which "
 "may include an unfinished edit. This export did not upload or discard "
 "changes."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:327
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/recovery.rs:525
 msgid ""
 "Export was not confirmed. Inspect the destination before trying again. Local "
 "changes were not discarded. If the working file changed, select its new "
 "version and try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:633
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:661
+msgid "Cirrove"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:666
+msgid "Version {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:676
+msgid "Refresh connection status"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:682
+msgid "Interface preview · sample accounts"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:688
+msgid "Cirrove service is unavailable"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:689
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:797
+msgid "Retry"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:698
+msgid ""
+"No tray icon: this desktop has no tray. On GNOME, install the AppIndicator "
+"extension; most other desktops provide one."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:710
+msgid ""
+"A newer version of Cirrove is installed. Log out and back in, or restart the "
+"Cirrove service, to start using it."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:723
+msgid "Cloud drives"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:753
+msgid "Recent activity"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:775
+msgid "Loading connections…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:781
+msgid "Reading your saved accounts and service status."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:908
+msgid "Setup guides"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:932
+msgid "Could not open the setup guide."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1003
+msgid "Could not read connection status. Try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1025
+msgid "{} of {} mounted"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1030
+msgid "No drives connected"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1032
+msgid "Account settings unavailable"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1041
+msgid ""
+"Connect a cloud drive and its files appear in Files, downloaded as you open "
+"them."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1137
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1618
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1623
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1632
+msgid "{} · {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1214
+msgid "Open in Files"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1231
+msgid "Connection status"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1236
+msgid "Location in Files"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1242
+msgid "Cloud account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1256
+msgid "Access"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1270
+msgid "Local cache"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1276
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1624
+msgid "Checking cloud confirmation"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1282
+msgid "Changes the cloud refused"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1292
+msgid "Try again"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1296
+msgid "Discard"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1303
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2078
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:206
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:260
+msgid "Kept offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1314
+msgid "File…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1319
+msgid "Folder…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1332
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1338
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2103
+msgid "Keep a file or folder offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1346
+msgid "A wastebasket folder is in this drive"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1356
+msgid ""
+"Create a new iCloud document from a local Pages, Numbers or Keynote ZIP "
+"archive. Existing documents are never replaced."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1359
+msgid "Import document…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1371
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:134
+msgid "Saved iWork imports"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1372
+msgid ""
+"Find retained imports and check an existing operation without submitting "
+"another copy."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1375
+msgid "Saved imports…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1387
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2434
+msgid "Delete a file permanently"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1389
+msgid ""
+"Skips the drive's recycle bin, so there is no way back. An ordinary delete "
+"in any file manager is recoverable and stays that way."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1395
+msgid "Choose a file…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1401
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1930
+msgid "Remove this connection"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1403
+msgid ""
+"Its sign-in and local index are set aside; nothing in the cloud is touched."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1409
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3304
+msgid "Remove"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1422
+msgid "Saves that did not reach the cloud"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1429
+msgid "Keep both copies"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1440
+msgid "Save a copy outside the cloud without retrying the upload."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1611
+msgid "Still waiting for service"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1619
+msgid "Changes need attention"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1665
+msgid ""
+"The request is saved, but the service has not confirmed it. You can change "
+"the mount preference or check the service."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1713
+msgid "Google account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1715
+msgid "Dropbox account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1716
+msgid "Nextcloud account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1717
+msgid "Microsoft account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1724
+msgid "Changes made in this drive are uploaded to the cloud."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1726
+msgid "Read-only: files can be opened but not changed."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1729
+msgid "Make read-only"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1734
+msgid ""
+"Sign in again to change Cirrove's local access policy. Apple session "
+"permissions stay unchanged; native document packages remain protected."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1736
+msgid ""
+"Sign in again to change whether Cirrove saves files to this drive. Your "
+"Nextcloud permissions stay unchanged."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1738
+msgid ""
+"Sign in again asking only to read. Cirrove stops making changes; withdraw "
+"the earlier permission separately in your Google Account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1740
+msgid ""
+"Sign in again to make this drive read-only. You can manage earlier "
+"permissions in your Dropbox account."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1748
+msgid ""
+"Sign in again asking only to read. Cirrove stops making changes; withdraw "
+"the earlier permission separately in your Microsoft account"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1750
+msgid ""
+"Sign in again asking to make changes, so files in this drive can be saved"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1763
+msgid "Up to {} GiB · downloaded as needed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1773
+msgid ""
+"{} changes have no confirmed cloud result yet. Cirrove is checking their "
+"outcome before continuing. Local recovery data is retained."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1777
+msgid ""
+"{} changes have no confirmed cloud result. Recovery data is retained; read-"
+"only mode does not retry these changes."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1785
+msgid "1 change"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1787
+msgid "{} changes"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1793
+msgid ""
+"Local changes are retained while this connection is read-only. Recover a "
+"copy before deciding how to continue."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1798
+msgid ""
+"{} in conflict. Discard cancels eligible removal requests and leaves failed "
+"saves intact."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1805
+msgid ""
+"{} failed. Try again retries eligible changes. Discard only cancels removal "
+"requests."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1812
+msgid ""
+"{} refused. Try again retries {} eligible changes. Discard only cancels "
+"removal requests."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1831
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1889
+msgid ", and {} more"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1844
+msgid "Send these to the cloud again"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1846
+msgid "Conflicting changes require review before you can try again"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1851
+msgid ""
+"Local saves are retained while this connection is read-only. Saving a "
+"recovery copy does not upload or discard them."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1855
+msgid "One save remains local. Export a copy before trying again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1858
+msgid "{} saves remain local. Export copies before trying again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1865
+msgid ""
+"{} did not reach the cloud. The file is on this computer; the cloud has an "
+"older version or none. Open the file and save it again to try once more."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1868
+msgid "1 save"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1870
+msgid "{} saves"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1900
+msgid ""
+"{} was made by a file manager before Cirrove refused to hold one, and "
+"whatever is in it is still in your cloud drive. Nothing can be added to it "
+"now. Removing it is yours to decide; Cirrove will not."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1922
+msgid ""
+"Put your version beside the cloud's, under a new name, instead of losing one "
+"of them"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1932
+msgid "Unmount before removing"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1977
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:180
+msgid "Check saved import"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2004
+msgid "Dismiss"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2027
+msgid "Drive"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2032
+msgid "{} · everything inside it"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2050
+msgid "Stop keeping"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2076
+msgid "Transfers and kept offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2084
+msgid "Importing {} · {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2087
+msgid "Keeping {} offline · {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2094
+msgid "Nothing is kept offline yet."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2095
+msgid "1 item kept offline."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2096
+msgid "{} items kept offline."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2105
+msgid "Mount this connection to choose a file"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2149
+msgid "Saving mount preference…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2197
+msgid "Cirrove is busy with this drive. Wait a moment and try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2200
+msgid ""
+"This connection is no longer configured. It may have been removed in another "
+"window."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2203
+msgid ""
+"Your saved connections could not be read, so the change was not made. Check "
+"the settings location, then try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2206
+msgid ""
+"The change could not be saved. Check that the settings location is writable "
+"and has space, then try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2213
+msgid ""
+"The task saving this change stopped unexpectedly. Retry or reopen Cirrove."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2264
+msgid "read and write"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2266
+msgid "read-only"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2269
+msgid "Continue to Google sign-in?"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2272
+msgid ""
+"Google grants {} access to Drive files across your account. Cirrove mounts "
+"only the drive you chose. Your name, email, file names, metadata and opened "
+"content are stored locally; credentials stay in your desktop keyring. With "
+"write access, ordinary-file edits go directly to Google, not to a Cirrove "
+"server. Removing this connection retains recoverable local data until you "
+"discard it."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2278
+msgid "Continue to Google"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2302
+msgid "Signing in in your browser…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2330
+msgid "Signed in. Changes in this drive are uploaded to the cloud."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2334
+msgid ""
+"Signed in. Cirrove will not change anything in this drive. To withdraw the "
+"earlier permission, remove Cirrove's access in your Google Account."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2336
+msgid "Signed in. This Dropbox drive is now read-only."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2338
+msgid "Signed in. This Nextcloud drive is now read-only."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2340
+msgid ""
+"Signed in. Cirrove will not change anything in this drive. To withdraw the "
+"earlier permission, remove Cirrove's access in your Microsoft account."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2343
+msgid "Signed in again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2345
+msgid "The sign-in did not finish: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2371
+msgid "Releasing…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2399
+msgid "{} is still kept offline: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2403
+msgid "{} is no longer kept offline."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2405
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2814
+msgid "{} was not kept offline."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2408
+msgid "Could not release {}: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2411
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2704
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2832
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2908
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3180
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3237
+msgid "The service did not answer."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2435
+msgid "Choose"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2469
+msgid ""
+"A folder cannot be deleted permanently: the cloud's delete is recursive and "
+"nothing can tell whether a file arrived in it a moment ago."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2474
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2747
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2771
+msgid "Choose a file inside this drive's folder."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2487
+msgid "Checking file access…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2523
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:584
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1513
+msgid ""
+"OneDrive reports a pending content update. Wait for it to finish before "
+"deleting this file permanently."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2528
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:586
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1515
+msgid "Resolve local changes to this file before deleting it permanently."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2534
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1517
+msgid ""
+"Cirrove does not permanently delete checked-out OneDrive files. Nothing was "
+"deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2540
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1519
+msgid "The OneDrive retention policy prevents deletion. Nothing was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2546
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1521
+msgid "Could not check the OneDrive retention policy. Nothing was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2552
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1523
+msgid "SharePoint reports no delete right for this file. Nothing was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2561
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1526
+msgid ""
+"Update the service before permanently deleting OneDrive files. Nothing was "
+"deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2579
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1528
+msgid ""
+"Could not verify a direct OneDrive write role and a writable file. Nothing "
+"was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2591
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2698
+msgid "Nothing was removed."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2611
+msgid "Delete {} permanently?"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2615
+msgid ""
+"It does not go to the drive's recycle bin, and it cannot be recovered from "
+"this computer or from the cloud. Deleting it the ordinary way would be "
+"recoverable."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2620
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1623
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1701
+msgid "Delete permanently"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2632
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1508
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1612
+msgid ""
+"The OneDrive role check is no longer valid. Select the files again. Nothing "
+"was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2663
+msgid "Deleting permanently…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2694
+msgid "{} is gone. It was not put in the recycle bin."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2701
+msgid "Could not delete permanently: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2718
+msgid "Keep a folder offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2720
+msgid "Keep a file offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2722
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:648
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:82
+msgid "Keep offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2776
+msgid ""
+"Keeping the whole drive offline is not offered; choose a folder inside it."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2781
+msgid "Keeping offline…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2820
+msgid ""
+"Keeping {} offline. {} file(s) so far; the rest follow as Cirrove finishes "
+"listing the folder."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2824
+msgid "Keeping {} offline, {}."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2829
+msgid "Could not keep {} offline: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2896
+msgid "Stopping. {} will not be kept offline."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2905
+msgid "Could not stop {}: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2928
+msgid "Discarding refused changes…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2950
+msgid "Nothing discarded: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2954
+msgid "Discarded {} change(s)."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2959
+msgid "Discarded {} change(s); {} could not be unwound and remain."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2963
+msgid "Could not discard: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2964
+msgid "Could not discard the refused changes."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2986
+msgid "Checking folder permissions…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3013
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3099
+msgid ""
+"Could not check folder permissions. Check the connection and service version."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3038
+msgid "Passed preliminary checks: {} of {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3044
+msgid "Included as owner without reported Add rights: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3046
+msgid "New files disallowed: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3047
+msgid "Permission to add files unknown: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3050
+msgid "Name or folder differs from the index: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3054
+msgid "Other or incomplete checks: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3063
+msgid "Wait for the file list to update, then check again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3066
+msgid "Export edits first with “Save a local copy…”."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3069
+msgid "Cirrove rechecks up to 1,000 refused saves before queuing copies."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3073
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3159
+msgid "Check folder permissions"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3082
+msgid "Recheck and queue"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3110
+msgid "Keeping both copies…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3139
+msgid "Copies queued for upload: {}. Check progress to confirm completion."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3144
+msgid ""
+"Queued for upload: {}\n"
+"Still local: {}\n"
+"New files disallowed: {}\n"
+"Permission to add files unknown: {}\n"
+"\n"
+"Export your edits with “Save a local copy…” before retrying."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3171
+msgid ""
+"Copies queued for upload: {}. {} saves remain local. Check the original "
+"folder and your access."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3177
+msgid "Could not keep both copies: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3198
+msgid "Trying the refused changes again…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3221
+msgid "Retrying {} changes."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3229
+msgid ""
+"Retrying {} changes. {} conflicts remain on hold. Discard only cancels "
+"removal requests."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3234
+msgid "Could not try again: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3273
+msgid "Could not check this connection: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3276
+msgid "Could not check this connection."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3288
+msgid "Remove {}?"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3296
+msgid ""
+"{} change(s) made in this drive have not reached the cloud. Removing the "
+"connection discards them. To keep them, mount the drive again and let them "
+"upload first. Nothing already in the cloud is touched."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3299
+msgid "Remove and discard"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3302
+msgid ""
+"Its sign-in and local index are set aside rather than deleted, and nothing "
+"in the cloud is touched."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3329
+msgid "Removing…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3350
+msgid "Removed {}. Local data was set aside."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3353
+msgid "Could not remove: {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3354
+msgid "Could not remove the connection."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3385
+msgid ""
+"This drive's folder is not there. It may have been unmounted; refresh and "
+"try again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:3387
+msgid ""
+"No application is set up to open a folder on this desktop. Install a file "
+"manager, or open the folder path yourself."
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:55
@@ -1503,274 +2040,499 @@ msgid ""
 "observes an existing operation; it never submits another copy."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:154
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:186
 msgid ""
 "An active writable iCloud mount is required to check current availability."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:181
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:216
 msgid "No saved imports on this page."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:187
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:222
 msgid ""
 "History is available without uploading. Checking current availability "
 "requires an active writable iCloud mount."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:246
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:284
 msgid "Checking saved import…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:282
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:320
 msgid ""
 "Checking the saved import. Progress appears with this connection's transfers."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:284
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/saved_native_imports.rs:322
 msgid ""
 "Could not confirm the saved import check. Its operation remains retained; no "
 "new copy was submitted."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:193
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:229
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:198
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:236
 msgid "On demand"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:199
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:200
+msgid "Current version cached temporarily"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:206
 msgid "Kept offline through a folder"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:202
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:209
 #, python-brace-format
 msgid "Kept offline through a folder · fetching {percent}%"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:204
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:211
 #, python-brace-format
 msgid "Kept offline · fetching {percent}%"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:229
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:236
 msgid "Availability"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:238
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:245
 #, python-brace-format
 msgid "all {size}"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:240
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:247
 #, python-brace-format
 msgid "all {size}, until the space is needed"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:242
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:245
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:251
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:249
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:252
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:258
 msgid "On this computer"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:246
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:253
 #, python-brace-format
 msgid "{here} of {total}"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:251
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:258
 msgid "not downloaded yet"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:255
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:261
+msgid "current version not protected"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:262
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:445
 msgid "yes"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:256
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:263
 msgid "yes, through a folder above"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:257
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:264
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:445
 msgid "no"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:259
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:266
 msgid "Cloud location"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:261
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:268
 msgid "Provider item"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:312
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:75
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:434
+msgid "Direct role: Read"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:435
+msgid "Direct role: Write"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:436
+msgid "Direct role: Owner"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:437
+msgid "Direct role: Unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:442
+msgid "Mount: Read-write"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:442
+msgid "Mount: Read-only"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:448
+#, python-brace-format
+msgid "SharePoint reports for item: Add {}, Delete {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:451
+#, python-brace-format
+msgid "SharePoint reports for item: Edit {}, Delete {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:455
+msgid ""
+"SharePoint lists site groups. Your membership and effective rights are "
+"unverified."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:458
+msgid "OneDrive returned no sharing entries. You may still have access."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:460
+msgid "OneDrive can omit your role even when you have access."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:462
+msgid "The role applies to the shortcut target."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:465
+msgid "OneDrive reports an inherited grant for this role."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:467
+msgid "Inheritance is unknown."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:474
+msgid "Group role: Read"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:475
+msgid "Group role: Write"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:476
+msgid "Group role: Owner"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:477
+msgid "Group role: Unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:479
+msgid "OneDrive reports an inherited grant for this group role."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:482
+msgid "An edit link lists this account. Access through the link is unverified."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:485
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1058
+msgid ""
+"A previous attempt to create a file in this folder failed with a permission "
+"error. Check unresolved saves before trying again."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:487
+msgid "Folder: Add right unknown. Sharing roles alone cannot confirm creation."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:490
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1052
+msgid ""
+"SharePoint returned no list item for this root. Check the destination "
+"subfolder separately."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:492
+msgid "Create files or folders: Read-only mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:494
+msgid ""
+"Create files or folders: SharePoint reports add rights. Creation unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:495
+msgid "Create files or folders: SharePoint reports no add right"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:497
+msgid "Create files or folders: Permission unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:499
+msgid "Create files or folders: No direct write grant reported"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:504
+msgid ""
+"Rename or move: Cirrove does not support moving or renaming OneDrive folders"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:506
+msgid "Rename or move: Read-only mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:508
+msgid "Rename or move: Blocked by retention"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:510
+msgid "Rename or move: Held by checkout"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:513
+msgid "Rename or move: Retention policy unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:516
+msgid "Rename: SharePoint reports no edit right"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:518
+msgid "Rename: SharePoint reports no delete right on the file"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:520
+msgid "Rename: SharePoint reports edit rights. Rename unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:522
+msgid ""
+"Move to another folder: SharePoint reports no delete right on the source"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:524
+msgid "Move to another folder: SharePoint reports no edit right on the source"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:526
+msgid "Move to another folder: Check Add on the destination"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:528
+msgid "Rename or move: Permission unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:530
+msgid "Recycle bin: Read-only mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:532
+msgid "Recycle bin: Blocked by retention"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:534
+msgid "Recycle bin: Held by checkout"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:536
+msgid "Recycle bin: SharePoint reports no delete right"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:538
+msgid "Recycle bin: Retention policy unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:540
+msgid "Recycle bin: SharePoint reports delete rights. Recycling unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:542
+msgid "Recycle bin: Permission unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:547
+msgid ""
+"Cirrove holds replacement uploads because it cannot match the checkout to "
+"your account."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:549
+msgid "The checkout matches your account."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:551
+msgid "The document is checked out. Checkout ownership is unknown."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:554
+msgid "The retention policy check failed."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:557
+msgid "Retention policy blocks content updates."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:559
+msgid "Retention policy blocks metadata updates."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:561
+msgid "Retention policy blocks deletion."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:563
+msgid "Retention record: Locked"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:566
+msgid "Replacement: Read-only mount"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:568
+msgid "Replacement: Blocked by retention"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:570
+msgid "Replacement: Held by checkout"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:572
+msgid "Replacement: Checkout ownership unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:574
+msgid "Replacement: SharePoint reports no edit right"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:576
+msgid "Replacement: Retention policy unknown"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:578
+msgid "Replacement: SharePoint reports edit rights. Upload unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:580
+msgid "Replacement: No direct write grant reported"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:582
+msgid "Replacement: Write permission unverified"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:588
+msgid "Permanent deletion confirmation: Local file checks passed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:590
+msgid "Permanent deletion confirmation: Unavailable"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:591
+msgid ""
+"Group and link access may differ. These checks do not confirm permission to "
+"make changes."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:644
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:76
 msgid "Stop keeping offline"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:314
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:77
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:646
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:78
 msgid "Keep folder offline"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:314
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:79
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:646
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:80
 msgid "Keep folders offline"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:316
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:81
-msgid "Keep offline"
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:977
+msgid "Could not verify OneDrive access. Select the item again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:697
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1002
+#, python-brace-format
+msgid "OneDrive access for {}"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1050
+msgid "Current folder: Add right unknown. Rename unverified."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1054
+msgid "Current folder: SharePoint reports add rights. Rename unverified."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1056
+msgid "Current folder: No Add right reported. Cirrove blocks the file rename."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1086
+msgid "Check group access"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1089
+msgid "Check current folder"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1115
+msgid "Check OneDrive access…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1367
 msgid "Whether the file is kept offline"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:801
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1453
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:116
+msgid "Keep current version offline"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1494
+msgid "Check access before permanent deletion…"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1495
 msgid "Delete permanently (no recycle bin)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:813
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1542
 msgid ""
-"It does not go to the drive's recycle bin and cannot be recovered, from this "
-"computer or from the cloud. Deleting it the ordinary way would be "
-"recoverable."
+"The selection includes the same OneDrive file more than once. Select it only "
+"once. Nothing was deleted."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:95
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1568
+msgid ""
+"OneDrive connection restarted. Select the files again. Nothing was deleted."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1589
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1602
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1609
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1613
+msgid "Permanent deletion stopped. Check which files remain."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1632
+msgid "Delete the selected files permanently?"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1636
+msgid "These files will bypass the recycle bin and cannot be recovered."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1639
+#, python-brace-format
+msgid "{} ({} selected)"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:98
 msgid "Cirrove service is not reachable"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:102
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:105
 msgid "Cirrove could not change offline availability"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui.rs:987
-msgid "Dropbox account"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:381
-msgid "Sign in with Dropbox"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:390
-msgid "Dropbox sign-in"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:400
-msgid "Approve access in your browser. Allow changes lets Cirrove save and manage ordinary files in your Dropbox drive."
-msgstr ""
-
-msgid "Sign in again to make this drive read-only. You can manage earlier permissions in your Dropbox account."
-msgstr ""
-
-msgid "Signed in. This Dropbox drive is now read-only."
-msgstr ""
-
-msgid "Signed in. Changes in this drive are uploaded to the cloud."
-msgstr ""
-
-msgid "Signed in again."
-msgstr ""
-
-msgid "Dropbox sign-in is unavailable in this build."
-msgstr ""
-
-msgid "Your Dropbox drive could not be found."
-msgstr ""
-
-msgid "Saving the connection…"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:545
-msgid "Your browser opens the Dropbox sign-in."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui.rs:987
-msgid "Nextcloud account"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:245
-msgid "Nextcloud server URL"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:387
-msgid "Sign in to Nextcloud"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:396
-msgid "Nextcloud sign-in"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:405
-msgid ""
-"Enter your Nextcloud server's HTTPS address and approve access in your "
-"browser. Allow changes controls whether Cirrove saves files to this drive."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/connect.rs:616
-msgid "Your browser opens the Nextcloud sign-in."
-msgstr ""
-
-msgid ""
-"Sign in again to change whether Cirrove saves files to this drive. Your "
-"Nextcloud permissions stay unchanged."
-msgstr ""
-
-msgid "Signed in. This Nextcloud drive is now read-only."
-msgstr ""
-
-msgid "Connect a Dropbox shared folder"
-msgstr ""
-
-msgid ""
-"Choose a shared folder already mounted in your Dropbox. Shared folders are "
-"read-only in Cirrove."
-msgstr ""
-
-msgid "Dropbox shared folder · Read-only"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Check for updates"
-msgstr ""
-
-msgid "Check for updates daily"
-msgstr ""
-
-msgid "Update settings"
-msgstr ""
-
-msgid "Could not save the update setting."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Cirrove is up to date."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Could not check for updates. Try again later."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Cirrove {} is available"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Open release page"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Install update…"
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Could not open the release page."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui/package_updates.rs
-msgid "Could not open a terminal. Use the release page to install the update."
-msgstr ""
-
-#: crates/cirrove-desktop/src/ui.rs
-msgid "Version {}"
 msgstr ""

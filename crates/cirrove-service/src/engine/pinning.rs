@@ -11,6 +11,7 @@ use crate::jobs::Job;
 /// against blocks that actually exist rather than against an empty cache.
 #[derive(Default)]
 struct OneFile {
+    deny_tail: AtomicBool,
     reads: AtomicU64,
     offline: AtomicBool,
 }
@@ -79,6 +80,9 @@ impl ReadProvider for OneFile {
         _: &CancellationToken,
     ) -> std::result::Result<Vec<u8>, ProviderError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        if offset > 0 && self.deny_tail.load(Ordering::SeqCst) {
+            return Err(ProviderError::Permission);
+        }
         if self.offline.load(Ordering::SeqCst) {
             return Err(ProviderError::Unavailable);
         }
@@ -141,7 +145,7 @@ async fn seed_directory(engine: &Arc<Engine>, parent: &str, children: &[Node]) {
 fn scope() -> Scope {
     Scope {
         account: "00000000-0000-4000-8000-000000000015".into(),
-        provider: "onedrive".into(),
+        provider: "fixture".into(),
         collection: "primary".into(),
     }
 }
@@ -391,6 +395,67 @@ async fn availability_separates_what_a_pin_reserved_from_what_it_kept() {
         after[0].resident
     );
 }
+#[tokio::test]
+async fn pin_summary_excludes_a_previous_revision_even_at_the_same_length() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let engine = Engine::new(
+        account,
+        Arc::new(OneFile::default()),
+        temp.path().join("engine"),
+    )
+    .await
+    .unwrap();
+    let mut node = OneFile::node(29);
+    let reserved = crate::content::stored_bytes(node.size);
+    let mut store = Store::open(&engine.db).unwrap();
+    store.observe_node(&scope(), &node).unwrap();
+    engine
+        .pin(scope(), node.id.clone(), false, reserved)
+        .await
+        .unwrap()
+        .expect("fits");
+    engine.materialise_pin(&scope(), &node).await.unwrap();
+
+    node.name = "renamed".into();
+    node.etag = Some("metadata-only".into());
+    store.observe_node(&scope(), &node).unwrap();
+    assert_eq!(engine.pin_status().await.unwrap()[0].resident, reserved);
+
+    node.content_version = Some("v2".into());
+    store.observe_node(&scope(), &node).unwrap();
+    let status = &engine.pin_status().await.unwrap()[0];
+    assert_eq!(status.reserved, reserved);
+    assert_eq!(status.resident, 0, "old content is still on disk");
+    assert_eq!(store.protected_blocks().unwrap().len(), 1);
+    engine
+        .cache
+        .read(
+            engine.provider.as_ref(),
+            &scope(),
+            &node,
+            0,
+            29,
+            &engine.cancel,
+        )
+        .await
+        .unwrap();
+    for cached_only in [true, false] {
+        let states = engine
+            .path_states_resolved(vec![("renamed".into(), Ok((scope(), node.clone())))])
+            .await
+            .unwrap();
+        assert_eq!(states[0].resident, 29);
+        assert_eq!(states[0].pinned.as_deref(), Some("direct"));
+        assert_eq!(states[0].cached_only, cached_only);
+        if cached_only {
+            engine.materialise_pin(&scope(), &node).await.unwrap();
+        }
+    }
+    assert_eq!(engine.pin_status().await.unwrap()[0].resident, reserved);
+}
+
 #[tokio::test]
 async fn a_block_missing_from_disk_is_not_counted_as_available() {
     let temp = tempfile::tempdir().unwrap();
@@ -725,7 +790,7 @@ async fn what_is_on_disk_is_counted_from_the_block_files() {
         .await
         .unwrap();
     assert_eq!(
-        super::resident_bytes(&engine.cache_path(), &scope(), &node),
+        super::file_residency(&engine.cache_path(), &scope(), &node, None).0,
         0,
         "nothing fetched, nothing resident"
     );
@@ -736,13 +801,13 @@ async fn what_is_on_disk_is_counted_from_the_block_files() {
         .expect("fits");
     engine.materialise_pin(&scope(), &node).await.unwrap();
     assert_eq!(
-        super::resident_bytes(&engine.cache_path(), &scope(), &node),
+        super::file_residency(&engine.cache_path(), &scope(), &node, None).0,
         node.size,
         "both blocks fetched: the whole file, digests not counted"
     );
     let key = crate::content::block_key(&scope(), &node, 0).expect("key");
     std::fs::remove_file(engine.cache_path().join(&key)).unwrap();
-    let resident = super::resident_bytes(&engine.cache_path(), &scope(), &node);
+    let resident = super::file_residency(&engine.cache_path(), &scope(), &node, None).0;
     assert!(
         0 < resident && resident < node.size,
         "one block gone: part of the file, not all and not none ({resident})"
@@ -1196,4 +1261,516 @@ async fn a_pin_can_be_released_by_id_even_where_the_provider_cannot_resolve_it()
         .unwrap();
     assert!(!missing.accepted, "{missing:?}");
     assert!(missing.refusal.is_some(), "{missing:?}");
+}
+
+#[tokio::test]
+async fn ambiguous_offline_item_requires_the_recorded_drive() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, _provider) = gated_folder(&temp).await;
+    let primary = engine_scope(&engine);
+    let linked = Scope {
+        collection: "library".into(),
+        ..primary.clone()
+    };
+    for (scope, reserved) in [(primary.clone(), 4096), (linked.clone(), 8192)] {
+        engine
+            .pin(scope, "same".into(), false, reserved)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let reply = engine
+        .apply_unpin_request(&keep("same", false))
+        .await
+        .unwrap();
+    let pins = engine.pin_status().await.unwrap();
+    assert_eq!(pins.len(), 2);
+    assert!(!reply.accepted && reply.refusal.is_some());
+    assert!(
+        pins.iter()
+            .any(|pin| pin.collection == linked.collection && pin.reserved == 8192)
+    );
+    let selected = crate::RecordedPinRequest {
+        label: engine.account.label.clone(),
+        account: primary.account.clone(),
+        collection: linked.collection,
+        item: "same".into(),
+    };
+    for stale in [
+        crate::RecordedPinRequest {
+            account: "other".into(),
+            ..selected.clone()
+        },
+        crate::RecordedPinRequest {
+            label: "other".into(),
+            ..selected.clone()
+        },
+        crate::RecordedPinRequest {
+            collection: "missing".into(),
+            ..selected.clone()
+        },
+    ] {
+        assert!(!engine.unpin_recorded(&stale).await.unwrap().accepted);
+    }
+    assert_eq!(engine.pin_status().await.unwrap().len(), 2);
+    assert!(engine.unpin_recorded(&selected).await.unwrap().accepted);
+    assert!(!engine.unpin_recorded(&selected).await.unwrap().accepted);
+    let remaining = engine.pin_status().await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].collection, primary.collection);
+    assert_eq!(remaining[0].reserved, 4096);
+}
+
+#[tokio::test]
+async fn linked_file_can_have_the_primary_root_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, _) = gated_folder(&temp).await;
+    let linked = engine.scope("library");
+    let mut root = folder("other-root");
+    root.parent_id = None;
+    seed_directory_in(&engine, &linked, "roots", &[root]).await;
+    let node = file(&engine.account.root_id, "other-root", 17);
+    seed_directory_in(&engine, &linked, "other-root", std::slice::from_ref(&node)).await;
+    assert_eq!(
+        engine.relative_path_of(&linked, &node.id).await,
+        Some(node.name)
+    );
+}
+
+#[tokio::test]
+async fn offline_status_excludes_wrong_length_blocks_after_restart() {
+    use crate::content::{BLOCK_DIGEST, BLOCK_SIZE, block_key, stored_bytes};
+    let temp = tempfile::tempdir().unwrap();
+    let provider = Arc::new(OneFile::default());
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let first = u64::from(BLOCK_SIZE);
+    let node = OneFile::node(first + 4096);
+    let state = temp.path().join("engine");
+    let engine = Engine::new(account.clone(), provider.clone(), state.clone())
+        .await
+        .unwrap();
+    engine
+        .pin(scope(), node.id.clone(), false, stored_bytes(node.size))
+        .await
+        .unwrap()
+        .expect("fits");
+    engine.materialise_pin(&scope(), &node).await.unwrap();
+    let tail = engine
+        .cache_path()
+        .join(block_key(&scope(), &node, first).unwrap());
+    engine.stop().await;
+    drop(engine);
+    provider.offline.store(true, Ordering::SeqCst);
+    let mut reported = Vec::new();
+    for size in [4097, 4095] {
+        // Only alter the disposable fixture's last block, leaving the index intact.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tail)
+            .unwrap()
+            .set_len(BLOCK_DIGEST + size)
+            .unwrap();
+        let engine = Engine::new(account.clone(), provider.clone(), state.clone())
+            .await
+            .unwrap();
+        let states = engine
+            .path_states_resolved(vec![("pinned".into(), Ok((scope(), node.clone())))])
+            .await
+            .unwrap();
+        let pins = engine.pin_status().await.unwrap();
+        assert_eq!(states[0].pinned.as_deref(), Some("direct"));
+        assert_eq!(pins[0].reserved, stored_bytes(node.size));
+        reported.push((states[0].resident, pins[0].resident));
+        let drive = scope();
+        let read = |offset| {
+            engine
+                .cache
+                .read(provider.as_ref(), &drive, &node, offset, 1, &engine.cancel)
+        };
+        assert_eq!(read(0).await.unwrap(), vec![0]);
+        assert!(read(first).await.is_err());
+        engine.stop().await;
+    }
+    assert_eq!(reported, [(first, stored_bytes(first)); 2]);
+}
+
+#[tokio::test]
+async fn partial_pin_denied_mid_file_keeps_only_the_completed_block() {
+    use crate::content::{BLOCK_SIZE, block_key, stored_bytes};
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("engine");
+    let provider = Arc::new(OneFile::default());
+    provider.deny_tail.store(true, Ordering::SeqCst);
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let first = u64::from(BLOCK_SIZE);
+    let node = OneFile::node(first + 4096);
+    let drive = scope();
+    let engine = Engine::new(account.clone(), provider.clone(), state.clone())
+        .await
+        .unwrap();
+    engine
+        .pin(
+            drive.clone(),
+            node.id.clone(),
+            false,
+            stored_bytes(node.size),
+        )
+        .await
+        .unwrap()
+        .expect("fits");
+    let id = engine
+        .keep_offline_job(&drive, &node, vec![node.clone()], Arc::new(()), node.size)
+        .await;
+    let job = engine.jobs.wait(&id).await.unwrap();
+    assert_eq!(job.state, crate::jobs::JobState::Failed);
+    assert_eq!((job.files_done, job.bytes_done), (0, first));
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 2);
+    engine.stop().await;
+    drop(engine);
+    let engine = Engine::new(account, provider.clone(), state).await.unwrap();
+    let pins = engine.pin_status().await.unwrap();
+    assert_eq!(
+        (pins[0].blocks, pins[0].resident, pins[0].reserved),
+        (1, stored_bytes(first), stored_bytes(node.size))
+    );
+    let keys = engine
+        .cache
+        .reservations()
+        .lock()
+        .unwrap()
+        .protected
+        .clone();
+    assert_eq!(keys.len(), 1);
+    assert!(keys.contains(&block_key(&drive, &node, 0).unwrap()));
+    assert_eq!(
+        super::file_residency(&engine.cache_path(), &drive, &node, None).0,
+        first
+    );
+    provider.offline.store(true, Ordering::SeqCst);
+    assert_eq!(
+        engine
+            .cache
+            .read(provider.as_ref(), &drive, &node, 0, 3, &engine.cancel)
+            .await
+            .unwrap(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 2);
+    provider.offline.store(false, Ordering::SeqCst);
+    provider.deny_tail.store(false, Ordering::SeqCst);
+    assert_eq!(engine.materialise_pin(&drive, &node).await.unwrap(), 2);
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        engine.pin_status().await.unwrap()[0].resident,
+        stored_bytes(node.size)
+    );
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn large_pin_cannot_evict_its_own_first_blocks_during_download() {
+    use crate::content::{BLOCK_SIZE, stored_bytes};
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("engine");
+    let provider = Arc::new(OneFile::default());
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let node = OneFile::node(7 * u64::from(BLOCK_SIZE));
+    let drive = scope();
+    let engine = Engine::new(account.clone(), provider.clone(), state.clone())
+        .await
+        .unwrap();
+    engine
+        .pin(
+            drive.clone(),
+            node.id.clone(),
+            false,
+            stored_bytes(node.size),
+        )
+        .await
+        .unwrap()
+        .expect("fits");
+    assert_eq!(engine.materialise_pin(&drive, &node).await.unwrap(), 7);
+    engine.stop().await;
+    drop(engine);
+    provider.offline.store(true, Ordering::SeqCst);
+    let engine = Engine::new(account, provider.clone(), state).await.unwrap();
+    assert_eq!(
+        engine.pin_status().await.unwrap()[0].resident,
+        stored_bytes(node.size)
+    );
+    for i in 0..7 {
+        let start = i * u64::from(BLOCK_SIZE);
+        assert_eq!(
+            engine
+                .cache
+                .read(provider.as_ref(), &drive, &node, start, 1, &engine.cancel)
+                .await
+                .unwrap(),
+            vec![(start % 251) as u8]
+        );
+    }
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn pinning_a_memory_only_block_restores_the_disk_copy_offline() {
+    use crate::content::{block_key, stored_bytes};
+    let temp = tempfile::tempdir().unwrap();
+    let provider = Arc::new(OneFile::default());
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let node = OneFile::node(1234);
+    let drive = scope();
+    let engine = Engine::new(account, provider.clone(), temp.path().join("engine"))
+        .await
+        .unwrap();
+    engine
+        .cache
+        .read(provider.as_ref(), &drive, &node, 0, 1, &engine.cancel)
+        .await
+        .unwrap();
+    let path = engine
+        .cache_path()
+        .join(block_key(&drive, &node, 0).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    provider.offline.store(true, Ordering::SeqCst);
+    engine
+        .pin(
+            drive.clone(),
+            node.id.clone(),
+            false,
+            stored_bytes(node.size),
+        )
+        .await
+        .unwrap()
+        .expect("fits");
+    engine.materialise_pin(&drive, &node).await.unwrap();
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        engine.pin_status().await.unwrap()[0].resident,
+        stored_bytes(node.size)
+    );
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn overlapping_pin_fetches_release_temporary_protection_only_after_the_last_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = engine(&temp, 64 * 1024 * 1024).await;
+    let provider = OneFile::default();
+    let drive = scope();
+    let node = OneFile::node(1024);
+    let fetch = || {
+        engine
+            .cache
+            .keep_block(&provider, &drive, &node, 0, &engine.cancel)
+    };
+    let (a, b) = tokio::try_join!(fetch(), fetch()).unwrap();
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+    let path = engine.cache_path().join(&a.key);
+    // Simulate a fully reserved cache, with no durable pin for this block.
+    engine.cache.reservations().lock().unwrap().reserved = engine.account.cache_bytes;
+    drop(a);
+    engine.cache.reclaim().await.unwrap();
+    assert!(path.exists());
+    drop(b);
+    engine.cache.reclaim().await.unwrap();
+    assert!(!path.exists());
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn pin_limit_leaves_room_for_staging_and_an_ordinary_block() {
+    use crate::content::{BLOCK_SIZE, stored_bytes};
+    for mib in [40, 64, 128, 256, 512, 640, 2048] {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = engine(&temp, mib * 1024 * 1024).await;
+        let budget = engine.pin_budget().await.unwrap();
+        let staging = u64::from(engine.cache.window_stats().staging_budget_bytes);
+        let one = stored_bytes(u64::from(BLOCK_SIZE));
+        assert!(budget.free_bytes > 0);
+        assert!(
+            budget.pinnable_bytes + staging + one <= budget.cache_bytes,
+            "{mib} MiB cache, {staging} staging, {budget:?}"
+        );
+        assert!(
+            engine
+                .pin(scope(), "over".into(), false, budget.pinnable_bytes + 1)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        engine
+            .pin(scope(), "fits".into(), false, budget.pinnable_bytes)
+            .await
+            .unwrap()
+            .expect("at limit");
+        assert_eq!(engine.pin_budget().await.unwrap().free_bytes, 0);
+        engine.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn file_pin_options_cannot_skip_content_or_underreserve_its_blocks() {
+    use crate::content::stored_bytes;
+    let temp = tempfile::tempdir().unwrap();
+    let provider = Arc::new(OneFile::default());
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let engine = Engine::new(account, provider.clone(), temp.path().join("engine"))
+        .await
+        .unwrap();
+    let node = OneFile::node(1024);
+    let mut results = Vec::new();
+    for (recursive, bytes) in [(true, None), (false, Some(1)), (false, Some(2048))] {
+        let request = crate::PinRequest {
+            item: Some(node.id.clone()),
+            recursive,
+            bytes,
+            ..Default::default()
+        };
+        let reply = engine
+            .apply_pin_resolved(&request, scope(), node.clone())
+            .await
+            .unwrap();
+        assert!(engine.jobs.wait(&reply.job.unwrap()).await.is_none());
+        let pins = engine.pin_status().await.unwrap();
+        results.push((
+            reply.files,
+            pins[0].recursive,
+            pins[0].reserved,
+            pins[0].resident,
+        ));
+        engine.unpin(scope(), node.id.clone()).await.unwrap();
+    }
+    let size = stored_bytes(node.size);
+    assert_eq!(
+        results,
+        [
+            (1, false, size, size),
+            (1, false, size, size),
+            (1, false, 2048, size)
+        ]
+    );
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn folder_pin_options_separate_bytes_to_download_from_space_reserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, provider) = gated_folder(&temp).await;
+    let mut request = keep("top", true);
+    let minimum = 5 * GATED_FILE;
+    request.bytes = Some(minimum);
+    let reply = engine.apply_pin_request(&request).await.unwrap();
+    let job = reply.job.unwrap();
+    let total = engine.jobs.find(&job).unwrap().bytes_total;
+    provider.release();
+    assert!(engine.jobs.wait(&job).await.is_none());
+    let pins = engine.pin_status().await.unwrap();
+    assert_eq!(
+        (reply.reserved, pins[0].reserved, total),
+        (minimum, minimum, 3 * GATED_FILE)
+    );
+    assert_eq!(
+        pins[0].resident,
+        3 * crate::content::stored_bytes(GATED_FILE)
+    );
+    engine.stop().await;
+}
+
+#[test]
+fn pin_size_never_wraps_below_the_content_size() {
+    assert_eq!(crate::content::stored_bytes(u64::MAX), u64::MAX);
+}
+
+#[tokio::test]
+async fn concurrent_pin_requests_cannot_release_another_jobs_reservation() {
+    for (item, recursive) in [("f0", false), ("top", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, provider) = gated_folder(&temp).await;
+        let request = keep(item, recursive);
+        let first = engine.apply_pin_request(&request).await.unwrap();
+        let job = first.job.unwrap();
+        let mut repeat = keep(item, recursive);
+        repeat.bytes = Some(first.reserved + 4096);
+        let second = engine.apply_pin_request(&repeat).await.unwrap();
+        assert_eq!(
+            engine.pin_budget().await.unwrap().reserved_bytes,
+            first.reserved
+        );
+        assert_eq!(engine.jobs.running(), 1);
+        assert_eq!(engine.jobs.stop(&job), crate::jobs::Stopped::Asked);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), engine.jobs.wait(&job))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.state, crate::jobs::JobState::Stopped);
+        let pins = engine.pin_status().await.unwrap();
+        provider.release();
+        if let Some(other) = second.job {
+            engine.jobs.wait(&other).await;
+            panic!(
+                "duplicate accepted with {} pins left after stopping the first",
+                pins.len()
+            );
+        }
+        assert!(!second.accepted && second.refusal.is_some());
+        assert!(pins.is_empty());
+        for _ in 0..2 {
+            let again = engine.apply_pin_request(&request).await.unwrap();
+            assert!(again.accepted);
+            assert!(engine.jobs.wait(&again.job.unwrap()).await.is_none());
+            assert_eq!(
+                engine.pin_status().await.unwrap()[0].resident,
+                first.reserved
+            );
+        }
+        engine.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn pin_job_identity_includes_drive_and_allows_overlapping_children() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, provider) = gated_folder(&temp).await;
+    let mut jobs = vec![];
+    for (drive, item, recursive) in [
+        ("primary", "top", true),
+        ("primary", "f0", false),
+        ("linked", "f0", false),
+    ] {
+        let node = if recursive {
+            folder(item)
+        } else {
+            file(item, "top", GATED_FILE)
+        };
+        let reply = engine
+            .apply_pin_resolved(&keep(item, recursive), engine.scope(drive), node)
+            .await
+            .unwrap();
+        assert!(reply.accepted);
+        jobs.push(reply.job.unwrap());
+    }
+    assert_eq!(engine.jobs.running(), 3);
+    provider.release();
+    for id in jobs {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), engine.jobs.wait(&id))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let pins = engine.pin_status().await.unwrap();
+    assert_eq!(pins.len(), 3);
+    assert!(
+        pins.iter()
+            .all(|p| p.resident == p.reserved && p.reserved > 0)
+    );
+    engine.stop().await;
 }

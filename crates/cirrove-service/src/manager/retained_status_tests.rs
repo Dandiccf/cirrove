@@ -362,6 +362,22 @@ async fn readonly_retained_status_recent_names_retained_failures_without_replay(
         (3, 2),
         "read-only retained failures must remain named in actual manager recent reply"
     );
+    for failed in &recent.failed {
+        let saved = recent
+            .local
+            .iter()
+            .find(|row| row.name == failed.name)
+            .expect("same save");
+        let row = serde_json::to_value(failed)?;
+        assert_eq!(
+            row["operation"],
+            saved.operation.expect("operation").to_string()
+        );
+        assert_eq!(row["size"], saved.size);
+    }
+    for change in &recent.stuck {
+        assert!(serde_json::to_value(change)?.get("operation").is_none());
+    }
     let mut names: Vec<_> = recent
         .failed
         .iter()

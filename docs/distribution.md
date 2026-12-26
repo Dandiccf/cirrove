@@ -64,6 +64,12 @@ for the native host-service delivery model.
 
 ## Initial release targets
 
+The table records the original plan. Current packages come from GitHub
+Releases. The [local APT tests](#local-apt-channel-test) and
+[offline Fedora build](#offline-fedora-source-rpm) leave public APT
+and COPR channels outside the agreed release scope. See
+[supported versions](#supported-versions) for current platform coverage.
+
 | Target | Native package and update route | Acceptance still required |
 | --- | --- | --- |
 | Arch / Omarchy | PKGBUILD, pacman package and AUR recipe | Clean build, install, login, upgrade and removal |
@@ -95,6 +101,201 @@ supported by [onedriver's installation documentation](https://github.com/jstaf/o
 which describes COPR and Debian/Ubuntu package-manager installation through OBS.
 Its documentation alone does not verify every listed distribution's current builds.
 
+## Offline Fedora source RPM
+
+On a Fedora builder with rpm-build, Git, GNU tar, gzip and the pinned Rust
+toolchain, choose a new directory outside any cloud mount. Source preparation
+can download crates. Set `CARGO_NET_OFFLINE=true` to require a populated
+local cache instead.
+
+```sh
+work=$(mktemp -d)
+scripts/build-rpm-package.sh --offline-srpm "$work/source"
+rpm -qpR "$work"/source/*.src.rpm
+```
+
+The [builder](../scripts/build-rpm-package.sh) archives HEAD and its locked
+registry dependencies separately. The spec comes from the working tree.
+Use a clean checkout for release preparation. The Fedora CI job checks
+that the packaged archives unpack and resolve with an empty Cargo cache.
+It keeps the source RPM outside the binary release artifacts.
+
+On an isolated Fedora builder with the printed requirements installed, disable
+network access and run the following with the same source RPM.
+
+```sh
+rpmbuild --rebuild --define "_topdir $work/rebuild" "$work"/source/*.src.rpm
+```
+
+On 22 December 2026 the local Fedora 42 container lacked the RPMs for
+`cargo >= 1.98` and `rust >= 1.98`. The normal rebuild stopped at that check.
+With Rust 1.98.1 mounted read-only and `--nodeps` for this local trial,
+the source RPM from `52503d41` and the working spec built all three
+`0.5.1-1.fc42` x86_64 packages without a network. The package file checks
+passed. The core had no desktop dependencies. Desktop required the exact
+core version and Dolphin required the exact desktop version. The build
+excluded uncommitted application changes and production OAuth input.
+No packages were installed.
+
+COPR still needs an approved project and target releases, a build with
+distribution dependencies checked, review of bundled dependency licenses
+and sign-in configuration, and a published repository tested through an
+install and an upgrade. No source package was submitted.
+
+### Reviewing bundled RPM sources
+
+The Fedora job is configured to create a separate `rpm-source-review`
+artifact after RPM preparation. To reproduce it with Python 3.11 or newer,
+set `work` to a new absolute private directory and `tree` to the unpacked
+project after `rpmbuild -rp`. Run from the development checkout.
+
+```sh
+(
+  cd "$tree" || exit 1
+  export CARGO_HOME="$work/empty-cargo"
+  cargo metadata --format-version 1 --frozen > "$work/metadata.json" &&
+  cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+    --edges normal,build --prefix none --format '{p}' > "$work/build-tree"
+) &&
+python3 scripts/rpm-source-inventory.py "$tree" --metadata "$work/metadata.json" \
+  --build-tree "$work/build-tree" > "$work/inventory.json"
+```
+
+The [inventory](../scripts/rpm-source-inventory.py) compares directory
+names, manifest identities and declared registry package checksums against
+Cargo.lock. It compares all non-workspace names and versions with Cargo's
+resolution. It records the manifest license expression or license file and
+relative paths to matching notices at any depth. It does not recompute the original crate
+archives or inspect the contents of license texts. Build, test and
+platform-specific sources are included regardless of which binaries use them.
+
+On 22 December 2026 both tarballs matched the contents of the local
+`cirrove-0.5.1-1.fc42.src.rpm` built from `52503d41`. All 453 registry
+packages and the local `vendor/srp` dependency matched the offline resolution.
+The inventory contained 28 distinct license declaration strings.
+Two runs produced identical output. The SHA-256 digests were
+`f5c65f6ae9ff52c3c2f393f198b85ea0cdcd12d670c6c180e06ef807f6c19ba5`
+for the SRPM and
+`f0bfa50667554aae6f166a33bdd23b5ee7389229e64ce3d5ffddbd7e8646b6dc`
+for the original top-level inventory. The expanded inventory, including
+nested notices and `in_build_tree`, reproduced twice with SHA-256
+`175b728af445f9023c17e63c4a63e69d96e347b3b353559246cab458906fba28`.
+
+The x86_64 Linux normal and build dependency tree selected 361 of the
+454 third-party versions. Together with 11 workspace crates, the names
+and versions exactly matched all 372 distinct compilation entries in the
+local Fedora 42 rebuild log. This is a build input check. It includes
+build tools and does not establish which components reached each binary.
+
+The recursive scan found seven additional notices in four selected packages.
+
+| Package | Additional notice paths |
+| --- | --- |
+| aws-lc-sys 0.45.0 | `aws-lc/LICENSE`, `aws-lc/third_party/fiat/LICENSE` |
+| regex-syntax 0.8.11 | `src/unicode_tables/LICENSE-UNICODE` |
+| ring 0.17.14 | `src/polyfill/once_cell/LICENSE-APACHE`, `src/polyfill/once_cell/LICENSE-MIT`, `third_party/fiat/LICENSE` |
+| tracing-core 0.1.36 | `src/spin/LICENSE` |
+
+Fifteen package versions had a license declaration but no matching
+filename at any depth beginning with LICENSE, LICENCE, COPYING, COPYRIGHT, NOTICE or
+UNLICENSE. All 15 were outside this build tree but remain in the SRPM.
+Check their upstream terms during source review. This filename check alone cannot determine compliance.
+
+`block 0.1.6`, `defmt-parser 1.0.0`, `jni 0.22.4`, `jni-macros 0.22.4`, `jni-sys-macros 0.4.1`, `malloc_buf 0.0.6`, `objc-foundation 0.1.1`, `objc_id 0.1.1`, `r-efi 5.3.0`, `r-efi 6.0.0`, `rsqlite-vfs 0.2.0`, `rustls-platform-verifier-android 0.1.1`, `valuable 0.1.1`, `winapi-i686-pc-windows-gnu 0.4.0`, `winapi-x86_64-pc-windows-gnu 0.4.0`.
+
+Before a COPR submission, review the actual shipped components and
+required notices against the intended source and binary packages. The
+inventory supplies inputs to that review and makes no license decisions.
+
+## Local APT channel test
+
+The development tree can stage successive Ubuntu 24.04 amd64 snapshots.
+There is no public repository. [stage-apt.sh](../scripts/stage-apt.sh)
+requires matching core and desktop packages, including the desktop's exact
+dependency on the core version. It writes the package pool, SHA-256 indexes
+and an unsigned Release file in a new directory. The test snapshot expires
+after seven days. The production refresh schedule is undecided.
+
+To retain downloads for clients that already have a previous index, supply
+each trusted, still-supported snapshot explicitly. Use a new directory for
+each release. The source snapshots must come from the same staging process.
+
+```sh
+scripts/stage-apt.sh --previous "$old" "$new" "$core_deb" "$desktop_deb"
+```
+
+Repeat `--previous` for every earlier version that must remain available.
+The script checks each older package against its index and each index
+against its Release file. It does not authenticate the input snapshots.
+The new Packages index advertises only the new pair. Both compressed and
+plain indexes are also available [by hash](https://manpages.debian.org/bookworm/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS).
+Only the selected older pairs and their indexes are retained. The script
+does not transfer old signatures or change the published endpoint.
+
+Run the [channel test](../scripts/test-apt-channel.sh) as an unprivileged user
+with APT, dpkg-dev and GnuPG on an isolated Ubuntu builder. Use a fresh private
+directory outside any cloud mount. The directory retains two disposable test
+keys and must never be published or used for production signing.
+
+```sh
+work=$(mktemp -d)
+scripts/test-apt-channel.sh all "$work" target/deb/cirrove_*.deb target/deb/cirrove-desktop_*.deb
+```
+
+On 22 December 2026 the local test used the archived Canary 2 package pair
+`0.2.0~dev.r1024.gcab2051-1` and APT 2.8.4 in a network-isolated Ubuntu 24.04
+container. GnuPG ran separately on the host with a fresh test home and
+two one-day test keys. The test rejected a core package supplied as the desktop.
+APT rejected the unsigned file repository. After signing InRelease, a
+separate APT client using [Signed-By](https://manpages.ubuntu.com/manpages/noble/en/man5/sources.list.5.html)
+selected both candidates over simulated installed versions `0.0.1-1`.
+Both downloads matched the input packages byte for byte. No package was
+installed. The Debian CI job now includes this check for its own pair.
+A local Canary fixture provides no approval to distribute a prerelease
+on the regular channel.
+
+The two-snapshot test reproduced a missing package after a local switch.
+With retention enabled, APT read the older signed InRelease while only the
+new snapshot's by-hash directory was accessible for index downloads. It
+selected `0.0.2-1` and retrieved both empty test packages from the new
+snapshot after a symlink switch. The same client refreshed its lists and
+downloaded the archived Canary pair. All four downloads matched their
+inputs. Staging rejected a previous snapshot with the same version as the
+new one. This test exercises a local file repository and simulated installed
+state. It does not exercise HTTP caches or run package installation scripts.
+
+### Local signing key transition
+
+The 22 December 2026 test used separate signers for the earlier and current
+snapshots. The original single-signer test accepted the second snapshot
+with the first key alone, so it could not demonstrate a key transition.
+With two signers the isolated clients produced the following results.
+
+| Client keyring | Earlier snapshot | Current snapshot |
+| --- | --- | --- |
+| Earlier key only | Selected both earlier packages | Rejected the signer and kept both earlier candidates |
+| Both keys | Selected both earlier packages | Updated both candidates and downloaded matching packages |
+| Successor only | Rejected the retired signer | Selected both current packages |
+
+The negative cases required APT's missing-key diagnostic. The successful
+retry used the same client lists and a replacement test keyring. Separate
+fresh clients checked the successor and the retired signer. This simulates
+key distribution by copying public keys into private fixture directories.
+It does not exercise production key delivery or revocation.
+
+The test also checked the seven-day validity interval. A fresh client
+accepted the current Release and another with the same trusted signer
+rejected a copy whose Date and Valid-Until were eight days earlier.
+The package indexes were identical. APT explicitly reported expired
+metadata. The host clock was unchanged.
+
+Before publishing, choose the host and signing custodians, verify the release
+artifacts and provenance, and approve a production key distribution, rotation
+and revocation procedure. Validate metadata refresh before expiry and atomic
+publication, including retention of packages referenced by older indexes.
+Exercise a real supported-version upgrade, rollback and key transition on a
+clean client. Record that evidence separately for each supported distribution.
+
 ## Arch
 
 `packaging/arch/PKGBUILD` builds three packages from one source, because a
@@ -108,16 +309,23 @@ headless host should be able to install the daemon without a desktop library:
 
 The PKGBUILD is written for a tagged release and downloads the tarball by
 version. For development, `scripts/build-arch-package.sh` builds HEAD: it
-archives the commit under the name the source line expects, sets `pkgver` to
-`0.1.0dev.r<commits>.g<hash>` (which sorts before `0.1.0` for pacman and
-upgrades from one dev build to the next), and points makepkg at the archive.
+reads `pkgver` from `HEAD:packaging/arch/PKGBUILD` (appending
+`.r<commits>.g<hash>` when `pkgver` ends in `dev`, or keeping the plain
+`X.Y.Z` version otherwise -- so when `PKGBUILD` carries a plain version such
+as `0.5.1`, the resulting filename is not distinguishable from a release build
+by version string alone), archives the commit under the name the source line
+expects, rewrites the archive SHA-256 in a temporary `PKGBUILD`, and points
+makepkg at the archive.
 It then lists each package and fails if a file is missing or the daemon package
 has acquired a desktop dependency. It builds the commit, not the working copy;
 uncommitted edits are not in the package, and it says so.
 
 ```sh
 scripts/build-arch-package.sh
-sudo pacman -U target/arch/cirrove-*.pkg.tar.zst   # the three it names, not the -debug ones
+# Install the exact package paths printed at the end of the build (avoid
+# wildcards, which also match -debug packages and older builds in target/arch/):
+sudo pacman -U target/arch/cirrove-<ver>-1-x86_64.pkg.tar.zst \
+  target/arch/cirrove-desktop-<ver>-1-x86_64.pkg.tar.zst
 systemctl --user enable --now cirroved.service
 cirrove status
 ```
@@ -135,9 +343,11 @@ journal under `~/.local/state/cirrove` are not touched by any of this.
 
 `pacman -R cirrove-dolphin cirrove-desktop cirrove` removes only package-owned files. The state
 directory, the keyring entries and any unsent bytes in the journal stay, which
-is the retention the milestone asks for; removing them is a separate, explicit
-step (`cirrove forget` per account, or deleting the state directory) and never
-happens through a mounted path.
+is the retention the milestone asks for; removing an account from settings
+(`cirrove forget` per disabled account) moves its account directory aside
+under `removed/` without touching keyring entries, and `cirrove local-data
+--discard-removed` permanently deletes all set-aside directories in that state
+root. Never delete local state through a mounted path.
 
 CI's `arch-package` job does the build in an `archlinux:base-devel` container as
 an unprivileged user with the distribution's rust, installs all three packages,
@@ -185,9 +395,9 @@ scripts/vm/run.sh <distro> boot`), sign in there, and the tray -- Passive
 without an account, which a shell hides -- gets its icon. One thing the
 first attempt found: the test account logs in automatically, so no keyring
 is ever unlocked and there is no default one to keep the grant in --
-`echo -n cirrove | gnome-keyring-daemon --unlock` in the session creates it,
-and the same is true of any real machine with automatic login, which the
-user guide now says.
+`echo -n cirrove | gnome-keyring-daemon --unlock` in the session creates it
+for this unattended VM fixture; on a real desktop with automatic login, the
+session prompts to create or unlock the keyring when Cirrove connects.
 
 **Fedora 44 Workstation, 2026-09-13:** everything above passed on a clean
 machine: the fc42-built rpms install on 44, the service runs as the user,
@@ -244,38 +454,44 @@ was Passive throughout, again for want of an account.
 
 What is reviewed, and where the review is repeated so it does not go stale:
 
-- **Advisories.** `cargo audit` against the RustSec database, in CI on every
-  push (`dependency-audit`). Two advisories are passed over, each with its
-  reason in `.cargo/audit.toml`. RUSTSEC-2023-0071 is a timing side channel in
-  RSA private-key operations in the `rsa` crate, which reaches the tree through
-  `openidconnect` for verifying ID-token signatures -- public-key operations;
-  Cirrove holds no RSA private key. No fixed release exists yet.
-  RUSTSEC-2026-0387 is timing variability in `crypto-bigint` arithmetic on
-  secret integers. The copy that does such arithmetic, for the iCloud sign-in,
-  is on a fixed release; the 0.5 copy is reached only through `openidconnect`
-  verifying ECDSA signatures on ID tokens, which involves no secret, and the fix
-  is not backported to it. `openidconnect` 4.1 leaves 0.5 behind but does not
-  yet build together with the newest `srp`.
-- **Licences.** 416 crates outside the workspace, every one under a licence
-  the binaries may be distributed under (MIT, Apache-2.0, BSD, ISC, Zlib,
-  Unicode-3.0, CDLA-Permissive-2.0 and their combinations; the single crate
-  that offers LGPL offers it as one alternative among MIT and Apache-2.0).
-  `scripts/licence-check.py` evaluates each crate's SPDX expression against
-  the permissive list and fails CI on anything else, so a copyleft dependency
-  arriving through a transitive bump is a failure and not a surprise at
-  release time.
-- **Unsafe code.** `unsafe_code = "forbid"` across the workspace; the FUSE,
-  SQLite and TLS surfaces are reached through crates that carry their own
-  unsafe, not through any of ours.
-- **What the binaries touch.** Tokens live only in the desktop keyring
-  (Secret Service); the control socket is under `$XDG_RUNTIME_DIR` with mode
-  0700 on its directory; the state directory is 0700; the mount is
-  user-private FUSE. The daemon runs as the user, never as root, and the
-  package installs no setuid binary of its own (`fusermount3` is the
-  distribution's).
+- **Advisories.** The [CI job](../.github/workflows/ci.yml)
+  `dependency-audit` runs `cargo audit`. On 22 December 2026 the
+  [audit configuration](../.cargo/audit.toml) lists one exception,
+  RUSTSEC-2023-0071, and records the reason and when to revisit it.
+  The development [lockfile](../Cargo.lock) now lists `openidconnect`
+  4.1.0 and a single `crypto-bigint` version, 0.7.11.
+- **Licences.** On 22 December 2026 the offline
+  [licence check](../scripts/licence-check.py) accepted the declared
+  licence expressions of 453 packages outside the workspace in locked
+  Cargo metadata. CI repeats this check. The count covers the development
+  checkout. Review bundled sources for distribution separately.
 
-Not done: a review of the update channels' signing (there are none yet), and
-a third party's reading of any of this.
+- **Unsafe code.** `unsafe_code = "forbid"` across ten of the eleven workspace
+  crates; [`cirrove-allocator`](../crates/cirrove-allocator/src/lib.rs) sets
+  `deny` and allows three audited glibc `libc::mallinfo2` and
+  `libc::malloc_trim` calls to return freed arena pages after large
+  traversals. The FUSE, SQLite and TLS surfaces are reached through external
+  crates that carry their own unsafe.
+- **Local storage.** [OAuth grants](../crates/cirrove-auth/src/lib.rs) use
+  the desktop Secret Service. [Native iCloud sessions](../crates/cirrove-icloud/src/sealed_session.rs)
+  and [iCloud upload checkpoints](../crates/cirrove-service/src/manager.rs)
+  use sealed files with keys in the keyring. The service defaults to a
+  control socket under `$XDG_RUNTIME_DIR` and uses private directories
+  for the socket and state. The packaged daemon runs as the user and
+  uses the distribution's `fusermount3`.
+
+The [reporting policy](../SECURITY.md) describes the data to keep private.
+On 25 December 2026 a cross-provider [independent security review](security-review-2026-12-25.md)
+(`Claude Opus 5.6`, base commit `52503d41` plus working-tree fixes) audited
+all eleven workspace crates, package definitions and file-manager extensions
+and exercised isolated `bwrap` probes across sign-in, storage of local data,
+mounted writes and control-socket boundaries, diagnostic output and package
+updates. It records the binary and 666-file source-manifest digests, resolved
+findings (`F1`–`F4`, `N1`–`N3`, `I2`, `I3`, `I8`), accepted informational notes
+(`I1`, `I4`–`I7`) and scope exclusions. Sensitive probe logs remain in private
+local storage. The
+[local APT tests](#local-apt-channel-test) exercise test keys. They cannot
+establish production signing or an independent review of a public channel.
 
 ## What blocks the first release, and what does not
 
@@ -297,45 +513,57 @@ platform. A row does not block when the capability exists and is asserted and
 only an outside verification is missing, when it is breadth beyond the agreed
 scope, or when its absence is honestly written down where a user will meet it.
 
-As of 2026-09-14 that is 22 blocking and 12 not, against 20 rows closed. The
-shape of it: all seven of milestone 1, because a filesystem that has not been
-run for a day and through a suspend is not a thing to hand people; three of
-milestone 4, deletion and the compatibility matrix among them; seven of
-milestone 5, the session matrix and actionable errors among them; and five of
-milestone 6, ending with the tag itself.
+See [M6](product-milestones.md#6-installable-onedrive-10) for the current
+acceptance decisions. The original September counts predate the installation
+trials and the split into individual checks.
 
 ## Supported versions
 
 0.5.0 is the current regular release. The supported-release policy is the latest
-regular release and the one before it for one release cycle. The distribution floor is
-Ubuntu 24.04 (GTK 4.14,
-libadwaita 1.5), current Fedora and current Arch, x86_64 only. Anything older
-or elsewhere may work and is not claimed. The same policy, for users, is in
-the [user guide](user-guide.md#supported-versions).
+regular release and the one before it for one release cycle. This currently
+includes 0.4.0. The x86_64
+targets are Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and
+current Arch. See the [user guide](user-guide.md#supported-versions).
+
+Fedora 42 identifies the build environment for the 0.5.0 RPMs. The
+[desktop trials](#real-desktops-in-virtual-machines) record the actual
+systems tested. For example, the September 2026 Fedora 44 installation
+trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.
+
+## Locked rebuild comparison
+
+On 2026-12-22 two fresh extractions of the published v0.5.0 tag built with
+`cargo build --frozen --release --workspace` produced byte-identical copies of
+`cirrove`, `cirroved`, `cirrove-desktop` and `cirrove-tray`. The
+[comparison](benchmarks/release-binary-rebuild-2026-12-22.json) records the source,
+lockfile, compiler, environment and hashes. The source and target paths differed.
+Both builds shared the host, Cargo registry path and system libraries.
+
+The [earlier Arch comparison](validation.md) found differences between CI and
+local packages with different registry paths and debug settings. This run leaves
+that cross-builder question open. It did not compare published binaries, package
+archives or Dolphin plugins.
 
 ## Milestone-6 acceptance gates
 
-- [ ] Build native packages from the same release tag and locked source/dependency
-      inputs in clean environments; publish source, checksums and provenance.
-      Record binary reproducibility results, rather than calling a Cargo lockfile
-      alone a reproducible distribution.
-- [ ] Verify dependencies and file ownership with distro-native package linting.
-      Package transactions must not need a compiler on the end user's computer.
-- [ ] Install the published packages on clean Arch, Ubuntu/Debian and Fedora
-      desktops/VMs. Validate graphical sign-in, keyring, FUSE mount, Files access,
-      user-service login startup and reboot. Container build success is insufficient.
-- [ ] Validate upgrades from the previous supported release, including schema
-      compatibility and recovery of pending writes after interruption. Define
-      rollback behavior before enabling package updates.
-- [ ] Verify update delivery through AUR/APT/COPR and supported-version policy.
-      Test repository signing/key rotation procedures and artifact verification.
-- [ ] Exercise Fedora with SELinux enabled and supported Ubuntu security defaults;
-      do not solve packaging failures by disabling system protections.
-- [ ] Uninstall package-owned files cleanly while retaining accounts, credentials
-      and unsent bytes unless the user explicitly chooses data removal. Never
-      delete cloud data through a mounted path in package scripts.
-- [ ] Publish distro-specific installation, updates, diagnostics and removal steps
-      alongside the same tagged release. Record unsupported versions/architectures.
+The [product checklist](product-milestones.md#6-installable-onedrive-10) owns
+M6 status. The following checks apply again to each new release. Prior VM
+runs cover the versions listed in the [compatibility matrix](compatibility.md#desktops-and-distributions).
+
+- Build from the same tag and locked inputs. Publish source, checksums and
+  provenance. Record independent rebuild comparisons separately.
+- Check dependencies and file ownership with native package tools. Installation
+  must work without a compiler.
+- On clean Arch, Ubuntu and Fedora desktops, verify sign-in, keyring, FUSE,
+  file access, service startup and reboot with system protections enabled.
+- Upgrade from the previous supported release. Check interrupted writes,
+  schema compatibility and rollback before enabling updates.
+- Verify artifact delivery and the supported-version policy. Check repository
+  signing and key rotation when deploying AUR, APT or COPR channels.
+- Verify removal retains accounts, credentials and unsent bytes unless the
+  user explicitly chooses removal. Package scripts must never delete through a mount.
+- Publish installation, upgrade, diagnostic and removal instructions for the
+  tag and identify unsupported versions and architectures.
 
 Arch remains a development target, not the sole release gate. General Linux
 OneDrive 1.0 requires the declared native-package matrix to pass. Portable desktop

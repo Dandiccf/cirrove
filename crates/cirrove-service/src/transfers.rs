@@ -1,7 +1,11 @@
 //! Journal-driven transfer execution. Neither credential operations nor provider
 //! requests run while the SQLite/spool mutex is held. Not enabled by the daemon yet.
-use crate::journal::{JournalError, UploadJournal, UploadRecord, UploadState};
+use crate::journal::{
+    CreationFailure, JournalError, ReplacementFailure, ReplacementReason, ReplacementStage,
+    UploadJournal, UploadRecord, UploadState,
+};
 use cirrove_auth::CredentialVault;
+use cirrove_core::upload::CreateDispatch;
 use cirrove_core::upload::{
     Reconciliation, UploadError, UploadProvider, UploadRequest, UploadStep,
 };
@@ -134,7 +138,11 @@ impl TransferWorker {
         let Some(record) = record else {
             return Ok(None);
         };
-        let result = self.execute(&record).await;
+        let mut failure = None;
+        let mut creation_failure = None;
+        let result = self
+            .execute(&record, &mut failure, &mut creation_failure)
+            .await;
         let id = record.id;
         match result {
             Ok(state) => Ok(Some(TransferResult {
@@ -142,12 +150,45 @@ impl TransferWorker {
                 state,
                 issue: None,
             })),
+            Err(TransferError::Provider(UploadError::CreateNotSent(reason))) => {
+                let delay = match &reason {
+                    ProviderError::Throttled(delay) => {
+                        Some(delay.saturating_add(Duration::from_secs(1)))
+                    }
+                    ProviderError::Unavailable | ProviderError::Cancelled => Some(
+                        Duration::from_secs(2u64.pow(record.failed_attempts.min(6) + 1)),
+                    ),
+                    _ => None,
+                };
+                let attempt = record.attempt.ok_or(TransferError::Worker)?;
+                if matches!(reason, ProviderError::Permission) {
+                    creation_failure.get_or_insert(CreationFailure::PermissionBeforeDispatch);
+                }
+                let state = self
+                    .local(move |j| j.defer_unsent_create(id, attempt, delay, creation_failure))
+                    .await?;
+                Ok(Some(TransferResult {
+                    id,
+                    state,
+                    issue: Some(reason.to_string()),
+                }))
+            }
             Err(error) => {
                 let state = match &error {
                     TransferError::Provider(UploadError::Conflict) => UploadState::Conflict,
+                    TransferError::Provider(UploadError::RetentionUnavailable) => {
+                        tracing::warn!(
+                            "could not verify OneDrive retention policy for replacement"
+                        );
+                        UploadState::Failed
+                    }
                     TransferError::Provider(
                         UploadError::Invalid
                         | UploadError::Unsupported(_)
+                        | UploadError::MissingAddRight
+                        | UploadError::MissingEditRight
+                        | UploadError::Checkout
+                        | UploadError::ContentRestricted
                         | UploadError::Quota
                         | UploadError::InsufficientStorage
                         | UploadError::Provider(
@@ -166,8 +207,19 @@ impl TransferWorker {
                     _ => Duration::from_secs(2u64.pow(record.failed_attempts.min(6) + 1)),
                 };
                 let attempt = record.attempt.ok_or(TransferError::Worker)?;
-                self.local(move |j| j.defer_attempt(id, attempt, state, delay))
-                    .await?;
+                let creation_failure = match &error {
+                    TransferError::Provider(UploadError::MissingAddRight) => {
+                        Some(CreationFailure::MissingAddRight)
+                    }
+                    TransferError::Provider(UploadError::Provider(ProviderError::Permission)) => {
+                        Some(CreationFailure::Permission)
+                    }
+                    _ => None,
+                };
+                self.local(move |j| {
+                    j.defer_with_failure(id, attempt, state, delay, failure, creation_failure)
+                })
+                .await?;
                 Ok(Some(TransferResult {
                     id,
                     state,
@@ -176,7 +228,12 @@ impl TransferWorker {
             }
         }
     }
-    async fn execute(&self, record: &UploadRecord) -> Result<UploadState> {
+    async fn execute(
+        &self,
+        record: &UploadRecord,
+        failure: &mut Option<ReplacementFailure>,
+        creation_failure: &mut Option<CreationFailure>,
+    ) -> Result<UploadState> {
         let id = record.id;
         let operation = id.to_string();
         let attempt = record.attempt.ok_or(TransferError::Worker)?;
@@ -187,6 +244,52 @@ impl TransferWorker {
             size: record.size,
             sha256: record.sha256.clone(),
         };
+        // A stage includes the provider's metadata rechecks. It cannot tell
+        // us which HTTP request failed. Never log the request or checkpoint.
+        let mut observe = |stage: ReplacementStage, error: &TransferError| {
+            if request.scope.provider != "onedrive"
+                || !matches!(
+                    request.intent,
+                    cirrove_core::upload::UploadIntent::Replace { .. }
+                )
+            {
+                return;
+            }
+            let TransferError::Provider(error) = error else {
+                return;
+            };
+            let reason = match error {
+                UploadError::MissingEditRight => {
+                    tracing::warn!(
+                        "OneDrive replacement stopped locally without Edit during {}",
+                        stage.label()
+                    );
+                    ReplacementReason::Permission
+                }
+                UploadError::Provider(ProviderError::Permission) => {
+                    tracing::warn!(
+                        "OneDrive replacement permission failure during {}",
+                        stage.label()
+                    );
+                    ReplacementReason::Permission
+                }
+                UploadError::Provider(ProviderError::Authentication) => {
+                    ReplacementReason::Authentication
+                }
+                UploadError::Provider(ProviderError::NotFound) => ReplacementReason::NotFound,
+                UploadError::Checkout => ReplacementReason::Checkout,
+                UploadError::ContentRestricted => ReplacementReason::ContentRestricted,
+                UploadError::RetentionUnavailable => ReplacementReason::RetentionUnavailable,
+                UploadError::Quota => ReplacementReason::Quota,
+                UploadError::InsufficientStorage => ReplacementReason::InsufficientStorage,
+                _ => return,
+            };
+            *failure = Some(ReplacementFailure {
+                stage,
+                reason,
+                missing_edit_right: matches!(error, UploadError::MissingEditRight),
+            });
+        };
         if let Some(location) = self.provider.staged_recovery_location(&operation, &request) {
             // The provider is still untouched. Reserve the old-ID owner before
             // begin, inspect or reconcile can make a remote request.
@@ -194,6 +297,7 @@ impl TransferWorker {
                 .await?;
         }
         let mut saved_checkpoint = None;
+        let mut session_gone = false;
         // Track provenance, not journal state: only a direct fresh begin may
         // authorize the one-shot allocation callback in this execution.
         let mut allocation_allowed = false;
@@ -215,6 +319,7 @@ impl TransferWorker {
                             ),
                         )
                         .await
+                        .inspect_err(|e| observe(ReplacementStage::Inspect, e))
                     {
                         Ok(step) => Some(step),
                         // A saved session can report a stale success receipt
@@ -222,10 +327,12 @@ impl TransferWorker {
                         // digest reconciliation decides whether it committed;
                         // an uncertain inspection must never trigger a blind
                         // second upload.
+                        Err(TransferError::Provider(UploadError::SessionGone)) => {
+                            session_gone = true;
+                            None
+                        }
                         Err(TransferError::Provider(
-                            UploadError::SessionGone
-                            | UploadError::CheckpointInvalid
-                            | UploadError::Uncertain,
+                            UploadError::CheckpointInvalid | UploadError::Uncertain,
                         )) => None,
                         Err(error) => return Err(error),
                     }
@@ -262,14 +369,44 @@ impl TransferWorker {
                         &self.cancel,
                     ),
                 )
-                .await?
+                .await
+                .inspect_err(|e| observe(ReplacementStage::Begin, e))?
             } else {
-                self.remote(
-                    Duration::from_secs(125),
-                    self.provider
-                        .begin_upload_for_operation(&operation, &request, &self.cancel),
-                )
-                .await?
+                // Cancellation can win before the first poll. Once polled,
+                // only the provider can establish that a create is unsent.
+                let mut dispatch = if record.is_fresh_create() {
+                    CreateDispatch::Checking
+                } else {
+                    CreateDispatch::Unknown
+                };
+                let result = self
+                    .remote(Duration::from_secs(125), async {
+                        dispatch = CreateDispatch::Unknown;
+                        self.provider
+                            .begin_upload_tracking_create(
+                                &operation,
+                                &request,
+                                &self.cancel,
+                                &mut dispatch,
+                            )
+                            .await
+                    })
+                    .await
+                    .inspect_err(|e| observe(ReplacementStage::Begin, e));
+                match result {
+                    Err(TransferError::Provider(UploadError::MissingAddRight))
+                        if dispatch == CreateDispatch::Checking =>
+                    {
+                        *creation_failure = Some(CreationFailure::MissingAddRight);
+                        return Err(UploadError::CreateNotSent(ProviderError::Permission).into());
+                    }
+                    Err(TransferError::Provider(UploadError::Uncertain))
+                        if dispatch == CreateDispatch::Checking =>
+                    {
+                        return Err(UploadError::CreateNotSent(ProviderError::Unavailable).into());
+                    }
+                    other => other?,
+                }
             };
             allocation_allowed = matches!(next, UploadStep::Allocate(_));
             Some(next)
@@ -285,7 +422,8 @@ impl TransferWorker {
                         &self.cancel,
                     ),
                 )
-                .await?
+                .await
+                .inspect_err(|e| observe(ReplacementStage::Reconcile, e))?
             {
                 Reconciliation::PackageHandoffCommitted(receipt) => {
                     step = Some(UploadStep::PackageHandoffComplete(receipt));
@@ -299,17 +437,37 @@ impl TransferWorker {
                 }
                 Reconciliation::Conflict => return Err(UploadError::Conflict.into()),
                 Reconciliation::Uncommitted => {
-                    // Keep the local snapshot. A new attempt will get a fresh
-                    // remote session and independently enforce its preconditions.
-                    // Clean while this attempt still owns the operation. Making
-                    // it pending first could delete a new worker's checkpoint.
-                    self.clean_checkpoint(id).await;
-                    self.local(move |j| {
-                        j.stop_attempt(id, attempt, UploadState::VerifyRequired)?;
-                        j.retry_verified_uncommitted(id)
-                    })
-                    .await?;
-                    return Ok(UploadState::Pending);
+                    let restart = if record.session_key.is_some() || saved_checkpoint.is_some() {
+                        self.remote(
+                            Duration::from_secs(125),
+                            self.provider.restart_verified_upload(
+                                &request,
+                                saved_checkpoint.as_ref(),
+                                session_gone,
+                                &self.cancel,
+                            ),
+                        )
+                        .await
+                        .inspect_err(|e| observe(ReplacementStage::Restart, e))?
+                    } else {
+                        None
+                    };
+                    if let Some(progress) = restart {
+                        // Replace the previous binding durably before sending bytes.
+                        step = Some(UploadStep::Continue(progress));
+                    } else {
+                        // Keep the local snapshot. A new attempt will get a fresh
+                        // remote session and independently enforce its preconditions.
+                        // Clean while this attempt still owns the operation. Making
+                        // it pending first could delete a new worker's checkpoint.
+                        self.clean_checkpoint(id).await;
+                        self.local(move |j| {
+                            j.stop_attempt(id, attempt, UploadState::VerifyRequired)?;
+                            j.retry_verified_uncommitted(id)
+                        })
+                        .await?;
+                        return Ok(UploadState::Pending);
+                    }
                 }
             }
         }
@@ -413,7 +571,8 @@ impl TransferWorker {
                                 &self.cancel,
                             ),
                         )
-                        .await?;
+                        .await
+                        .inspect_err(|e| observe(ReplacementStage::Commit, e))?;
                     if !matches!(
                         next,
                         UploadStep::Commit(_)
@@ -462,7 +621,8 @@ impl TransferWorker {
                                 &self.cancel,
                             ),
                         )
-                        .await?;
+                        .await
+                        .inspect_err(|e| observe(ReplacementStage::Range, e))?;
                     if let UploadStep::Continue(next) = &next
                         && next.offset < progress.offset + u64::from(progress.length)
                     {

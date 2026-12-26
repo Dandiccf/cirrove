@@ -80,6 +80,15 @@ impl Writeback {
         Ok(ReadSource::Remote(node, file.remote_reads.token()))
     }
     pub async fn unlink(self: &Arc<Self>, inner: &Arc<Inner>, view: View) -> Result<()> {
+        let check = self
+            .check_right(
+                inner,
+                &view.scope,
+                &view.id,
+                &view.kind,
+                RequiredRight::Delete,
+            )
+            .await?;
         let _lease = self.lease(&view.scope, &view.id, &inner.cancel).await?;
         let parent = view
             .node
@@ -97,6 +106,9 @@ impl Writeback {
             .await?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let mut j = writer.journal.lock().map_err(|_| Errno::EIO)?;
+            if let Some(check) = check {
+                check.recheck(&j).map_err(error)?;
+            }
             admission.recheck(&j).map_err(error)?;
             let mut object = Self::materialize(&mut j, scope, source).map_err(error)?;
             if object.unlinked {
@@ -162,6 +174,15 @@ impl Writeback {
         {
             return Err(Errno::EOPNOTSUPP);
         }
+        let check = self
+            .check_right(
+                inner,
+                &view.scope,
+                &view.id,
+                &view.kind,
+                RequiredRight::Delete,
+            )
+            .await?;
         let _lease = self.lease(&view.scope, &view.id, &inner.cancel).await?;
         let parent = view
             .node
@@ -182,6 +203,9 @@ impl Writeback {
             let mut j = writer.journal.lock().map_err(|_| Errno::EIO)?;
             if source_cancel.is_cancelled() {
                 return Err(Errno::ENODEV);
+            }
+            if let Some(check) = check {
+                check.recheck(&j).map_err(error)?;
             }
             Self::recheck_folder_source(&j, folder_snapshot.as_ref()).map_err(|e| {
                 if matches!(e, JournalError::Stale) {

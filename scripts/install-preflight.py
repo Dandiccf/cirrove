@@ -247,7 +247,7 @@ def source_policy(repo):
             or not integer(value["journal_schema"]) or value["journal_schema"] == 0
             or not integer(value["metadata_schema"]) or value["metadata_schema"] == 0
             or value["policy_document"] != POLICY_DOCUMENT
-            or (value["state"] == "held" and (value["journal_schema"], value["metadata_schema"]) != (21, 8))):
+            or (value["state"] == "held" and (value["journal_schema"], value["metadata_schema"]) not in {(21, 8), (21, 9)})):
         raise Refusal("source installation policy is invalid")
     return value
 

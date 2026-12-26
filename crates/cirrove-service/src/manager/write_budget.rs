@@ -102,3 +102,70 @@ async fn account_write_budget_allows_large_reservations_and_preserves_pending_by
     assert_eq!(journal.get(pending.id)?.sha256, pending.sha256);
     Ok(())
 }
+
+#[tokio::test]
+async fn configured_onedrive_shares_one_adapter_per_engine_across_writer_reopens() -> Result<()> {
+    // Construct the normal adapters without starting an engine, opening a
+    // mount, consulting the keyring or scheduling any provider request.
+    let temp = tempfile::tempdir()?;
+    let state = temp.path();
+    let configured = ProviderSelection::ConfiguredOwned;
+    let writes: WriteFactory = Arc::new(crate::accounts::write_provider_with_context);
+    let mut previous = None;
+    for label in ["first", "second"] {
+        let account = account(state.join(label), 96 << 20);
+        let (read, factory) = configured.mount_providers(&account, state, Some(writes.clone()))?;
+        if let Some(other) = &previous {
+            assert!(!Arc::ptr_eq(&read, other));
+        }
+        let engine = Engine::new(account, read.clone(), state.to_owned()).await?;
+        for _ in 0..2 {
+            let (writer, _context) = prepare_write(&engine, state, factory.as_ref())
+                .await?
+                .expect("writer");
+            assert!(
+                std::ptr::addr_eq(Arc::as_ptr(&read), Arc::as_ptr(&writer)),
+                "writer has a separate account budget and cooldown"
+            );
+        }
+        previous = Some(read);
+        engine.stop().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn onedrive_sharing_does_not_create_writers_for_read_only_or_injected_mounts() -> Result<()> {
+    for mode in ["read-only", "no factory", "injected"] {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path();
+        let mut account = account(state.join("mount"), 96 << 20);
+        let mut providers = ProviderSelection::ConfiguredOwned;
+        let mut writes: Option<WriteFactory> = Some(Arc::new(|_, _| {
+            panic!("must not open a write context for a read-only mount")
+        }));
+        match mode {
+            "read-only" => account.access = cirrove_auth::AccessMode::ReadOnly,
+            "no factory" => writes = None,
+            _ => {
+                providers = ProviderSelection::Injected(Arc::new(|a| {
+                    Ok(Arc::new(cirrove_onedrive::OneDrive::synthetic_loopback(
+                        a.id.clone(),
+                        "http://127.0.0.1:9/",
+                    )?))
+                }));
+                writes = Some(Arc::new(|_, _| anyhow::bail!("injected writer")));
+            }
+        }
+        let (read, factory) = providers.mount_providers(&account, state, writes)?;
+        let engine = Engine::new(account, read, state.to_owned()).await?;
+        let prepared = prepare_write(&engine, state, factory.as_ref()).await;
+        if mode == "injected" {
+            assert!(prepared.is_err_and(|e| e.to_string() == "injected writer"));
+        } else {
+            assert!(prepared?.is_none());
+        }
+        engine.stop().await;
+    }
+    Ok(())
+}

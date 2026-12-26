@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "run": "876c92c5-a6d3-47cf-81fc-b9c12d2d72dd",
+  "question": "Does one new independent Arch guest complete a base desktop install from the signed ISO with its new SSH public identity and all original owners closed, without host/Cirrove/cloud account changes?",
+  "arms": [
+    "single fresh base install"
+  ],
+  "endpoint": "QEMU exits0 with both provisioning/install markers; owned HTTP/QEMU groups, TCP and QMP listeners closed",
+  "prediction": "GNOME base and fresh authorized key complete within original1800s/45; no Cirrove package or cloud signin. Failure preserves partial disk; no retry.",
+  "duration_seconds": 1800,
+  "cleanup_reserve_seconds": 45,
+  "guest_root": "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2",
+  "active_measurement": false,
+  "active_window": false,
+  "status": "closed_base_install_pass",
+  "source_ISO_SHA256": "be8458032f8105e60ee2a3067f950b6e3c007ee51b38dac50e8b48e765561c91",
+  "seed": {
+    "path": "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/www/install-with-own-key-v1.sh",
+    "size": 4908,
+    "sha256": "1ee8186d2d17ad5f7ef88cee9d298b9b0fe72acf8a501884c23f61882c3b3972"
+  },
+  "new_public_key": {
+    "path": "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/www/guest-authorized-key-v1.pub",
+    "size": 112,
+    "sha256": "1751daf8d1eb2598500cf8d19177f2a2df9204f611df7b57132b2c9e82812cce"
+  },
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-876c92c5-a6d3-47cf-81fc-b9c12d2d72dd/run_owned_base_install_once_v2.py",
+    "size": 10334,
+    "sha256": "f215eacb748a9051d4dba51f448d7649fa7365aa11b02fe4b02aeb79f9232d6f"
+  },
+  "commands": {
+    "HTTP": [
+      "/usr/bin/python3.14",
+      "-m",
+      "http.server",
+      "8002",
+      "--bind",
+      "127.0.0.1",
+      "--directory",
+      "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/www"
+    ],
+    "QEMU": [
+      "/usr/bin/qemu-system-x86_64",
+      "-name",
+      "cirrove-empty-aa02-6aaa",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "8G",
+      "-smp",
+      "4",
+      "-drive",
+      "file=/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/disk.qcow2,if=virtio,format=qcow2",
+      "-netdev",
+      "user,id=n0,hostfwd=tcp:127.0.0.1:2224-:22",
+      "-device",
+      "virtio-net-pci,netdev=n0,mac=52:54:00:6a:aa:01",
+      "-device",
+      "virtio-vga",
+      "-display",
+      "none",
+      "-vnc",
+      "127.0.0.1:12",
+      "-qmp",
+      "unix:/home/dandiccf/Storage/ct/base-install-876c92c5-a6d3-47cf-81fc-b9c12d2d72dd/qmp.sock,server,nowait",
+      "-serial",
+      "stdio",
+      "-cdrom",
+      "/home/dandiccf/Storage/VMs/cirrove-vms/iso/archlinux-2026.09.01-x86_64.iso",
+      "-kernel",
+      "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/arch/boot/x86_64/vmlinuz-linux",
+      "-initrd",
+      "/home/dandiccf/Storage/cirrove-installed-aa02-empty-guest-6aaa8536-fc8f-45ff-9796-bd06e228a9e2/arch/arch/boot/x86_64/initramfs-linux.img",
+      "-append",
+      "archisobasedir=arch archisolabel=ARCH_202609 copytoram=y script=http://10.0.2.2:8002/install-with-own-key-v1.sh console=ttyS0",
+      "-no-reboot"
+    ]
+  },
+  "gate488_closed": false,
+  "gate489_closed": false,
+  "gate490_closed": false,
+  "predecessor": {
+    "run": "a65533e4-c11d-4b59-bd3f-15c2148f3bac",
+    "whole_success": false,
+    "terminal": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-a65533e4-c11d-4b59-bd3f-15c2148f3bac/actual-base-install-refusal-v1.json",
+      "size": 119,
+      "sha256": "449e840d39559c0e9dfad9e53f5768fba471f62625eeeac9ce30aadeb11f9310"
+    },
+    "diagnostic": {
+      "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-a65533e4-c11d-4b59-bd3f-15c2148f3bac/closed-preboot-source-diagnostic-v1.json",
+      "size": 798,
+      "sha256": "eb08715fa23091aab7f8a7dfe1e80c9cf745f2f846c17565803907e7f538f9cf"
+    }
+  },
+  "correction": "Short private ext4 QMP path under108 bytes; bounded local QEMU stderr retained. No prior installation credited.",
+  "actual_dispatch_authorized": true,
+  "terminal": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-876c92c5-a6d3-47cf-81fc-b9c12d2d72dd/actual-base-install-terminal-v1.json",
+    "size": 1761,
+    "sha256": "2d22f52ef441e0c3a19c5f1a3dceecda0d42753957fb097cc1f0148a5960160e"
+  },
+  "Root_authority": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-876c92c5-a6d3-47cf-81fc-b9c12d2d72dd/Root-fresh-arm-dispatch-authority-v1.json",
+    "size": 1061,
+    "sha256": "b4235c91ef4bde0a0c0931ae83b8fda2da02b286fcad7b78f75d0ead308a2dab"
+  },
+  "actual_owner_closure": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/installed-acceptance-empty-host-route-preparation-20261009-private-v1/actual-base-install-876c92c5-a6d3-47cf-81fc-b9c12d2d72dd/actual-base-install-owner-closure-v1.json",
+    "size": 2762,
+    "sha256": "29b037ca40c9390094a5584a43fe69479279189cfa85457fae070c7f3a69c981"
+  },
+  "actual_elapsed_seconds": 106.15452098846436,
+  "whole_success": true,
+  "base_OS_installed": true,
+  "guest_powered_off": true,
+  "Cirrove_packages_installed": false,
+  "cloud_auth_started": false,
+  "failed_predecessor_preserved": true
+}

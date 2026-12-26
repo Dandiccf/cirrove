@@ -10,6 +10,24 @@ impl Writeback {
         source: Node,
         victim: Node,
     ) -> Result<Node> {
+        // An atomic save replaces the victim's content and removes the source.
+        let source_check = self
+            .check_right(
+                inner,
+                &scope,
+                &source.id,
+                &source.kind,
+                RequiredRight::Delete,
+            )
+            .await?;
+        let victim_check = self
+            .check_right(inner, &scope, &victim.id, &victim.kind, RequiredRight::Edit)
+            .await?;
+        let _source_lease = if scope.provider == cirrove_onedrive::PROVIDER_ID {
+            Some(self.lease(&scope, &source.id, &inner.cancel).await?)
+        } else {
+            None
+        };
         let _victim_lease = self.lease(&scope, &victim.id, &inner.cancel).await?;
         let source_admission = self
             .admit_write(&inner.engine, &scope, &source, &inner.cancel)
@@ -20,6 +38,12 @@ impl Writeback {
         let writer = self.clone();
         let moved = tokio::task::spawn_blocking(move || {
             let mut j = writer.journal.lock().map_err(|_| Errno::EIO)?;
+            if let Some(check) = source_check {
+                check.recheck(&j).map_err(error)?;
+            }
+            if let Some(check) = victim_check {
+                check.recheck(&j).map_err(error)?;
+            }
             source_admission.recheck(&j).map_err(error)?;
             victim_admission.recheck(&j).map_err(error)?;
             let mut src =

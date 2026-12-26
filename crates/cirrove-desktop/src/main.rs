@@ -23,6 +23,8 @@ enum DemoState {
     SignInRequired,
     Empty,
     LongNames,
+    /// Inspect a linked library warning alongside an edit refusal.
+    LinkedWarning,
 }
 #[derive(Parser)]
 #[command(
@@ -113,7 +115,9 @@ fn main() -> Result<()> {
             });
         }
         let ui = Window::new(app, backend.clone());
-        if args.demo && let Some(mut view) = ui.current() {
+        if args.demo
+            && let Some(mut view) = ui.current()
+        {
             match args.demo_state.unwrap_or(DemoState::Connected) {
                 DemoState::Connected => (),
                 DemoState::Empty => {
@@ -128,39 +132,58 @@ fn main() -> Result<()> {
                         account.controls_available = false;
                         account.state = ConnectionState::ServiceUnavailable;
                     }
-                },
+                }
                 DemoState::ServiceTimeout | DemoState::IncompatibleService => {
-                    let incompatible = matches!(args.demo_state, Some(DemoState::IncompatibleService));
+                    let incompatible =
+                        matches!(args.demo_state, Some(DemoState::IncompatibleService));
                     view.service_reachable = incompatible;
                     view.service_error = Some(if incompatible {
-                        ServiceFailure::Incompatible { expected: cirrove_service::STATUS_PROTOCOL_VERSION, actual: 0 }
-                    } else { ServiceFailure::TimedOut });
+                        ServiceFailure::Incompatible {
+                            expected: cirrove_service::STATUS_PROTOCOL_VERSION,
+                            actual: 0,
+                        }
+                    } else {
+                        ServiceFailure::TimedOut
+                    });
                     for account in &mut view.accounts {
                         account.mounted = false;
                         account.controls_available = false;
-                        account.state = if incompatible { ConnectionState::IncompatibleService } else { ConnectionState::ServiceUnavailable };
+                        account.state = if incompatible {
+                            ConnectionState::IncompatibleService
+                        } else {
+                            ConnectionState::ServiceUnavailable
+                        };
                     }
-                },
+                }
                 DemoState::InvalidSettings => {
                     view.accounts.clear();
                     view.settings_available = false;
-                    view.settings_error = Some(SettingsFailure::InvalidFormat { line: 12, column: 8 });
-                },
+                    view.settings_error = Some(SettingsFailure::InvalidFormat {
+                        line: 12,
+                        column: 8,
+                    });
+                }
                 DemoState::SignInRequired => {
                     if let Some(account) = view.accounts.first_mut() {
                         account.state = ConnectionState::SignInRequired;
                     }
-                },
-                DemoState::LongNames => {
-                    if let Some(account) = view.accounts.first_mut() {
-                        account.title = "OneDrive · Gemeinsame Dokumente – Geschäftsentwicklung & internationale Zusammenarbeit".into();
-                        account.username = "alexander.langer.name@example.invalid".into();
-                    }
                 }
+                DemoState::LongNames => cirrove_desktop::demo::use_long_names(&mut view),
+                DemoState::LinkedWarning => match cirrove_desktop::demo::linked_warning() {
+                    Ok(warning) => view = warning,
+                    Err(error) => {
+                        eprintln!("Could not prepare linked library preview: {error}");
+                        result.set(true);
+                        app.quit();
+                        return;
+                    }
+                },
             }
             ui.render(view);
         }
-        if args.demo_details && let Some(window) = ui.window.upgrade() {
+        if args.demo_details
+            && let Some(window) = ui.window.upgrade()
+        {
             expand_first_account(window.upcast_ref());
         }
         if let Some(path) = args.snapshot.clone() {

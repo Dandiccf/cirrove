@@ -210,6 +210,10 @@ fn the_desktop_entry_icon_and_metainfo_share_one_application_identity() {
     );
     let xml = metainfo();
     assert_eq!(element(&xml, "id").as_deref(), Some(APP_ID));
+    assert!(
+        xml.contains(&format!("<icon type=\"stock\">{APP_ID}</icon>")),
+        "the software centre needs the themed application icon in standalone metainfo"
+    );
     assert_eq!(
         element(&xml, "launchable").as_deref(),
         Some("io.github.Dandiccf.Cirrove.desktop"),

@@ -143,6 +143,7 @@ async fn native_seal_all_retains_invalid_native_bytes_but_seals_ordinary_file() 
                 target: None,
                 package: false,
             },
+            None,
         )
         .await
         .unwrap();

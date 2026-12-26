@@ -35,9 +35,15 @@ fn account(mount_path: PathBuf, budget: u64) -> Account {
 }
 
 async fn fixture() -> Result<(tempfile::TempDir, Manager, Arc<Engine>)> {
+    fixture_with_access(cirrove_auth::AccessMode::ReadOnly).await
+}
+
+async fn fixture_with_access(
+    access: cirrove_auth::AccessMode,
+) -> Result<(tempfile::TempDir, Manager, Arc<Engine>)> {
     let temp = tempfile::tempdir()?;
     let mut account = account(temp.path().join("mount"), 64 * 1024 * 1024);
-    account.access = cirrove_auth::AccessMode::ReadOnly;
+    account.access = access;
     account.enabled = true;
     let read = Arc::new(cirrove_onedrive::OneDrive::synthetic_loopback(
         account.id.clone(),
@@ -1010,6 +1016,647 @@ async fn read_only_recent_google_receipt_keeps_permitted_lf_and_tab_basenames() 
         assert_eq!(reply.local[0].state, "uploaded");
         assert_eq!(std::fs::read(root.join("uploads.db"))?, before);
         assert!(manager.writers.read().await.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_linked_save_keeps_its_drive_in_history_and_keep_both() -> Result<()> {
+    check_linked_save(true).await
+}
+
+#[tokio::test]
+async fn missing_linked_item_never_uses_the_primary_drive_to_rescue_a_save() -> Result<()> {
+    check_linked_save(false).await
+}
+
+const COPY_PARENT: &str = "shared/items/team-folder?access";
+const UNKNOWN_ADD: &str = r#"{"id":"team-folder","name":"Team","folder":{},"parentReference":{"driveId":"shared","id":"root"},
+    "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
+    "listItem":{"id":"17","fields":{"FileLeafRef":"Team"}}}"#;
+const NO_ADD: &str = r#"{"id":"team-folder","name":"Team","folder":{},"parentReference":{"driveId":"shared","id":"root"},
+    "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
+    "listItem":{"id":"17","fields":{"FileLeafRef":"Team","PermMask":"0x0d"}}}"#;
+const ADD_ONLY: &str = r#"{"id":"team-folder","name":"Team","folder":{},"parentReference":{"driveId":"shared","id":"root"},
+    "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
+    "listItem":{"id":"17","fields":{"FileLeafRef":"Team","PermMask":"0x02"}}}"#;
+
+#[tokio::test]
+async fn copy_preview_distinguishes_new_failed_save_with_identical_counts() -> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+    let temp = tempfile::tempdir()?;
+    let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+        temp.path(),
+        "recovery",
+        vec![(COPY_PARENT, 200, ADD_ONLY); 4],
+        cirrove_auth::AccessMode::ReadWrite,
+    )
+    .await;
+    let account = &engine.account;
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: engine.provider.provider_id().into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+    let mut journal = UploadJournal::open(&temp.path().join("journal"), &account.id, 4096)?;
+    journal.enqueue(
+        engine.scope("shared"),
+        UploadIntent::Create {
+            parent: "team-folder".into(),
+            name: "First.txt".into(),
+        },
+        &b"edited"[..],
+    )?;
+    let fail = |journal: &mut UploadJournal| -> Result<_> {
+        let row = journal.claim_next()?.expect("queued");
+        journal.stop_attempt(
+            row.id,
+            row.attempt.expect("attempt"),
+            crate::journal::UploadState::Failed,
+        )?;
+        Ok(row.id)
+    };
+    let first = fail(&mut journal)?;
+    let journal = Arc::new(std::sync::Mutex::new(journal));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    let before = manager
+        .check_keep_both(&account.label, Some(&selected))
+        .await?;
+    let second = {
+        let mut j = journal.lock().expect("journal");
+        j.keep_both(first, "team-folder".into(), "Second.txt".into())?;
+        fail(&mut j)?
+    };
+    assert_ne!(first, second);
+    let after = manager
+        .check_keep_both(&account.label, Some(&selected))
+        .await?;
+    assert_eq!(
+        (
+            before.considered,
+            before.passed,
+            after.considered,
+            after.passed
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_ne!(before.revision, after.revision);
+    assert!(
+        manager
+            .confirm_keep_both(&selected, before.revision.expect("original"))
+            .await
+            .is_err()
+    );
+    journal
+        .lock()
+        .expect("journal")
+        .local_export_source(second)?;
+    let result = manager
+        .confirm_keep_both(&selected, after.revision.expect("replacement"))
+        .await?;
+    assert_eq!((result.kept, result.considered), (1, 1));
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn keep_both_counts_saves_without_attributing_a_failed_lookup_to_rights() -> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+    let temp = tempfile::tempdir()?;
+    // Vary the parent response between saves. Count saves, not distinct folders.
+    let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+        temp.path(),
+        "recovery",
+        vec![
+            (COPY_PARENT, 200, ADD_ONLY),
+            (COPY_PARENT, 200, UNKNOWN_ADD),
+            (COPY_PARENT, 403, "{}"),
+            (COPY_PARENT, 200, NO_ADD),
+            (COPY_PARENT, 200, ADD_ONLY),
+            // Same totals, but the fourth save has replaced the first.
+            (COPY_PARENT, 200, NO_ADD),
+            (COPY_PARENT, 200, UNKNOWN_ADD),
+            (COPY_PARENT, 403, "{}"),
+            (COPY_PARENT, 200, ADD_ONLY),
+            (COPY_PARENT, 200, ADD_ONLY),
+            // The first save loses Add after the preview.
+            (COPY_PARENT, 200, NO_ADD),
+            (COPY_PARENT, 200, UNKNOWN_ADD),
+            (COPY_PARENT, 403, "{}"),
+            (COPY_PARENT, 200, NO_ADD),
+            (COPY_PARENT, 200, ADD_ONLY),
+        ],
+        cirrove_auth::AccessMode::ReadWrite,
+    )
+    .await;
+    let mut journal = UploadJournal::open(&temp.path().join("journal"), &engine.account.id, 4096)?;
+    for i in 0..5 {
+        journal.enqueue(
+            engine.scope("shared"),
+            UploadIntent::Create {
+                parent: "team-folder".into(),
+                name: format!("Team-{i}.txt"),
+            },
+            &b"edited"[..],
+        )?;
+        let row = journal.claim_next()?.expect("queued");
+        journal.stop_attempt(
+            row.id,
+            row.attempt.expect("attempt"),
+            crate::journal::UploadState::Failed,
+        )?;
+    }
+    let journal = Arc::new(std::sync::Mutex::new(journal));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    let account = &engine.account;
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: engine.provider.provider_id().into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+    let check = manager
+        .check_keep_both(&engine.account.label, Some(&selected))
+        .await?;
+    assert_eq!(
+        (
+            check.passed,
+            check.considered,
+            check.owner_fallback,
+            check.add_denied,
+            check.add_unknown
+        ),
+        (2, 5, 0, 1, 1)
+    );
+    assert!(
+        manager
+            .confirm_keep_both(&selected, check.revision.expect("preview"))
+            .await
+            .is_err()
+    );
+    {
+        let journal = journal.lock().expect("journal");
+        let originals = journal.failed_upload_list(10)?;
+        assert_eq!(originals.len(), 5);
+        assert_eq!(journal.recent_uploads(10)?.len(), 5);
+        for row in originals {
+            journal.local_export_source(row.id)?;
+        }
+    }
+    let reply = manager.keep_both_on(&engine.account.label, None).await?;
+    server.await?;
+    assert_eq!((reply.kept, reply.considered), (1, 5));
+    assert_eq!((reply.add_denied, reply.add_unknown), (2, 1));
+    let journal = journal.lock().expect("journal");
+    let remaining = journal.failed_upload_list(10)?;
+    assert_eq!(remaining.len(), 4);
+    for row in remaining {
+        journal.local_export_source(row.id)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn keep_both_checks_the_failed_creates_own_parent_before_changing_export_id() -> Result<()> {
+    check_failed_create_parent(
+        "shared",
+        "team-folder",
+        vec![
+            (COPY_PARENT, 200, NO_ADD),
+            (COPY_PARENT, 403, "{}"),
+            (COPY_PARENT, 200, r#"{"id":"team-folder","name":"Team","file":{},"parentReference":{"driveId":"shared","id":"root"}}"#),
+            (COPY_PARENT, 200, UNKNOWN_ADD),
+            (COPY_PARENT, 200, ADD_ONLY),
+        ],
+        &["no add", "access denied", "not a folder", "unknown add"],
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn keep_both_without_a_mask_only_preserves_the_configured_root_fallback() -> Result<()> {
+    const ROOT: &str = r#"{"id":"root","name":"Root","folder":{}}"#;
+    check_failed_create_parent(
+        "shared",
+        "root",
+        vec![("shared/items/root?access", 200, ROOT)],
+        &["same ID in another drive"],
+        false,
+    )
+    .await?;
+    check_failed_create_parent(
+        "primary",
+        "root",
+        vec![
+            ("primary/items/root?access", 200, r#"{"id":"root","name":"Root","folder":{},"parentReference":{"driveId":"primary"},
+                "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
+                "listItem":{"id":"17","fields":{"FileLeafRef":"Root","PermMask":"0x0d"}}}"#),
+            ("primary/items/root?access", 200, ROOT),
+            ("primary/items/root/permissions?", 200, r#"{"value":[{"roles":["owner"],"grantedToV2":{"user":{"id":"other"}}}]}"#),
+            ("primary/items/root?access", 200, ROOT),
+            ("primary/items/root/permissions?", 403, "{}"),
+            ("primary/items/root?access", 200, ROOT),
+            ("primary/items/root/permissions?", 200, r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"recovery"}}}]}"#),
+            ("primary/items/root?access", 200, ROOT),
+            ("primary/items/root/permissions?", 200, r#"{"value":[{"roles":["owner"],"grantedToV2":{"user":{"id":"recovery"}}}]}"#),
+            ("primary/items/root?access", 200, ROOT),
+            ("primary/items/root/permissions?", 200, r#"{"value":[{"roles":["owner"],"grantedToV2":{"user":{"id":"recovery"}}}]}"#),
+        ],
+        &["explicit refusal at the configured root", "another owner", "role unavailable", "write without Add"],
+        true,
+    )
+    .await
+}
+
+async fn check_failed_create_parent(
+    drive: &str,
+    parent: &str,
+    replies: Vec<(&'static str, u16, &'static str)>,
+    refusals: &[&str],
+    finally_allowed: bool,
+) -> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+    let temp = tempfile::tempdir()?;
+    let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+        temp.path(),
+        "recovery",
+        replies,
+        cirrove_auth::AccessMode::ReadWrite,
+    )
+    .await;
+    let mut journal = UploadJournal::open(&temp.path().join("journal"), &engine.account.id, 4096)?;
+    let original = journal.enqueue(
+        engine.scope(drive),
+        UploadIntent::Create {
+            parent: parent.into(),
+            name: "Team.txt".into(),
+        },
+        &b"edited"[..],
+    )?;
+    let row = journal.claim_next()?.expect("queued");
+    journal.stop_attempt(
+        row.id,
+        row.attempt.expect("attempt"),
+        crate::journal::UploadState::Failed,
+    )?;
+    let journal = Arc::new(std::sync::Mutex::new(journal));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    for reason in refusals {
+        assert_eq!(
+            manager.keep_both(&engine.account.label).await?,
+            (0, 1),
+            "{reason}"
+        );
+        let journal = journal.lock().expect("journal");
+        assert_eq!(journal.recent_uploads(10)?.len(), 1);
+        journal.local_export_source(original.id)?;
+    }
+    if drive == "primary" {
+        let check = manager.check_keep_both(&engine.account.label, None).await?;
+        assert_eq!(
+            (check.considered, check.passed, check.owner_fallback),
+            (1, 1, 1)
+        );
+        journal
+            .lock()
+            .expect("journal")
+            .local_export_source(original.id)?;
+    }
+    if finally_allowed {
+        assert_eq!(manager.keep_both(&engine.account.label).await?, (1, 1));
+    }
+    server.await?;
+    Ok(())
+}
+
+async fn check_linked_save(indexed: bool) -> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+    let temp = tempfile::tempdir()?;
+    const PATH: &str = "shared/items/retained-remote-id";
+    let replies = if indexed {
+        vec![
+            (PATH, 403, "{}"),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"moved"}}"#,
+            ),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Updated.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+            ),
+            (PATH, 403, "{}"),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"moved"}}"#,
+            ),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+            ),
+            (COPY_PARENT, 200, NO_ADD),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+            ),
+            (COPY_PARENT, 200, UNKNOWN_ADD),
+            (
+                PATH,
+                200,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+            ),
+            (COPY_PARENT, 200, ADD_ONLY),
+        ]
+    } else {
+        vec![(PATH, 404, "{}")]
+    };
+    let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+        temp.path(),
+        "recovery",
+        replies,
+        cirrove_auth::AccessMode::ReadWrite,
+    )
+    .await;
+    let account = &engine.account;
+    let linked = engine.scope("shared");
+    let file = Node {
+        name: "Team.txt".into(),
+        parent_id: Some("team-folder".into()),
+        ..node()
+    };
+    {
+        let mut store = cirrove_store::Store::open(&engine.db)?;
+        store.observe_node(&engine.scope(&account.drive.id), &node())?;
+        if indexed {
+            store.observe_node(&linked, &file)?;
+        }
+    }
+    let mut journal = UploadJournal::open(&temp.path().join("journal"), &account.id, 4096)?;
+    journal.enqueue(
+        linked.clone(),
+        UploadIntent::Replace {
+            item: file.id.clone(),
+            expected_etag: "old".into(),
+        },
+        &b"edited"[..],
+    )?;
+    let row = journal.claim_next()?.expect("pending edit");
+    journal.stop_attempt(
+        row.id,
+        row.attempt.expect("claimed"),
+        crate::journal::UploadState::Failed,
+    )?;
+    let journal = Arc::new(std::sync::Mutex::new(journal));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    manager.status.write().await[0].root_id = "another-root".into();
+    assert!(
+        manager.keep_both(&account.label).await.is_err(),
+        "stale mount must not queue copies"
+    );
+    manager.status.write().await[0].root_id = account.root_id.clone();
+    journal
+        .lock()
+        .expect("journal")
+        .local_export_source(row.id)?;
+    let recent = manager.recent(&account.label, 10).await?;
+    if !indexed {
+        assert_eq!(recent.local[0].name, file.id);
+        assert_eq!(recent.failed[0].name, file.id);
+        assert!(recent.failed[0].path.is_none() && recent.failed[0].instead.is_none());
+        assert_eq!(manager.keep_both(&account.label).await?, (0, 1));
+        server.await?;
+        let journal = journal.lock().expect("journal");
+        assert_eq!(journal.recent_uploads(10)?.len(), 1);
+        assert_eq!(
+            journal.get(row.id)?.state,
+            crate::journal::UploadState::Failed
+        );
+        journal.local_export_source(row.id)?;
+        return Ok(());
+    }
+    assert_eq!(recent.local[0].name, file.name);
+    assert_eq!(recent.failed[0].name, file.name);
+    assert_eq!(recent.failed[0].path, None);
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: engine.provider.provider_id().into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+    for key in ["account", "provider", "drive", "root", "mount", "label"] {
+        let mut stale = selected.clone();
+        match key {
+            "account" => stale.account = uuid::Uuid::new_v4().to_string(),
+            "provider" => stale.provider = "different".into(),
+            "drive" => stale.drive = "different".into(),
+            "root" => stale.root = "different".into(),
+            "mount" => stale.mount = temp.path().join("different"),
+            _ => stale.label.clear(),
+        }
+        let label = &stale.label;
+        assert!(
+            manager.check_keep_both(label, Some(&stale)).await.is_err(),
+            "{key}"
+        );
+        assert!(
+            manager.keep_both_on(label, Some(&stale)).await.is_err(),
+            "{key}"
+        );
+        assert!(
+            manager.retry_stuck_on(label, Some(&stale)).await.is_err(),
+            "{key}"
+        );
+        assert!(
+            manager.discard_stuck_on(label, Some(&stale)).await.is_err(),
+            "{key}"
+        );
+        journal
+            .lock()
+            .expect("journal")
+            .local_export_source(row.id)?;
+    }
+    for (reason, mismatches) in [("unreadable", 0), ("moved", 1), ("renamed", 1)] {
+        let report = manager
+            .check_keep_both(&selected.label, Some(&selected))
+            .await?;
+        assert_eq!(
+            (
+                report.considered,
+                report.passed,
+                report.add_denied,
+                report.add_unknown
+            ),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(report.location_mismatch, mismatches, "{reason}");
+        journal
+            .lock()
+            .expect("journal")
+            .local_export_source(row.id)?;
+    }
+    for (reason, denied, unknown) in [
+        ("access denied", 0, 0),
+        ("moved to another folder", 0, 0),
+        ("no add right on parent", 1, 0),
+        ("unknown add right on parent", 0, 1),
+    ] {
+        let reply = manager
+            .keep_both_on(&selected.label, Some(&selected))
+            .await?;
+        assert_eq!(
+            (
+                reply.kept,
+                reply.considered,
+                reply.add_denied,
+                reply.add_unknown
+            ),
+            (0, 1, denied, unknown),
+            "{reason}"
+        );
+        let journal = journal.lock().expect("journal");
+        assert_eq!(journal.recent_uploads(10)?.len(), 1);
+        journal.local_export_source(row.id)?;
+    }
+    let reply = manager
+        .keep_both_on(&selected.label, Some(&selected))
+        .await?;
+    assert_eq!(
+        (
+            reply.kept,
+            reply.considered,
+            reply.add_denied,
+            reply.add_unknown
+        ),
+        (1, 1, 0, 0)
+    );
+    server.await?;
+    let copy = journal
+        .lock()
+        .expect("journal")
+        .recent_uploads(1)?
+        .remove(0);
+    assert_eq!(copy.scope, linked);
+    assert!(matches!(copy.intent, UploadIntent::Create {parent, name}
+        if parent == "team-folder" && name == conflicted_copy_name(&file.name)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn older_failed_copy_keeps_its_export_id_outside_recent_window() -> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+    let (temp, _, engine) = fixture_with_access(cirrove_auth::AccessMode::ReadWrite).await?;
+    let mut journal = UploadJournal::open(&temp.path().join("journal"), &engine.account.id, 4096)?;
+    let intent = UploadIntent::Create {
+        parent: "folder".into(),
+        name: "rescued.txt".into(),
+    };
+    let failed = journal.enqueue(engine.scope("linked"), intent.clone(), &b"edited"[..])?;
+    let row = journal.claim_next()?.expect("queued");
+    journal.stop_attempt(
+        row.id,
+        row.attempt.expect("attempt"),
+        crate::journal::UploadState::Failed,
+    )?;
+    let newer = journal.enqueue(engine.scope(&engine.account.drive.id), intent, &b"new"[..])?;
+    let journal = Arc::new(std::sync::Mutex::new(journal));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    let recent = manager.recent(&engine.account.label, 1).await?;
+    assert_eq!(recent.local.len(), 1);
+    assert_eq!(recent.local[0].operation, Some(newer.id));
+    assert_eq!(recent.failed.len(), 1);
+    let response = serde_json::to_value(&recent.failed[0])?;
+    assert_eq!(response["operation"], failed.id.to_string());
+    assert_eq!(response["size"], 6);
+    journal
+        .lock()
+        .expect("journal")
+        .local_export_source(failed.id)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_access_reports_only_matching_creation_permission_failures() -> Result<()> {
+    use crate::journal::CreationFailure;
+    use cirrove_core::upload::UploadIntent;
+    for (drive, parent, failure, expected) in [
+        ("primary", "root", Some(CreationFailure::Permission), true),
+        (
+            "primary",
+            "root",
+            Some(CreationFailure::MissingAddRight),
+            true,
+        ),
+        (
+            "primary",
+            "root",
+            Some(CreationFailure::PermissionBeforeDispatch),
+            true,
+        ),
+        ("primary", "root", None, false),
+        ("other", "root", Some(CreationFailure::Permission), false),
+        ("primary", "child", Some(CreationFailure::Permission), false),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let root = r#"{"id":"root","name":"Documents","folder":{},"parentReference":{"driveId":"primary"}}"#;
+        let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+            temp.path(),
+            "recovery",
+            vec![
+                ("primary/items/root", 200, root),
+                ("primary/items/root/permissions?", 200, r#"{"value":[]}"#),
+                ("primary/items/root?access", 200, root),
+            ],
+            cirrove_auth::AccessMode::ReadWrite,
+        )
+        .await;
+        let mut journal =
+            UploadJournal::open(&temp.path().join("journal"), &engine.account.id, 4096)?;
+        let original = journal.enqueue(
+            engine.scope(drive),
+            UploadIntent::Create {
+                parent: parent.into(),
+                name: "private-failed-save.txt".into(),
+            },
+            &b"edited"[..],
+        )?;
+        let row = journal.claim_next()?.expect("queued");
+        journal.defer_unsent_create(row.id, row.attempt.expect("attempt"), None, failure)?;
+        let journal = Arc::new(std::sync::Mutex::new(journal));
+        let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+        let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+        let reply =
+            crate::item_access::handle(r#"{"label":"recovery","path":"."}"#, Some(&manager)).await;
+        assert!(
+            reply.refusal.is_none() && reply.item_rights.is_none() && reply.folder_scope.is_some()
+        );
+        let wire = serde_json::to_value(reply)?;
+        assert_eq!(wire.get("failed_creation_permission").is_some(), expected);
+        assert!(!wire.to_string().contains("private-failed-save"));
+        {
+            let mut journal = journal.lock().expect("journal");
+            journal.local_export_source(original.id)?;
+            journal.retry_verified_uncommitted(original.id)?;
+            assert!(!journal.failed_creation_permission(&engine.scope("primary"), "root")?);
+        }
+        server.await?;
+        engine.stop().await;
     }
     Ok(())
 }

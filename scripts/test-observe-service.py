@@ -20,6 +20,14 @@ class ObservationTests(unittest.TestCase):
         self.assertNotIn("PRIVATE-ID", json.dumps(report))
         self.assertTrue(report["ready"])
         self.assertEqual(report["mounted_accounts"], 1)
+        state["accounts"][0]["state"] = "linked_updates_unavailable"
+        limited = observe.snapshot(state)
+        self.assertEqual(limited["account_states"], {"linked_updates_unavailable": 1})
+        self.assertFalse(limited["ready"])
+        self.assertNotIn("PRIVATE-ID", json.dumps(limited))
+        for code in ("newer_metadata_schema", "newer_journal_schema"):
+            state["accounts"][0]["state"] = code
+            self.assertEqual(observe.snapshot(state)["account_states"], {code: 1})
         state["accounts"][0]["state"] = "PRIVATE-ID"
         self.assertNotIn("PRIVATE-ID", json.dumps(observe.snapshot(state)))
         self.assertFalse(observe.snapshot(state)["ready"])

@@ -421,7 +421,7 @@ async fn native_trash_guard_unscoped_and_permanent_mutations_and_all_upload_hook
     let c = CancellationToken::new();
     assert!(
         guard
-            .delete_permanently(&f.request.scope, f.item(), Some("owned-E1"), &c)
+            .delete_permanently(&f.request.scope, f.item(), Some("owned-E1"), None, &c)
             .await
             .is_err()
     );

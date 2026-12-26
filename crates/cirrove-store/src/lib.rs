@@ -297,6 +297,8 @@ pub enum StoreError {
     /// describe states ("database is locked", "disk I/O error"), not paths.
     #[error("metadata database error: {0}")]
     Database(#[from] rusqlite::Error),
+    #[error("metadata database file error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("invalid stored metadata")]
     Encoding(#[from] serde_json::Error),
     #[error("no refresh is in progress")]
@@ -319,7 +321,59 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// Exposed so that a tool sharing a state directory with a running service can
 /// ask whether opening a store would migrate it, rather than finding out by
 /// having migrated it.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
+
+pub(crate) fn ensure_private_database_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if path != Path::new(":memory:")
+        && !path.as_os_str().is_empty()
+        && !path.to_string_lossy().starts_with("file:")
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "refusing symlinked database file",
+                    )
+                    .into());
+                }
+                if meta.permissions().mode() & 0o077 != 0 {
+                    // Tighten by path without opening and closing a descriptor,
+                    // which on POSIX releases SQLite's fcntl locks in this process.
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)
+                {
+                    Ok(_) => {}
+                    Err(race) if race.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let meta = std::fs::symlink_metadata(path)?;
+                        if meta.file_type().is_symlink() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "refusing symlinked database file",
+                            )
+                            .into());
+                        }
+                        if meta.permissions().mode() & 0o077 != 0 {
+                            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                        }
+                    }
+                    Err(other) => return Err(other.into()),
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
 /// The schema version a database is currently at, without opening or migrating it.
 pub fn schema_version(path: impl AsRef<Path>) -> Result<u32> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -393,6 +447,7 @@ impl Store {
                 gate,
             });
         }
+        ensure_private_database_file(path)?;
         let mut db = Connection::open(path)?;
         db.busy_timeout(BUSY_TIMEOUT)?;
         // A connection is held for the account's lifetime so that per-operation
@@ -1005,7 +1060,18 @@ impl Store {
             )
             .optional()?)
     }
-    pub fn set_health(&mut self, scope: &Scope, body: &str) -> Result<()> {
+    pub fn set_health(
+        &mut self,
+        scope: &Scope,
+        body: &str,
+        cancel: &cirrove_core::CancellationToken,
+    ) -> Result<()> {
+        // A queued write from a retired poll must not overwrite its successor.
+        // Check after admission so that a newer writer always publishes last.
+        let _write = hold(&self.gate);
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         self.db.execute("INSERT INTO health(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body",params![Self::key(scope)?,body])?;
         Ok(())
     }
@@ -2440,5 +2506,70 @@ mod tests {
         assert_eq!(db.node(&scope, &original.id).unwrap(), Some(backup));
         assert_eq!(db.node(&scope, &current.id).unwrap(), Some(current.clone()));
         assert_eq!(db.children(&scope, parent).unwrap(), Some(vec![current]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_creates_database_file_with_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("metadata.db");
+        let _store = Store::open(&path).unwrap();
+        let mode = std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "metadata.db must not grant group or world permissions (got {:o})",
+            mode & 0o777
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn second_store_open_preserves_sqlite_posix_locks_and_blocks_db_is_private() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("metadata.db");
+        let first = Store::open(&path).unwrap();
+        let ino = std::fs::symlink_metadata(&path).unwrap().ino();
+        let pid = std::process::id();
+        let has_posix_lock = || {
+            let needle_pid = format!(" {pid} ");
+            let needle_ino = format!(":{ino} ");
+            std::fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    line.contains("POSIX")
+                        && line.contains(&needle_pid)
+                        && line.contains(&needle_ino)
+                })
+        };
+        assert!(
+            has_posix_lock(),
+            "first Store::open must hold SQLite's WAL DMS POSIX lock on metadata.db"
+        );
+        let second = Store::open(&path).unwrap();
+        assert!(
+            has_posix_lock(),
+            "opening a second Store connection must not close a descriptor that drops SQLite's POSIX lock"
+        );
+        drop((second, first));
+
+        let blocks_path = temp.path().join("blocks.db");
+        let _blocks = crate::blocks::BlockIndex::open(&blocks_path).unwrap();
+        let blocks_mode = std::fs::symlink_metadata(&blocks_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            blocks_mode & 0o077,
+            0,
+            "blocks.db must also be owner-only (got {:o})",
+            blocks_mode & 0o777
+        );
     }
 }

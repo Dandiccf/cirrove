@@ -18,7 +18,7 @@ mod trash;
 pub use residency::quarantined_views;
 use residency::{LookupRefs, NamespaceViews};
 mod session;
-pub(crate) use lifecycle::WriteControl;
+pub(crate) use lifecycle::{AccessSelection, WriteControl};
 mod writeback;
 use crate::engine::Engine;
 use cirrove_core::{CancellationToken, Node, NodeKind, ProviderError, Scope};
@@ -91,6 +91,11 @@ pub(crate) fn is_trash_directory(name: &str) -> bool {
         || name
             .strip_prefix(".Trash-")
             .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()))
+}
+/// Match the mounted rename guard for a validated mount-relative destination.
+/// Only the first visible component can be the desktop's trash directory.
+pub fn inside_root_trash_path(path: &str) -> bool {
+    path.split('/').next().is_some_and(is_trash_directory)
 }
 /// Allocator trims performed since start. Three attempts at the trim condition
 /// failed because whether it fired could only be inferred from the memory it was
@@ -204,6 +209,30 @@ struct Inner {
     cancel: CancellationToken,
 }
 impl CloudFs {
+    #[cfg(test)]
+    pub(crate) async fn root_entry_visibility(&self, name: &str) -> anyhow::Result<[bool; 2]> {
+        let root = self.inner.view(1)?;
+        let child = self.inner.engine.child(&root.scope, &root.id, name).await?;
+        let lookup = self.inner.insert(&root, child).await.is_ok();
+        let listing = self
+            .inner
+            .listing(&root)
+            .await
+            .map_err(|e| std::io::Error::from_raw_os_error(e.code()))?;
+        let mut offset = 0;
+        loop {
+            listing.snapshot.ready(offset).await?;
+            let page = listing.snapshot.page(offset)?;
+            if page.is_empty() {
+                return Ok([lookup, false]);
+            }
+            if page.iter().any(|entry| entry.name == name) {
+                return Ok([lookup, true]);
+            }
+            offset += page.len() as u64;
+        }
+    }
+
     fn finish_handle(&self, handle: FileHandle, reply: ReplyEmpty) {
         let file = self
             .inner
@@ -660,13 +689,8 @@ impl Inner {
         let mut node = child;
         if let Some(target) = node.target.take() {
             Arc::make_mut(&mut scope).collection = target.collection.clone();
-            if ancestry
-                .iter()
-                .any(|v| v == &(target.collection.clone(), target.item.clone()))
-                || ancestry.len() > 128
-            {
-                return Err(ProviderError::Protocol("shortcut cycle or excessive depth"));
-            }
+            crate::engine::check_shortcut(&ancestry, &target)
+                .map_err(|_| ProviderError::Protocol("shortcut cycle or excessive depth"))?;
             Arc::make_mut(&mut alias).push((parent.scope.collection.clone(), node.id.clone()));
             node.id = target.item.clone();
             node.kind = target.kind.clone().unwrap_or(NodeKind::Folder);
@@ -755,6 +779,8 @@ impl Inner {
                 node = self.engine.node(&view.scope, &view.id).await?;
                 view.remember(&node, writable);
             }
+            crate::engine::check_link_target(&node)
+                .map_err(|_| ProviderError::Protocol("shortcut points to another shortcut"))?;
         }
         let key = Self::inode_key(&view, &node, writable)?;
         let db = self.engine.db.clone();
@@ -936,6 +962,10 @@ impl Inner {
                 *node = fresh;
             }
         }
+        // Omit unsupported cached chains without losing neighboring entries.
+        projected.retain(|(view, node)| {
+            !view.reference || crate::engine::check_link_target(node).is_ok()
+        });
         let keys = projected
             .iter()
             .map(|(view, node)| Self::inode_key(view, node, writable).map_err(|e| errno(&e)))
@@ -1331,8 +1361,14 @@ impl Filesystem for CloudFs {
                 }
                 inner.refuse_within_package(&parent)?;
                 inner.capture_ancestors(&parent).await?;
+                let check = writer.admit_creation(&inner, &parent).await?;
                 let node = writer
-                    .create_directory(parent.scope.as_ref().clone(), parent.id.to_string(), name)
+                    .create_directory(
+                        parent.scope.as_ref().clone(),
+                        parent.id.to_string(),
+                        name,
+                        check,
+                    )
                     .await
                     .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?;
                 let view = inner
@@ -1427,8 +1463,9 @@ impl Filesystem for CloudFs {
                 } else {
                     inner.refuse_within_package(&parent)?;
                     inner.capture_ancestors(&parent).await?;
+                    let check = writer.admit_creation(&inner, &parent).await?;
                     writer
-                        .create(parent.scope.as_ref().clone(), node)
+                        .create(parent.scope.as_ref().clone(), node, check)
                         .await
                         .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?
                 };
@@ -1570,9 +1607,16 @@ impl Filesystem for CloudFs {
                         inner.folder_move_cycle(&source, &destination)?;
                     }
                 }
-                let _lease = writer
-                    .lease(&parent.scope, &source.id, &inner.cancel)
-                    .await?;
+                // OneDrive checks the affected items before taking leases.
+                let _lease = if parent.scope.provider == cirrove_onedrive::PROVIDER_ID {
+                    None
+                } else {
+                    Some(
+                        writer
+                            .lease(&parent.scope, &source.id, &inner.cancel)
+                            .await?,
+                    )
+                };
                 if parent.id == destination.id && name == newname {
                     return if flags.contains(RenameFlags::RENAME_NOREPLACE) {
                         Err(Errno::EEXIST)
@@ -1649,11 +1693,11 @@ impl Filesystem for CloudFs {
                 }
                 let moved = writer
                     .relocate(
-                        &inner.engine,
+                        &inner,
                         parent.scope.as_ref().clone(),
                         source,
                         (parent.id.to_string(), name),
-                        destination.id.to_string(),
+                        &destination,
                         newname,
                     )
                     .await?;
@@ -1973,7 +2017,7 @@ impl Filesystem for CloudFs {
                 if writer.is_unlinked(&view.scope, &view.id)? {
                     return Err(Errno::ENOENT);
                 }
-                let _lease = writer.lease(&view.scope, &view.id, &inner.cancel).await?;
+                let _lease = writer.edit_lease(&inner, &view).await?;
                 let presented = view.clone();
                 let mut view = inner.document_archive(&view).await.map_err(|e| errno(&e))?;
                 let pathname = (!view.reference)
@@ -2089,6 +2133,9 @@ impl Filesystem for CloudFs {
 
             let result = async {
                 let lease = match &inner.writeback {
+                    Some(writer) if flags.0 & libc::O_ACCMODE != libc::O_RDONLY => {
+                        Some(writer.edit_lease(&inner, &view).await?)
+                    }
                     Some(writer) => Some(writer.lease(&view.scope, &view.id, &inner.cancel).await?),
                     None => None,
                 };

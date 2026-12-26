@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    io::ErrorKind,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -23,27 +21,7 @@ pub(crate) fn enabled(state: &Path) -> bool {
 }
 
 pub(crate) fn set_enabled(state: &Path, enabled: bool) -> anyhow::Result<()> {
-    cirrove_service::private_dir(state)?;
-    let path = state.join(PREFERENCE);
-    if enabled {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map(|_| ())
-            .or_else(|error| match error.kind() {
-                ErrorKind::AlreadyExists if self::enabled(state) => Ok(()),
-                _ => Err(error),
-            })?;
-    } else {
-        match fs::remove_file(path) {
-            Ok(()) => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
+    crate::preferences::set_marker(state, PREFERENCE, enabled)
 }
 
 #[derive(Default, Deserialize, Serialize)]

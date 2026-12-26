@@ -6,8 +6,11 @@ cloud operation. This is useful before deciding how to handle a conflict or an
 uncertain upload. It works through the account-neutral journal, including the
 experimental iCloud writer.
 
-Find the operation ID in `cirrove recent --label NAME --limit 200` (the `[save …]`
-value), then choose a new filename outside every Cirrove mount:
+Run `cirrove recent NAME --limit 200` and find the `[save …]` value under
+**Saved here** or **Saves that never reached the cloud**. Each section
+has its own limit. A refused conflict copy has its own ID. Check the
+name, byte count and state, and stop if the version is ambiguous.
+Choose a new filename outside every Cirrove mount.
 
 ```sh
 cirrove export-save --label NAME --operation SAVE_UUID \
@@ -40,8 +43,13 @@ unchanged. No automatic cleanup walks the destination directory.
 ## Desktop
 
 Expand an active account that offers local recovery and choose **Save a local copy…** under
-**Recover a saved version**. The picker lists eligible versions among the latest
-200 saves, identified by filename, generation number and byte length. Choose a
+**Recover a saved version**. The picker combines the latest 200 saves with
+up to 200 refused saves and shows each eligible operation once. Older
+services may omit identifiers for refused saves outside recent history.
+Check the filename, generation number and byte length. For names longer
+than 100 characters the picker shows the first and last 40 characters.
+Hover over the label to see the full entry. Stop if the version is
+ambiguous. Choose a
 new local destination; existing destinations are still refused even if the
 platform chooser offers replacement. The progress dialog can request **Stop**.
 Only a matching completed service receipt produces a success message. Missing
@@ -175,8 +183,9 @@ unfinished edits and validates the same exact receipt before reporting success.
   bytes; `export-working` handles retained working files in offline or explicit
   active mode. `Preparing`, acknowledged, discarded and resolved
   generations are refused. Selecting an older ID exports that older generation.
-- Active-account desktop selection is bounded to the latest 200 sealed saves;
-  active working-file metadata and the offline picker support further pages. The CLI can select an
+- Active-account desktop selection scans up to 200 recent sealed saves
+  and 200 refused saves. Active working-file metadata and the offline
+  picker support further pages. The CLI can select an
   older known operation ID. The export dialog monitors the current operation;
   after closing/restarting the app, use CLI jobs/status to inspect retained jobs.
   Export jobs are not shown as offline pinning downloads.

@@ -157,14 +157,13 @@ async fn exact_sha256(
 /// characterize stale HTTP ETag handling on run-owned files and folders. The
 /// tree and local evidence remain for review; no pre-existing item is changed.
 pub async fn google_create(state: &Path, label: &str) -> Result<()> {
-    let account = test_account(state, label)?;
+    let (account, _operation) = test_account(state, label)?;
     if !matches!(
         account.registration,
         cirrove_auth::AppRegistration::Google { .. }
     ) {
         bail!("this operation requires a Google Drive connection");
     }
-    let _operation = accounts::account_operation(state, &account.id)?;
     let _owner = accounts::account_lock(&state.join("accounts").join(&account.id))?;
     let run = uuid::Uuid::new_v4();
     let directory = state.join("write-checks").join(run.to_string());
@@ -717,14 +716,13 @@ pub async fn google_create(state: &Path, label: &str) -> Result<()> {
 /// by an earlier Google create-validation run. The file is renamed twice under
 /// preconditions and restored before success is reported.
 pub async fn google_v2_etag(state: &Path, label: &str, run: uuid::Uuid) -> Result<()> {
-    let account = test_account(state, label)?;
+    let (account, _operation) = test_account(state, label)?;
     if !matches!(
         account.registration,
         cirrove_auth::AppRegistration::Google { .. }
     ) {
         bail!("this operation requires a Google Drive connection");
     }
-    let _operation = accounts::account_operation(state, &account.id)?;
     let _owner = accounts::account_lock(&state.join("accounts").join(&account.id))?;
     let run_directory = state.join("write-checks").join(run.to_string());
     let evidence = File::open(run_directory.join("events.jsonl"))
@@ -817,14 +815,13 @@ pub async fn google_v2_etag(state: &Path, label: &str, run: uuid::Uuid) -> Resul
 /// Both the original name and deterministic original bytes are restored before
 /// success is reported.
 pub async fn google_v2_content(state: &Path, label: &str, run: uuid::Uuid) -> Result<()> {
-    let account = test_account(state, label)?;
+    let (account, _operation) = test_account(state, label)?;
     if !matches!(
         account.registration,
         cirrove_auth::AppRegistration::Google { .. }
     ) {
         bail!("this operation requires a Google Drive connection");
     }
-    let _operation = accounts::account_operation(state, &account.id)?;
     let _owner = accounts::account_lock(&state.join("accounts").join(&account.id))?;
     let run_directory = state.join("write-checks").join(run.to_string());
     let evidence = File::open(run_directory.join("events.jsonl"))
@@ -1350,9 +1347,12 @@ mod tests {
             base: None,
             working_file: None,
             session_key: None,
+            create_not_sent: false,
             transferred_bytes: bytes.len() as u64,
             retry_at: 0,
             failed_attempts: 0,
+            replacement_failure: None,
+            creation_failure: None,
             saved_at: 0,
         };
         verify_created(&provider, &record, &CancellationToken::new())

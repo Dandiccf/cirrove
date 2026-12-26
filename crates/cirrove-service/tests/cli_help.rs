@@ -73,6 +73,19 @@ fn every_command_the_help_lists_says_what_it_does() {
 }
 
 #[test]
+fn diagnose_explains_what_remains_visible() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args(["diagnose", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("connection labels"));
+    assert!(help.contains("free text"));
+    assert!(help.contains("before sharing"));
+}
+
+#[test]
 fn discard_stuck_is_the_one_that_abandons_changes_and_diagnose_is_not() {
     let text = help();
     let listed = commands(&text);
@@ -100,4 +113,22 @@ fn discard_stuck_is_the_one_that_abandons_changes_and_diagnose_is_not() {
         !diagnose.contains("abandon"),
         "diagnose must not claim to abandon anything; that is discard-stuck: {diagnose:?}"
     );
+}
+
+#[test]
+fn pin_help_explains_the_drive_boundary() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args(["pin", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let item = text
+        .split_once("--item <ITEM>")
+        .unwrap()
+        .1
+        .split("--recursive")
+        .next()
+        .unwrap();
+    assert!(item.contains("primary drive") && item.contains("--path"));
 }

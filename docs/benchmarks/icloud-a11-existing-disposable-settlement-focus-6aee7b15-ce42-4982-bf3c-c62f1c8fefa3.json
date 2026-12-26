@@ -1,0 +1,66 @@
+{
+  "HOLD_lifted": false,
+  "SQLITE_TMPDIR": "/home/dandiccf/Storage/ct/settledfocus-6aee7b15-ce42-4982-bf3c-c62f1c8fefa3",
+  "SQL_counts_established": false,
+  "TMPDIR": "/home/dandiccf/Storage/ct/settledfocus-6aee7b15-ce42-4982-bf3c-c62f1c8fefa3",
+  "active": false,
+  "active_measurement": false,
+  "adapter_SQL_opened": false,
+  "arms": [
+    "one read-only existing disposable diagnostic tree"
+  ],
+  "cleanup_reserve": 45,
+  "command": [
+    "/usr/bin/python3.14",
+    "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/observe_existing_disposable_once_v1.py"
+  ],
+  "corrections": [
+    {
+      "detail": "Correction: successful reduced diagnostic workflow recorded TypeError at every attempted database connection, including the first reader and count readers. The adapter positional parameter uri collided with keyword uri=True before its body; this run established no SQL counts, schema or unsettled-row evidence. Its success denotes diagnostic completion only, with zero settlement credit.",
+      "independent_audit": {
+        "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+        "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+        "size": 7598
+      },
+      "original_success_retained": true,
+      "prior_status": "closed_focused_disposable_read_only",
+      "scope": "independent_source_receipt_classification_c998_v1"
+    }
+  ],
+  "delivery_credit": false,
+  "driver": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/observe_existing_disposable_once_v1.py",
+    "sha256": "a528d8b286874d0e58d53c04d4094b607ccd4654439b07c1feed4c1cc924a1c8",
+    "size": 11795
+  },
+  "endpoint": "first sanitized admission refusal and per-account schema, integrity, terminal state, working shape and unfinished publication counts",
+  "first_admission": {
+    "category": "reader_exception",
+    "exception_type": "TypeError"
+  },
+  "gate488_closed": false,
+  "independent_focused_classification_audit": {
+    "path": "/home/dandiccf/Work/cirrove/.local-state/icloud-installed-candidate-next-build-plan-20261008-private-v1/installed-stop-mask-backup-clone-preparation-private-v1/registered-lazy-operation-lease-successor-private-v1/a11-disposable-settlement-diagnostic-private-v1/focused-existing-tree-private-v1/audit-independent-focused-disposable-terminal-v1.json",
+    "sha256": "4f801422d89387ed8bf0f44f127a8f61bcc66f30411280de095bf1efaa22c2a4",
+    "size": 7598
+  },
+  "no_original_or_backup_read": true,
+  "no_provider_or_service": true,
+  "no_recopy": true,
+  "original_failed_run": "5846231b-419f-4c5b-a6bd-b98015c61063",
+  "original_failed_whole_preserved": true,
+  "prediction": "At least one historical journal row fails strict settlement; sanitized exception types will distinguish reader DTO assumptions from retained-state refusals. No compatibility or installation success inferred.",
+  "python": {
+    "path": "/usr/bin/python3.14",
+    "sha256": "d78f9cf7178ecff09963551399855543c297f37ac207e626228bfe43cb26a70c",
+    "size": 14424
+  },
+  "question": "Which exact retained admission category and typed journal counts prevent a11 settlement?",
+  "run": "6aee7b15-ce42-4982-bf3c-c62f1c8fefa3",
+  "seconds": 120,
+  "settlement_credit": false,
+  "status": "closed_focused_adapter_TypeError_observation",
+  "success": true,
+  "terminal": "/home/dandiccf/Storage/ct/settledfocus-6aee7b15-ce42-4982-bf3c-c62f1c8fefa3/terminal-v1.json",
+  "version": 1
+}

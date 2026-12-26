@@ -1,0 +1,31 @@
+{
+  "run": "6be7348d-eec3-47df-98b5-3d66e18ddfef",
+  "question": "Does the merge of main README into the current experimental branch preserve all source validation and current visitor guidance?",
+  "prediction": "README-only consolidation should pass; runtime source is identical to cd3a280, without cloud or installed delivery credit.",
+  "endpoint": "Complete scripts/check.sh; all579 runtime pins unchanged; original handle reaped; no installation or provider calls.",
+  "source_HEAD": "cd3a2809b06d41dd0c3413e38350f0d2d2d97da6",
+  "merge_main_HEAD": "8a512dcf573896d7fa01fa29bc06edcb52796fd0",
+  "source_count": 579,
+  "readme_sha256": "866de7f1622c6dfda1242fa664a514ed3a54b67e17a63b9d5fa834ddafd3ff16",
+  "command": [
+    "scripts/check.sh"
+  ],
+  "script_sha256": "1d0fcb02913e55e014c83edf45189589ebd2177198f967ea1297bf036e57f501",
+  "driver_sha256": "43df83faf011cec55ea2d870d64d4912c38c7214ed3633c5073b6e10e22129e2",
+  "temporary_filesystem": "ext4",
+  "expected_duration_seconds": 900,
+  "maximum_duration_seconds": 1800,
+  "registered_unix": 1791535345.4958997,
+  "status": "registered_unstarted_superseded",
+  "other_compilers_absent": true,
+  "guest_off": true,
+  "host_daemon_changes": false,
+  "real_provider_calls": 0,
+  "active_window": false,
+  "gate488_closed": false,
+  "gate490_closed": false,
+  "full_iCloud_closed": false,
+  "dispatch_occurred": false,
+  "closed_unix": 1791535403.7071857,
+  "reason": "Combine README merge and newly identified interrupted-sign-in explicit preference correction in one later complete check; this registered group never dispatched."
+}

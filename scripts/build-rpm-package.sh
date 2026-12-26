@@ -8,13 +8,22 @@
 # packaging/rpm/cirrove.spec on why cargo is not a BuildRequires.
 #
 # Usage: scripts/build-rpm-package.sh [output-dir]   default: target/rpm/
+#        scripts/build-rpm-package.sh --offline-srpm NEW_OUTPUT_DIR
+# The latter stages sources for a network-isolated rebuild. Preparing the
+# vendor archive needs a populated registry cache or access to crates.io.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+offline=false
+if [[ ${1:-} == --offline-srpm ]]; then
+  offline=true
+  shift
+  [[ $# == 1 ]] || { echo "provide a new SRPM output directory" >&2; exit 2; }
+fi
 out=${1:-$repo/target/rpm}
 
 if ! git -C "$repo" diff --quiet HEAD -- . ':!target'; then
-  echo "note: the working copy has uncommitted changes; the package is built from HEAD, not from them" >&2
+  echo "note: the working copy has uncommitted changes; using sources from HEAD and the working tree spec" >&2
 fi
 for tool in rpmbuild cargo; do
   command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 1; }
@@ -29,11 +38,39 @@ else
   ver="$base"
 fi
 
-top="$out/rpmbuild"
-rm -rf "$top"
+if $offline; then
+  mkdir -- "$out"
+else
+  mkdir -p -- "$out"
+fi
+out=$(realpath "$out")
+top=$(mktemp -d "$out/rpmbuild.XXXXXXXX")
 mkdir -p "$top"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
-git -C "$repo" archive --format=tar.gz --prefix="cirrove-$ver/" -o "$top/SOURCES/cirrove-$ver.tar.gz" HEAD
-sed "s/^Version:.*/Version:        $ver/" "$repo/packaging/rpm/cirrove.spec" > "$top/SPECS/cirrove.spec"
+source_archive="$top/SOURCES/cirrove-$ver.tar.gz"
+git -C "$repo" archive --format=tar.gz --prefix="cirrove-$ver/" -o "$source_archive" HEAD
+{
+  if $offline; then echo '%global cirrove_offline 1'; fi
+  sed "s/^Version:.*/Version:        $ver/" "$repo/packaging/rpm/cirrove.spec"
+} > "$top/SPECS/cirrove.spec"
+
+if $offline; then
+  # Read the manifests and the lockfile from the same commit as Source0.
+  # Keep the existing vendor/srp path dependency in Source0 unchanged.
+  (
+    cd "$top"
+    tar -xzf "$source_archive"
+    cd "cirrove-$ver"
+    mkdir -p .cargo
+    cargo vendor --locked --versioned-dirs vendor-crates > .cargo/config.toml
+    CARGO_HOME="$top/empty-cargo" cargo metadata --format-version 1 --frozen >/dev/null
+    tar --sort=name --mtime="@$(git -C "$repo" show -s --format=%ct HEAD)" \
+      --owner=0 --group=0 --numeric-owner -cf - vendor-crates .cargo/config.toml |
+      gzip -n > "$top/SOURCES/cirrove-$ver-vendor.tar.gz"
+  )
+  rpmbuild -bs --define "_topdir $top" "$top/SPECS/cirrove.spec"
+  cp "$top"/SRPMS/*.src.rpm "$out/"
+  exit 0
+fi
 
 rpmbuild -bb --define "_topdir $top" "$top/SPECS/cirrove.spec"
 

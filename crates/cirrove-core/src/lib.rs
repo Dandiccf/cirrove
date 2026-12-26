@@ -242,9 +242,181 @@ impl std::fmt::Display for NameProblem {
     }
 }
 
+/// Strongest directly identified sharing role. Never an operation grant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectRole {
+    #[default]
+    Unknown,
+    Read,
+    Write,
+    Owner,
+}
+
+/// Page counts for completed permission listings only. No grant or cursor data.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PermissionPages {
+    /// True only when the complete listing returned no entries at all.
+    /// Older services omit this observation. It never establishes denial.
+    #[serde(default, skip_serializing_if = "not")]
+    pub empty: bool,
+    /// A site group appeared in the listing. This says nothing about membership.
+    #[serde(default, skip_serializing_if = "not")]
+    pub site_groups: bool,
+    pub initial: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<usize>,
+}
+
+/// Evidence about the strongest current role for the named principal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirectGrant {
+    /// A users-scoped edit link lists this account. Never a direct grant.
+    pub named_edit_link: bool,
+    pub named_edit_link_expires_ms: Option<i64>,
+    pub permission_pages: Option<PermissionPages>,
+    pub role: DirectRole,
+    /// At least one matching grant for this role names an ancestor.
+    /// False leaves inheritance unknown.
+    pub inheritance_reported: bool,
+    /// Unix milliseconds for this role and inheritance marker, when finite.
+    pub expires_ms: Option<i64>,
+}
+
+/// Membership evidence only. Keep it separate from a direct grant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupGrant {
+    pub role: DirectRole,
+    /// The confirmed grant selected for this role and expiry names an ancestor.
+    pub inheritance_reported: bool,
+    pub expires_ms: Option<i64>,
+}
+
+/// Optional follow-up for one permissions listing. Dropping this without
+/// polling it must not start a directory request or expose group IDs.
+pub type GroupLookup =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<GroupGrant, ProviderError>> + Send>>;
+
+/// Document policy only. A positive flag never establishes a user's permission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetentionSettings {
+    pub delete_allowed: Option<bool>,
+    pub content_update_allowed: Option<bool>,
+    pub metadata_update_allowed: Option<bool>,
+    /// Retention record status is independent of document checkout.
+    pub record_locked: Option<bool>,
+}
+
+/// Publication observed on the selected item. Keep the principal private.
+/// A matching checkout alone never establishes permission to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutState {
+    Unknown,
+    Published,
+    CheckedOut { holder_matches: bool },
+}
+
+/// Current user's SharePoint list rights. Positive bits never override
+/// mount policy, checkout, retention or an operation-specific refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRights {
+    pub add: bool,
+    pub edit: bool,
+    pub delete: bool,
+}
+
+/// Transient observations from the same item metadata response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemAccessState {
+    /// SharePoint identified a list but returned neither a local item ID
+    /// nor a list entry. This observation is never a grant or a denial.
+    pub list_without_item: bool,
+    pub item_rights: Option<ItemRights>,
+    pub checkout: CheckoutState,
+    pub pending_content_update: bool,
+}
+
 /// Read-only filesystem operations, deliberately separate from change feeds.
 #[async_trait]
 pub trait ReadProvider: MetadataProvider {
+    /// Fresh metadata and any reported checkout state from the same observation.
+    /// Only for an explicit inquiry or write preflight, never a browsing request.
+    /// Compare any reported file tenant with the selected account.
+    async fn access_metadata(
+        &self,
+        scope: &Scope,
+        item: &str,
+        _tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Node, ItemAccessState), ProviderError> {
+        Ok((
+            self.node(scope, item, cancel).await?,
+            ItemAccessState {
+                list_without_item: false,
+                item_rights: None,
+                checkout: CheckoutState::Unknown,
+                pending_content_update: false,
+            },
+        ))
+    }
+
+    /// Explicit item inquiry or write preflight only. Never for ordinary reads or listings.
+    async fn item_retention(
+        &self,
+        _scope: &Scope,
+        _item: &str,
+        _tenant: &str,
+        _cancel: &CancellationToken,
+    ) -> Result<RetentionSettings, ProviderError> {
+        Ok(RetentionSettings::default())
+    }
+
+    /// Explicit user inquiry only. Do not query per entry during listing or badge rendering.
+    /// Exclude grants expiring at or before valid_through, even if they are
+    /// valid at lookup time. Revocation can still happen at any time.
+    /// Match any reported user tenant against the signed-in tenant.
+    async fn direct_item_role(
+        &self,
+        _scope: &Scope,
+        _item: &str,
+        _user: &str,
+        _tenant: &str,
+        _valid_through: std::time::SystemTime,
+        _cancel: &CancellationToken,
+    ) -> Result<DirectGrant, ProviderError> {
+        Ok(DirectGrant::default())
+    }
+
+    /// Collect both kinds of evidence from the same listing. An optional
+    /// membership check can run later under the caller's remaining budget.
+    async fn item_roles_with_groups(
+        &self,
+        scope: &Scope,
+        item: &str,
+        user: &str,
+        tenant: &str,
+        valid_through: std::time::SystemTime,
+        cancel: &CancellationToken,
+    ) -> Result<(DirectGrant, Option<GroupLookup>), ProviderError> {
+        let direct = self
+            .direct_item_role(scope, item, user, tenant, valid_through, cancel)
+            .await?;
+        Ok((direct, None))
+    }
+
+    /// Optional group evidence for an explicit diagnostic. Never an operation grant.
+    async fn diagnose_group_role(
+        &self,
+        _scope: &Scope,
+        _item: &str,
+        _tenant: &str,
+        _valid_through: std::time::SystemTime,
+        _cancel: &CancellationToken,
+    ) -> Result<GroupGrant, ProviderError> {
+        Ok(GroupGrant::default())
+    }
+
     /// Resolve one selected native-document export archive, if supported. This
     /// may perform bounded content reads and semantic validation; never call it
     /// for menu rendering or while holding a journal/filesystem lock. None means

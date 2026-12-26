@@ -1,0 +1,29 @@
+{
+  "question": "Does the real tray respect display preferences without account events, through restarts and with multiple accounts?",
+  "arms": [
+    "v0.5.0 release build A negative control",
+    "development executable with activity settings"
+  ],
+  "prediction": "The control will lack the count. The new tray should survive four process starts and 48 transitions without revealing a hidden synthetic name or losing either recovery action.",
+  "endpoint": "Private session bus and two synthetic accounts with distinct activity counts. Inspect D-Bus layout, revision, tooltip and recovery entries. Each transition must refresh within four seconds.",
+  "command": "/usr/bin/python3 scripts/test-tray-activity-session.py PATH_TO_TRAY",
+  "binary_sha256": {
+    ".local-build/repro-050-dec22/a/target/release/cirrove-tray": "708884eec4fa664bb3b9b29a47022104baf143c4e180fe806ac3d1770fffd637",
+    ".local-build/m5-051/debug/cirrove-tray": "2d473d4fa1c456d35087b870bf2bee12ee57caba88f2b40bdf62b2f3090277a6",
+    "scripts/test-tray-activity-session.py": "6e796c7e7a145cdcd436ad71638a2fa260a7afbe60c2e6b31b82e916c46f42d6"
+  },
+  "TMPDIR": ".local-build/tray-session-tmp-dec22",
+  "SQLITE_TMPDIR": ".local-build/tray-session-tmp-dec22",
+  "filesystem": "btrfs",
+  "expected_duration_seconds": 180,
+  "active_measurement": false,
+  "state": "finished",
+  "registered_before_run": true,
+  "initial_results": "v0.5.0 timed out waiting for the first visible layout and counts. Development passed 4 starts and 48 transitions but dbus-python reported invalid item introspection XML and continued with inferred types.",
+  "followup": {
+    "prediction": "Parsing both D-Bus objects strictly should fail on the original item and pass after removing double hyphens from its generated XML comment. Repeat the same activity endpoints.",
+    "script_sha256": "c0402f6992a004af7151f71c2aa0e70581d683dbfdda61f146d1b18f37ad07e0",
+    "binary_sha256": "53ac0621d0b5d80a93c6cbe8e4a6bbc6a2123492a679a0a01b3752206e4a3758",
+    "result": "Before the correction ElementTree rejected line 90 column 23. Afterwards both objects parsed on all four process starts and all 48 visibility transitions passed within the per-step deadline. No shell, real provider or long-running soak was involved."
+  }
+}

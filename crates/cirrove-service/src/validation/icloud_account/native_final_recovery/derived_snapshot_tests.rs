@@ -427,7 +427,7 @@ async fn native_snapshot_real_tls_checkpoint_restores_on_distinct_copy_without_r
     );
     for (relative, version) in [
         ("journal/uploads.db", crate::journal::JOURNAL_SCHEMA),
-        ("metadata.db", 8u32),
+        ("metadata.db", cirrove_store::SCHEMA_VERSION),
     ] {
         let db = rusqlite::Connection::open_with_flags(
             derived.join("accounts").join(&account.id).join(relative),

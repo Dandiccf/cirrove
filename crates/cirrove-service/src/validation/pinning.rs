@@ -75,8 +75,7 @@ async fn place(
 }
 
 pub async fn onedrive_pinning(state: &Path, label: &str) -> Result<()> {
-    let account = test_account(state, label)?;
-    let _operation = accounts::account_operation(state, &account.id)?;
+    let (account, _operation) = test_account(state, label)?;
     let _owner = accounts::account_lock(&state.join("accounts").join(&account.id))?;
     let run = uuid::Uuid::new_v4();
     let directory = state.join("pinning-checks").join(run.to_string());

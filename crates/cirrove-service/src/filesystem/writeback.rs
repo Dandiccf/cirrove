@@ -1,6 +1,7 @@
 //! Experimental local edit projection. Network hydration never holds the journal
 //! or namespace mutex. Ordinary daemon mounts do not construct this layer yet.
 mod admission;
+use admission::{RequiredRight, WriteAdmission};
 mod ancestry;
 mod handoff;
 mod native_abandon;
@@ -406,6 +407,24 @@ impl Writeback {
             .cloned()
             .ok_or(Errno::EIO)
     }
+    pub(super) async fn failed_creation_permission(
+        &self,
+        scope: Scope,
+        parent: String,
+    ) -> Result<bool> {
+        self.local(move |journal| journal.failed_creation_permission(&scope, &parent))
+            .await
+    }
+
+    pub(super) async fn pending_item_changes(&self, scope: Scope, item: String) -> Result<bool> {
+        self.local(move |journal| journal.pending_item_changes(&scope, &item))
+            .await
+    }
+
+    pub(super) fn visible_frontier(&self) -> Result<u64> {
+        Ok(self.projection.lock().map_err(|_| Errno::EIO)?.frontier)
+    }
+
     pub async fn refresh_operation(&self, _id: Uuid) -> Result<()> {
         // The operation is a wake hint. Its receipt can change several objects,
         // and a later replacement may already have transferred their bindings.
@@ -447,9 +466,15 @@ impl Writeback {
         scope: Scope,
         parent: String,
         name: String,
+        admission: Option<WriteAdmission>,
     ) -> Result<Node> {
         let object = self
-            .local(move |j| j.create_namespace_directory(scope, parent, name))
+            .local(move |j| {
+                if let Some(check) = admission {
+                    check.recheck(j)?;
+                }
+                j.create_namespace_directory(scope, parent, name)
+            })
             .await?;
         self.refresh_projection().await?;
         self.wake.notify_waiters();
@@ -566,7 +591,7 @@ impl Writeback {
     pub async fn stuck_changes_named(
         &self,
         limit: usize,
-    ) -> Result<Vec<crate::recent::StuckChange>> {
+    ) -> Result<Vec<(cirrove_core::Scope, crate::recent::StuckChange)>> {
         use cirrove_core::mutation::MutationIntent;
         let records = self.local(move |j| j.stuck_mutation_list(limit)).await?;
         Ok(records
@@ -593,16 +618,24 @@ impl Writeback {
                         Some(before.id.clone()),
                     ),
                 };
-                crate::recent::StuckChange {
-                    what: what.to_owned(),
-                    name,
-                    // The caller resolves this against the index; the id is
-                    // carried in `path` only so it has something to resolve.
-                    path: id,
-                    state: format!("{:?}", record.state).to_ascii_lowercase(),
-                    // Filled in by the caller, which has the index.
-                    instead: None,
-                }
+                (
+                    record.request.scope,
+                    crate::recent::StuckChange {
+                        replacement_failure: None,
+                        creation_failure: None,
+                        operation: None,
+                        sequence: None,
+                        size: None,
+                        what: what.to_owned(),
+                        name,
+                        // The caller resolves this against the index; the id is
+                        // carried in `path` only so it has something to resolve.
+                        path: id,
+                        state: format!("{:?}", record.state).to_ascii_lowercase(),
+                        // Filled in by the caller, which has the index.
+                        instead: None,
+                    },
+                )
             })
             .collect())
     }
@@ -616,7 +649,7 @@ impl Writeback {
     pub async fn failed_uploads_named(
         &self,
         limit: usize,
-    ) -> Result<Vec<crate::recent::StuckChange>> {
+    ) -> Result<Vec<(cirrove_core::Scope, crate::recent::StuckChange)>> {
         use cirrove_core::upload::UploadIntent;
         let records = self.local(move |j| j.failed_upload_list(limit)).await?;
         Ok(records
@@ -628,14 +661,22 @@ impl Writeback {
                         ("save", String::new(), Some(item.clone()))
                     }
                 };
-                crate::recent::StuckChange {
-                    what: what.to_owned(),
-                    name,
-                    path: id,
-                    state: format!("{:?}", record.state).to_ascii_lowercase(),
-                    // Filled in by the caller, which has the index.
-                    instead: None,
-                }
+                (
+                    record.scope,
+                    crate::recent::StuckChange {
+                        replacement_failure: record.replacement_failure,
+                        creation_failure: record.creation_failure,
+                        operation: Some(record.id),
+                        sequence: Some(record.sequence),
+                        size: Some(record.size),
+                        what: what.to_owned(),
+                        name,
+                        path: id,
+                        state: format!("{:?}", record.state).to_ascii_lowercase(),
+                        // Filled in by the caller, which has the index.
+                        instead: None,
+                    },
+                )
             })
             .collect())
     }
@@ -674,24 +715,32 @@ impl Writeback {
     /// caller needs to name the copy. A create already knows its parent and
     /// name; a replace knows only the item it was acting on, and the caller is
     /// the one with an index to resolve that against.
-    pub async fn keep_both_plans(&self, limit: usize) -> Result<Vec<crate::recent::SavePlan>> {
+    pub async fn keep_both_plans(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(cirrove_core::Scope, crate::recent::SavePlan)>> {
         use cirrove_core::upload::UploadIntent;
         let records = self.local(move |j| j.failed_upload_list(limit)).await?;
         Ok(records
             .into_iter()
-            .map(|record| match record.intent {
-                UploadIntent::Create { parent, name } => crate::recent::SavePlan {
-                    id: record.id,
-                    item: None,
-                    parent: Some(parent),
-                    name: Some(name),
-                },
-                UploadIntent::Replace { item, .. } => crate::recent::SavePlan {
-                    id: record.id,
-                    item: Some(item),
-                    parent: None,
-                    name: None,
-                },
+            .map(|record| {
+                (
+                    record.scope,
+                    match record.intent {
+                        UploadIntent::Create { parent, name } => crate::recent::SavePlan {
+                            id: record.id,
+                            item: None,
+                            parent: Some(parent),
+                            name: Some(name),
+                        },
+                        UploadIntent::Replace { item, .. } => crate::recent::SavePlan {
+                            id: record.id,
+                            item: Some(item),
+                            parent: None,
+                            name: None,
+                        },
+                    },
+                )
             })
             .collect())
     }
@@ -715,7 +764,10 @@ impl Writeback {
         self.wake.notify_waiters();
         Ok(kept)
     }
-    pub async fn recent_local(&self, limit: usize) -> Result<Vec<crate::recent::LocalChange>> {
+    pub async fn recent_local(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(cirrove_core::Scope, crate::recent::LocalChange)>> {
         let records = self
             .local(move |j| j.recent_uploads(limit.min(200) as u32))
             .await?;
@@ -728,18 +780,23 @@ impl Writeback {
                         (item.clone(), Some(item.clone()))
                     }
                 };
-                crate::recent::LocalChange {
-                    operation: Some(record.id),
-                    sequence: record.sequence,
-                    name,
-                    item,
-                    state: format!("{:?}", record.state).to_ascii_lowercase(),
-                    size: record.size,
-                    // Zero is a record from before the journal had a time, and
-                    // that is not the same as having been saved in 1970.
-                    saved_at: (record.saved_at > 0).then_some(record.saved_at),
-                    transferred: record.transferred_bytes,
-                }
+                (
+                    record.scope,
+                    crate::recent::LocalChange {
+                        operation: Some(record.id),
+                        sequence: record.sequence,
+                        name,
+                        item,
+                        state: format!("{:?}", record.state).to_ascii_lowercase(),
+                        size: record.size,
+                        // Zero is a record from before the journal had a time, and
+                        // that is not the same as having been saved in 1970.
+                        saved_at: (record.saved_at > 0).then_some(record.saved_at),
+                        transferred: record.transferred_bytes,
+                        replacement_failure: record.replacement_failure,
+                        creation_failure: record.creation_failure,
+                    },
+                )
             })
             .collect())
     }
@@ -901,14 +958,34 @@ impl Writeback {
     }
     pub async fn relocate(
         &self,
-        engine: &Engine,
+        inner: &Inner,
         scope: Scope,
         node: Node,
         source: (String, String),
-        parent: String,
+        destination: &View,
         name: String,
     ) -> Result<Node> {
+        let engine = &inner.engine;
+        let parent = destination.id.to_string();
         let (source_parent, source_name) = source;
+        let moving = parent != source_parent;
+        let source_check = self
+            .check_right(inner, &scope, &node.id, &node.kind, RequiredRight::Relocate)
+            .await?;
+        let destination_check = if moving
+            || source_check
+                .as_ref()
+                .is_some_and(|check| check.check_rename_parent)
+        {
+            self.admit_creation(inner, destination).await?
+        } else {
+            None
+        };
+        let _lease = if scope.provider == cirrove_onedrive::PROVIDER_ID {
+            Some(self.lease(&scope, &node.id, &inner.cancel).await?)
+        } else {
+            None
+        };
         let admission = self
             .admit_write(engine, &scope, &node, &engine.cancel)
             .await?;
@@ -920,6 +997,12 @@ impl Writeback {
             .local(move |j| {
                 if source_cancel.is_cancelled() {
                     return Err(JournalError::Stale);
+                }
+                if let Some(check) = source_check {
+                    check.recheck(j)?;
+                }
+                if let Some(check) = destination_check {
+                    check.recheck(j)?;
                 }
                 admission.recheck(j)?;
                 Self::recheck_folder_source(j, folder_snapshot.as_ref())?;
@@ -1119,9 +1202,19 @@ impl Writeback {
         };
         Ok(working)
     }
-    pub async fn create(&self, scope: Scope, node: Node) -> Result<WorkingFile> {
+    pub async fn create(
+        &self,
+        scope: Scope,
+        node: Node,
+        admission: Option<WriteAdmission>,
+    ) -> Result<WorkingFile> {
         let record = self
-            .local(move |j| j.create_working(scope, node, true, &b""[..]))
+            .local(move |j| {
+                if let Some(check) = admission {
+                    check.recheck(j)?;
+                }
+                j.create_working(scope, node, true, &b""[..])
+            })
             .await?;
         self.publish(record).await
     }
@@ -1220,10 +1313,10 @@ mod tests {
         };
         let recent = writeback.recent_local(8).await.expect("recent");
         assert_eq!(
-            recent.iter().map(|r| r.sequence).collect::<Vec<_>>(),
+            recent.iter().map(|(_, r)| r.sequence).collect::<Vec<_>>(),
             (995..=1002).rev().collect::<Vec<_>>()
         );
-        assert_eq!(recent[0].operation, Some(row.id));
+        assert_eq!(recent[0].1.operation, Some(row.id));
         assert_eq!(
             writeback
                 .recent_local(usize::MAX)

@@ -80,9 +80,12 @@ impl UploadJournal {
             base: order.base,
             working_file: None,
             session_key: None,
+            create_not_sent: false,
             transferred_bytes: 0,
             retry_at: 0,
             failed_attempts: 0,
+            replacement_failure: None,
+            creation_failure: None,
         };
         let preparation = UploadPreparation {
             operation: record.id,

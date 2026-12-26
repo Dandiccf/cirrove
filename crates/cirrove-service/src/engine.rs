@@ -6,6 +6,46 @@ mod native_import;
 mod native_trash;
 mod package_sources;
 
+// All components belong to the same account. Keep the drive in the key
+// because different drives can use the same item ID.
+pub(crate) fn check_shortcut(
+    parents: &[(String, String)],
+    target: &cirrove_core::RemoteRef,
+) -> std::io::Result<()> {
+    if parents.len() > 128
+        || parents
+            .iter()
+            .any(|(drive, item)| drive == &target.collection && item == &target.item)
+    {
+        return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    Ok(())
+}
+
+// Projection follows one link per path component. Never substitute an
+// intermediate link's grants for the permissions on its ultimate target.
+pub(crate) fn check_link_target(node: &Node) -> std::io::Result<()> {
+    if node.target.is_some() || node.kind == cirrove_core::NodeKind::Shortcut {
+        return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    Ok(())
+}
+
+pub(crate) fn remember_parent(parents: &mut Vec<(String, String)>, scope: &Scope, node: &Node) {
+    // One entry beyond the limit suffices to refuse any later shortcut.
+    if parents.len() <= 128 {
+        parents.push((scope.collection.clone(), node.id.clone()));
+    }
+}
+
+fn recorded_pin_scope(pin: &cirrove_store::pins::Pin, primary: &Scope) -> Option<Scope> {
+    let scope: Scope = serde_json::from_str(&pin.scope).ok()?;
+    (scope.account == primary.account
+        && scope.provider == primary.provider
+        && !scope.collection.is_empty())
+    .then_some(scope)
+}
+
 /// An item's mount-relative path, by walking parents up to the drive root.
 ///
 /// `None` rather than a partial answer: an item whose chain of parents is not
@@ -17,14 +57,14 @@ mod package_sources;
 fn relative_path(
     store: &Store,
     scope: &cirrove_core::Scope,
-    root: &str,
+    root: Option<&str>,
     item: &str,
 ) -> Option<String> {
     const DEEPER_THAN_ANY_REAL_DRIVE: usize = 128;
     let mut parts: Vec<String> = Vec::new();
     let mut id = item.to_string();
     for _ in 0..DEEPER_THAN_ANY_REAL_DRIVE {
-        if id == root {
+        if Some(id.as_str()) == root {
             parts.reverse();
             return Some(parts.join("/"));
         }
@@ -53,6 +93,8 @@ mod deadlines;
 mod deletion;
 #[cfg(test)]
 mod discovery;
+#[cfg(test)]
+pub(crate) mod onedrive_scope;
 #[cfg(test)]
 mod packages;
 #[cfg(test)]
@@ -92,6 +134,9 @@ const DISCOVERY_RETRY_LIMIT: Duration = Duration::from_secs(60);
 /// What one pin reserved and what it has actually kept.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PinStatus {
+    /// Empty for older daemons. Never infer the primary drive in that case.
+    #[serde(default)]
+    pub collection: String,
     pub item: String,
     /// Where the item is in the drive, mount-relative, so a person can be shown
     /// what is kept instead of a provider id. `None` when the chain of parents
@@ -103,7 +148,7 @@ pub struct PinStatus {
     pub recursive: bool,
     /// Claimed from the cache budget when the pin was made.
     pub reserved: u64,
-    /// Bytes of this pin's blocks present in the cache right now.
+    /// Bytes of protected blocks on disk, excluding superseded direct file revisions.
     pub resident: u64,
     /// How many blocks the pin owns, so a caller can tell "nothing fetched yet"
     /// from "nothing to fetch".
@@ -210,7 +255,17 @@ pub struct FeedHealth {
     #[serde(default)]
     pub notifications: NotificationState,
 }
+impl FeedHealth {
+    fn begin_poll(&mut self) -> String {
+        // The temporary indexing state must not hide a prior outage from
+        // the transition log when this poll completes.
+        self.retry_at = None;
+        std::mem::replace(&mut self.state, "indexing".into())
+    }
+}
+
 struct Feed {
+    health: Option<FeedHealth>,
     cancel: CancellationToken,
     hints: watch::Receiver<ChangeHint>,
 }
@@ -223,7 +278,8 @@ fn now() -> u64 {
 /// A folder pin that has been walked and reserved, with the fetching left.
 struct PlannedPin {
     files: Vec<Node>,
-    bytes: u64,
+    logical: u64,
+    reserved: u64,
     complete: bool,
 }
 /// What a fetch managed to keep, and whether it was stopped rather than done.
@@ -232,6 +288,8 @@ struct KeptOffline {
     stopped: bool,
 }
 pub struct Engine {
+    /// Correlates access inquiries across a single running account lifetime.
+    pub(crate) instance: uuid::Uuid,
     icloud_write_staging_budget: Option<cirrove_icloud::ICloudWriteStagingBudget>,
     pub account: Account,
     pub db: PathBuf,
@@ -242,8 +300,10 @@ pub struct Engine {
     pub cancel: CancellationToken,
     pub changed: ChangeNotifications,
     feeds: RwLock<HashMap<String, Feed>>,
-    health: RwLock<HashMap<String, FeedHealth>>,
     directories: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
+    // Both aliases of one folder must share a single reservation owner.
+    // The job holds a lifetime token, never the map lock, during network I/O.
+    pin_fetches: StdMutex<HashMap<(Scope, String), Weak<()>>>,
     package_rechecks: StdMutex<HashSet<String>>,
     package_source_failures: StdMutex<HashMap<String, [u8; 32]>>,
     tasks: TaskTracker,
@@ -339,6 +399,7 @@ impl Engine {
         })
         .await??;
         Ok(Arc::new(Self {
+            instance: uuid::Uuid::new_v4(),
             icloud_write_staging_budget: matches!(
                 account.registration,
                 cirrove_auth::AppRegistration::ICloud
@@ -353,8 +414,8 @@ impl Engine {
             cancel: CancellationToken::new(),
             changed: ChangeNotifications::default(),
             feeds: RwLock::new(HashMap::new()),
-            health: RwLock::new(HashMap::new()),
             directories: StdMutex::new(HashMap::new()),
+            pin_fetches: StdMutex::new(HashMap::new()),
             package_rechecks: StdMutex::new(HashSet::new()),
             package_source_failures: StdMutex::new(HashMap::new()),
             tasks: TaskTracker::new(),
@@ -375,15 +436,19 @@ impl Engine {
             recovery_test_hooks: Arc::new(crate::recovery::RecoveryTestHooks::default()),
         }))
     }
-    /// Read one indexed display name through the already-owned metadata connection.
+    /// Read one indexed item through the already-owned metadata connection.
     /// Recovery must not invoke the normal node lookup, which can fetch remotely.
-    pub(crate) fn cached_recovery_name(&self, scope: &Scope, item: &str) -> Result<Option<String>> {
+    pub(crate) fn cached_recovery_node(&self, scope: &Scope, item: &str) -> Result<Option<Node>> {
+        self.check_scope(scope)?;
         let store = self
             ._keeper
             .lock()
             .map_err(|_| anyhow::anyhow!("local metadata unavailable"))?;
-        Ok(store
-            .node(scope, item)?
+        Ok(store.node(scope, item)?)
+    }
+    pub(crate) fn cached_recovery_name(&self, scope: &Scope, item: &str) -> Result<Option<String>> {
+        Ok(self
+            .cached_recovery_node(scope, item)?
             .map(|node| node.name)
             .filter(|name| !name.is_empty()))
     }
@@ -478,6 +543,15 @@ impl Engine {
             collection: collection.into(),
         }
     }
+    // Local lookups and reservations may never reach the provider. Check
+    // ownership here without restricting this account's linked drives.
+    pub(crate) fn check_scope(&self, scope: &Scope) -> Result<(), ProviderError> {
+        if scope.account != self.account.id || scope.provider != self.provider.provider_id() {
+            return Err(ProviderError::Protocol("provider/account mismatch"));
+        }
+        Ok(())
+    }
+
     /// Publish what pinning currently claims to the cache.
     ///
     /// The cache holds no database handle, so the two are kept in step here
@@ -511,7 +585,13 @@ impl Engine {
         let headroom = (self.account.cache_bytes / 10)
             .max(8 * crate::content::BLOCK_SIZE as u64)
             .min(self.account.cache_bytes);
-        self.account.cache_bytes.saturating_sub(headroom)
+        // The stream window already owns part of that headroom. Even
+        // with staging full, one ordinary block and its digest must fit.
+        let block = crate::content::stored_bytes(u64::from(crate::content::BLOCK_SIZE));
+        self.account
+            .cache_bytes
+            .saturating_sub(headroom)
+            .min(self.cache.block_capacity().saturating_sub(block))
     }
     /// Record a pin and put it into effect. Refusals are returned, not raised:
     /// a budget that cannot hold the request is an answer for the caller, not a
@@ -524,6 +604,7 @@ impl Engine {
         reserved: u64,
     ) -> Result<std::result::Result<cirrove_store::pins::Pin, cirrove_store::pins::PinRefusal>>
     {
+        self.check_scope(&scope)?;
         let db = self.db.clone();
         let budget = self.pinnable_budget();
         let key = serde_json::to_string(&scope).unwrap_or_default();
@@ -577,8 +658,9 @@ impl Engine {
         files: &[Node],
         progress: Option<&crate::jobs::JobHandle>,
     ) -> Result<KeptOffline> {
+        self.check_scope(scope)?;
         let cancel = progress.map_or(&self.cancel, |job| &job.cancel);
-        let mut keys: Vec<String> = Vec::new();
+        let mut pending = Vec::new();
         let (mut files_done, mut bytes_done) = (0u64, 0u64);
         let mut failure = None;
         'files: for file in files {
@@ -588,24 +670,24 @@ impl Engine {
                     break 'files;
                 }
                 let length = (file.size - start).min(crate::content::BLOCK_SIZE as u64) as u32;
-                if let Err(error) = self
+                match self
                     .cache
-                    .read(self.provider.as_ref(), scope, file, start, length, cancel)
+                    .keep_block(self.provider.as_ref(), scope, file, start, cancel)
                     .await
                 {
-                    failure = Some(error);
-                    break 'files;
+                    Ok(block) => pending.push(block),
+                    Err(error) => {
+                        failure = Some(error);
+                        break 'files;
+                    }
                 }
-                start += crate::content::BLOCK_SIZE as u64;
+                start += u64::from(length);
                 bytes_done += u64::from(length);
                 if let Some(job) = progress {
                     job.advance(files_done, bytes_done);
                 }
             }
             files_done += 1;
-            if let Some(file_keys) = crate::content::block_keys(scope, file) {
-                keys.extend(file_keys);
-            }
             if let Some(job) = progress {
                 job.advance(files_done, bytes_done);
             }
@@ -619,26 +701,24 @@ impl Engine {
         let stopped = cancel.is_cancelled();
         if stopped {
             return Ok(KeptOffline {
-                blocks: keys.len(),
+                blocks: pending.len(),
                 stopped,
             });
         }
         let db = self.db.clone();
         let key = serde_json::to_string(scope).unwrap_or_default();
-        let owned = keys.clone();
+        let blocks = pending.len();
+        let keys: Vec<_> = pending.iter().map(|block| block.key.clone()).collect();
         let item = item.to_owned();
-        tokio::task::spawn_blocking(move || Store::open(db)?.protect_blocks(&key, &item, &owned))
+        tokio::task::spawn_blocking(move || Store::open(db)?.protect_blocks(&key, &item, &keys))
             .await??;
-        // Published only after the blocks exist. Protecting keys before their
-        // content is fetched would shrink what eviction may take while the cache
-        // still has to make room for the fetch itself.
+        // Bridge the handoff to durable protection even when a later
+        // range failed. A partial file does not count as a finished file.
         self.refresh_reservations().await?;
+        drop(pending);
         match failure {
             Some(error) => Err(error.into()),
-            None => Ok(KeptOffline {
-                blocks: keys.len(),
-                stopped,
-            }),
+            None => Ok(KeptOffline { blocks, stopped }),
         }
     }
     /// Start keeping files offline as a job, and hand back its id.
@@ -654,6 +734,7 @@ impl Engine {
         scope: &Scope,
         root: &Node,
         files: Vec<Node>,
+        fetch: Arc<()>,
         bytes: u64,
     ) -> String {
         // Named by where it sits in the drive. The item id is what the daemon
@@ -693,10 +774,15 @@ impl Engine {
                         tracing::warn!("stopped keeping offline, but the pin remains: {error}");
                     }
                     let _ = engine.cache.reclaim().await;
+                    drop(fetch);
                     handle.failed(crate::jobs::JobState::Stopped, None);
                 }
-                Ok(_) => handle.finished(),
+                Ok(_) => {
+                    drop(fetch);
+                    handle.finished();
+                }
                 Err(error) => {
+                    drop(fetch);
                     handle.failed(crate::jobs::JobState::Failed, Some(error.to_string()));
                 }
             }
@@ -712,6 +798,7 @@ impl Engine {
     /// reported as what is known, so the caller can see the difference rather
     /// than being handed a total that quietly excluded it.
     pub async fn subtree_files(&self, scope: &Scope, root: &str) -> Result<(Vec<Node>, u64, bool)> {
+        self.check_scope(scope)?;
         let db = self.db.clone();
         let scope = scope.clone();
         let root = root.to_string();
@@ -757,7 +844,7 @@ impl Engine {
         scope: &Scope,
         root: &Node,
     ) -> Result<std::result::Result<(usize, bool), cirrove_store::pins::PinRefusal>> {
-        let planned = match self.plan_folder_pin(scope, root).await? {
+        let planned = match self.plan_folder_pin(scope, root, 0).await? {
             Ok(planned) => planned,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -775,24 +862,26 @@ impl Engine {
         &self,
         scope: &Scope,
         root: &Node,
+        minimum: u64,
     ) -> Result<std::result::Result<PlannedPin, cirrove_store::pins::PinRefusal>> {
         let (files, logical, complete) = self.subtree_files(scope, &root.id).await?;
         // Same correction as a single file, per file in the walk: the walk sums
         // logical sizes and the cache stores a digest with every block.
-        let bytes: u64 = files
+        let reserved = files
             .iter()
             .map(|f| crate::content::stored_bytes(f.size))
-            .sum::<u64>()
-            .max(logical);
+            .fold(0u64, u64::saturating_add)
+            .max(minimum);
         if let Err(refusal) = self
-            .pin(scope.clone(), root.id.clone(), true, bytes)
+            .pin(scope.clone(), root.id.clone(), true, reserved)
             .await?
         {
             return Ok(Err(refusal));
         }
         Ok(Ok(PlannedPin {
             files,
-            bytes,
+            logical,
+            reserved,
             complete,
         }))
     }
@@ -809,12 +898,6 @@ impl Engine {
             free_bytes: pinnable.saturating_sub(reserved),
         })
     }
-    /// What each pin has actually kept, as against what it reserved.
-    ///
-    /// Reserved and resident are reported separately on purpose. A pin whose
-    /// content was never fetched reserves space and keeps nothing, and a status
-    /// that showed only the reservation would report content as available that
-    /// no offline read could produce.
     /// Where an item sits in the drive, as a mount-relative path.
     ///
     /// The same walk the pin listing does, exposed because the stuck-change
@@ -822,23 +905,32 @@ impl Engine {
     /// else, and this is the only place with an index to turn one into a path
     /// a person recognises.
     pub async fn relative_path_of(&self, scope: &Scope, item: &str) -> Option<String> {
+        self.check_scope(scope).ok()?;
         let db = self.db.clone();
-        let root = self.account.root_id.clone();
+        let root =
+            (scope.collection == self.account.drive.id).then(|| self.account.root_id.clone());
         let scope = scope.clone();
         let item = item.to_owned();
         tokio::task::spawn_blocking(move || {
             let store = Store::open(db).ok()?;
-            relative_path(&store, &scope, &root, &item)
+            relative_path(&store, &scope, root.as_deref(), &item)
         })
         .await
         .ok()
         .flatten()
     }
+    /// What each pin has actually kept, as against what it reserved.
+    ///
+    /// Reserved and resident are reported separately on purpose. A pin whose
+    /// content was never fetched reserves space and keeps nothing, and a status
+    /// that showed only the reservation would report content as available that
+    /// no offline read could produce.
     pub async fn pin_status(&self) -> Result<Vec<PinStatus>> {
         let db = self.db.clone();
         let blocks = self.blocks_path();
         let cache = self.cache_path();
         let root = self.account.root_id.clone();
+        let primary = self.scope(&self.account.drive.id);
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<PinStatus>> {
             let store = Store::open(db)?;
             let index = cirrove_store::BlockIndex::open(&blocks)?;
@@ -846,19 +938,43 @@ impl Engine {
                 index.oldest()?.into_iter().collect();
             let mut out = Vec::new();
             for pin in store.pins()? {
+                let Some(scope) = recorded_pin_scope(&pin, &primary) else {
+                    continue;
+                };
                 let keys = store.blocks_of(&pin.scope, &pin.item)?;
+                // A direct pin publishes a single revision's contiguous prefix
+                // in one transaction, even on a partial fetch. Its first key
+                // binds the whole set to the scoped item, revision and size.
+                // Keep counting recorded blocks for unindexed pins and folders.
+                let current = pin.recursive
+                    || keys.is_empty()
+                    || store.node(&scope, &pin.item)?.is_none_or(|node| {
+                        node.kind == cirrove_core::NodeKind::File
+                            && node.size > 0
+                            && crate::content::block_key(&scope, &node, 0)
+                                .is_some_and(|first| keys.contains(&first))
+                    });
                 // Present on disk, not merely indexed: the index is rebuilt from
                 // the directory, but between a block being forgotten and the
                 // rebuild it would otherwise be counted as available.
-                let resident = keys
-                    .iter()
-                    .filter(|key| cache.join(key).exists())
-                    .filter_map(|key| sizes.get(key))
-                    .sum();
-                let path = serde_json::from_str::<cirrove_core::Scope>(&pin.scope)
-                    .ok()
-                    .and_then(|scope| relative_path(&store, &scope, &root, &pin.item));
+                let resident = if current {
+                    keys.iter()
+                        .filter_map(|key| {
+                            let size = *sizes.get(key)?;
+                            block_present(&cache, key, size).then_some(size)
+                        })
+                        .sum()
+                } else {
+                    0
+                };
+                let path = relative_path(
+                    &store,
+                    &scope,
+                    (scope == primary).then_some(root.as_str()),
+                    &pin.item,
+                );
                 out.push(PinStatus {
+                    collection: scope.collection,
                     item: pin.item,
                     path,
                     recursive: pin.recursive,
@@ -930,6 +1046,28 @@ impl Engine {
         paths: &[String],
         provider: &dyn cirrove_core::mutation::MutationProvider,
     ) -> Vec<crate::PermanentDeletion> {
+        self.delete_from_mount(paths, provider, None, None).await
+    }
+
+    // Isolated engine fixtures have no manager or mounted account list.
+    #[cfg(test)]
+    pub(crate) async fn delete_with_target(
+        self: &Arc<Self>,
+        paths: &[String],
+        provider: &dyn cirrove_core::mutation::MutationProvider,
+        expected: Option<(&crate::item_access::CheckedFile, tokio::time::Instant)>,
+    ) -> Vec<crate::PermanentDeletion> {
+        self.delete_from_mount(paths, provider, expected, None)
+            .await
+    }
+
+    pub(crate) async fn delete_from_mount(
+        self: &Arc<Self>,
+        paths: &[String],
+        provider: &dyn cirrove_core::mutation::MutationProvider,
+        expected: Option<(&crate::item_access::CheckedFile, tokio::time::Instant)>,
+        mut selection: Option<(&crate::manager::Manager, crate::filesystem::AccessSelection)>,
+    ) -> Vec<crate::PermanentDeletion> {
         let support = provider.deletion();
         let mut done = Vec::with_capacity(paths.len());
         for path in paths {
@@ -945,17 +1083,35 @@ impl Engine {
                 ));
                 continue;
             }
+            if expected.is_some_and(|(file, _)| file.engine_instance != self.instance) {
+                done.push(refuse("connection restarted; select the file again"));
+                continue;
+            }
             let request = crate::PinRequest {
                 path: Some(path.clone()),
                 ..Default::default()
             };
-            let (scope, node) = match self.resolve_request(&request).await {
+            let mut links = crate::item_access::ShortcutRoute::default();
+            let (scope, node) = match self
+                .resolve_tracking_links(&request, Some(&mut links))
+                .await
+            {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     done.push(refuse(&error.to_string()));
                     continue;
                 }
             };
+            if links.selected && scope.provider == cirrove_onedrive::PROVIDER_ID {
+                done.push(refuse("select the original file instead of a shortcut"));
+                continue;
+            }
+            if expected.is_some_and(|(target, _)| !target.matches(path, &scope, &node)) {
+                done.push(refuse(
+                    "the selected file or version changed; check the file again",
+                ));
+                continue;
+            }
             if node.kind == cirrove_core::NodeKind::Folder {
                 done.push(refuse(
                     "a folder cannot be deleted permanently: the provider's delete is \
@@ -965,8 +1121,71 @@ impl Engine {
                 ));
                 continue;
             }
+            let Ok(version) =
+                cirrove_core::mutation::permanent_delete_version(node.etag.as_deref())
+            else {
+                done.push(refuse(
+                    "the file has no usable version for permanent deletion",
+                ));
+                continue;
+            };
+            // Confirmation may outlive a sharing grant. Check the actual target
+            // again here, including CLI requests, without caching an approval.
+            if scope.provider == cirrove_onedrive::PROVIDER_ID {
+                let Some((target, deadline)) = expected else {
+                    done.push(refuse("a checked OneDrive file is required"));
+                    continue;
+                };
+                // Only the read-only checks have a deadline. Never cancel a mutation
+                // already sent to the provider just because the client timed out.
+                if tokio::time::Instant::now() >= deadline {
+                    done.push(refuse("the file check expired"));
+                    continue;
+                }
+                let check = self.verify_for_delete(target, &node, deadline, &links);
+                if let Err(reason) = tokio::time::timeout_at(deadline, check)
+                    .await
+                    .unwrap_or(Err("the file check expired"))
+                {
+                    done.push(refuse(reason));
+                    continue;
+                }
+                // Status may have changed during Graph preflight. Recheck
+                // locally within the same deadline, with no locks held over
+                // the subsequent provider call.
+                if let Some((manager, selected)) = selection.as_mut() {
+                    match tokio::time::timeout_at(
+                        deadline,
+                        manager.recheck_access(self, path, Some(selected)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(false)) => {}
+                        Ok(Ok(true)) => {
+                            done.push(refuse("resolve local changes before permanent deletion"));
+                            continue;
+                        }
+                        _ => {
+                            done.push(refuse(
+                                "mount or selection changed, or the file check expired",
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline || self.cancel.is_cancelled() {
+                    done.push(refuse("the file check expired or the account stopped"));
+                    continue;
+                }
+            }
             let outcome = provider
-                .delete_permanently(&scope, &node.id, node.etag.as_deref(), &self.cancel)
+                .delete_permanently(
+                    &scope,
+                    &node.id,
+                    Some(version),
+                    expected.map(|(_, deadline)| deadline),
+                    &self.cancel,
+                )
                 .await;
             match outcome {
                 Ok(()) => {
@@ -1020,9 +1239,14 @@ impl Engine {
         let db = self.db.clone();
         let pins = tokio::task::spawn_blocking(move || Store::open(db)?.pins()).await??;
         let cache = self.cache_path();
+        let reservations = self.cache.reservations();
         let mut states = Vec::with_capacity(resolved.len());
         for (path, result) in resolved {
-            let (scope, node) = match result {
+            let (scope, node) = match result.and_then(|(scope, node)| {
+                self.check_scope(&scope)
+                    .map_err(|error| error.to_string())?;
+                Ok((scope, node))
+            }) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     states.push(crate::PathState {
@@ -1035,10 +1259,15 @@ impl Engine {
             };
             let folder = node.kind == cirrove_core::NodeKind::Folder;
             let pinned = self.pin_covering(&scope, &node, &pins, cached).await;
-            let resident = if folder {
-                0
+            let (resident, cached_only) = if folder {
+                (0, false)
             } else {
-                resident_bytes(&cache, &scope, &node)
+                file_residency(
+                    &cache,
+                    &scope,
+                    &node,
+                    pinned.as_ref().map(|_| reservations.as_ref()),
+                )
             };
             states.push(crate::PathState {
                 path,
@@ -1050,6 +1279,7 @@ impl Engine {
                     && (folder || node.content_revision().is_some()),
                 size: node.size,
                 resident,
+                cached_only,
                 refusal: None,
             });
         }
@@ -1090,6 +1320,7 @@ impl Engine {
     }
     /// Release a pin and the space it held. Reports whether one existed.
     pub async fn unpin(&self, scope: Scope, item: String) -> Result<bool> {
+        self.check_scope(&scope)?;
         let db = self.db.clone();
         let key = serde_json::to_string(&scope).unwrap_or_default();
         let removed =
@@ -1128,17 +1359,39 @@ impl Engine {
         scope: Scope,
         node: Node,
     ) -> Result<crate::PinReply> {
-        if request.recursive {
-            return Ok(match self.plan_folder_pin(&scope, &node).await? {
+        // Acquire before planning or changing the reservation. A stopped
+        // job may still be releasing it, even after an explicit unpin.
+        let fetch = Arc::new(());
+        {
+            let mut active = self
+                .pin_fetches
+                .lock()
+                .map_err(|_| anyhow::anyhow!("pin job registry unavailable"))?;
+            active.retain(|_, owner| owner.strong_count() > 0);
+            let key = (scope.clone(), node.id.clone());
+            if active.contains_key(&key) {
+                return Ok(crate::PinReply {
+                    item: node.id,
+                    refusal: Some(
+                        "an offline download for this item is already in progress".into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+            active.insert(key, Arc::downgrade(&fetch));
+        }
+        let minimum = request.bytes.unwrap_or_default();
+        if request.recursive && node.kind == cirrove_core::NodeKind::Folder {
+            return Ok(match self.plan_folder_pin(&scope, &node, minimum).await? {
                 Ok(planned) => {
                     let files = planned.files.len() as u64;
                     let complete = planned.complete;
                     let job = self
-                        .keep_offline_job(&scope, &node, planned.files, planned.bytes)
+                        .keep_offline_job(&scope, &node, planned.files, fetch, planned.logical)
                         .await;
                     crate::PinReply {
                         accepted: true,
-                        reserved: self.reserved_for(&node.id).await.unwrap_or(0),
+                        reserved: planned.reserved,
                         item: node.id,
                         files,
                         complete,
@@ -1169,11 +1422,8 @@ impl Engine {
                 ..Default::default()
             });
         }
-        // A single file reserves what it will actually occupy: the node's size
-        // plus one digest per block. An explicit --bytes is taken as given.
-        let reserved = request
-            .bytes
-            .unwrap_or_else(|| crate::content::stored_bytes(node.size));
+        // A recursive selection of a file still has to fetch that file.
+        let reserved = minimum.max(crate::content::stored_bytes(node.size));
         match self
             .pin(scope.clone(), node.id.clone(), false, reserved)
             .await?
@@ -1190,7 +1440,7 @@ impl Engine {
                 // must answer in the same breath as the one that keeps a folder.
                 let size = node.size;
                 let job = self
-                    .keep_offline_job(&scope, &node, vec![node.clone()], size)
+                    .keep_offline_job(&scope, &node, vec![node.clone()], fetch, size)
                     .await;
                 Ok(crate::PinReply {
                     accepted: true,
@@ -1216,51 +1466,54 @@ impl Engine {
     /// same lookup would have failed with the network down, which is exactly
     /// when someone wants their disk space back.
     ///
-    /// Returns how many records were released, which is zero when the id names
-    /// nothing pinned -- that case still goes through resolution, so the caller
-    /// can be told whether the item exists at all.
-    async fn release_recorded_pin(&self, item: &str) -> Result<usize> {
-        let db = self.db.clone();
-        let item = item.to_owned();
-        let released = tokio::task::spawn_blocking(move || -> cirrove_store::Result<usize> {
-            let mut store = Store::open(db)?;
-            let scopes: Vec<String> = store
-                .pins()?
-                .into_iter()
-                .filter(|pin| pin.item == item)
-                .map(|pin| pin.scope)
-                .collect();
-            let mut released = 0;
-            for scope in scopes {
-                if store.unpin(&scope, &item)? {
-                    released += 1;
-                }
-            }
-            Ok(released)
-        })
-        .await??;
-        if released > 0 {
-            self.refresh_reservations().await?;
-            self.kept_changed();
+    pub(crate) async fn unpin_recorded(
+        &self,
+        request: &crate::RecordedPinRequest,
+    ) -> Result<crate::PinReply> {
+        if request.label.is_empty()
+            || request.label != self.account.label
+            || request.account.is_empty()
+            || request.account != self.account.id
+            || request.collection.is_empty()
+            || request.item.is_empty()
+        {
+            return Ok(crate::PinReply {
+                refusal: Some("offline selection is incomplete or the account changed".into()),
+                ..Default::default()
+            });
         }
-        Ok(released)
+        self.release_pin(self.scope(&request.collection), request.item.clone())
+            .await
     }
-    /// Release a pin and give the space back, rather than only unreserving it.
+
     pub async fn apply_unpin_request(
         self: &Arc<Self>,
         request: &crate::PinRequest,
     ) -> Result<crate::PinReply> {
-        if let Some(item) = &request.item
-            && self.release_recorded_pin(item).await? > 0
-        {
-            // Unreserving is not freeing; the same reclaim the resolved path does.
-            self.cache.reclaim().await?;
-            return Ok(crate::PinReply {
-                accepted: true,
-                item: item.clone(),
-                complete: true,
-                ..Default::default()
-            });
+        if let Some(item) = &request.item {
+            // Legacy clients only know the item. Resolve once, then release
+            // that exact key even if a different drive is pinned concurrently.
+            let db = self.db.clone();
+            let pins = tokio::task::spawn_blocking(move || Store::open(db)?.pins()).await??;
+            let mut matches = pins.iter().filter(|pin| pin.item == *item);
+            let Some(pin) = matches.next() else {
+                return Ok(crate::PinReply {
+                    item: item.clone(),
+                    refusal: Some("that item is not pinned".into()),
+                    ..Default::default()
+                });
+            };
+            if matches.next().is_some() {
+                return Ok(crate::PinReply {
+                    refusal: Some(
+                        "item pinned in multiple drives, specify --drive-id or --path".into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+            let scope = recorded_pin_scope(pin, &self.scope(&self.account.drive.id))
+                .ok_or_else(|| anyhow::anyhow!("invalid recorded drive"))?;
+            return self.release_pin(scope, item.clone()).await;
         }
         let (scope, node) = match self.resolve_request(request).await {
             Ok(resolved) => resolved,
@@ -1279,10 +1532,14 @@ impl Engine {
         scope: Scope,
         node: Node,
     ) -> Result<crate::PinReply> {
-        let removed = self.unpin(scope, node.id.clone()).await?;
+        self.release_pin(scope, node.id).await
+    }
+
+    async fn release_pin(&self, scope: Scope, item: String) -> Result<crate::PinReply> {
+        let removed = self.unpin(scope, item.clone()).await?;
         if !removed {
             return Ok(crate::PinReply {
-                item: node.id,
+                item,
                 refusal: Some("that item is not pinned".into()),
                 ..Default::default()
             });
@@ -1293,19 +1550,10 @@ impl Engine {
         self.cache.reclaim().await?;
         Ok(crate::PinReply {
             accepted: true,
-            item: node.id,
+            item,
             complete: true,
             ..Default::default()
         })
-    }
-    /// What a pin currently reserves, for reporting back what was accepted.
-    async fn reserved_for(&self, item: &str) -> Option<u64> {
-        self.pin_status()
-            .await
-            .ok()?
-            .into_iter()
-            .find(|p| p.item == item)
-            .map(|p| p.reserved)
     }
     /// Turn `--path` or `--item` into a scope and a node.
     ///
@@ -1313,9 +1561,17 @@ impl Engine {
     /// the index has not reached yet, and because most of this account's content
     /// can live in a linked collection whose scope is not the account's own drive
     /// -- a caller outside the daemon would record the pin under the wrong key.
-    async fn resolve_request(
+    pub(crate) async fn resolve_request(
         self: &Arc<Self>,
         request: &crate::PinRequest,
+    ) -> Result<(Scope, Node)> {
+        self.resolve_tracking_links(request, None).await
+    }
+
+    pub(crate) async fn resolve_tracking_links(
+        self: &Arc<Self>,
+        request: &crate::PinRequest,
+        mut links: Option<&mut crate::item_access::ShortcutRoute>,
     ) -> Result<(Scope, Node)> {
         let scope = self.scope(&self.account.drive.id);
         if let Some(item) = &request.item {
@@ -1327,18 +1583,36 @@ impl Engine {
         };
         let mut scope = scope;
         let mut node = self.node(&scope, &self.account.root_id).await?;
+        let mut parents = Vec::new();
         for name in path.split('/').filter(|s| !s.is_empty()) {
             // A shortcut leaves this drive: follow it before descending, or the
             // rest of the path is looked up in a collection that does not hold it.
             if let Some(target) = node.target.clone() {
+                crate::engine::check_shortcut(&parents, &target)?;
+                if let Some(route) = links.as_mut() {
+                    route.hops.push((scope.clone(), node.clone()));
+                }
                 scope = self.scope(&target.collection);
                 node = self.node(&scope, &target.item).await?;
+                crate::engine::check_link_target(&node)?;
             }
+            if !parents.is_empty()
+                && let Some(route) = &mut links
+            {
+                route.folders.push((scope.clone(), node.clone()));
+            }
+            crate::engine::remember_parent(&mut parents, &scope, &node);
             node = self.child(&scope, &node.id, name).await?;
         }
         if let Some(target) = node.target.clone() {
+            crate::engine::check_shortcut(&parents, &target)?;
+            if let Some(route) = links.as_mut() {
+                route.selected = true;
+                route.hops.push((scope.clone(), node.clone()));
+            }
             scope = self.scope(&target.collection);
             node = self.node(&scope, &target.item).await?;
+            crate::engine::check_link_target(&node)?;
         }
         Ok((scope, node))
     }
@@ -1419,14 +1693,16 @@ impl Engine {
         self.tasks.wait().await;
     }
     pub async fn health(&self) -> Vec<FeedHealth> {
-        let mut health: Vec<_> = self.health.read().await.values().cloned().collect();
-        let feeds = self.feeds.read().await;
-        for entry in &mut health {
-            if let Some(feed) = feeds.get(&entry.collection) {
-                entry.notifications = feed.hints.borrow().state;
-            }
-        }
-        health
+        self.feeds
+            .read()
+            .await
+            .values()
+            .filter_map(|feed| {
+                let mut health = feed.health.clone()?;
+                health.notifications = feed.hints.borrow().state;
+                Some(health)
+            })
+            .collect()
     }
     pub fn directory_freshness(&self) -> crate::DirectoryFreshness {
         self.activity.status()
@@ -1474,6 +1750,7 @@ impl Engine {
             feeds.insert(
                 collection.clone(),
                 Feed {
+                    health: None,
                     cancel: cancel.clone(),
                     hints: hints.clone(),
                 },
@@ -1542,9 +1819,8 @@ impl Engine {
             }
             last_start = tokio::time::Instant::now();
             generation = hints.borrow_and_update().generation;
-            health.state = "indexing".into();
-            health.retry_at = None;
-            self.set_health(&scope, &health).await;
+            let was = health.begin_poll();
+            self.set_health(&scope, &health, &cancel).await;
             let result = refresh(
                 self.provider.as_ref(),
                 &scope,
@@ -1554,7 +1830,6 @@ impl Engine {
                 Some(&self.recent),
             )
             .await;
-            let was = health.state.clone();
             match result {
                 Ok(_) => {
                     reset = false;
@@ -1621,19 +1896,30 @@ impl Engine {
                 ),
                 FeedNotice::Nothing => {}
             }
-            self.set_health(&scope, &health).await;
+            self.set_health(&scope, &health, &cancel).await;
         }
     }
-    async fn set_health(&self, scope: &Scope, health: &FeedHealth) {
-        self.health
-            .write()
-            .await
-            .insert(scope.collection.clone(), health.clone());
+    async fn set_health(&self, scope: &Scope, health: &FeedHealth, cancel: &CancellationToken) {
+        {
+            // Discovery cancels and removes a worker under this same lock.
+            // A replacement may already be polling the identical collection.
+            let mut feeds = self.feeds.write().await;
+            let Some(feed) = feeds.get_mut(&scope.collection) else {
+                return;
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            feed.health = Some(health.clone());
+        }
         if let Ok(body) = serde_json::to_string(health) {
             let db = self.db.clone();
             let scope = scope.clone();
-            let _ = tokio::task::spawn_blocking(move || Store::open(db)?.set_health(&scope, &body))
-                .await;
+            let cancel = cancel.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                Store::open(db)?.set_health(&scope, &body, &cancel)
+            })
+            .await;
         }
     }
     async fn discover(self: &Arc<Self>) -> Result<()> {
@@ -1697,10 +1983,6 @@ impl Engine {
                     false
                 }
             });
-            self.health
-                .write()
-                .await
-                .retain(|drive, _| keep.contains(drive));
         }
         Ok(())
     }
@@ -1720,6 +2002,8 @@ impl Engine {
         id: &str,
         refresh: bool,
     ) -> Result<Node, ProviderError> {
+        // A cache hit never reaches the provider's scope check.
+        self.check_scope(scope)?;
         let db = self.db.clone();
         let s = scope.clone();
         let item = id.to_string();
@@ -1818,9 +2102,7 @@ impl Engine {
         parent: &str,
         name: &str,
     ) -> Result<Node, ProviderError> {
-        if scope.account != self.account.id || scope.provider != self.provider.provider_id() {
-            return Err(ProviderError::Protocol("provider/account mismatch"));
-        }
+        self.check_scope(scope)?;
         if self.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -1907,9 +2189,7 @@ impl Engine {
         F: FnMut(&mut dyn Iterator<Item = cirrove_store::Result<Node>>) -> T + Send + 'static,
         T: Send + 'static,
     {
-        if scope.account != self.account.id || scope.provider != self.provider.provider_id() {
-            return Err(ProviderError::Protocol("provider/account mismatch"));
-        }
+        self.check_scope(scope)?;
         self.recheck_observed_package_source(scope, parent).await?;
         self.recheck_cached_package(scope, parent).await?;
         let (cached, consume) = self.consume_cached(scope, parent, consume).await?;
@@ -2297,26 +2577,70 @@ async fn watch_changes(
     }
 }
 
-/// Bytes of a file's content present on disk: the block files that exist,
-/// less the digest each carries ahead of its data. Metadata, not the index --
-/// between a block being forgotten and the index rebuilt, the index would
-/// still count it.
-fn resident_bytes(cache: &std::path::Path, scope: &Scope, node: &Node) -> u64 {
-    let Some(keys) = crate::content::block_keys(scope, node) else {
-        return 0;
-    };
-    let present: u64 = keys
-        .iter()
-        .filter_map(|key| std::fs::metadata(cache.join(key)).ok())
-        .map(|meta| meta.len().saturating_sub(crate::content::BLOCK_DIGEST))
-        .sum();
-    present.min(node.size)
+// A badge can check length without reading file contents. A later read
+// still has to verify the digest. The pin index includes the digest bytes.
+fn block_present(cache: &std::path::Path, key: &str, stored: u64) -> bool {
+    std::fs::symlink_metadata(cache.join(key))
+        .is_ok_and(|meta| meta.is_file() && meta.len() == stored)
+}
+
+/// Count only complete blocks of the selected revision, excluding digests.
+fn file_residency(
+    cache: &std::path::Path,
+    scope: &Scope,
+    node: &Node,
+    reservations: Option<&StdMutex<crate::content::Reservations>>,
+) -> (u64, bool) {
+    use crate::content::{BLOCK_DIGEST, BLOCK_SIZE, block_key};
+    let mut resident = 0;
+    let mut unprotected = false;
+    for start in (0..node.size).step_by(BLOCK_SIZE as usize) {
+        let Some(key) = block_key(scope, node, start) else {
+            return (0, false);
+        };
+        let expected = (node.size - start).min(u64::from(BLOCK_SIZE));
+        if block_present(cache, &key, expected + BLOCK_DIGEST) {
+            resident += expected;
+            // An ordinary read can cache a newer revision while the old
+            // pin still owns the eviction protection. Never hold the
+            // reservation lock during a filesystem call.
+            if !unprotected && let Some(view) = reservations {
+                unprotected = !view.lock().is_ok_and(|r| r.protected.contains(&key));
+            }
+        }
+    }
+    (resident, unprotected && resident == node.size)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{FeedNotice, feed_notice};
+
+    #[test]
+    fn linked_feed_retry_tracks_the_last_completed_state() {
+        let mut health = super::FeedHealth {
+            collection: "linked".into(),
+            state: "ready".into(),
+            last_success: Some(12),
+            retry_at: Some(42),
+            message: None,
+            notifications: Default::default(),
+        };
+        for (next, expected) in [
+            ("unavailable", FeedNotice::Failed),
+            ("unavailable", FeedNotice::Nothing),
+            ("ready", FeedNotice::Recovered),
+            ("ready", FeedNotice::Nothing),
+        ] {
+            let previous = health.begin_poll();
+            assert_eq!(health.state, "indexing");
+            assert!(health.retry_at.is_none());
+            assert_eq!(health.last_success, Some(12));
+            health.state = next.into();
+            assert_eq!(feed_notice(&previous, &health.state), expected);
+        }
+    }
 
     /// A refused collection is announced once, not once a minute.
     ///

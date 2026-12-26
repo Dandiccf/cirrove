@@ -191,7 +191,14 @@ pub fn diff(previous: &[AccountStatus], current: &[AccountStatus]) -> Vec<Event>
                 {
                     events.push(account_event(status));
                 }
-                if before.mounted != status.mounted || before.mount_path != status.mount_path {
+                if before.mounted != status.mounted
+                    || before.mount_path != status.mount_path
+                    || before.label != status.label
+                    || before.drive_id != status.drive_id
+                    || before.provider != status.provider
+                    || before.root_id != status.root_id
+                    || before.recovery_only != status.recovery_only
+                {
                     events.push(mount_event(status));
                 }
             }
@@ -389,6 +396,26 @@ mod tests {
             events[0]
         );
         assert_eq!(diff(&[later], &before).len(), 1, "clearing it is news too");
+    }
+
+    #[test]
+    fn changing_the_drive_under_a_stable_label_invalidates_badges() {
+        let before = status("work", "ready", true);
+        for field in ["drive", "root", "provider", "label", "recovery"] {
+            let mut after = before.clone();
+            match field {
+                "drive" => after.drive_id = "new".into(),
+                "root" => after.root_id = "another".into(),
+                "provider" => after.provider = "different".into(),
+                "label" => after.label = "personal".into(),
+                _ => after.recovery_only = true,
+            }
+            let events = diff(std::slice::from_ref(&before), &[after]);
+            assert!(
+                events.iter().any(|e| matches!(e, Event::Mount { .. })),
+                "{field}"
+            );
+        }
     }
 
     #[test]

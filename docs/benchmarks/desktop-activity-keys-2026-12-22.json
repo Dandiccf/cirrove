@@ -1,0 +1,38 @@
+{
+  "question": "Can simulated X11 Tab and Shift+Tab events carry focus from the account controls through all five activity rows and back at 150% GTK text and high contrast?",
+  "arms": [
+    "Existing narrow GTK traversal with programmatic focus as the control",
+    "X11 key events on the same demo window without assigning focus in the test"
+  ],
+  "endpoint": "Two fresh isolated sessions per arm. Require a window at most 650 logical pixels wide. Both arms check each focused activity row and its full text inside the GTK viewport within one pixel, then reverse to Budget.xlsx. The key arm must also reach Unmount via keyboard navigation or initial focus, continue backwards through the remaining rows with the same geometry checks, and return to Unmount. Require GTK to observe one Tab event in the requested direction per prompt.",
+  "prediction": "Both arms will pass. The reverse route should scroll back to the first row and then reach Unmount without forced focus.",
+  "command": "Run window --ignored --exact linked_library_warning_and_recovery_fit_the_account_row --nocapture with CIRROVE_LINKED_WARNING_NARROW=1 and ADW_DEBUG_HIGH_CONTRAST=1. Use private Xvfb 1280x900, Openbox and dbus-run-session with no network, English, GTK_A11Y=none, GSK_RENDERER=cairo and GTK 4 CSS :root { font-size: 150%; }. For the key arm also set CIRROVE_ACTIVITY_KEYS=1. For each successive CIRROVE_ACTIVITY_KEY <number> <key> line, run xdotool key <key> on the active window of the private display.",
+  "limits": "Synthetic English demo data. The trial does not assess physical keyboard delivery, visible focus rings or independent visual acceptance.",
+  "binary_sha256": "c39b03016e8446111a278d47d01cdaabd5bd16d5e9dfd77c5ce013afb049b813",
+  "TMPDIR": ".local-build/accessibility-dec22/activitykeys.yGgsUZ/temp",
+  "SQLITE_TMPDIR": ".local-build/accessibility-dec22/activitykeys.yGgsUZ/temp",
+  "filesystem": "btrfs",
+  "expected_duration": "Under 120 seconds total with a 30 second timeout per session.",
+  "setup": "Each run sets CIRROVE_LINKED_WARNING_SNAPSHOT to a distinct private PNG path for the initial window, allowing 500 ms before navigation.",
+  "status": "completed",
+  "results": {
+    "control": {
+      "passes": 2,
+      "text_checks_per_run": 14,
+      "outcome": "All five rows focused in order. One reverse GTK focus action returned to Budget.xlsx."
+    },
+    "keys": {
+      "passes": 2,
+      "tab_events_per_run": 9,
+      "shift_tab_events_per_run": 7,
+      "text_checks_per_run": 26,
+      "outcome": "Tab reached Quarterly report.docx on press five, then Presentation.key, Notes.txt, Budget.xlsx and Old draft.md. Shift+Tab reached the preceding four rows in reverse order and returned to Unmount on press seven. No focus assignment or GTK move-focus action by the test."
+    },
+    "window_px": [640, 520],
+    "warning_px": [293, 89],
+    "row_width_px": 577,
+    "row_heights_in_forward_order_px": [70, 92, 70, 70, 69],
+    "within_arm_spread_px": 0,
+    "observations": "Both runs of each arm had identical window, row and text geometry within that arm. Each focused activity row and its labels fit the viewport within one pixel with no Pango ellipses. The isolated document portal could not mount. This scenario did not open documents."
+  }
+}
