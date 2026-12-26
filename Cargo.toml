@@ -40,10 +40,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 chrono = "0.4"
 openidconnect = { version = "4.1", default-features = false }
-secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
+secret-service = { version = "6.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 # Already in the tree under secret-service; declared directly for the tray,
 # which speaks StatusNotifierItem over D-Bus and has no other way to.
-zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service"] }
 base64 = "0.23"
 sha2 = "0.11"
 hex = "0.4"
