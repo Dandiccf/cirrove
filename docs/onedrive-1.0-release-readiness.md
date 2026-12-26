@@ -196,7 +196,8 @@ measurement record into `docs/benchmarks/`.
 Target criterion:
 `Verify a folder-only share without permission to enumerate the drive root.`
 ([procedure](onedrive-live-validation.md#required-observations),
-[prior filtered-root findings](benchmarks/microsoft-folder-only-2026-12-24.md))
+[prior filtered-root findings](benchmarks/microsoft-folder-only-2026-12-24.md),
+[pre-registered SharePoint lockdown trial](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1--folder-only-share-under-sharepoint-limited-access-user-permission-lockdown-mode-m4-denied-root-check))
 
 1. **Confirm `HTTP 403` root denial before mounting:**
    Using a recipient Business identity granted access to one shared subfolder on
@@ -245,7 +246,8 @@ Target criterion:
 Target criterion:
 `Determine effective item permissions before offering restricted operations.`
 ([procedure](onedrive-live-validation.md#effective-permissions),
-[remaining matrix](product-milestones.md#item-permissions))
+[remaining matrix](product-milestones.md#item-permissions),
+[pre-registered nameless-move and root-signal trials](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation-m4-effective-item-permissions))
 
 1. **Preflight the isolated writable Business recipient profile:**
 

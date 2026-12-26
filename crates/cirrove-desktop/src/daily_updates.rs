@@ -105,7 +105,7 @@ async fn announce(connection: &zbus::Connection, update: &Update) -> zbus::Resul
     )
     .await?;
     let desktop = "io.github.Dandiccf.Cirrove";
-    let hints = HashMap::from([("desktop-entry", zbus::zvariant::Value::from(desktop))]);
+    let hints = HashMap::from([("desktop-entry", zbus::Variant::from(desktop))]);
     let _: u32 = notifications
         .call(
             "Notify",

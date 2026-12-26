@@ -677,8 +677,8 @@ impl StatusNotifierItem {
     /// The shell reads the menu here on right click. Left click activates
     /// the item and opens the folder when exactly one drive is mounted.
     #[zbus(property)]
-    fn menu(&self) -> zbus::zvariant::OwnedObjectPath {
-        zbus::zvariant::ObjectPath::from_static_str_unchecked(menu::MENU_PATH).into()
+    fn menu(&self) -> zbus::OwnedObjectPath {
+        zbus::ObjectPath::from_static_str_unchecked(menu::MENU_PATH).into()
     }
 
     /// `(icon name, pixmaps, title, description)`. Pixmaps stay empty: the icon
@@ -768,14 +768,13 @@ pub async fn publish(
             .unwrap_or_default(),
     };
     zbus::connection::Builder::session()
-        .context("no session bus; a tray needs one")?
-        .serve_at("/StatusNotifierItem", item)?
+        .serve_at("/StatusNotifierItem", item)
         // The item only names a path; the menu is a second interface, and a
         // shell that finds nothing there shows an empty menu.
         .serve_at(
             menu::MENU_PATH,
             menu::DbusMenu::new(state, revision, state_dir, socket, redraw),
-        )?
+        )
         .build()
         .await
         .context("could not publish the tray item on the session bus")
@@ -832,7 +831,7 @@ pub async fn claim_single_instance(connection: &zbus::Connection) -> Result<bool
             zbus::names::WellKnownName::try_from(TRAY_BUS_NAME).context("bad tray bus name")?,
             // DoNotQueue: a second copy should exit now, not wait for the first
             // to die and then silently become a tray nobody asked for.
-            RequestNameFlags::DoNotQueue.into(),
+            RequestNameFlags::DO_NOT_QUEUE,
         )
         .await;
     match reply {

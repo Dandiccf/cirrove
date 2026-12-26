@@ -31,11 +31,11 @@ use super::TrayState;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use zbus::zvariant::{self, OwnedValue, Value};
+use zbus::{OwnedVariant, Str, Structure, Variant};
 
 /// One entry as dbusmenu sends it: id, properties, children. Named because the
 /// tuple is the wire shape and it appears in a signature and two conversions.
-pub type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+pub type Layout = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 /// Object path the item points a shell at.
 pub const MENU_PATH: &str = "/MenuBar";
@@ -185,35 +185,35 @@ enum Action {
     Nothing,
 }
 
-fn text(value: &str) -> OwnedValue {
-    OwnedValue::from(zvariant::Str::from(value.to_owned()))
+fn text(value: &str) -> OwnedVariant {
+    OwnedVariant::from(Str::from(value.to_owned()))
 }
 
-fn flag(value: bool) -> OwnedValue {
-    OwnedValue::from(value)
+fn flag(value: bool) -> OwnedVariant {
+    OwnedVariant::from(value)
 }
 
 /// One menu entry as `(ia{sv}av)`, the recursive type dbusmenu uses for layout.
 fn entry(
     id: i32,
-    properties: HashMap<String, OwnedValue>,
-    children: Vec<Value<'static>>,
-) -> Value<'static> {
-    Value::from(zvariant::Structure::from((id, properties, children)))
+    properties: HashMap<String, OwnedVariant>,
+    children: Vec<Variant<'static>>,
+) -> Variant<'static> {
+    Variant::from(Structure::from((id, properties, children)))
 }
 
-fn leaf(id: i32, properties: HashMap<String, OwnedValue>) -> Value<'static> {
+fn leaf(id: i32, properties: HashMap<String, OwnedVariant>) -> Variant<'static> {
     entry(id, properties, Vec::new())
 }
 
-fn labelled(id: i32, label: &str, enabled: bool) -> Value<'static> {
+fn labelled(id: i32, label: &str, enabled: bool) -> Variant<'static> {
     let mut properties = HashMap::new();
     properties.insert("label".to_string(), text(label));
     properties.insert("enabled".to_string(), flag(enabled));
     leaf(id, properties)
 }
 
-fn separator(id: i32) -> Value<'static> {
+fn separator(id: i32) -> Variant<'static> {
     let mut properties = HashMap::new();
     properties.insert("type".to_string(), text("separator"));
     leaf(id, properties)
@@ -256,7 +256,7 @@ impl DbusMenu {
         }
 
         let state = self.read().for_display(&self.state_dir);
-        let mut children: Vec<Value<'static>> = Vec::new();
+        let mut children: Vec<Variant<'static>> = Vec::new();
 
         if state.is_disconnected() {
             // Shown and not hidden, and not clickable: a menu that silently drops
@@ -340,9 +340,9 @@ impl DbusMenu {
 
         let mut root = HashMap::new();
         root.insert("children-display".to_string(), text("submenu"));
-        let children: Vec<OwnedValue> = children
+        let children: Vec<OwnedVariant> = children
             .into_iter()
-            .filter_map(|child| OwnedValue::try_from(child).ok())
+            .filter_map(|child| OwnedVariant::try_from(child).ok())
             .collect();
         (revision, (ROOT, root, children))
     }
@@ -353,26 +353,26 @@ impl DbusMenu {
         &self,
         ids: Vec<i32>,
         _property_names: Vec<String>,
-    ) -> Vec<(i32, HashMap<String, OwnedValue>)> {
+    ) -> Vec<(i32, HashMap<String, OwnedVariant>)> {
         let (_, (_, _, children)) = self.get_layout(ROOT, -1, Vec::new());
         children
             .into_iter()
             .filter_map(|child| {
-                let structure = zvariant::Structure::try_from(child).ok()?;
+                let structure = Structure::try_from(child).ok()?;
                 let fields = structure.fields();
                 let id = i32::try_from(fields.first()?.try_clone().ok()?).ok()?;
                 if !ids.is_empty() && !ids.contains(&id) {
                     return None;
                 }
                 let properties =
-                    HashMap::<String, OwnedValue>::try_from(fields.get(1)?.try_clone().ok()?)
+                    HashMap::<String, OwnedVariant>::try_from(fields.get(1)?.try_clone().ok()?)
                         .ok()?;
                 Some((id, properties))
             })
             .collect()
     }
 
-    fn get_property(&self, id: i32, name: String) -> OwnedValue {
+    fn get_property(&self, id: i32, name: String) -> OwnedVariant {
         self.get_group_properties(vec![id], Vec::new())
             .into_iter()
             .next()
@@ -381,7 +381,7 @@ impl DbusMenu {
     }
 
     /// A click. Anything other than `clicked` is ignored rather than guessed at.
-    fn event(&self, id: i32, event_id: String, _data: Value<'_>, _timestamp: u32) {
+    fn event(&self, id: i32, event_id: String, _data: Variant<'_>, _timestamp: u32) {
         if event_id != "clicked" {
             return;
         }
@@ -456,7 +456,7 @@ impl DbusMenu {
         }
     }
 
-    fn event_group(&self, events: Vec<(i32, String, Value<'_>, u32)>) -> Vec<i32> {
+    fn event_group(&self, events: Vec<(i32, String, Variant<'_>, u32)>) -> Vec<i32> {
         for (id, event_id, data, timestamp) in events {
             self.event(id, event_id, data, timestamp);
         }

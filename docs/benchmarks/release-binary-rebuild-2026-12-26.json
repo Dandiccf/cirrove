@@ -1,0 +1,79 @@
+{
+  "question": "Do independent locked builds of the published v0.5.1 tag archive under distinct source, temporary and Cargo target paths produce byte-identical release executables?",
+  "prediction": "All four Rust release executable pairs (cirrove, cirroved, cirrove-desktop and cirrove-tray) will match byte-for-byte under the pinned 1.98.1 toolchain, CARGO_INCREMENTAL=0, identical SOURCE_DATE_EPOCH and identical system libraries. Embedded build-directory paths are the main competing explanation for any difference.",
+  "endpoint": "cmp and SHA-256 for each pair of unmodified release executables built from two independent extractions of v0.5.1.tar.gz on btrfs, excluding package containers, debug packages and Dolphin. One pair on one host, making no claim about cross-distro builders or CI container images.",
+  "registered_before_run": true,
+  "expected_duration_seconds": 900,
+  "tag": "v0.5.1",
+  "commit": "3f6042fc2e879b67a72d256d773fca5829d1f23c",
+  "source": "https://github.com/Dandiccf/cirrove/archive/refs/tags/v0.5.1.tar.gz",
+  "archive_sha256": "e3eade3a0fa04956c8853629ca6f4daad33e433dd8f9ad5cce5bd522984e3b04",
+  "lock_sha256": "cf17756e61d4c9916ea69f120e43f97ff4f23cf2bb7c5ae8466fbfcb9e825117",
+  "command": [
+    "cargo",
+    "build",
+    "--frozen",
+    "--release",
+    "--workspace"
+  ],
+  "compiler": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
+  "binary_sha256": {
+    "cargo": "da77c8b33849312255ccde3179198ada4c8deb370488d050286146b1d1b27e14",
+    "rustc": "859254978c0a0402c32f949f6de0d99aee73be8d15f45aac00ae1448aac51e74"
+  },
+  "system": "Linux x86_64",
+  "libraries": {
+    "gtk4": "4.24.2",
+    "libadwaita-1": "1.10.0",
+    "glib-2.0": "2.90.2"
+  },
+  "arms": {
+    "a": {
+      "filesystem": "btrfs",
+      "environment": {
+        "TMPDIR": ".local-state/repro-051-dec26/a/tmp",
+        "SQLITE_TMPDIR": ".local-state/repro-051-dec26/a/tmp",
+        "CARGO_TARGET_DIR": ".local-state/repro-051-dec26/a/target",
+        "CARGO_INCREMENTAL": "0",
+        "SOURCE_DATE_EPOCH": "1798278713",
+        "CARGO_BUILD_JOBS": "12"
+      },
+      "state": "finished",
+      "pid": 514650,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "2659340276fc2844f6aefd0ba4fc65320ebaf4b117dc2ac37185df1054e38cf1",
+        "cirroved": "d2b543995060ef37e7b3d2b900bafec549908ff49148a7c59f2b8be47cdf70d0",
+        "cirrove-desktop": "516fd7b6138b3f9231f5abb9c86f5036dada1741f366dc7d34790fe7f1112a73",
+        "cirrove-tray": "31ea95cf3bd99c04f115d5f741b07c58ebc67a432f9e4fe6a553d1e853a121f7"
+      }
+    },
+    "b": {
+      "filesystem": "btrfs",
+      "environment": {
+        "TMPDIR": ".local-state/repro-051-dec26/b/tmp",
+        "SQLITE_TMPDIR": ".local-state/repro-051-dec26/b/tmp",
+        "CARGO_TARGET_DIR": ".local-state/repro-051-dec26/b/target",
+        "CARGO_INCREMENTAL": "0",
+        "SOURCE_DATE_EPOCH": "1798278713",
+        "CARGO_BUILD_JOBS": "12"
+      },
+      "state": "finished",
+      "pid": 528257,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "2659340276fc2844f6aefd0ba4fc65320ebaf4b117dc2ac37185df1054e38cf1",
+        "cirroved": "d2b543995060ef37e7b3d2b900bafec549908ff49148a7c59f2b8be47cdf70d0",
+        "cirrove-desktop": "516fd7b6138b3f9231f5abb9c86f5036dada1741f366dc7d34790fe7f1112a73",
+        "cirrove-tray": "31ea95cf3bd99c04f115d5f741b07c58ebc67a432f9e4fe6a553d1e853a121f7"
+      }
+    }
+  },
+  "active_measurement": false,
+  "byte_identical": {
+    "cirrove": true,
+    "cirroved": true,
+    "cirrove-desktop": true,
+    "cirrove-tray": true
+  }
+}

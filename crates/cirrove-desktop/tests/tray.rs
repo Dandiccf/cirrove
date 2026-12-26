@@ -51,7 +51,7 @@ async fn the_item_offers_a_host_every_property_it_may_read() {
     .await
     .expect("no properties proxy");
 
-    let all: std::collections::HashMap<String, zbus::zvariant::OwnedValue> = properties
+    let all: std::collections::HashMap<String, zbus::OwnedVariant> = properties
         .call("GetAll", &("org.kde.StatusNotifierItem"))
         .await
         .expect("GetAll failed");
@@ -87,8 +87,7 @@ async fn the_item_points_at_a_menu_a_shell_can_actually_read() {
     )
     .await
     .expect("no item proxy");
-    let path: zbus::zvariant::OwnedObjectPath =
-        item.get_property("Menu").await.expect("no Menu property");
+    let path: zbus::OwnedObjectPath = item.get_property("Menu").await.expect("no Menu property");
 
     let menu = zbus::Proxy::new(&connection, unique, path.as_str(), "com.canonical.dbusmenu")
         .await
@@ -120,8 +119,8 @@ async fn the_menu_offers_settings_and_quit_beside_the_accounts() {
 
     type Layout = (
         i32,
-        HashMap<String, zbus::zvariant::OwnedValue>,
-        Vec<zbus::zvariant::OwnedValue>,
+        HashMap<String, zbus::OwnedVariant>,
+        Vec<zbus::OwnedVariant>,
     );
     let (_revision, root): (u32, Layout) = menu
         .call("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
@@ -133,8 +132,8 @@ async fn the_menu_offers_settings_and_quit_beside_the_accounts() {
         .iter()
         .filter_map(|child| child.try_clone().ok())
         .filter_map(|child| {
-            let structure = zbus::zvariant::Structure::try_from(child).ok()?;
-            let properties = HashMap::<String, zbus::zvariant::OwnedValue>::try_from(
+            let structure = zbus::Structure::try_from(child).ok()?;
+            let properties = HashMap::<String, zbus::OwnedVariant>::try_from(
                 structure.fields().get(1)?.try_clone().ok()?,
             )
             .ok()?;
@@ -154,17 +153,16 @@ async fn the_menu_offers_settings_and_quit_beside_the_accounts() {
         .2
         .iter()
         .filter_map(|child| {
-            let structure = zbus::zvariant::Structure::try_from(child.try_clone().ok()?).ok()?;
-            let nested = Vec::<zbus::zvariant::OwnedValue>::try_from(
-                structure.fields().get(2)?.try_clone().ok()?,
-            )
-            .ok()?;
+            let structure = zbus::Structure::try_from(child.try_clone().ok()?).ok()?;
+            let nested =
+                Vec::<zbus::OwnedVariant>::try_from(structure.fields().get(2)?.try_clone().ok()?)
+                    .ok()?;
             Some(nested)
         })
         .flatten()
         .filter_map(|child| {
-            let structure = zbus::zvariant::Structure::try_from(child).ok()?;
-            let properties = HashMap::<String, zbus::zvariant::OwnedValue>::try_from(
+            let structure = zbus::Structure::try_from(child).ok()?;
+            let properties = HashMap::<String, zbus::OwnedVariant>::try_from(
                 structure.fields().get(1)?.try_clone().ok()?,
             )
             .ok()?;

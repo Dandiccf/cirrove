@@ -456,14 +456,19 @@ was Passive throughout, again for want of an account.
 What is reviewed, and where the review is repeated so it does not go stale:
 
 - **Advisories.** The [CI job](../.github/workflows/ci.yml)
-  `dependency-audit` runs `cargo audit`. On 22 December 2026 the
-  [audit configuration](../.cargo/audit.toml) lists one exception,
-  RUSTSEC-2023-0071, and records the reason and when to revisit it.
-  The development [lockfile](../Cargo.lock) now lists `openidconnect`
-  4.1.0 and a single `crypto-bigint` version, 0.7.11.
-- **Licences.** On 22 December 2026 the offline
+  `dependency-audit` runs `cargo audit`. On 26 December 2026, after upgrading
+  `secret-service` to 6.0.0 and `zbus` to 6.9.0 (eliminating the `zbus` 5.x
+  unmaintained notices), the [audit configuration](../.cargo/audit.toml) lists
+  two entries — `RUSTSEC-2023-0071` (`rsa` private-key timing side channel;
+  Cirrove uses `openidconnect` 4.1.0 for public-key ID-token signature
+  verification only) and `RUSTSEC-2026-0543` (`chrono` informational
+  unmaintained notice, pending upstream `openidconnect` and `oauth2` 5.0.0
+  migration) — and records the reason and when to revisit each.
+  The development [lockfile](../Cargo.lock) lists a single `crypto-bigint`
+  version, 0.7.11, and a single `zbus` version, 6.9.0.
+- **Licences.** On 26 December 2026 the offline
   [licence check](../scripts/licence-check.py) accepted the declared
-  licence expressions of 453 packages outside the workspace in locked
+  licence expressions of 446 packages outside the workspace in locked
   Cargo metadata. CI repeats this check. The count covers the development
   checkout. Review bundled sources for distribution separately.
 
@@ -533,12 +538,17 @@ trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.
 
 ## Locked rebuild comparison
 
-On 2026-12-22 two fresh extractions of the published v0.5.0 tag built with
+On 2026-12-22 two fresh extractions of the published `v0.5.0` tag built with
 `cargo build --frozen --release --workspace` produced byte-identical copies of
-`cirrove`, `cirroved`, `cirrove-desktop` and `cirrove-tray`. The
-[comparison](benchmarks/release-binary-rebuild-2026-12-22.json) records the source,
-lockfile, compiler, environment and hashes. The source and target paths differed.
-Both builds shared the host, Cargo registry path and system libraries.
+`cirrove`, `cirroved`, `cirrove-desktop` and `cirrove-tray`
+([2026-12-22 comparison](benchmarks/release-binary-rebuild-2026-12-22.json)).
+On 2026-12-26 the same exclusive two-arm comparison on Btrfs repeated across two
+independent extractions of the published `v0.5.1.tar.gz` archive under distinct
+source, `TMPDIR`/`SQLITE_TMPDIR` and `CARGO_TARGET_DIR` paths, again producing
+byte-identical copies of all four release executables
+([2026-12-26 comparison](benchmarks/release-binary-rebuild-2026-12-26.json)).
+Both runs record the source archive, lockfile, compiler, environment and SHA-256
+digests, sharing the host, Cargo registry cache and system libraries.
 
 The [earlier Arch comparison](validation.md) found differences between CI and
 local packages with different registry paths and debug settings. This run leaves
