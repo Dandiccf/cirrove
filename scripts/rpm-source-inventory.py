@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """List third-party Cargo sources in a prepared Cirrove SRPM for human review.
 
-Includes build, test and target-specific sources. This inventory neither
-determines which code is linked nor selects or approves a license.
+Includes build, test and target-specific sources. Optional COPR checks apply
+to the supplied build tree and do not determine which code is linked.
 """
 import argparse
 import json
@@ -10,6 +10,9 @@ from pathlib import Path
 import sys
 import tomllib
 
+from licence_policy import acceptable
+
+BINARY_SUFFIXES = {".a", ".lib", ".dll", ".so", ".dylib", ".exe", ".o", ".wasm", ".rlib"}
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -38,14 +41,20 @@ def entry(root, directory, locked):
                 or not path.resolve().is_relative_to(directory.resolve())):
             raise ValueError(f"{relative}: invalid license-file")
 
-    notices = sorted(
-        path.relative_to(directory).as_posix() for path in directory.rglob("*")
-        if path.is_file() and path.name.upper().startswith(
+    notices = []
+    binaries = []
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.name.upper().startswith(
             ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE")
-        )
-    )
+        ):
+            notices.append(path.relative_to(directory).as_posix())
+        if path.suffix.lower() in BINARY_SUFFIXES:
+            binaries.append(path.relative_to(directory).as_posix())
     return dict(name=locked["name"], version=locked["version"], source=relative,
-                license=license_id, license_file=license_file, notices=notices)
+                license=license_id, license_file=license_file, notices=sorted(notices),
+                prebuilt_binaries=sorted(binaries))
 
 
 def inventory(root):
@@ -97,12 +106,31 @@ def mark_build_tree(report, graph, tree):
         package["in_build_tree"] = (package["name"], package["version"]) in selected
 
 
+def enforce_copr_policy(report):
+    violations = []
+    for package in report["packages"]:
+        if not package["in_build_tree"]:
+            continue
+        crate = f"{package['name']} {package['version']}"
+        if not acceptable(package["license"]):
+            violations.append(f"{crate}: missing or unapproved license expression {package['license']!r}")
+        binaries = package["prebuilt_binaries"]
+        if binaries:
+            violations.append(f"{crate}: {len(binaries)} prebuilt binaries, first: {binaries[0]}")
+    if violations:
+        raise ValueError("COPR policy failed:\n" + "\n".join(violations))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="SRPM source tree after rpmbuild -rp")
     parser.add_argument("--metadata", type=Path, help="cross-check cargo metadata --format-version 1 --frozen JSON")
     parser.add_argument("--build-tree", type=Path, help="target-specific cargo tree --prefix none output")
+    parser.add_argument("--enforce-copr-policy", action="store_true",
+                        help="require permissive licenses and no prebuilt binaries in the build tree")
     args = parser.parse_args()
+    if args.enforce_copr_policy and not args.build_tree:
+        parser.error("--enforce-copr-policy requires --build-tree and --metadata")
     if args.build_tree and not args.metadata:
         parser.error("--build-tree requires --metadata")
     try:
@@ -117,6 +145,8 @@ if __name__ == "__main__":
                 raise ValueError(f"Cargo resolution differs from inventory: {sorted(resolved ^ listed)}")
             if args.build_tree:
                 mark_build_tree(report, graph, args.build_tree)
+                if args.enforce_copr_policy:
+                    enforce_copr_policy(report)
     except (OSError, KeyError, TypeError, ValueError) as error:
         sys.exit(f"RPM inventory: {error}")
     print(json.dumps(report, indent=2, sort_keys=True))

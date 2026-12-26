@@ -90,11 +90,11 @@ class SourceInventoryTests(unittest.TestCase):
             packages,
             [
                 dict(name="foo", version=version, source=f"vendor-crates/foo-{version}",
-                     license="MIT", license_file=None, notices=["LICENSE"])
+                     license="MIT", license_file=None, notices=["LICENSE"], prebuilt_binaries=[])
                 for version in ("1.0.0", "2.0.0")
             ] + [
                 dict(name="srp", version="0.7.0-rc.3", source="vendor/srp",
-                     license="MIT OR Apache-2.0", license_file=None, notices=["LICENSE"])
+                     license="MIT OR Apache-2.0", license_file=None, notices=["LICENSE"], prebuilt_binaries=[])
             ],
         )
 
@@ -122,7 +122,7 @@ class SourceInventoryTests(unittest.TestCase):
         self.assertEqual(rows["vendor-crates/foo-2.0.0"],
                          ["LICENSE", "third_party/tool/LICENSE", "upstream/LICENSE"])
 
-    def test_build_tree_marks_only_selected_versions_and_excludes_local_paths(self):
+    def build_tree_args(self):
         metadata = self.root / "metadata.json"
         packages = [dict(id="app", name="app", version="0.5.1"),
                     dict(id="srp", name="srp", version="0.7.0-rc.3"),
@@ -132,7 +132,55 @@ class SourceInventoryTests(unittest.TestCase):
         tree = self.root / "tree"
         tree.write_text("app v0.5.1 (/private/build)\nfoo v2.0.0\n"
                         "foo v2.0.0 (*)\n\nsrp v0.7.0-rc.3 (/private/build/vendor/srp)\n")
-        args = ["--metadata", metadata, "--build-tree", tree]
+        return ["--metadata", metadata, "--build-tree", tree]
+
+    def test_copr_requires_explicit_build_tree(self):
+        result = self.invoke("--enforce-copr-policy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires --build-tree", result.stderr)
+
+    def test_copr_reports_foreign_archives_but_checks_only_selected_versions(self):
+        (self.first / "lib").mkdir()
+        paths = ["lib/foo." + ext for ext in "a lib dll so dylib exe o wasm rlib".split()]
+        for path in paths + ["lib/foo.rs"]:
+            (self.first / path).touch()
+        self.manifest(self.first, "foo", "1.0.0", 'license = "GPL-3.0-only"')
+        self.manifest(self.second, "foo", "2.0.0",
+                      'license = "(MIT OR GPL-3.0-only) AND Apache-2.0 WITH LLVM-exception"')
+        args = self.build_tree_args()
+        result = self.invoke(*args, "--enforce-copr-policy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = {row["version"]: row for row in json.loads(result.stdout)["packages"]}
+        self.assertEqual(rows["1.0.0"]["prebuilt_binaries"], sorted(paths))
+        self.assertEqual(rows["2.0.0"]["prebuilt_binaries"], [])
+
+    def test_copr_rejects_build_tree_binary_even_in_test_data(self):
+        (self.srp / "tests").mkdir()
+        (self.srp / "tests/helper.o").touch()
+        args = self.build_tree_args()
+        self.assertEqual(self.invoke(*args).returncode, 0)
+        result = self.invoke(*args, "--enforce-copr-policy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("srp 0.7.0-rc.3", result.stderr)
+        self.assertIn("tests/helper.o", result.stderr)
+
+    def test_copr_rejects_unapproved_or_missing_expression(self):
+        args = self.build_tree_args()
+        for field in ('license = "MIT AND GPL-3.0-only"', 'license-file = "LICENSE"',
+                      'license = "MIT OR"', 'license = "MIT!"', 'license = "MIT ORGPL-3.0-only"'):
+            with self.subTest(field=field):
+                self.manifest(self.second, "foo", "2.0.0", field)
+                self.assertEqual(self.invoke(*args).returncode, 0)
+                result = self.invoke(*args, "--enforce-copr-policy")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("foo 2.0.0", result.stderr)
+                self.assertIn("license", result.stderr)
+
+    def test_build_tree_marks_only_selected_versions_and_excludes_local_paths(self):
+        args = self.build_tree_args()
+        tree = args[-1]
         result = self.invoke(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("/private", result.stdout)

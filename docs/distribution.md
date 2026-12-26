@@ -167,8 +167,8 @@ The [inventory](../scripts/rpm-source-inventory.py) compares directory
 names, manifest identities and declared registry package checksums against
 Cargo.lock. It compares all non-workspace names and versions with Cargo's
 resolution. It records the manifest license expression or license file and
-relative paths to matching notices at any depth. It does not recompute the original crate
-archives or inspect the contents of license texts. Build, test and
+relative paths to matching notices and prebuilt binary filenames at any depth.
+It does not recompute the original crate archives or inspect the contents of license texts. Build, test and
 platform-specific sources are included regardless of which binaries use them.
 
 On 22 December 2026 both tarballs matched the contents of the local
@@ -206,8 +206,14 @@ Check their upstream terms during source review. This filename check alone canno
 `block 0.1.6`, `defmt-parser 1.0.0`, `jni 0.22.4`, `jni-macros 0.22.4`, `jni-sys-macros 0.4.1`, `malloc_buf 0.0.6`, `objc-foundation 0.1.1`, `objc_id 0.1.1`, `r-efi 5.3.0`, `r-efi 6.0.0`, `rsqlite-vfs 0.2.0`, `rustls-platform-verifier-android 0.1.1`, `valuable 0.1.1`, `winapi-i686-pc-windows-gnu 0.4.0`, `winapi-x86_64-pc-windows-gnu 0.4.0`.
 
 Before a COPR submission, review the actual shipped components and
-required notices against the intended source and binary packages. The
-inventory supplies inputs to that review and makes no license decisions.
+required notices against the intended source and binary packages.
+For a Linux x86_64 COPR candidate, build with
+`scripts/build-rpm-package.sh --offline-srpm --copr "$work/srpm"`, then add
+`--enforce-copr-policy` to the inventory command above. It requires the
+[permissive license policy](../scripts/licence_policy.py) and an empty
+`prebuilt_binaries` list for every selected version, including build tools.
+Omit the flag for a full inventory even when the policy fails. See the
+[reviewed exclusions and remaining sources](apt-and-copr-publication-plan.md#34-optional-offline-vendor-tarball-pruning).
 
 ## Local APT channel test
 
@@ -229,10 +235,16 @@ scripts/stage-apt.sh --previous "$old" "$new" "$core_deb" "$desktop_deb"
 Repeat `--previous` for every earlier version that must remain available.
 The script checks each older package against its index and each index
 against its Release file. It does not authenticate the input snapshots.
-The new Packages index advertises only the new pair. Both compressed and
-plain indexes are also available [by hash](https://manpages.debian.org/bookworm/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS).
-Only the selected older pairs and their indexes are retained. The script
-does not transfer old signatures or change the published endpoint.
+The new Packages index advertises each supplied pair and the newest pair
+from each named snapshot. To start from verified packages alone, pass
+additional core/desktop pairs after the first. Each pair must have a unique
+regular release version (`X.Y.Z-R`). Only test fixtures use `--allow-prerelease`.
+
+For clients midway through an update, staging also retains the named snapshots'
+plain and compressed indexes [by hash](https://manpages.debian.org/bookworm/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS)
+and all packages they reference. Passing just the immediately preceding
+snapshot advertises N and N-1 while keeping N-2 downloadable through its
+old index for the transition. Old signatures stay behind.
 
 Run the [channel test](../scripts/test-apt-channel.sh) as an unprivileged user
 with APT, dpkg-dev and GnuPG on an isolated Ubuntu builder. Use a fresh private
@@ -243,6 +255,11 @@ keys and must never be published or used for production signing.
 work=$(mktemp -d)
 scripts/test-apt-channel.sh all "$work" target/deb/cirrove_*.deb target/deb/cirrove-desktop_*.deb
 ```
+
+The current test simulates an upgrade and a pinned downgrade between two
+empty package pairs using one signed index. After the switch it verifies
+the supplied candidates and downloads, models that pair as installed, then
+resolves and downloads the retained pair from the new index.
 
 On 22 December 2026 the local test used the archived Canary 2 package pair
 `0.2.0~dev.r1024.gcab2051-1` and APT 2.8.4 in a network-isolated Ubuntu 24.04

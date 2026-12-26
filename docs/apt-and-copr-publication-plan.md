@@ -182,7 +182,11 @@ to its source SHA via Sigstore ([release-procedure.md](release-procedure.md#the-
 Keep verified local copies of every still-supported previous snapshot directory
 (for example `$APT_STATE/snapshots/0.5.0-1`) so `--previous` retains both older
 `.deb` payloads in `pool/main/c/cirrove/` and their compressed/plain `Packages`
-files under `dists/noble/main/binary-amd64/by-hash/SHA256/`:
+files under `dists/noble/main/binary-amd64/by-hash/SHA256/`. The new index
+advertises the newest pair from each named snapshot alongside every explicitly
+supplied pair. Supply only the immediately preceding snapshot for N and N-1.
+Older packages referenced by that snapshot remain downloadable during the
+switch without being advertised to new clients.
 
 ```bash
 set -euo pipefail
@@ -480,7 +484,7 @@ mirroring [scripts/vm/check.sh](../scripts/vm/check.sh) and
 - [ ] **Headless dependency boundary:** In a minimal `ubuntu:24.04` container configured with the same APT source, run `apt-get install -y --no-install-recommends cirrove` and confirm `dpkg -l | grep -E 'libgtk-4|libadwaita'` is empty while `fuse3` and `xdg-utils` are installed.
 - [ ] **Desktop session, keyring, FUSE & reboot on `N-1`:** Run `systemctl --user enable --now cirroved.service`, sign in to a disposable/test cloud account, confirm credential storage in `gnome-keyring`, pin one test file, reboot the VM, and verify `cirroved.service` is `active`, `cirrove-tray` is registered on `org.kde.StatusNotifierWatcher`, Files loads a single `/usr/share/nautilus-python/extensions/cirrove.py`, and `journalctl` records zero AppArmor `DENIED` lines for `cirrove`.
 - [ ] **Live upgrade `N-1 -> N` with pending local edits:** Block outbound TCP/443 to the cloud provider inside the VM (preserving local APT HTTPS reachability or unblocking only the APT host), write a test edit into the mounted drive so it queues in the upload journal (`stuck_changes == 0`), stage and sign release `N` with `--previous <N-1>`, run `sudo apt update && sudo apt upgrade -y`, then run `systemctl --user daemon-reload && systemctl --user restart cirroved.service` and restart `cirrove-tray`. Confirm `/proc/$(pgrep -x cirroved)/exe` points to `/usr/bin/cirroved` (not `(deleted)`), existing credentials and pins survive without reauthentication, and restoring TCP/443 completes the queued upload cleanly.
-- [ ] **Rollback `N -> N-1`:** Download or install retained `N-1` (`sudo apt install -y cirrove=<N-1> cirrove-desktop=<N-1>`) and restart `cirroved.service`. If `N` and `N-1` share metadata/journal schema versions, confirm the mount comes back ready with pins and grants intact. If `N` upgraded `metadata.db` or the journal schema ([user-guide.md](user-guide.md#installing)), confirm `N-1` refuses startup explicitly (`unsupported database schema version`) without damaging `~/.local/state/cirrove`, and starts cleanly once the pre-upgrade stopped state backup ([development.md](development.md#retained-state-upgrades)) is restored.
+- [ ] **Rollback `N -> N-1`:** Download or install retained `N-1` (`sudo apt install -y --allow-downgrades cirrove=<N-1> cirrove-desktop=<N-1>`) and restart `cirroved.service`. If `N` and `N-1` share metadata/journal schema versions, confirm the mount comes back ready with pins and grants intact. If `N` upgraded `metadata.db` or the journal schema ([user-guide.md](user-guide.md#installing)), confirm `N-1` refuses startup explicitly (`unsupported database schema version`) without damaging `~/.local/state/cirrove`, and starts cleanly once the pre-upgrade stopped state backup ([development.md](development.md#retained-state-upgrades)) is restored.
 - [ ] **Clean purge and data preservation:** Run `sudo apt purge -y cirrove-desktop cirrove` and verify `find /usr /etc -iname '*cirrove*' -not -path '*/__pycache__/*'` is empty while `~/.local/state/cirrove` and desktop keyring entries remain intact.
 
 ---
@@ -585,7 +589,7 @@ Document the Google OAuth app selection note in the COPR project description if
 ### 3.3 Reviewing the 15 notice-less out-of-build-tree crates and prebuilt blobs
 
 Running [scripts/rpm-source-inventory.py](../scripts/rpm-source-inventory.py) on
-the unpacked `--offline-srpm` (`Cargo.lock` with 453 registry crates plus
+the 0.5.1 sources at `52503d41` (`Cargo.lock` with 453 registry crates plus
 `vendor/srp` = **454 third-party packages**) confirms:
 
 - **361 packages** are selected by `cargo tree --frozen --workspace --target
@@ -620,85 +624,47 @@ the unpacked `--offline-srpm` (`Cargo.lock` with 453 registry crates plus
 | `rsqlite-vfs 0.2.0` | `MIT` | `sqlite-wasm-rs 0.6.3` | `wasm32-unknown-unknown` target only | `Spxg/sqlite-wasm-rs` (workspace root `LICENSE` omitted from subcrate tarball) |
 | `valuable 0.1.1` | `MIT` | `tracing-core 0.1.36` | Unactivated optional `tracing-core/valuable` feature | `tokio-rs/valuable` (`LICENSE` at workspace root; pure Rust source) |
 
-#### Additional prebuilt non-Linux archives across the remaining out-of-tree crates
+#### Binary files in the Linux build tree
 
-An extension scan across all 454 locked crates also identifies prebuilt foreign
-archives in 12 other crates (none linked on Linux `x86_64`):
+The original 0.5.1 tree selects four package versions with 361 matching
+files. The 0.6.0 lockfile at `fef37d26` selects 352 of 447 third-party
+versions and includes the same four. All selected license expressions pass
+the Cirrove check in both trees. The unmodified vendor archives fail
+`--enforce-copr-policy` because the check covers files shipped inside each
+selected crate, including fixtures, regardless of linkage.
 
-- `windows_{aarch64_gnullvm,aarch64_msvc,i686_gnu,i686_gnullvm,i686_msvc,x86_64_gnu,x86_64_gnullvm,x86_64_msvc} 0.52.6` (`lib/libwindows.0.52.0.a` / `windows.0.52.0.lib`) — Windows-only target crates.
-- `vcpkg 0.2.15` (`test-data/.../*.dll`) — Windows build-helper test fixtures.
-- `wit-bindgen 0.57.1` (`wasi-cli@0.2.0.wasm`, `src/rt/libwit_bindgen_cabi.a`) — WASI guest bindings.
-- `system-deps 7.0.8` and `9.0.0` (`src/tests/lib/libteststatic.a`, `libtest.a`) — unit-test fixtures inside build-script helpers.
+| Selected crate | Prebuilt files |
+| --- | --- |
+| `ring 0.17.14` | 17 Windows objects in `pregenerated/` |
+| `system-deps 7.0.8` and `9.0.0` | 3 static library fixtures under `src/tests/` |
+| `vcpkg 0.2.15` | 211 import libraries, 120 DLLs and 10 static archives under `test-data/` |
+
+The inventory records relative paths ending in `.a`, `.lib`, `.dll`, `.so`,
+`.dylib`, `.exe`, `.o`, `.wasm` or `.rlib`. Another 2,815 matches in 11
+unselected packages remain visible in both inventories. These include the
+two `winapi` target packages, eight `windows_*` crates and `wit-bindgen`.
+The Android `.aar` above falls outside the extension scan. Review all
+bundled sources and notices separately before publication.
 
 ### 3.4 Optional offline vendor tarball pruning
 
-Fedora COPR permits unmodified `cargo vendor` tarballs, provided licenses are
-permissive, while strict Fedora Packaging Guidelines prefer stripping prebuilt
-foreign binary blobs (`.a`, `.lib`, `.dll`, `.aar`, `.wasm`) and/or unused
-non-Linux crates from `vendor-crates/`.
+#### Approach A (Prepare the reviewed Linux x86_64 sources)
 
-> [!IMPORTANT]
-> **Interaction with `scripts/build-rpm-package.sh` and `scripts/rpm-source-inventory.py`:**
-> Both `cargo metadata --format-version 1 --frozen` (unfiltered, run at
-> `scripts/build-rpm-package.sh:65`) and `scripts/rpm-source-inventory.py:68`
-> require every `[[package]]` directory in `Cargo.lock` to exist under
-> `vendor-crates/` with its intact `Cargo.toml` and `.cargo-checksum.json`
-> `"package"` SHA-256 digest. Deleting whole directories via
-> `cargo-vendor-filterer` without passing `--filter-platform
-> x86_64-unknown-linux-gnu` to `cargo metadata` and adapting
-> `rpm-source-inventory.py` will fail that check.
+Use `scripts/build-rpm-package.sh --offline-srpm --copr NEW_OUTPUT_DIR`.
+The extra option omits the files in the table from the fresh vendor tree.
+It preserves each registry package checksum and all remaining file checksums.
+The exclusions apply only to those specific versions. A new dependency
+version that ships objects requires review. Plain `--offline-srpm` keeps
+the full vendor archive for comparison.
 
-Choose one of the two documented approaches below:
-
-#### Approach A (Zero-script-change prebuilt-blob and unused-source scrubbing — recommended)
-
-Keep every `vendor-crates/<name>-<version>/` directory, its `Cargo.toml`, any
-license notice files, and `"package": "<lockfile-sha256>"` in
-`.cargo-checksum.json`, while removing all prebuilt `.a`/`.lib`/`.dll`/`.aar`/`.wasm`
-binaries and replacing `"files"` with `{}` in `.cargo-checksum.json` (Cargo's
-standard vendored-directory checksum contract for stripped vendor trees). For
-the 93 crates where `in_build_tree == false`, their `src/`/`lib/`/`maven/`
-trees can also be replaced by a minimal empty `src/lib.rs` stub:
-
-```bash
-# Run on an unpacked offline SRPM tree (or between `cargo vendor` and `tar` when
-# preparing a stripped COPR SRPM) to strip prebuilt binary blobs while keeping
-# `cargo metadata --frozen`, `cargo build --frozen` and `rpm-source-inventory.py` green.
-/usr/bin/python3 - "$UNPACKED_SRPM_TREE" <<'PY'
-import json, sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-binary_exts = (".a", ".lib", ".dll", ".so", ".dylib", ".aar", ".jar", ".exe", ".wasm")
-removed = 0
-
-for crate_dir in sorted((root / "vendor-crates").glob("*")):
-    blobs = [
-        p for p in crate_dir.rglob("*")
-        if p.is_file() and p.name.endswith(binary_exts)
-    ]
-    if not blobs:
-        continue
-    for blob in blobs:
-        blob.unlink()
-        removed += 1
-    csum_path = crate_dir / ".cargo-checksum.json"
-    csum = json.loads(csum_path.read_text())
-    csum["files"] = {}
-    csum_path.write_text(json.dumps(csum, sort_keys=True))
-
-print(f"Stripped {removed} prebuilt archive/binary files across vendor-crates/")
-PY
-```
-
-This eliminates all 3,167 prebuilt `.a`, `.lib`, `.dll`, `.aar` and `.wasm`
-files (shrinking the vendor tarball substantially) while keeping `cargo metadata
---format-version 1 --frozen`, `cargo build --frozen --release --workspace` and
-`python3 scripts/rpm-source-inventory.py` passing with zero code changes.
+Run the policy check in Section 3.5 against the actual unpacked SRPM.
+Without `--enforce-copr-policy` the same command writes the full inventory
+for investigating failures. Both modes require a complete lockfile inventory
+when comparing to unfiltered Cargo metadata.
 
 #### Approach B (Full platform directory pruning with `cargo-vendor-filterer`)
 
-If full removal of all 93 out-of-build-tree crate directories (including all 15
+If full removal of unselected crate directories (including all 15
 notice-less crates) is desired in a future packaging commit:
 
 1. Generate the vendor archive with
@@ -746,7 +712,7 @@ on a btrfs/ext4 working directory outside `/tmp` and outside any FUSE mount:
 ```bash
 set -euo pipefail
 
-TAG="v0.5.1"
+TAG="<release-tag-with-copr-support>"
 OWNER="<copr-username>"
 WORK="/var/tmp/cirrove-copr-${TAG}"   # verify: findmnt -no FSTYPE -T /var/tmp != tmpfs
 [[ "$(findmnt -no FSTYPE -T "$(dirname "$WORK")")" != "tmpfs" ]]
@@ -759,13 +725,15 @@ cd "$WORK/src"
 unset CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET CIRROVE_DROPBOX_APP_KEY
 
 # 2. Build the offline SRPM (Source0 + deterministic Source1 vendor tarball).
-scripts/build-rpm-package.sh --offline-srpm "$WORK/srpm"
+scripts/build-rpm-package.sh --offline-srpm --copr "$WORK/srpm"
 SRPM=$(ls "$WORK"/srpm/cirrove-*.src.rpm)
 sha256sum "$SRPM" | tee "$WORK/srpm.sha256"
 
 # 3. Unpack and run the bundled-source inventory gate against an empty Cargo home.
 rpmbuild -rp --nodeps --define "_topdir $WORK/unpack" "$SRPM"
-UNPACKED=$(ls -d "$WORK"/unpack/BUILD/cirrove-*-build/cirrove-* "$WORK"/unpack/BUILD/cirrove-* 2>/dev/null | head -n1)
+trees=("$WORK"/unpack/BUILD/cirrove-*-build/cirrove-*)
+[[ ${#trees[@]} == 1 && -f ${trees[0]}/Cargo.lock ]]
+UNPACKED=${trees[0]}
 (
   cd "$UNPACKED"
   export CARGO_HOME="$WORK/empty-cargo"
@@ -775,7 +743,7 @@ UNPACKED=$(ls -d "$WORK"/unpack/BUILD/cirrove-*-build/cirrove-* "$WORK"/unpack/B
 )
 /usr/bin/python3 scripts/rpm-source-inventory.py "$UNPACKED" \
   --metadata "$WORK/metadata.json" \
-  --build-tree "$WORK/build-tree" > "$WORK/rpm-source-inventory.json"
+  --build-tree "$WORK/build-tree" --enforce-copr-policy > "$WORK/rpm-source-inventory.json"
 
 # 4. Optional local network-isolated Mock rebuild before submitting to COPR:
 # mock -r fedora-44-x86_64 --no-network --rebuild "$SRPM" --resultdir "$WORK/mock-out"
