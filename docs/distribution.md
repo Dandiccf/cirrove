@@ -560,7 +560,9 @@ runs cover the versions listed in the [compatibility matrix](compatibility.md#de
 - Upgrade from the previous supported release. Check interrupted writes,
   schema compatibility and rollback before enabling updates.
 - Verify artifact delivery and the supported-version policy. Check repository
-  signing and key rotation when deploying AUR, APT or COPR channels.
+  signing and key rotation when deploying AUR, APT or COPR channels (see the
+  [APT and COPR publication plan](apt-and-copr-publication-plan.md) and the
+  [OneDrive 1.0 release-readiness runbook](onedrive-1.0-release-readiness.md)).
 - Verify removal retains accounts, credentials and unsent bytes unless the
   user explicitly chooses removal. Package scripts must never delete through a mount.
 - Publish installation, upgrade, diagnostic and removal instructions for the

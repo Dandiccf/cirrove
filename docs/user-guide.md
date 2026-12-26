@@ -1011,10 +1011,11 @@ records per page ordered oldest first; pass `--after LAST_SEQUENCE` using the
 last entry's `sequence` until it returns `[]`), export offline with
 `cirrove export-save --offline --label work --operation UUID --destination LOCAL_FILE`,
 and run `cirrove enable work` afterwards if you want to reconnect the drive
-(when `XDG_STATE_HOME` points elsewhere, pass
+(in 0.5.1 and earlier, when `XDG_STATE_HOME` points elsewhere, pass
 `--state-dir ~/.local/state/cirrove` to `disable` and `enable` and
 `--state ~/.local/state/cirrove` to `recovery-saves` and
-`export-save --offline`). If the save is missing or ambiguous, stop
+`export-save --offline`; development builds after 0.5.1 align
+`cirroved.service` with `$XDG_STATE_HOME` via `%S/cirrove`). If the save is missing or ambiguous, stop
 before changing the queue.
 
 After access to a shared file is withdrawn, the mounted folder can
@@ -1266,10 +1267,12 @@ Both lack the report's privacy filter.
 ## Removing Cirrove
 
 Removing the packages leaves connection settings, the index, cache and
-pending changes on disk. The `cirroved.service` user unit always passes
-`--state-dir ~/.local/state/cirrove`, whereas `cirrove` and `cirrove-desktop`
-use `$XDG_STATE_HOME/cirrove` when `XDG_STATE_HOME` is set in your shell or
-session. If `XDG_STATE_HOME` points elsewhere, pass
+pending changes on disk. In 0.5.1 and earlier, the `cirroved.service` user unit
+always passes `--state-dir ~/.local/state/cirrove`, whereas `cirrove` and
+`cirrove-desktop` use `$XDG_STATE_HOME/cirrove` when `XDG_STATE_HOME` is set in
+your shell or session (development builds after 0.5.1 pass `--state-dir %S/cirrove`
+in `cirroved.service` so the service follows `$XDG_STATE_HOME` directly). On
+0.5.1 and earlier, if `XDG_STATE_HOME` points elsewhere, pass
 `--state-dir ~/.local/state/cirrove` to `cirrove disable`, `cirrove enable`,
 `cirrove forget` and `cirrove local-data`, and pass
 `--state ~/.local/state/cirrove` to offline recovery commands

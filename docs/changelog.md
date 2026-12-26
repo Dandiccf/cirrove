@@ -3,6 +3,21 @@
 What a user notices, in the user's words. The milestone rows a change closes
 are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
+## Unreleased
+
+- The systemd user service (`cirroved.service`) now uses `%S/cirrove` so its
+  state directory follows `$XDG_STATE_HOME` directly, matching the `cirrove`
+  command line and desktop app.
+- Set-aside local-data disposal (`cirrove local-data --discard-removed`) uses
+  kernel `openat2` mount-crossing and containment flags where supported, and
+  existing SQLite `-wal` and `-shm` files are tightened to private `0600`
+  permissions on startup without interrupting database locks.
+- Closing desktop confirmation and inspection dialogs restores keyboard focus
+  to the button that opened them, overflowing dialog lists in Cirrove and
+  GNOME Files scroll with the `Up`, `Down`, `Home` and `End` keys, and
+  `cirrove diagnose` preserves unit names and diagnostic text after redacted
+  file paths.
+
 ## 0.5.1 — 2026-12-26
 
 - The Cirrove title is larger, the drive heading is smaller, and provider setup

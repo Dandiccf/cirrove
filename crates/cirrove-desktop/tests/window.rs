@@ -5622,7 +5622,9 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
                 "native import dialog opened scrolled past its title: {}",
                 scroll.vadjustment().value()
             );
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && std::path::Path::new("/usr/bin/wtype").is_file()
+            {
                 pump_until("window active before scroll stop traversal", || {
                     window.is_active()
                 });
@@ -5681,7 +5683,7 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
                         std::thread::sleep(Duration::from_millis(4));
                     }
                 } else {
-                    let controllers = window.observe_controllers();
+                    let controllers = dlg.observe_controllers();
                     let mut handled = false;
                     for i in 0..controllers.n_items() {
                         if let Some(ctrl) = controllers

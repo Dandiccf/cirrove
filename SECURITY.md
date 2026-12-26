@@ -32,12 +32,14 @@ live mount for test cleanup.
 Cirrove stores OAuth grants in the desktop Secret Service. Native iCloud
 sessions and iCloud upload checkpoints use sealed files with keys in the
 desktop keyring. The index, cached content and pending edits can contain
-private information. Keep the entire state directory private. The
-`cirroved.service` user unit passes `--state-dir ~/.local/state/cirrove`
-explicitly, whereas CLI and desktop commands default to
-`$XDG_STATE_HOME/cirrove` when `XDG_STATE_HOME` is set unless
-`--state-dir ~/.local/state/cirrove` (or `--state ~/.local/state/cirrove` for
-offline recovery commands) is supplied.
+private information. Keep the entire state directory private. In
+0.5.1 and earlier, the `cirroved.service` user unit passes
+`--state-dir ~/.local/state/cirrove` explicitly, whereas CLI and desktop
+commands default to `$XDG_STATE_HOME/cirrove` when `XDG_STATE_HOME` is set
+unless `--state-dir ~/.local/state/cirrove` (or `--state ~/.local/state/cirrove`
+for offline recovery commands) is supplied; development builds after 0.5.1 use
+`--state-dir %S/cirrove` in `cirroved.service` so the user unit follows
+`$XDG_STATE_HOME` as well.
 
 [Uninstalling packages](docs/user-guide.md#removing-cirrove) leaves user
 state and keyring entries in place. Removing a connection with `cirrove forget`
