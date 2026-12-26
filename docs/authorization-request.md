@@ -4,7 +4,7 @@ These requests predate completion of milestones 1–3. For current work see
 the [roadmap](roadmap.md) and run `python3 scripts/acceptance-ledger.py --blockers`.
 The commands below document earlier trials and carry no standing authorization.
 
-The [current requirements](product-milestones.md#external-requirements-checked-on-23-december-2026)
+The [current requirements](product-milestones.md#external-requirements-checked-on-26-december-2026)
 supersede these requests. The [historical test connections](validation.md#historical-microsoft-connections-23-december-2026)
 point to the active business drive. Do not use the commands below to
 set up new trials.

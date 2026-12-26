@@ -24,7 +24,8 @@ durable journal, conflict handling, cache and offline pin jobs. A read-only gran
 still produces a read-only mount.
 
 The mounted path now creates and edits binary files, performs editor-style atomic
-replacement, creates folders, renames and moves files and folders, and moves files
+replacement, creates folders, renames and moves files (mounted folder rename and
+move remain disabled across all providers), and moves files
 and observed-empty folders to Google's trash. Every mutation carries an exact item
 identity and the current conditional version. A stale mounted save becomes a
 visible conflict and does not overwrite the independently changed Google item.
@@ -214,7 +215,8 @@ mutation during that settling window.
 The durable upload worker now supports current-version replacements, zero-byte
 replacement, final-commit conflicts and exact-ID/SHA-256 reconciliation after a
 lost response. The mutation worker supports prepared folder creation, exact-ID
-file/folder rename and move, recoverable trash, and stale-version conflicts. The
+file/folder rename and move (only file rename and move are exposed through the
+FUSE mount), recoverable trash, and stale-version conflicts. The
 live worker gate replaced and restored one deterministic 8 MiB-plus file, renamed
 and restored it, and observed `Conflict` when reusing the stale pre-rename version.
 The direct probe also proved that a session opened before an intervening metadata

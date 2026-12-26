@@ -2560,7 +2560,10 @@ mod tests {
             let Ok(info) = std::fs::read_to_string(entry.path()) else {
                 continue;
             };
-            if !info.lines().any(|line| line.trim_end() == expected_ino_line) {
+            if !info
+                .lines()
+                .any(|line| line.trim_end() == expected_ino_line)
+            {
                 continue;
             }
             if info.lines().any(|line| {
