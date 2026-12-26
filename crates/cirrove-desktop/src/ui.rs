@@ -124,6 +124,9 @@ pub struct Window {
     generation: Cell<u64>,
     waiting: RefCell<HashMap<String, Instant>>,
     closed: Cell<bool>,
+    post_update: RefCell<package_updates::PostUpdateConfig>,
+    auto_restart_attempted: Cell<bool>,
+    restart_in_flight: Cell<bool>,
 }
 
 /// Never substitute replacement characters in a file operation.
@@ -356,6 +359,75 @@ fn cycle_dialog_focus(
     false
 }
 
+#[derive(Clone, Copy)]
+enum DialogScrollStep {
+    Up,
+    Down,
+    Home,
+    End,
+}
+
+fn step_focused_dialog_scroll(
+    win: &adw::ApplicationWindow,
+    dlg: &adw::AlertDialog,
+    action: DialogScrollStep,
+) -> bool {
+    let Some(scroll) = gtk::prelude::RootExt::focus(win).and_downcast::<gtk::ScrolledWindow>()
+    else {
+        return false;
+    };
+    if !scroll.is_ancestor(dlg) || !scroll.is_focusable() {
+        return false;
+    }
+    let adj = scroll.vadjustment();
+    let lower = adj.lower();
+    let page = adj.page_size();
+    if !(adj.upper() > page + 1.0 && page > 0.0) {
+        return false;
+    }
+    let max_val = (adj.upper() - page).max(lower);
+    let step = adj.step_increment().max((page * 0.2).max(24.0));
+    let target = match action {
+        DialogScrollStep::Down => (adj.value() + step).clamp(lower, max_val),
+        DialogScrollStep::Up => (adj.value() - step).clamp(lower, max_val),
+        DialogScrollStep::Home => lower,
+        DialogScrollStep::End => max_val,
+    };
+    if (target - adj.value()).abs() > f64::EPSILON {
+        adj.set_value(target);
+    }
+    true
+}
+
+thread_local! {
+    static DIALOG_RETURN_FOCUS: RefCell<
+        Vec<(glib::WeakRef<adw::ApplicationWindow>, glib::WeakRef<gtk::Widget>)>,
+    > = const { RefCell::new(Vec::new()) };
+}
+
+fn active_dialog_return_focus(win: &adw::ApplicationWindow) -> Option<glib::WeakRef<gtk::Widget>> {
+    DIALOG_RETURN_FOCUS.with(|entries| {
+        let mut list = entries.borrow_mut();
+        list.retain(|(w, f)| w.upgrade().is_some() && f.upgrade().is_some());
+        list.iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(win))
+            .map(|(_, f)| f.clone())
+    })
+}
+
+fn set_active_dialog_return_focus(
+    win: &adw::ApplicationWindow,
+    focus: Option<glib::WeakRef<gtk::Widget>>,
+) {
+    DIALOG_RETURN_FOCUS.with(|entries| {
+        let mut list = entries.borrow_mut();
+        list.retain(|(w, f)| w.upgrade().is_some_and(|live| &live != win) && f.upgrade().is_some());
+        if let Some(focus) = focus {
+            list.push((win.downgrade(), focus));
+        }
+    });
+}
+
 /// Keep non-overflowing alert scroll containers out of Tab order, cycle Tab
 /// and Shift+Tab across all dialog controls without dead or stuck stops, and
 /// keep initial focus on the safe response even when libadwaita reflows its
@@ -365,6 +437,20 @@ pub(super) fn guard_alert_dialog(
     window: &adw::ApplicationWindow,
     safe_label: Option<String>,
 ) {
+    let prior_focus: Option<glib::WeakRef<gtk::Widget>> = gtk::prelude::RootExt::focus(window)
+        .filter(|w| {
+            w.is_mapped() && w.is_focusable() && w.ancestor(adw::Dialog::static_type()).is_none()
+        })
+        .map(|w| w.downgrade())
+        .or_else(|| {
+            window
+                .visible_dialog()
+                .is_some()
+                .then(|| active_dialog_return_focus(window))
+                .flatten()
+        });
+    set_active_dialog_return_focus(window, prior_focus.clone());
+
     let is_active_dialog = |win: &adw::ApplicationWindow, dlg: &adw::AlertDialog| {
         win.visible_dialog().as_ref() == Some(dlg.upcast_ref::<adw::Dialog>())
     };
@@ -392,6 +478,20 @@ pub(super) fn guard_alert_dialog(
                     | gtk::gdk::ModifierType::ALT_MASK
                     | gtk::gdk::ModifierType::SUPER_MASK,
             );
+            if !mods && !state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                let scroll_step = match key {
+                    gtk::gdk::Key::Down | gtk::gdk::Key::KP_Down => Some(DialogScrollStep::Down),
+                    gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up => Some(DialogScrollStep::Up),
+                    gtk::gdk::Key::Home | gtk::gdk::Key::KP_Home => Some(DialogScrollStep::Home),
+                    gtk::gdk::Key::End | gtk::gdk::Key::KP_End => Some(DialogScrollStep::End),
+                    _ => None,
+                };
+                if let Some(action) = scroll_step
+                    && step_focused_dialog_scroll(&win, &dlg, action)
+                {
+                    return glib::Propagation::Stop;
+                }
+            }
             let dir = if !mods
                 && (key == gtk::gdk::Key::ISO_Left_Tab
                     || ((key == gtk::gdk::Key::Tab || key == gtk::gdk::Key::KP_Tab)
@@ -411,7 +511,7 @@ pub(super) fn guard_alert_dialog(
             glib::Propagation::Proceed
         });
     }
-    window.add_controller(keys.clone());
+    dialog.add_controller(keys.clone());
 
     let clicks = gtk::GestureClick::new();
     clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -444,6 +544,17 @@ pub(super) fn guard_alert_dialog(
                         return;
                     }
                     interacted_move.set(true);
+                    let scroll_step = match dir {
+                        gtk::DirectionType::Down => Some(DialogScrollStep::Down),
+                        gtk::DirectionType::Up => Some(DialogScrollStep::Up),
+                        _ => None,
+                    };
+                    if let Some(action) = scroll_step
+                        && step_focused_dialog_scroll(&win, &dlg, action)
+                    {
+                        win.stop_signal_emission_by_name("move-focus");
+                        return;
+                    }
                     if matches!(
                         dir,
                         gtk::DirectionType::TabForward | gtk::DirectionType::TabBackward
@@ -532,14 +643,31 @@ pub(super) fn guard_alert_dialog(
         let weak_win = window.downgrade();
         let closed = closed.clone();
         let handlers = RefCell::new(Some((h0, h2)));
-        dialog.connect_closed(move |_| {
+        dialog.connect_closed(move |dlg| {
             closed.set(true);
+            dlg.remove_controller(&keys);
             if let Some(win) = weak_win.upgrade() {
-                win.remove_controller(&keys);
                 win.remove_controller(&clicks);
                 if let Some((id0, id2)) = handlers.borrow_mut().take() {
                     win.disconnect(id0);
                     win.disconnect(id2);
+                }
+                let has_replacement_dialog = win
+                    .visible_dialog()
+                    .is_some_and(|d| d != *dlg.upcast_ref::<adw::Dialog>());
+                if !has_replacement_dialog {
+                    set_active_dialog_return_focus(&win, None);
+                    if let Some(target) = prior_focus.as_ref().and_then(glib::WeakRef::upgrade)
+                        && target.is_mapped()
+                        && target.is_focusable()
+                        && target.root().as_ref() == Some(win.upcast_ref::<gtk::Root>())
+                    {
+                        if target.is_sensitive() {
+                            let _ = target.grab_focus();
+                        } else {
+                            gtk::prelude::GtkWindowExt::set_focus(&win, None::<&gtk::Widget>);
+                        }
+                    }
                 }
             }
         });
@@ -707,7 +835,8 @@ impl Window {
         // the thing that would be restarted is a trick, and logging out is the
         // instruction that always works.
         let restart_notice = adw::Banner::builder()
-            .title(gettext("A newer version of Cirrove is installed. Log out and back in, or restart the Cirrove service, to start using it."))
+            .title(gettext("A newer version of Cirrove is installed. Restart Cirrove when no files on your drives are open."))
+            .button_label(gettext("Restart now"))
             .revealed(false)
             .build();
         toolbar.add_top_bar(&restart_notice);
@@ -843,8 +972,12 @@ impl Window {
             generation: Cell::new(0),
             waiting: RefCell::new(HashMap::new()),
             closed: Cell::new(false),
+            post_update: RefCell::new(package_updates::PostUpdateConfig::production()),
+            auto_restart_attempted: Cell::new(false),
+            restart_in_flight: Cell::new(false),
         });
         ui.add_update_action(&header);
+        ui.connect_restart_banner();
         ui.add_guides_menu(&window, &header);
         let weak = Rc::downgrade(&ui);
         ui.refresh_button.connect_clicked(move |_| {
@@ -1007,7 +1140,6 @@ impl Window {
         }
     }
     pub fn render(self: &Rc<Self>, overview: Overview) {
-        self.restart_notice.set_revealed(overview.restart_required);
         self.banner.set_revealed(overview.service_error.is_some());
         if let Some(error) = &overview.service_error {
             self.banner.set_title(&gettext(error.description()));
@@ -1078,7 +1210,14 @@ impl Window {
             }
         }
         self.render_activity(&overview.activity);
+        let restart_snapshot = overview.clone();
         *self.overview.borrow_mut() = Some(overview);
+        if !restart_snapshot.restart_required {
+            self.auto_restart_attempted.set(false);
+            self.restart_notice.set_revealed(false);
+        } else if !self.maybe_auto_restart_after_update(&restart_snapshot) {
+            self.restart_notice.set_revealed(true);
+        }
         // Disabling the active button can clear GTK's keyboard focus. Restore
         // it after saving, but preserve any focus the user moved meanwhile.
         if self.operation.borrow().is_none()
@@ -2124,11 +2263,12 @@ impl Window {
             return false;
         }
         self.generation.set(self.generation.get().wrapping_add(1));
-        *self.operation_focus.borrow_mut() = self
-            .window
-            .upgrade()
-            .and_then(|window| gtk::prelude::RootExt::focus(&window))
-            .map(|widget| widget.downgrade());
+        *self.operation_focus.borrow_mut() = self.window.upgrade().and_then(|window| {
+            gtk::prelude::RootExt::focus(&window)
+                .filter(|widget| widget.ancestor(adw::Dialog::static_type()).is_none())
+                .map(|widget| widget.downgrade())
+                .or_else(|| active_dialog_return_focus(&window))
+        });
         *self.operation.borrow_mut() = Some(Operation {
             id: id.to_owned(),
             text,

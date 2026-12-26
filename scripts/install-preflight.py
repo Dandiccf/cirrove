@@ -63,8 +63,24 @@ def safe_path(path):
     return path
 
 
+TEMPLATE_XDG_EXEC = "%h/.local/bin/cirroved --state-dir %S/cirrove --socket %t/cirrove/control.sock"
+TEMPLATE_LEGACY_EXEC = "%h/.local/bin/cirroved --state-dir %h/.local/state/cirrove --socket %t/cirrove/control.sock"
+
+
+def specifier_state_routes(home, uses_xdg_specifier):
+    """Candidate state routes a unit specifier may resolve to under systemd --user."""
+    routes = {safe_path(home / ".local/state/cirrove")}
+    if uses_xdg_specifier:
+        xdg = os.environ.get("XDG_STATE_HOME", "")
+        if xdg != "":
+            if not text(xdg):
+                raise Refusal("installed state route is invalid")
+            routes.add(safe_path(Path(xdg) / "cirrove"))
+    return tuple(sorted(routes))
+
+
 def future_route(repo, home):
-    """Recognize only the exact currently shipped future daemon state route."""
+    """Recognize the shipped %S/cirrove route and legacy %h/.local/state/cirrove route."""
     path = repo / "packaging/systemd/cirroved.service"
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
         raise Refusal("future service template is unavailable or unsafe")
@@ -85,10 +101,9 @@ def future_route(repo, home):
             key, value = line.split("=", 1)
             if key.strip() == "ExecStart":
                 commands.append(value.strip())
-    expected = "%h/.local/bin/cirroved --state-dir %h/.local/state/cirrove --socket %t/cirrove/control.sock"
-    if services != 1 or commands != [expected]:
+    if services != 1 or len(commands) != 1 or commands[0] not in {TEMPLATE_XDG_EXEC, TEMPLATE_LEGACY_EXEC}:
         raise Refusal("future service template state route is unsupported")
-    return safe_path(home / ".local/state/cirrove")
+    return specifier_state_routes(home, commands[0] == TEMPLATE_XDG_EXEC)
 
 
 def busctl(arguments, signature):
@@ -286,7 +301,7 @@ def preflight(repo, no_build):
     if policy["state"] == "held" and no_build:
         raise Refusal("installation refused: held source cannot attest no-build artifact provenance")
     before = service_snapshot()
-    states = {future}
+    states = set(future)
     if before["effective_state"]:
         states.add(Path(before["effective_state"]))
     if before["process"]:
@@ -433,16 +448,40 @@ def package_storage_format(path, pin, policy):
 
 # All non-comment directives of the known packaged service, including commands
 # that could otherwise run before/after ExecStart. Source comments may evolve;
-# additional execution/environment/root routing is not silently accepted.
-PACKAGE_DIRECTIVES = (
-    "[Unit]", "Description=Cirrove cloud filesystem service",
-    "Documentation=https://github.com/Dandiccf/cirrove", "StartLimitIntervalSec=60",
-    "StartLimitBurst=5", "[Service]", "Type=exec",
-    "ExecStart=/usr/bin/cirroved --state-dir %h/.local/state/cirrove --socket %t/cirrove/control.sock",
-    "Environment=MALLOC_ARENA_MAX=1", "RuntimeDirectory=cirrove",
-    "RuntimeDirectoryMode=0700", "UMask=0077", "Restart=on-failure",
-    "RestartSec=5", "TimeoutStopSec=30", "[Install]", "WantedBy=default.target",
-)
+# additional execution/environment/root routing is not silently accepted. Both
+# %S/cirrove and legacy %h/.local/state/cirrove are recognized across upgrades.
+def _package_directives_for(state_specifier):
+    return (
+        "[Unit]", "Description=Cirrove cloud filesystem service",
+        "Documentation=https://github.com/Dandiccf/cirrove", "StartLimitIntervalSec=60",
+        "StartLimitBurst=5", "[Service]", "Type=exec",
+        f"ExecStart=/usr/bin/cirroved --state-dir {state_specifier} --socket %t/cirrove/control.sock",
+        "Environment=MALLOC_ARENA_MAX=1", "RuntimeDirectory=cirrove",
+        "RuntimeDirectoryMode=0700", "UMask=0077", "Restart=on-failure",
+        "RestartSec=5", "TimeoutStopSec=30", "[Install]", "WantedBy=default.target",
+    )
+
+
+PACKAGE_DIRECTIVES = _package_directives_for("%S/cirrove")
+LEGACY_PACKAGE_DIRECTIVES = _package_directives_for("%h/.local/state/cirrove")
+SUPPORTED_PACKAGE_DIRECTIVES = {PACKAGE_DIRECTIVES, LEGACY_PACKAGE_DIRECTIVES}
+
+
+def strict_unit_directives(raw_bytes):
+    try:
+        decoded = raw_bytes.decode("utf-8")
+    except UnicodeError:
+        raise Refusal("package service template is not the supported exact target") from None
+    if "\\" in decoded or any(ord(c) < 32 and c != "\n" for c in decoded):
+        raise Refusal("package service template is not the supported exact target")
+    directives = []
+    for line in decoded.split("\n"):
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line != line.strip():
+            raise Refusal("package service template is not the supported exact target")
+        directives.append(line)
+    return tuple(directives)
 
 
 def package_routing(repo, home):
@@ -498,18 +537,27 @@ def package_routing(repo, home):
         raise Refusal("package service fragment is unavailable")
     template = safe_path(repo / "packaging/systemd/cirroved.service")
     template_pin = file_identity(template, 64 * 1024)
-    expected = template.read_bytes().replace(b"%h/.local/bin/cirroved", b"/usr/bin/cirroved")
-    directives = tuple(line.strip() for line in expected.decode().splitlines()
-                       if line.strip() and not line.strip().startswith(("#", ";")))
-    if directives != PACKAGE_DIRECTIVES or target.read_bytes() != expected:
+    template_raw = template.read_bytes()
+    if b"\nExecStart=%h/.local/bin/cirroved " not in template_raw:
         raise Refusal("package service template is not the supported exact target")
+    expected = template_raw.replace(b"%h/.local/bin/cirroved", b"/usr/bin/cirroved", 1)
+    template_directives = strict_unit_directives(expected)
+    target_directives = strict_unit_directives(target.read_bytes())
+    if (template_directives not in SUPPORTED_PACKAGE_DIRECTIVES
+            or target_directives not in SUPPORTED_PACKAGE_DIRECTIVES):
+        raise Refusal("package service template is not the supported exact target")
+    uses_xdg = (target_directives == PACKAGE_DIRECTIVES
+                or template_directives == PACKAGE_DIRECTIVES)
+    future_states = specifier_state_routes(home, uses_xdg)
     # Pin every binary whose presence the switch relies on, including the tray
     # it would launch. Identity/bytes alone cannot attest a journal schema.
     binaries = {str(Path("/usr/bin") / name): file_identity(Path("/usr/bin") / name, 128 * 1024 * 1024, True)
                 for name in ("cirroved", "cirrove", "cirrove-tray", "cirrove-desktop")}
     return {"roots": roots, "fragment": fragment, "dropins": dropins,
             "transient": transient, "inventory": inventory, "binaries": binaries,
-            "template": template_pin, "future_state": str(safe_path(home / ".local/state/cirrove"))}
+            "template": template_pin,
+            "future_state": str(safe_path(home / ".local/state/cirrove")),
+            "future_states": tuple(str(p) for p in future_states)}
 
 
 def package_preflight(repo):
@@ -520,7 +568,7 @@ def package_preflight(repo):
         raise Refusal("installer home differs from the service owner home")
     before = service_snapshot()
     target = package_routing(repo, home)
-    states = {Path(target["future_state"])}
+    states = {Path(p) for p in target["future_states"]}
     if before["effective_state"]:
         states.add(Path(before["effective_state"]))
     if before["process"]:

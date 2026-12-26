@@ -330,46 +330,63 @@ pub(crate) fn ensure_private_database_file(path: &Path) -> Result<()> {
         && !path.to_string_lossy().starts_with("file:")
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "refusing symlinked database file",
-                    )
-                    .into());
-                }
-                if meta.permissions().mode() & 0o077 != 0 {
-                    // Tighten by path without opening and closing a descriptor,
-                    // which on POSIX releases SQLite's fcntl locks in this process.
-                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                {
-                    Ok(_) => {}
-                    Err(race) if race.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let meta = std::fs::symlink_metadata(path)?;
-                        if meta.file_type().is_symlink() {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "refusing symlinked database file",
-                            )
-                            .into());
-                        }
-                        if meta.permissions().mode() & 0o077 != 0 {
-                            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let tighten_existing = |target: &Path, allow_vanished: bool| -> Result<bool> {
+            match std::fs::symlink_metadata(target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "refusing symlinked database file",
+                        )
+                        .into());
+                    }
+                    if meta.permissions().mode() & 0o077 != 0 {
+                        // Tighten by path without opening and closing a descriptor,
+                        // which on POSIX releases SQLite's fcntl locks in this process.
+                        match std::fs::set_permissions(
+                            target,
+                            std::fs::Permissions::from_mode(0o600),
+                        ) {
+                            Ok(()) => {}
+                            Err(err)
+                                if allow_vanished && err.kind() == std::io::ErrorKind::NotFound => {
+                            }
+                            Err(err) => return Err(err.into()),
                         }
                     }
-                    Err(other) => return Err(other.into()),
+                    Ok(true)
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(err.into()),
             }
-            Err(err) => return Err(err.into()),
+        };
+
+        if !tighten_existing(path, false)? {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(race) if race.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !tighten_existing(path, false)? {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "database file disappeared during creation",
+                        )
+                        .into());
+                    }
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
+
+        for suffix in ["-wal", "-shm"] {
+            let mut sibling_os = path.as_os_str().to_os_string();
+            sibling_os.push(suffix);
+            let sibling = PathBuf::from(sibling_os);
+            tighten_existing(&sibling, true)?;
         }
     }
     Ok(())
@@ -2571,5 +2588,178 @@ mod tests {
             "blocks.db must also be owner-only (got {:o})",
             blocks_mode & 0o777
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preexisting_wal_and_shm_are_tightened_to_owner_only_without_dropping_posix_locks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        let pid = std::process::id();
+        let has_posix_lock = |ino: u64| {
+            let needle_pid = format!(" {pid} ");
+            let needle_ino = format!(":{ino} ");
+            std::fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    line.contains("POSIX")
+                        && line.contains(&needle_pid)
+                        && line.contains(&needle_ino)
+                })
+        };
+        let assert_private = |p: &Path| {
+            let mode = std::fs::symlink_metadata(p).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "{} must be owner-only 0600 (got {:o})",
+                p.display(),
+                mode & 0o777
+            );
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+
+        // 1. Seed an authentic uncheckpointed WAL snapshot of metadata.db (+ -wal and -shm),
+        // then chmod all three to 0644 to simulate an unclean 0.5.0 exit before upgrade.
+        let seed_dir = temp.path().join("seed-store");
+        std::fs::create_dir_all(&seed_dir).unwrap();
+        let seed_db = seed_dir.join("metadata.db");
+        let upgrade_dir = temp.path().join("upgrade-store");
+        std::fs::create_dir_all(&upgrade_dir).unwrap();
+        let path = upgrade_dir.join("metadata.db");
+        let wal = upgrade_dir.join("metadata.db-wal");
+        let shm = upgrade_dir.join("metadata.db-shm");
+
+        let seeded_inode = {
+            let mut seed = Store::open(&seed_db).unwrap();
+            let allocated = seed.inode("unclean-upgrade-item").unwrap();
+            for suffix in ["", "-wal", "-shm"] {
+                std::fs::copy(
+                    seed_dir.join(format!("metadata.db{suffix}")),
+                    upgrade_dir.join(format!("metadata.db{suffix}")),
+                )
+                .unwrap();
+            }
+            allocated
+        };
+
+        for file in [&path, &wal, &shm] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                std::fs::symlink_metadata(file)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o644
+            );
+        }
+
+        let mut first = Store::open(&path).unwrap();
+        for file in [&path, &wal, &shm] {
+            assert_private(file);
+        }
+        assert_eq!(first.inode("unclean-upgrade-item").unwrap(), seeded_inode);
+
+        // 2. While `first` holds SQLite's POSIX fcntl lock, loosen -wal and -shm to 0644
+        // and verify a second Store::open tightens both without dropping the POSIX lock.
+        let db_ino = std::fs::symlink_metadata(&path).unwrap().ino();
+        assert!(
+            has_posix_lock(db_ino),
+            "first Store must hold SQLite's WAL DMS POSIX lock on metadata.db"
+        );
+        for file in [&path, &wal, &shm] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let second = Store::open(&path).unwrap();
+        for file in [&path, &wal, &shm] {
+            assert_private(file);
+        }
+        assert!(
+            has_posix_lock(db_ino),
+            "tightening metadata.db-wal/-shm on second Store::open must never drop SQLite's POSIX lock"
+        );
+        drop((second, first));
+
+        // 3. Same upgrade and active-lock guarantees for BlockIndex::open (blocks.db-wal/-shm).
+        let seed_blocks_dir = temp.path().join("seed-blocks");
+        std::fs::create_dir_all(&seed_blocks_dir).unwrap();
+        let seed_blocks_db = seed_blocks_dir.join("blocks.db");
+        let upgrade_blocks_dir = temp.path().join("upgrade-blocks");
+        std::fs::create_dir_all(&upgrade_blocks_dir).unwrap();
+        let blocks_path = upgrade_blocks_dir.join("blocks.db");
+        let blocks_wal = upgrade_blocks_dir.join("blocks.db-wal");
+        let blocks_shm = upgrade_blocks_dir.join("blocks.db-shm");
+        {
+            let mut seed_blocks = crate::blocks::BlockIndex::open(&seed_blocks_db).unwrap();
+            seed_blocks.touch("blk-1", 4096).unwrap();
+            for suffix in ["", "-wal", "-shm"] {
+                std::fs::copy(
+                    seed_blocks_dir.join(format!("blocks.db{suffix}")),
+                    upgrade_blocks_dir.join(format!("blocks.db{suffix}")),
+                )
+                .unwrap();
+            }
+        }
+        for file in [&blocks_path, &blocks_wal, &blocks_shm] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let first_blocks = crate::blocks::BlockIndex::open(&blocks_path).unwrap();
+        for file in [&blocks_path, &blocks_wal, &blocks_shm] {
+            assert_private(file);
+        }
+        assert_eq!(
+            first_blocks.oldest().unwrap(),
+            vec![("blk-1".to_owned(), 4096)]
+        );
+        let blocks_ino = std::fs::symlink_metadata(&blocks_path).unwrap().ino();
+        assert!(
+            has_posix_lock(blocks_ino),
+            "first BlockIndex must hold SQLite's WAL DMS POSIX lock on blocks.db"
+        );
+        for file in [&blocks_path, &blocks_wal, &blocks_shm] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let second_blocks = crate::blocks::BlockIndex::open(&blocks_path).unwrap();
+        for file in [&blocks_path, &blocks_wal, &blocks_shm] {
+            assert_private(file);
+        }
+        assert!(
+            has_posix_lock(blocks_ino),
+            "tightening blocks.db-wal/-shm on second BlockIndex::open must never drop SQLite's POSIX lock"
+        );
+        drop((second_blocks, first_blocks));
+
+        // 4. Symlinked -wal or -shm must be refused without altering the symlink target's mode.
+        let outside = temp.path().join("outside-victim.bin");
+        std::fs::write(&outside, b"do not chmod").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for suffix in ["-wal", "-shm"] {
+            let sym_dir = temp.path().join(format!("sym{suffix}"));
+            std::fs::create_dir_all(&sym_dir).unwrap();
+            let sym_store_db = sym_dir.join("metadata.db");
+            symlink(&outside, sym_dir.join(format!("metadata.db{suffix}"))).unwrap();
+            assert!(
+                Store::open(&sym_store_db).is_err(),
+                "Store::open must refuse symlinked metadata.db{suffix}"
+            );
+            let sym_blocks_db = sym_dir.join("blocks.db");
+            symlink(&outside, sym_dir.join(format!("blocks.db{suffix}"))).unwrap();
+            assert!(
+                crate::blocks::BlockIndex::open(&sym_blocks_db).is_err(),
+                "BlockIndex::open must refuse symlinked blocks.db{suffix}"
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&outside)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o644,
+                "refusing symlinked {suffix} must leave target permissions untouched"
+            );
+        }
     }
 }

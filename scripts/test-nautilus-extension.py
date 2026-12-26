@@ -318,6 +318,54 @@ class ItemAccess(unittest.TestCase):
                 self.assertIs(dialog.get_focus(), scroll)
                 self.assertTrue(scroll.has_css_class("cirrove-focused"),
                                 "focused scrollable file list must display a visible focus ring")
+                if answer == "cancel":
+                    def emit_scroll_key(wayland_name, gdk_key):
+                        if os.environ.get("WAYLAND_DISPLAY") and os.path.isfile("/usr/bin/wtype"):
+                            import subprocess
+                            context = ext.GLib.MainContext.default()
+                            until = time.monotonic() + 1.0
+                            while time.monotonic() < until and not dialog.is_active():
+                                while context.pending():
+                                    context.iteration(False)
+                                time.sleep(0.005)
+                            self.assertTrue(dialog.is_active(), "delete dialog did not become active on Wayland")
+                            proc = subprocess.Popen(["/usr/bin/wtype", "-k", wayland_name])
+                            deadline = time.monotonic() + 0.6
+                            while time.monotonic() < deadline:
+                                while context.pending():
+                                    context.iteration(False)
+                                if proc.poll() is not None:
+                                    break
+                                time.sleep(0.005)
+                            proc.wait(timeout=1.0)
+                            tail = time.monotonic() + 0.05
+                            while time.monotonic() < tail:
+                                while context.pending():
+                                    context.iteration(False)
+                                time.sleep(0.005)
+                        else:
+                            self.assertTrue(any(
+                                c.emit("key-pressed", gdk_key, 0, ext.Gdk.ModifierType(0))
+                                for c in dialog.observe_controllers()
+                                if isinstance(c, gtk.EventControllerKey)
+                            ), f"scroll key {wayland_name} was not handled")
+
+                    adj.set_value(0.0)
+                    settle()
+                    self.assertLessEqual(adj.get_value(), 1.0)
+                    emit_scroll_key("Down", ext.Gdk.KEY_Down)
+                    after_down = adj.get_value()
+                    self.assertIs(dialog.get_focus(), scroll, "Down jumped focus off scroll stop")
+                    self.assertGreater(after_down, 1.0, "Down did not advance overflowing scroll list")
+                    emit_scroll_key("Up", ext.Gdk.KEY_Up)
+                    self.assertIs(dialog.get_focus(), scroll, "Up jumped focus off scroll stop")
+                    self.assertLess(adj.get_value(), after_down - 1.0, "Up did not step scroll list back")
+                    emit_scroll_key("End", ext.Gdk.KEY_End)
+                    self.assertIs(dialog.get_focus(), scroll, "End jumped focus off scroll stop")
+                    self.assertAlmostEqual(adj.get_value() + adj.get_page_size(), adj.get_upper(), delta=1.5)
+                    emit_scroll_key("Home", ext.Gdk.KEY_Home)
+                    self.assertIs(dialog.get_focus(), scroll, "Home jumped focus off scroll stop")
+                    self.assertLessEqual(adj.get_value(), 1.0)
                 dialog.emit("move-focus", gtk.DirectionType.TAB_FORWARD)
                 self.assertIs(dialog.get_focus(), cancel)
                 self.assertFalse(scroll.has_css_class("cirrove-focused"))

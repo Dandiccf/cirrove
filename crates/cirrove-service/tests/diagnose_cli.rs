@@ -178,3 +178,27 @@ fn journal_limit_covers_stalled_read() {
     assert!(report.contains("journalctl timed out"));
     assert!(!report.contains("PRIVATE"));
 }
+
+#[test]
+fn journal_redaction_preserves_systemd_units_and_sqlite_context_after_paths() {
+    let fixture = b"mount /home/alice/Cloud failed for cirroved.service\n\
+                    /home/alice/state while opening metadata.db: locked\n\
+                    open /home/alice/Letter to LawyerMarker.docx failed\n";
+    let report = bounded_report("exec /bin/cat fixture", fixture);
+    for gone in ["alice", "Cloud", "Letter", "LawyerMarker"] {
+        assert!(
+            !report.contains(gone),
+            "{gone:?} survived in report:\n{report}"
+        );
+    }
+    for kept in [
+        "mount <path> failed for cirroved.service",
+        "<path> while opening metadata.db: locked",
+        "open <path> failed",
+    ] {
+        assert!(
+            report.contains(kept),
+            "{kept:?} missing from report:\n{report}"
+        );
+    }
+}

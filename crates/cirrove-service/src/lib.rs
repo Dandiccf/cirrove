@@ -17,6 +17,8 @@ pub mod native_abandon;
 pub mod native_import;
 pub mod native_trash;
 pub mod package_update;
+pub mod post_update;
+pub use post_update::{exe_link_replaced_path, replaced_executable_path};
 pub mod recent;
 mod recovery;
 pub mod transfers;

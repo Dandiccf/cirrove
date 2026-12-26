@@ -1,3 +1,10 @@
+cirrove (0.6.0~dev-1) unstable; urgency=medium
+
+  * Development build from the tree. scripts/build-deb-package.sh rewrites
+    this version with the commit it builds.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sat, 26 Dec 2026 12:40:00 +0100
+
 cirrove (0.5.1-1) unstable; urgency=medium
 
   * Make update controls visible, add optional daily update checks and activity privacy toggle.

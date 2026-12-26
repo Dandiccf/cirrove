@@ -344,6 +344,8 @@ fn try_redact_delimited_span(rest: &str) -> Option<(String, usize)> {
 fn consume_unquoted_path_continuation(rest: &str) -> Option<(&str, usize, bool)> {
     let mut cursor = 0usize;
     let mut best: Option<(&str, usize, bool)> = None;
+    let mut in_diagnostic_clause = false;
+    let mut terminated = false;
     for _ in 0..5 {
         let rem = &rest[cursor..];
         let ws_end = rem.find(|c: char| !c.is_whitespace()).unwrap_or(rem.len());
@@ -361,19 +363,87 @@ fn consume_unquoted_path_continuation(rest: &str) -> Option<(&str, usize, bool)>
         if trimmed.is_empty()
             || trimmed.contains('=')
             || trimmed.contains("://")
+            || trimmed.starts_with('/')
+            || trimmed.starts_with("~/")
             || trimmed.starts_with(['(', '[', '{', '<', '"', '\'', '`', '\u{2018}', '\u{201c}'])
+            || is_systemd_unit_name(trimmed)
+            || (in_diagnostic_clause && is_internal_sqlite_filename(trimmed))
         {
+            terminated = true;
             break;
         }
         if is_unquoted_path_slash_segment(trimmed) || is_unquoted_filename_with_ext(trimmed) {
             best = Some((tail, next_cursor, tail.is_empty()));
+            in_diagnostic_clause = false;
+        } else if is_diagnostic_clause_word(trimmed) {
+            in_diagnostic_clause = true;
+        } else if in_diagnostic_clause
+            && !trimmed
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '\'' || c == '-')
+        {
+            in_diagnostic_clause = false;
         }
         cursor = next_cursor;
         if !tail.is_empty() {
             break;
         }
     }
+    if terminated && let Some((tail, end, _)) = best {
+        return Some((tail, end, false));
+    }
     best
+}
+
+fn is_systemd_unit_name(trimmed: &str) -> bool {
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !stem.contains('/')
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.' | '@'))
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "service" | "socket" | "timer" | "target" | "slice" | "scope"
+        )
+}
+
+fn is_internal_sqlite_filename(trimmed: &str) -> bool {
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "metadata.db" | "blocks.db" | "uploads.db"
+    )
+}
+
+fn is_diagnostic_clause_word(trimmed: &str) -> bool {
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "while"
+            | "when"
+            | "during"
+            | "after"
+            | "before"
+            | "failed"
+            | "failure"
+            | "error"
+            | "cannot"
+            | "can't"
+            | "unable"
+            | "could"
+            | "couldn't"
+            | "refused"
+            | "denied"
+            | "opening"
+            | "reading"
+            | "writing"
+            | "locking"
+            | "closing"
+            | "migrating"
+            | "querying"
+            | "checking"
+    )
 }
 
 fn is_unquoted_path_slash_segment(trimmed: &str) -> bool {
@@ -1222,5 +1292,77 @@ mod tests {
                 "{secret:?} survived in {out:?} (from {input:?})"
             );
         }
+    }
+
+    #[test]
+    fn diagnostic_clauses_systemd_units_and_sqlite_filenames_survive_after_unquoted_paths() {
+        for unit in [
+            "cirroved.service",
+            "cirroved.socket",
+            "cirrove-update.timer",
+            "graphical-session.target",
+            "app.slice",
+            "session-2.scope",
+        ] {
+            assert_eq!(
+                super::redact_text(&format!("mount /home/alice/Cloud failed for {unit}")),
+                format!("mount <path> failed for {unit}")
+            );
+        }
+
+        assert_eq!(
+            super::redact_text("/home/alice/state while opening metadata.db: locked"),
+            "<path> while opening metadata.db: locked"
+        );
+        assert_eq!(
+            super::redact_text("/home/alice/state error opening blocks.db: permission denied"),
+            "<path> error opening blocks.db: permission denied"
+        );
+        assert_eq!(
+            super::redact_text("/home/alice/state failed for uploads.db"),
+            "<path> failed for uploads.db"
+        );
+        assert_eq!(
+            super::redact_text(
+                "open /home/alice/My Documents/TaxMarker 2026.pdf failed for cirroved.service"
+            ),
+            "open <path> failed for cirroved.service"
+        );
+        assert_eq!(
+            super::redact_text(
+                "open /home/alice/My Documents/TaxMarker 2026.pdf while opening metadata.db: locked"
+            ),
+            "open <path> while opening metadata.db: locked"
+        );
+        assert_eq!(
+            super::redact_text("rename /home/alice/A to /home/alice/B.txt"),
+            "rename <path> to <path>"
+        );
+        assert_eq!(
+            super::redact_text("rename ~/Cloud/Draft 1.txt to ~/Cloud/Final 2.txt"),
+            "rename <path> to <path>"
+        );
+
+        // Privacy guarantees must remain intact for multi-word user paths and non-internal files.
+        assert_eq!(
+            super::redact_text("open /home/alice/Letter to LawyerMarker.docx failed"),
+            "open <path> failed"
+        );
+        assert_eq!(
+            super::redact_text("open /home/alice/My Units/cirroved.service failed"),
+            "open <path> failed"
+        );
+        assert_eq!(
+            super::redact_text("open /home/alice/My State/metadata.db failed"),
+            "open <path> failed"
+        );
+        assert_eq!(
+            super::redact_text("open /home/alice/Notes while opening TaxMarker.pdf"),
+            "open <path>"
+        );
+        assert_eq!(
+            super::redact_text("open /home/alice/Notes while opening SecretMarker metadata.db"),
+            "open <path>"
+        );
     }
 }

@@ -1009,6 +1009,9 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
     // Shells cache the menu even when the daemon has no new account events.
     // Invalidate that cache on a preference change. Each D-Bus read also checks
     // the marker directly so a new request never waits for the next tick.
+    // Also detect when a package update replaced `/usr/bin/cirrove-tray` on disk:
+    // the tray owns no FUSE mounts or open windows, so it can release its bus
+    // name and `exec` into the updated binary in place (preserving its PID).
     {
         let connection = connection.clone();
         let revision = revision.clone();
@@ -1016,6 +1019,21 @@ pub async fn run(socket: PathBuf, state_dir: PathBuf) -> Result<()> {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Some(new_exe) = cirrove_service::replaced_executable_path() {
+                    if let Ok(name) = zbus::names::WellKnownName::try_from(TRAY_BUS_NAME) {
+                        let _ = connection.release_name(name).await;
+                    }
+                    let _ = connection.close().await;
+                    use std::os::unix::process::CommandExt;
+                    let err = std::process::Command::new(&new_exe)
+                        .args(std::env::args_os().skip(1))
+                        .exec();
+                    eprintln!(
+                        "cirrove-tray: could not exec updated binary {}: {err}",
+                        new_exe.display()
+                    );
+                    break;
+                }
                 let next = crate::preferences::show_activity(&state_dir);
                 if visible != next {
                     visible = next;

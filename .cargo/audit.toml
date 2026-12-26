@@ -9,4 +9,43 @@ ignore = [
     # keys in unit tests). No fixed release exists; revisit when openidconnect
     # moves to one.
     "RUSTSEC-2023-0071",
+
+    # chrono 0.4.45: informational `unmaintained` warning (no patched version;
+    # all chrono releases are marked unmaintained, not a memory-safety, parsing
+    # or cryptographic vulnerability). Direct workspace callers are
+    # cirrove-onedrive, cirrove-googledrive and cirrove-dropbox (RFC 3339
+    # timestamp parsing and UTC expiry comparisons; Local::now() is never used)
+    # plus cirrove-auth dev-dependencies. Transitive callers are openidconnect
+    # 4.1.0 and oauth2 5.0.0 (both at their latest crates.io releases, with
+    # openidconnect exposing chrono::DateTime<Utc> in public ID-token claim
+    # types) via cirrove-auth. Revisit when openidconnect and oauth2 publish
+    # releases migrating off chrono (to jiff or time) and migrate the three
+    # provider adapters in the same change, or immediately if a soundness or
+    # security advisory (distinct RUSTSEC ID) is filed against chrono.
+    "RUSTSEC-2026-0543",
+
+    # zvariant 5.15.0, zbus_names 4.3.4 and zvariant_derive 5.15.0:
+    # informational `unmaintained` crate-consolidation warnings (no patched
+    # standalone versions; not memory-safety or cryptographic vulnerabilities).
+    # Upstream folded all three standalone crates into zbus 6.0.0 (`zbus::wire`,
+    # `zbus::names` and `zbus_macros`). They enter the tree exclusively through
+    # zbus 5.19.0 and zbus_macros 5.19.0 from two local user-session D-Bus
+    # callers: cirrove-desktop (direct zbus 5.19 dependency for cirrove-tray
+    # StatusNotifierItem, com.canonical.dbusmenu and org.freedesktop.Notifications)
+    # and cirrove-auth (secret-service 5.2.0 `rt-tokio-crypto-rust` -> zbus 5.19.0
+    # for DesktopVault Secret Service keyring storage, transitively pulled by
+    # cirrove-service, cirrove-icloud and cirrove-desktop). Upstream zbus 6.9.0
+    # and secret-service 6.0.0 drop all three crates, but require breaking
+    # feature-flag updates (`rt-tokio` + `crypto-rust`, explicit zbus `proxy`
+    # and `service` features) and Rust source edits in cirrove-desktop to
+    # replace `#[deprecated]` `zbus::zvariant::*` aliases (`Value` -> `Variant`,
+    # `OwnedValue` -> `OwnedVariant`, root `ObjectPath`/`OwnedObjectPath`/
+    # `Structure`) under `clippy -D warnings`. Revisit in a dedicated zbus 6 +
+    # secret-service 6 migration verified against `cirrove-auth --test
+    # desktop_vault` and `cirrove-desktop --test tray` +
+    # `scripts/test-tray-activity-session.py`, or immediately on any security
+    # advisory against zbus 5 / zvariant 5.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]

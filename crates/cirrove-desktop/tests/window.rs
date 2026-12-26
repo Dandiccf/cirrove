@@ -4930,6 +4930,10 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
 
 const SCENARIOS: &[(&str, fn())] = &[
     (
+        "post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open",
+        post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open,
+    ),
+    (
         "recovery_permissions_are_readable_and_dismissible",
         recovery_permissions_are_readable_and_dismissible,
     ),
@@ -5622,6 +5626,132 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
                 "native import dialog opened scrolled past its title: {}",
                 scroll.vadjustment().value()
             );
+            if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && std::path::Path::new("/usr/bin/wtype").is_file()
+            {
+                pump_until("window active before scroll stop traversal", || {
+                    window.is_active()
+                });
+                let settle = Instant::now() + Duration::from_millis(120);
+                while Instant::now() < settle {
+                    while glib::MainContext::default().pending() {
+                        glib::MainContext::default().iteration(false);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let mut reached_scroll = false;
+            for _ in 0..8 {
+                window.emit_move_focus(gtk::DirectionType::TabForward);
+                if gtk::prelude::RootExt::focus(&window)
+                    == Some(scroll.clone().upcast::<gtk::Widget>())
+                {
+                    reached_scroll = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_scroll,
+                "TabForward must reach overflowing native import scroll stop"
+            );
+            let adj = scroll.vadjustment();
+            assert!(
+                adj.upper() > adj.page_size() + 1.0,
+                "native import dialog at 340px must overflow vertically"
+            );
+            let send_scroll_key = |key_name: &str, gdk_key: gtk::gdk::Key| {
+                if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                    && std::path::Path::new("/usr/bin/wtype").is_file()
+                {
+                    pump_until("window active for scroll key", || window.is_active());
+                    let mut child = std::process::Command::new("/usr/bin/wtype")
+                        .args(["-k", key_name])
+                        .spawn()
+                        .expect("spawn wtype scroll key");
+                    let deadline = Instant::now() + Duration::from_millis(600);
+                    while Instant::now() < deadline {
+                        while glib::MainContext::default().pending() {
+                            glib::MainContext::default().iteration(false);
+                        }
+                        if child.try_wait().unwrap().is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let _ = child.wait();
+                    let tail = Instant::now() + Duration::from_millis(40);
+                    while Instant::now() < tail {
+                        while glib::MainContext::default().pending() {
+                            glib::MainContext::default().iteration(false);
+                        }
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                } else {
+                    let controllers = dlg.observe_controllers();
+                    let mut handled = false;
+                    for i in 0..controllers.n_items() {
+                        if let Some(ctrl) = controllers
+                            .item(i)
+                            .and_downcast::<gtk::EventControllerKey>()
+                            && ctrl.emit_by_name::<bool>(
+                                "key-pressed",
+                                &[&gdk_key, &0u32, &gtk::gdk::ModifierType::empty()],
+                            )
+                        {
+                            handled = true;
+                            break;
+                        }
+                    }
+                    assert!(handled, "scroll key {key_name} was not handled");
+                }
+            };
+            let start_val = adj.value();
+            send_scroll_key("Down", gtk::gdk::Key::Down);
+            let after_down = adj.value();
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&window),
+                Some(scroll.clone().upcast::<gtk::Widget>()),
+                "Down on focused dialog scroll stop must keep focus on the scroll stop"
+            );
+            assert!(
+                after_down > start_val + 1.0,
+                "Down on focused dialog scroll stop must advance vadjustment (was {start_val}, now {after_down})"
+            );
+            send_scroll_key("Up", gtk::gdk::Key::Up);
+            let after_up = adj.value();
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&window),
+                Some(scroll.clone().upcast::<gtk::Widget>()),
+                "Up on focused dialog scroll stop must keep focus on the scroll stop"
+            );
+            assert!(
+                after_up < after_down - 1.0,
+                "Up on focused dialog scroll stop must step vadjustment back (was {after_down}, now {after_up})"
+            );
+            send_scroll_key("End", gtk::gdk::Key::End);
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&window),
+                Some(scroll.clone().upcast::<gtk::Widget>()),
+                "End on focused dialog scroll stop must keep focus on the scroll stop"
+            );
+            assert!(
+                (adj.value() - (adj.upper() - adj.page_size())).abs() <= 1.5,
+                "End on focused dialog scroll stop must reach bottom (value={}, max={})",
+                adj.value(),
+                adj.upper() - adj.page_size()
+            );
+            send_scroll_key("Home", gtk::gdk::Key::Home);
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&window),
+                Some(scroll.clone().upcast::<gtk::Widget>()),
+                "Home on focused dialog scroll stop must keep focus on the scroll stop"
+            );
+            assert!(
+                adj.value() <= 1.0,
+                "Home on focused dialog scroll stop must return to top (value={})",
+                adj.value()
+            );
+            let _ = button(dlg.upcast_ref(), "Cancel").unwrap().grab_focus();
         }
     }
     let name = entry_row(window.upcast_ref(), "New document name").unwrap();
@@ -5881,7 +6011,25 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
         3,
         "a refused Pages import must not be retried"
     );
-    // Package update dialog at 340px must start on Close and cycle without invisible stops.
+    // Package update dialog at 340px must start on Close, cycle without invisible stops,
+    // and restore focus to Check for updates when closed (including after Check for updates
+    // disables and re-enables itself during an async update check).
+    let check_updates =
+        button(window.upcast_ref(), "Check for updates").expect("Check for updates button");
+    assert!(check_updates.grab_focus());
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(check_updates.clone().upcast::<gtk::Widget>())
+    );
+    check_updates.emit_clicked();
+    pump_until("update check re-enabled button", || {
+        check_updates.is_sensitive()
+    });
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(check_updates.clone().upcast::<gtk::Widget>()),
+        "async Check for updates completion must preserve keyboard focus on Check for updates"
+    );
     ui.offer_update_tag(
         "v0.6.0",
         "https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0",
@@ -5912,6 +6060,11 @@ fn native_import_dialog_rechecks_identity_and_dispatches_one_explicit_request() 
     );
     upd_close.emit_clicked();
     pump_until("update dialog closed", || window.visible_dialog().is_none());
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(check_updates.upcast::<gtk::Widget>()),
+        "closing package update dialog must restore focus to Check for updates rather than Help"
+    );
     window.close();
     service.task.abort();
 }
@@ -6212,20 +6365,61 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         .filter(|line| line.starts_with("watch-native-import "))
         .count();
     ui.watch_saved_native_import(&selected, watched.clone());
-    button(window.upcast_ref(), "Saved imports…")
-        .unwrap()
-        .emit_clicked();
+    let saved_imports_btn = button(window.upcast_ref(), "Saved imports…").unwrap();
+    assert!(saved_imports_btn.grab_focus());
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(saved_imports_btn.clone().upcast::<gtk::Widget>())
+    );
+    saved_imports_btn.emit_clicked();
     pump_until("read-only first page", || {
-        button(window.upcast_ref(), "Next page").is_some()
+        window
+            .visible_dialog()
+            .is_some_and(|d| button(d.upcast_ref(), "Next page").is_some())
     });
-    button(window.upcast_ref(), "Next page")
+    button(window.visible_dialog().unwrap().upcast_ref(), "Next page")
         .unwrap()
         .emit_clicked();
     pump_until("read-only historical rows", || {
-        displays_text(
-            window.upcast_ref(),
-            "Upload completion recorded. Check to confirm current availability.",
-        ) && button(window.upcast_ref(), "Check saved import").is_some()
+        window.visible_dialog().is_some_and(|d| {
+            displays_text(
+                d.upcast_ref(),
+                "Upload completion recorded. Check to confirm current availability.",
+            ) && button(d.upcast_ref(), "Check saved import").is_some()
+                && button(d.upcast_ref(), "Close").is_some()
+        })
+    });
+    button(window.visible_dialog().unwrap().upcast_ref(), "Close")
+        .unwrap()
+        .emit_clicked();
+    pump_until("read-only saved imports dialog closed", || {
+        window.visible_dialog().is_none()
+    });
+    let after_saved_focus = gtk::prelude::RootExt::focus(&window);
+    assert_eq!(
+        after_saved_focus,
+        Some(saved_imports_btn.clone().upcast::<gtk::Widget>()),
+        "closing Saved iWork imports dialog must restore focus to Saved imports… rather than {:?}",
+        after_saved_focus.as_ref().and_then(|w| w
+            .tooltip_text()
+            .or_else(|| w.parent().and_then(|p| p.tooltip_text())))
+    );
+    saved_imports_btn.emit_clicked();
+    pump_until("read-only first page repeat", || {
+        window
+            .visible_dialog()
+            .is_some_and(|d| button(d.upcast_ref(), "Next page").is_some())
+    });
+    button(window.visible_dialog().unwrap().upcast_ref(), "Next page")
+        .unwrap()
+        .emit_clicked();
+    pump_until("read-only historical rows repeat", || {
+        window.visible_dialog().is_some_and(|d| {
+            displays_text(
+                d.upcast_ref(),
+                "Upload completion recorded. Check to confirm current availability.",
+            ) && button(d.upcast_ref(), "Check saved import").is_some()
+        })
     });
     let earlier = action_row(window.upcast_ref(), "Earlier.pages").unwrap();
     let check = button(earlier.upcast_ref(), "Check saved import").unwrap();
@@ -6240,6 +6434,14 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
             .filter(|line| line.starts_with("watch-native-import "))
             .count(),
         before_watch
+    );
+    pump_until("read-only saved imports repeat closed", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(saved_imports_btn.upcast::<gtk::Widget>()),
+        "closing Saved iWork imports dialog via action must also restore focus to Saved imports…"
     );
     let lines = service.requests.lock().unwrap();
     assert_eq!(
@@ -6265,6 +6467,129 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         || line.starts_with("keep-both")
         || line.starts_with("replace-native-package ")));
     drop(lines);
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open() {
+    use cirrove_service::post_update::RestartBlockers;
+    use std::sync::atomic::AtomicUsize;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    write_settings(&state, &sample.settings.unwrap());
+    let mut status = sample.status.unwrap();
+    status.restart_required = true;
+    let service = fake_service(&runtime, temp.path(), status);
+
+    let current_blockers = Arc::new(Mutex::new(RestartBlockers {
+        mount_users: vec!["nvim".into()],
+        active_uploads: 0,
+        active_jobs: 0,
+    }));
+    let restart_calls = Arc::new(AtomicUsize::new(0));
+
+    let app = application("PostUpdateRestart");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    {
+        let blockers_ref = current_blockers.clone();
+        let calls_ref = restart_calls.clone();
+        let replies_ref = service.response.clone();
+        ui.set_post_update_hooks(
+            true,
+            Arc::new(move |_| {
+                let b = blockers_ref.lock().unwrap().clone();
+                Box::pin(async move { b })
+            }),
+            Arc::new(move |_| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                replies_ref.lock().unwrap().restart_required = false;
+                Box::pin(async move { Ok(true) })
+            }),
+        );
+    }
+    ui.refresh();
+    let window = ui.window.upgrade().unwrap();
+    window.present();
+
+    // 1. Busy mount (`nvim` holds an open file): automatic restart is withheld,
+    //    and the banner reveals its "Restart now" action button.
+    pump_until("restart banner revealed when file is open", || {
+        ui.current().is_some_and(|v| v.restart_required)
+            && button(window.upcast_ref(), "Restart now").is_some()
+    });
+    assert_eq!(
+        restart_calls.load(Ordering::SeqCst),
+        0,
+        "must not auto-restart service while an application has open files on a mount"
+    );
+
+    // 2. Clicking "Restart now" while `nvim` still holds an open file shows a confirmation
+    //    dialog naming `nvim` with initial focus on "Cancel".
+    button(window.upcast_ref(), "Restart now")
+        .unwrap()
+        .emit_clicked();
+    pump_until("busy restart warning dialog", || {
+        window.visible_dialog().is_some_and(|dlg| {
+            button(dlg.upcast_ref(), "Cancel").is_some()
+                && button(dlg.upcast_ref(), "Restart anyway").is_some()
+        })
+    });
+    let dlg = window.visible_dialog().unwrap();
+    let cancel_btn = button(dlg.upcast_ref(), "Cancel").unwrap();
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(cancel_btn.clone().upcast::<gtk::Widget>()),
+        "busy restart warning dialog must focus Cancel first"
+    );
+    assert!(
+        mapped_labels(dlg.upcast_ref())
+            .iter()
+            .any(|lbl| lbl.text().contains("nvim")),
+        "busy restart warning dialog must name the blocking application"
+    );
+    cancel_btn.emit_clicked();
+    pump_until("busy restart dialog cancelled", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(restart_calls.load(Ordering::SeqCst), 0);
+
+    // 3. Once the open file is closed, clicking "Restart now" restarts immediately
+    //    without a warning dialog and hides the banner.
+    current_blockers.lock().unwrap().mount_users.clear();
+    button(window.upcast_ref(), "Restart now")
+        .unwrap()
+        .emit_clicked();
+    pump_until("manual restart completed once idle", || {
+        restart_calls.load(Ordering::SeqCst) == 1
+            && ui.current().is_some_and(|v| !v.restart_required)
+            && button(window.upcast_ref(), "Restart now").is_none()
+    });
+
+    // 4. A subsequent update arriving while no files or transfers are open
+    //    restarts automatically without requiring any click or showing the banner.
+    service.response.lock().unwrap().restart_required = true;
+    ui.refresh();
+    pump_until("idle update auto-restarted seamlessly", || {
+        restart_calls.load(Ordering::SeqCst) == 2
+            && ui.current().is_some_and(|v| !v.restart_required)
+    });
+    assert!(
+        button(window.upcast_ref(), "Restart now").is_none(),
+        "banner must stay hidden after automatic idle restart completes"
+    );
+
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));

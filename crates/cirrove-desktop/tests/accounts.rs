@@ -280,6 +280,15 @@ fn a_daemon_running_a_replaced_binary_asks_for_a_restart_in_the_window() {
         Overview::from_snapshot(snapshot).restart_required,
         "a daemon whose binary was replaced must reach the window"
     );
+
+    let desktop_replaced =
+        Overview::from_snapshot_with_desktop_replaced(demo::snapshot().unwrap(), true);
+    assert!(
+        desktop_replaced.desktop_restart_required
+            && !desktop_replaced.service_restart_required
+            && desktop_replaced.restart_required,
+        "a replaced desktop binary must also mark restart_required even after the daemon restarted"
+    );
 }
 
 /// An older daemon has no such field and deserializes it as false, which is
