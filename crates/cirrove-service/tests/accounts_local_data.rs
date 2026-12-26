@@ -560,3 +560,263 @@ fn symlink_parent_traversal_follows_intermediate_symlinks_before_dotdot() {
         assert!(!entry.exists());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discard_set_aside_refuses_same_device_bind_mounts_via_kernel_openat2() {
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    struct NamespaceMount {
+        child: Child,
+    }
+    impl NamespaceMount {
+        fn bind(source: &Path, target: &Path) -> Self {
+            let mut child = Command::new("unshare")
+                .args([
+                    "-Umr",
+                    "sh",
+                    "-c",
+                    "mount --bind \"$1\" \"$2\" && echo READY && read _ || true",
+                    "--",
+                ])
+                .arg(source)
+                .arg(target)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("spawn unshare child");
+            let stdout = child.stdout.take().expect("child stdout");
+            let mut line = String::new();
+            BufReader::new(stdout)
+                .read_line(&mut line)
+                .expect("read READY");
+            assert_eq!(line.trim(), "READY", "bind mount setup in userns failed");
+            Self { child }
+        }
+        fn proc_path(&self, host_path: &Path) -> PathBuf {
+            PathBuf::from(format!(
+                "/proc/{}/root{}",
+                self.child.id(),
+                host_path.display()
+            ))
+        }
+    }
+    impl Drop for NamespaceMount {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+
+    let has_exdev = |err: &anyhow::Error| {
+        err.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error)
+                == Some(libc::EXDEV)
+        })
+    };
+
+    // 1. Same-device bind mount at removed/<uuid>-<timestamp> unseen by /proc/self/mountinfo.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let entry = state
+            .join("removed")
+            .join("00000000-0000-4000-8000-000000000002-1700000000");
+        cirrove_service::private_dir(&state).unwrap();
+        cirrove_service::private_dir(&state.join("removed")).unwrap();
+        cirrove_service::private_dir(&entry).unwrap();
+
+        let victim = temp.path().join("victim");
+        cirrove_service::private_dir(&victim).unwrap();
+        fs::write(victim.join("precious.bin"), b"must-survive-top").unwrap();
+
+        let ns = NamespaceMount::bind(&victim, &entry);
+        let err = discard_set_aside(&ns.proc_path(&state))
+            .expect_err("same-device bind mount on set-aside entry must be refused");
+        assert!(
+            victim.join("precious.bin").exists(),
+            "victim file behind same-device bind mount on entry must survive"
+        );
+        assert!(
+            has_exdev(&err),
+            "kernel openat2 RESOLVE_NO_XDEV must reject mount crossing with EXDEV, got: {err:#}"
+        );
+    }
+
+    // 2. Same-device bind mount on a nested subdirectory inside removed/<uuid>-<timestamp>.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let nested = state
+            .join("removed")
+            .join("00000000-0000-4000-8000-000000000002-1700000000")
+            .join("nested");
+        cirrove_service::private_dir(&state).unwrap();
+        cirrove_service::private_dir(&state.join("removed")).unwrap();
+        cirrove_service::private_dir(nested.parent().unwrap()).unwrap();
+        cirrove_service::private_dir(&nested).unwrap();
+
+        let victim = temp.path().join("victim-nested");
+        cirrove_service::private_dir(&victim).unwrap();
+        fs::write(victim.join("precious.bin"), b"must-survive-nested").unwrap();
+
+        let ns = NamespaceMount::bind(&victim, &nested);
+        let err = discard_set_aside(&ns.proc_path(&state))
+            .expect_err("same-device bind mount on nested subdirectory must be refused");
+        assert!(
+            victim.join("precious.bin").exists(),
+            "victim file behind nested same-device bind mount must survive"
+        );
+        assert!(
+            has_exdev(&err),
+            "kernel openat2 RESOLVE_NO_XDEV must reject nested mount crossing with EXDEV, got: {err:#}"
+        );
+    }
+
+    // 3. Same-device self-bind-mount directly on state/removed (matching st_dev and st_ino).
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let removed = state.join("removed");
+        let entry = removed.join("00000000-0000-4000-8000-000000000002-1700000000");
+        cirrove_service::private_dir(&state).unwrap();
+        cirrove_service::private_dir(&removed).unwrap();
+        cirrove_service::private_dir(&entry).unwrap();
+        fs::write(entry.join("precious.bin"), b"must-survive-removed-mount").unwrap();
+
+        let ns = NamespaceMount::bind(&removed, &removed);
+        let err = discard_set_aside(&ns.proc_path(&state))
+            .expect_err("same-device bind mount on state/removed itself must be refused");
+        assert!(
+            entry.join("precious.bin").exists(),
+            "contents under bind-mounted removed/ must survive"
+        );
+        assert!(
+            has_exdev(&err),
+            "kernel openat2 RESOLVE_NO_XDEV must reject mount crossing at removed/ with EXDEV, got: {err:#}"
+        );
+    }
+}
+
+#[test]
+fn state_and_mount_path_errors_distinguish_symlink_loops_from_inaccessible_directories() {
+    use cirrove_auth::{AccessMode, AppRegistration, Identity};
+    use cirrove_core::CollectionInfo;
+    use cirrove_service::accounts::{Account, Settings, ensure_mount_outside_state};
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    assert_ne!(
+        fs::metadata("/proc/self").unwrap().uid(),
+        0,
+        "mode-000 EACCES test requires an unprivileged user"
+    );
+
+    struct ModeGuard(std::path::PathBuf);
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let mount = temp.path().join("mount");
+    fs::create_dir_all(&mount).unwrap();
+
+    let loop_dir = temp.path().join("loop");
+    fs::create_dir_all(&loop_dir).unwrap();
+    symlink("b", loop_dir.join("a")).unwrap();
+    symlink("a", loop_dir.join("b")).unwrap();
+
+    let locked_dir = temp.path().join("locked");
+    fs::create_dir_all(locked_dir.join("sub")).unwrap();
+    let _restore = ModeGuard(locked_dir.clone());
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let cyclic_state_err = ensure_mount_outside_state(&loop_dir.join("a").join("state"), &mount)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        cyclic_state_err,
+        "state path contains a cyclic symbolic link"
+    );
+
+    let inaccessible_state_err =
+        ensure_mount_outside_state(&locked_dir.join("sub").join("state"), &mount)
+            .unwrap_err()
+            .to_string();
+    assert_eq!(
+        inaccessible_state_err,
+        "state path traverses an inaccessible directory"
+    );
+
+    let cyclic_mount_err = ensure_mount_outside_state(&state, &loop_dir.join("a").join("Cloud"))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        cyclic_mount_err,
+        "mount path contains a cyclic symbolic link"
+    );
+
+    let inaccessible_mount_err =
+        ensure_mount_outside_state(&state, &locked_dir.join("sub").join("Cloud"))
+            .unwrap_err()
+            .to_string();
+    assert_eq!(
+        inaccessible_mount_err,
+        "mount path traverses an inaccessible directory"
+    );
+
+    let settings = Settings {
+        version: 2,
+        accounts: vec![Account {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            label: "work".into(),
+            registration: AppRegistration::ICloud,
+            identity: Identity {
+                tenant_id: String::new(),
+                subject: "sub-1".into(),
+                username: "user@example.test".into(),
+                display_name: String::new(),
+                graph_user_id: String::new(),
+            },
+            credential_id: "00000000-0000-4000-8000-000000000010".into(),
+            access: AccessMode::ReadOnly,
+            drive: CollectionInfo {
+                id: "drive".into(),
+                name: "iCloud Drive".into(),
+                drive_type: "icloud_drive".into(),
+                web_url: String::new(),
+            },
+            root_id: "FOLDER::com.apple.CloudDocs::root".into(),
+            mount_path: locked_dir.join("sub").join("Cloud"),
+            enabled: false,
+            poll_seconds: 60,
+            cache_bytes: 64 * 1024 * 1024,
+        }],
+    };
+    fs::write(
+        state.join("accounts.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let entry = state
+        .join("removed")
+        .join("00000000-0000-4000-8000-000000000002-1700000000");
+    cirrove_service::private_dir(&state.join("removed")).unwrap();
+    cirrove_service::private_dir(&entry).unwrap();
+    fs::write(entry.join("blob"), b"keep").unwrap();
+
+    let discard_err = discard_set_aside(&state).unwrap_err().to_string();
+    assert_eq!(
+        discard_err,
+        "mount path traverses an inaccessible directory"
+    );
+    assert!(entry.join("blob").exists());
+}

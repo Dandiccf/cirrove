@@ -2274,17 +2274,25 @@ fn resolve_path_following_symlinks(
 
 fn check_mount_outside_state(state: &Path, mount_path: &Path, mode: MountCheckMode) -> Result<()> {
     let (resolved_state, state_status) = resolve_path_following_symlinks(state, true)?;
-    if state_status != PathInspectability::Complete {
-        bail!("state path contains a cyclic or inaccessible symbolic link");
+    match state_status {
+        PathInspectability::Complete => {}
+        PathInspectability::SymlinkLoop => {
+            bail!("state path contains a cyclic symbolic link");
+        }
+        PathInspectability::Inaccessible => {
+            bail!("state path traverses an inaccessible directory");
+        }
     }
     let (resolved_mount, mount_status) = resolve_path_following_symlinks(mount_path, false)?;
     match (mode, mount_status) {
+        (MountCheckMode::Connect, PathInspectability::SymlinkLoop) => {
+            bail!("mount path contains a cyclic symbolic link");
+        }
         (
-            MountCheckMode::Connect,
-            PathInspectability::SymlinkLoop | PathInspectability::Inaccessible,
-        )
-        | (MountCheckMode::DiscardSetAside, PathInspectability::Inaccessible) => {
-            bail!("mount path contains a cyclic or inaccessible symbolic link");
+            MountCheckMode::Connect | MountCheckMode::DiscardSetAside,
+            PathInspectability::Inaccessible,
+        ) => {
+            bail!("mount path traverses an inaccessible directory");
         }
         _ => {}
     }
@@ -2414,6 +2422,60 @@ pub fn ensure_no_mounts_under_removed(
     Ok(())
 }
 
+/// Open a child directory beneath `parent_fd` without following symlinks or
+/// crossing any mountpoint (including same-device bind mounts and foreign mount
+/// namespaces). Falls back to `openat(..., O_NOFOLLOW)` + `st_dev` verification
+/// only when the running kernel returns `ENOSYS` for `openat2`.
+fn open_beneath_no_xdev(
+    parent_fd: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+    expected_dev: u64,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    open_beneath_no_xdev_with(
+        parent_fd,
+        name,
+        expected_dev,
+        |dirfd, child, oflags, mode, resolve| {
+            rustix::fs::openat2(dirfd, child, oflags, mode, resolve)
+        },
+    )
+}
+
+fn open_beneath_no_xdev_with(
+    parent_fd: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+    expected_dev: u64,
+    try_openat2: impl FnOnce(
+        std::os::fd::BorrowedFd<'_>,
+        &std::ffi::OsStr,
+        rustix::fs::OFlags,
+        rustix::fs::Mode,
+        rustix::fs::ResolveFlags,
+    ) -> rustix::io::Result<std::os::fd::OwnedFd>,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, openat};
+    use std::os::unix::ffi::OsStrExt;
+
+    let oflags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH;
+    let fd = match try_openat2(parent_fd, name, oflags, Mode::empty(), resolve) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOSYS) => {
+            let bytes = name.as_bytes();
+            if bytes.is_empty() || bytes == b".." || bytes.contains(&b'/') {
+                return Err(std::io::Error::from_raw_os_error(libc::EXDEV));
+            }
+            openat(parent_fd, name, oflags, Mode::empty()).map_err(std::io::Error::from)?
+        }
+        Err(err) => return Err(std::io::Error::from(err)),
+    };
+    let stat = fstat(&fd).map_err(std::io::Error::from)?;
+    if stat.st_dev as u64 != expected_dev {
+        return Err(std::io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    Ok(fd)
+}
+
 /// Delete the data of connections that were already removed.
 ///
 /// Touches `removed/` and nothing else, ever. A live account's data is not
@@ -2421,7 +2483,7 @@ pub fn ensure_no_mounts_under_removed(
 /// version of this command would be one that could be talked into deleting a
 /// drive someone is still using.
 pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
-    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat};
+    use rustix::fs::{AtFlags, Dir, FileType, fstat, statat};
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
 
@@ -2455,13 +2517,11 @@ pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
         }
     }
 
-    let removed_fd = openat(
-        &state_fd,
-        "removed",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
+    let removed_fd = open_beneath_no_xdev(
+        state_fd.as_fd(),
+        std::ffi::OsStr::new("removed"),
+        state_stat.st_dev as u64,
     )
-    .map_err(std::io::Error::from)
     .with_context(|| format!("could not open {}", removed_path.display()))?;
     let removed_stat = fstat(&removed_fd).map_err(std::io::Error::from)?;
     if FileType::from_raw_mode(removed_stat.st_mode) != FileType::Directory
@@ -2499,13 +2559,11 @@ pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
         std::fs::read("/proc/self/mountinfo").context("could not inspect /proc/self/mountinfo")?;
     ensure_no_mounts_under_removed(&mountinfo, &canonical_removed)?;
 
-    let scan_fd = openat(
-        &removed_fd,
-        ".",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
+    let scan_fd = open_beneath_no_xdev(
+        removed_fd.as_fd(),
+        std::ffi::OsStr::new("."),
+        removed_stat.st_dev as u64,
+    )?;
     let mut targets = Vec::new();
     for entry in Dir::read_from(&scan_fd).map_err(std::io::Error::from)? {
         let entry = entry.map_err(std::io::Error::from)?;
@@ -2548,7 +2606,7 @@ pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
     let mut count = 0usize;
     let mut bytes = 0u64;
     for target in &targets {
-        bytes += remove_set_aside_tree_at(
+        bytes += remove_dir_contents_at(
             removed_fd.as_fd(),
             std::ffi::OsStr::new(target),
             removed_stat.st_dev as u64,
@@ -2560,13 +2618,13 @@ pub fn discard_set_aside(state: &Path) -> Result<(usize, u64)> {
     Ok((count, bytes))
 }
 
-fn remove_set_aside_tree_at(
+fn remove_dir_contents_at(
     parent_fd: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::OsStr,
     expected_dev: u64,
     expected_uid: u32,
 ) -> Result<u64> {
-    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat, unlinkat};
+    use rustix::fs::{AtFlags, Dir, FileType, fstat, statat, unlinkat};
     use std::os::fd::AsFd;
     use std::os::unix::ffi::OsStrExt;
 
@@ -2576,13 +2634,7 @@ fn remove_set_aside_tree_at(
     }
     let kind = FileType::from_raw_mode(stat.st_mode);
     if kind == FileType::Directory {
-        let dir_fd = openat(
-            parent_fd,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(std::io::Error::from)?;
+        let dir_fd = open_beneath_no_xdev(parent_fd, name, expected_dev)?;
         let open_stat = fstat(&dir_fd).map_err(std::io::Error::from)?;
         if open_stat.st_dev as u64 != expected_dev
             || open_stat.st_ino != stat.st_ino
@@ -2590,13 +2642,8 @@ fn remove_set_aside_tree_at(
         {
             bail!("directory changed while discarding set-aside data");
         }
-        let iter_fd = openat(
-            &dir_fd,
-            ".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(std::io::Error::from)?;
+        let iter_fd =
+            open_beneath_no_xdev(dir_fd.as_fd(), std::ffi::OsStr::new("."), expected_dev)?;
         let mut children = Vec::new();
         for entry in Dir::read_from(&iter_fd).map_err(std::io::Error::from)? {
             let entry = entry.map_err(std::io::Error::from)?;
@@ -2609,7 +2656,7 @@ fn remove_set_aside_tree_at(
         drop(iter_fd);
         let mut total = 0u64;
         for child in &children {
-            total += remove_set_aside_tree_at(dir_fd.as_fd(), child, expected_dev, expected_uid)?;
+            total += remove_dir_contents_at(dir_fd.as_fd(), child, expected_dev, expected_uid)?;
         }
         drop(dir_fd);
         unlinkat(parent_fd, name, AtFlags::REMOVEDIR).map_err(std::io::Error::from)?;
@@ -3098,6 +3145,71 @@ mod tests {
             assert!(!valid_label(label));
         }
         assert!(valid_label("work-onedrive"));
+    }
+
+    #[test]
+    fn open_beneath_no_xdev_falls_back_only_on_enosys() {
+        use std::ffi::OsStr;
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        symlink(&child, temp.path().join("link")).unwrap();
+        let parent = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(temp.path())
+            .unwrap();
+        let dev = parent.metadata().unwrap().dev();
+
+        // ENOSYS falls back to openat + O_NOFOLLOW + st_dev check.
+        open_beneath_no_xdev_with(parent.as_fd(), OsStr::new("child"), dev, |_, _, _, _, _| {
+            Err(rustix::io::Errno::NOSYS)
+        })
+        .expect("ENOSYS fallback must open real child directory on matching device");
+
+        let wrong_dev = open_beneath_no_xdev_with(
+            parent.as_fd(),
+            OsStr::new("child"),
+            dev.wrapping_add(1),
+            |_, _, _, _, _| Err(rustix::io::Errno::NOSYS),
+        )
+        .unwrap_err();
+        assert_eq!(wrong_dev.raw_os_error(), Some(libc::EXDEV));
+
+        let sym_err =
+            open_beneath_no_xdev_with(parent.as_fd(), OsStr::new("link"), dev, |_, _, _, _, _| {
+                Err(rustix::io::Errno::NOSYS)
+            })
+            .unwrap_err();
+        // Linux returns ENOTDIR (or ELOOP) when O_DIRECTORY | O_NOFOLLOW hits a symlink.
+        assert!(
+            matches!(sym_err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)),
+            "unexpected symlink refusal errno: {sym_err:?}"
+        );
+
+        for bad in ["..", "child/sub", "/"] {
+            let escape_err =
+                open_beneath_no_xdev_with(parent.as_fd(), OsStr::new(bad), dev, |_, _, _, _, _| {
+                    Err(rustix::io::Errno::NOSYS)
+                })
+                .unwrap_err();
+            assert_eq!(escape_err.raw_os_error(), Some(libc::EXDEV));
+        }
+
+        // Non-ENOSYS errors (e.g. seccomp EPERM or VFS EXDEV) must fail closed without fallback.
+        for errno in [rustix::io::Errno::PERM, rustix::io::Errno::XDEV] {
+            let err = open_beneath_no_xdev_with(
+                parent.as_fd(),
+                OsStr::new("child"),
+                dev,
+                |_, _, _, _, _| Err(errno),
+            )
+            .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(errno.raw_os_error()));
+        }
     }
     /// A message that names the package, rather than the errno.
     ///
