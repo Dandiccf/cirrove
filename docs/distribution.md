@@ -538,12 +538,17 @@ trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.
 
 ## Locked rebuild comparison
 
-On 2026-12-22 two fresh extractions of the published v0.5.0 tag built with
+On 2026-12-22 two fresh extractions of the published `v0.5.0` tag built with
 `cargo build --frozen --release --workspace` produced byte-identical copies of
-`cirrove`, `cirroved`, `cirrove-desktop` and `cirrove-tray`. The
-[comparison](benchmarks/release-binary-rebuild-2026-12-22.json) records the source,
-lockfile, compiler, environment and hashes. The source and target paths differed.
-Both builds shared the host, Cargo registry path and system libraries.
+`cirrove`, `cirroved`, `cirrove-desktop` and `cirrove-tray`
+([2026-12-22 comparison](benchmarks/release-binary-rebuild-2026-12-22.json)).
+On 2026-12-26 the same exclusive two-arm comparison on Btrfs repeated across two
+independent extractions of the published `v0.5.1.tar.gz` archive under distinct
+source, `TMPDIR`/`SQLITE_TMPDIR` and `CARGO_TARGET_DIR` paths, again producing
+byte-identical copies of all four release executables
+([2026-12-26 comparison](benchmarks/release-binary-rebuild-2026-12-26.json)).
+Both runs record the source archive, lockfile, compiler, environment and SHA-256
+digests, sharing the host, Cargo registry cache and system libraries.
 
 The [earlier Arch comparison](validation.md) found differences between CI and
 local packages with different registry paths and debug settings. This run leaves

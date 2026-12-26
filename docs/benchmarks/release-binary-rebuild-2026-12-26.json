@@ -38,10 +38,15 @@
         "SOURCE_DATE_EPOCH": "1798278713",
         "CARGO_BUILD_JOBS": "12"
       },
-      "state": "pending",
-      "pid": null,
-      "exit": null,
-      "sha256": {}
+      "state": "finished",
+      "pid": 514650,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "2659340276fc2844f6aefd0ba4fc65320ebaf4b117dc2ac37185df1054e38cf1",
+        "cirroved": "d2b543995060ef37e7b3d2b900bafec549908ff49148a7c59f2b8be47cdf70d0",
+        "cirrove-desktop": "516fd7b6138b3f9231f5abb9c86f5036dada1741f366dc7d34790fe7f1112a73",
+        "cirrove-tray": "31ea95cf3bd99c04f115d5f741b07c58ebc67a432f9e4fe6a553d1e853a121f7"
+      }
     },
     "b": {
       "filesystem": "btrfs",
@@ -53,12 +58,22 @@
         "SOURCE_DATE_EPOCH": "1798278713",
         "CARGO_BUILD_JOBS": "12"
       },
-      "state": "pending",
-      "pid": null,
-      "exit": null,
-      "sha256": {}
+      "state": "finished",
+      "pid": 528257,
+      "exit": 0,
+      "sha256": {
+        "cirrove": "2659340276fc2844f6aefd0ba4fc65320ebaf4b117dc2ac37185df1054e38cf1",
+        "cirroved": "d2b543995060ef37e7b3d2b900bafec549908ff49148a7c59f2b8be47cdf70d0",
+        "cirrove-desktop": "516fd7b6138b3f9231f5abb9c86f5036dada1741f366dc7d34790fe7f1112a73",
+        "cirrove-tray": "31ea95cf3bd99c04f115d5f741b07c58ebc67a432f9e4fe6a553d1e853a121f7"
+      }
     }
   },
   "active_measurement": false,
-  "byte_identical": {}
+  "byte_identical": {
+    "cirrove": true,
+    "cirroved": true,
+    "cirrove-desktop": true,
+    "cirrove-tray": true
+  }
 }
