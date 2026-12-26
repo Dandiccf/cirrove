@@ -153,4 +153,11 @@ Graph delegated token (`Files.ReadWrite.All`):
 
 ## Execution status
 
-Pending execution (registered prior to live Graph requests on 26 December 2026).
+Halted cleanly at OAuth preflight on 26 December 2026 before any Microsoft Graph
+request or SharePoint setting change: Entra ID's 14-day MFA registration grace
+period on dedicated test account `A` had expired, redirecting interactive sign-in
+to mandatory Authenticator enrollment (`/register?requirement=App` with no skip
+option). In accordance with the stop conditions above, no MFA factor was enrolled
+and no tenant policy was altered. All three trials remain registered and ready to
+run once test-account MFA enrollment (or a test-tenant MFA policy decision) is
+confirmed by the tenant owner.
