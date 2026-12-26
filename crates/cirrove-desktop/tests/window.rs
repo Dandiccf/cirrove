@@ -4930,6 +4930,10 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
 
 const SCENARIOS: &[(&str, fn())] = &[
     (
+        "post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open",
+        post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open,
+    ),
+    (
         "recovery_permissions_are_readable_and_dismissible",
         recovery_permissions_are_readable_and_dismissible,
     ),
@@ -6463,6 +6467,129 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         || line.starts_with("keep-both")
         || line.starts_with("replace-native-package ")));
     drop(lines);
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open() {
+    use cirrove_service::post_update::RestartBlockers;
+    use std::sync::atomic::AtomicUsize;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    write_settings(&state, &sample.settings.unwrap());
+    let mut status = sample.status.unwrap();
+    status.restart_required = true;
+    let service = fake_service(&runtime, temp.path(), status);
+
+    let current_blockers = Arc::new(Mutex::new(RestartBlockers {
+        mount_users: vec!["nvim".into()],
+        active_uploads: 0,
+        active_jobs: 0,
+    }));
+    let restart_calls = Arc::new(AtomicUsize::new(0));
+
+    let app = application("PostUpdateRestart");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    {
+        let blockers_ref = current_blockers.clone();
+        let calls_ref = restart_calls.clone();
+        let replies_ref = service.response.clone();
+        ui.set_post_update_hooks(
+            true,
+            Arc::new(move |_| {
+                let b = blockers_ref.lock().unwrap().clone();
+                Box::pin(async move { b })
+            }),
+            Arc::new(move |_| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                replies_ref.lock().unwrap().restart_required = false;
+                Box::pin(async move { Ok(true) })
+            }),
+        );
+    }
+    ui.refresh();
+    let window = ui.window.upgrade().unwrap();
+    window.present();
+
+    // 1. Busy mount (`nvim` holds an open file): automatic restart is withheld,
+    //    and the banner reveals its "Restart now" action button.
+    pump_until("restart banner revealed when file is open", || {
+        ui.current().is_some_and(|v| v.restart_required)
+            && button(window.upcast_ref(), "Restart now").is_some()
+    });
+    assert_eq!(
+        restart_calls.load(Ordering::SeqCst),
+        0,
+        "must not auto-restart service while an application has open files on a mount"
+    );
+
+    // 2. Clicking "Restart now" while `nvim` still holds an open file shows a confirmation
+    //    dialog naming `nvim` with initial focus on "Cancel".
+    button(window.upcast_ref(), "Restart now")
+        .unwrap()
+        .emit_clicked();
+    pump_until("busy restart warning dialog", || {
+        window.visible_dialog().is_some_and(|dlg| {
+            button(dlg.upcast_ref(), "Cancel").is_some()
+                && button(dlg.upcast_ref(), "Restart anyway").is_some()
+        })
+    });
+    let dlg = window.visible_dialog().unwrap();
+    let cancel_btn = button(dlg.upcast_ref(), "Cancel").unwrap();
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&window),
+        Some(cancel_btn.clone().upcast::<gtk::Widget>()),
+        "busy restart warning dialog must focus Cancel first"
+    );
+    assert!(
+        mapped_labels(dlg.upcast_ref())
+            .iter()
+            .any(|lbl| lbl.text().contains("nvim")),
+        "busy restart warning dialog must name the blocking application"
+    );
+    cancel_btn.emit_clicked();
+    pump_until("busy restart dialog cancelled", || {
+        window.visible_dialog().is_none()
+    });
+    assert_eq!(restart_calls.load(Ordering::SeqCst), 0);
+
+    // 3. Once the open file is closed, clicking "Restart now" restarts immediately
+    //    without a warning dialog and hides the banner.
+    current_blockers.lock().unwrap().mount_users.clear();
+    button(window.upcast_ref(), "Restart now")
+        .unwrap()
+        .emit_clicked();
+    pump_until("manual restart completed once idle", || {
+        restart_calls.load(Ordering::SeqCst) == 1
+            && ui.current().is_some_and(|v| !v.restart_required)
+            && button(window.upcast_ref(), "Restart now").is_none()
+    });
+
+    // 4. A subsequent update arriving while no files or transfers are open
+    //    restarts automatically without requiring any click or showing the banner.
+    service.response.lock().unwrap().restart_required = true;
+    ui.refresh();
+    pump_until("idle update auto-restarted seamlessly", || {
+        restart_calls.load(Ordering::SeqCst) == 2
+            && ui.current().is_some_and(|v| !v.restart_required)
+    });
+    assert!(
+        button(window.upcast_ref(), "Restart now").is_none(),
+        "banner must stay hidden after automatic idle restart completes"
+    );
+
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));

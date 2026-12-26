@@ -181,8 +181,43 @@ async fn check_and_install(expected_tag: Option<&str>) -> Result<()> {
         installed_cli_reports(&tag[1..]).await?,
         "the package transaction finished, but the installed CLI does not report {tag}"
     );
-    println!("Cirrove {tag} is installed. Log out and back in to start the new version.");
+    finish_post_install_restart(&tag).await;
     Ok(())
+}
+
+async fn finish_post_install_restart(tag: &str) {
+    let systemctl = Path::new("/usr/bin/systemctl");
+    let Ok(socket) = cirrove_service::socket_path() else {
+        println!("Cirrove {tag} is installed. Log out and back in to start the new version.");
+        return;
+    };
+    let blockers = cirrove_service::post_update::inspect_live_blockers(&socket).await;
+    if !blockers.is_idle() {
+        if systemctl.is_file() {
+            let _ = Command::new(systemctl)
+                .args(["--user", "daemon-reload"])
+                .status()
+                .await;
+        }
+        println!(
+            "Cirrove {tag} is installed. Deferred restarting the Cirrove service because {} — close open files and click \"Restart now\" in Cirrove.",
+            blockers.summary()
+        );
+        return;
+    }
+    match cirrove_service::post_update::restart_service_with(systemctl, &socket).await {
+        Ok(true) => {
+            println!("Cirrove {tag} is installed and the Cirrove service was restarted.");
+        }
+        Ok(false) => {
+            println!("Cirrove {tag} is installed.");
+        }
+        Err(error) => {
+            println!(
+                "Cirrove {tag} is installed. Could not restart the Cirrove service automatically ({error}); click \"Restart now\" in Cirrove or log out and back in."
+            );
+        }
+    }
 }
 
 async fn installed_cli_reports(version: &str) -> Result<bool> {

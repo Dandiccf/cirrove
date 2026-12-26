@@ -124,6 +124,9 @@ pub struct Window {
     generation: Cell<u64>,
     waiting: RefCell<HashMap<String, Instant>>,
     closed: Cell<bool>,
+    post_update: RefCell<package_updates::PostUpdateConfig>,
+    auto_restart_attempted: Cell<bool>,
+    restart_in_flight: Cell<bool>,
 }
 
 /// Never substitute replacement characters in a file operation.
@@ -832,7 +835,8 @@ impl Window {
         // the thing that would be restarted is a trick, and logging out is the
         // instruction that always works.
         let restart_notice = adw::Banner::builder()
-            .title(gettext("A newer version of Cirrove is installed. Log out and back in, or restart the Cirrove service, to start using it."))
+            .title(gettext("A newer version of Cirrove is installed. Restart Cirrove when no files on your drives are open."))
+            .button_label(gettext("Restart now"))
             .revealed(false)
             .build();
         toolbar.add_top_bar(&restart_notice);
@@ -968,8 +972,12 @@ impl Window {
             generation: Cell::new(0),
             waiting: RefCell::new(HashMap::new()),
             closed: Cell::new(false),
+            post_update: RefCell::new(package_updates::PostUpdateConfig::production()),
+            auto_restart_attempted: Cell::new(false),
+            restart_in_flight: Cell::new(false),
         });
         ui.add_update_action(&header);
+        ui.connect_restart_banner();
         ui.add_guides_menu(&window, &header);
         let weak = Rc::downgrade(&ui);
         ui.refresh_button.connect_clicked(move |_| {
@@ -1132,7 +1140,6 @@ impl Window {
         }
     }
     pub fn render(self: &Rc<Self>, overview: Overview) {
-        self.restart_notice.set_revealed(overview.restart_required);
         self.banner.set_revealed(overview.service_error.is_some());
         if let Some(error) = &overview.service_error {
             self.banner.set_title(&gettext(error.description()));
@@ -1203,7 +1210,14 @@ impl Window {
             }
         }
         self.render_activity(&overview.activity);
+        let restart_snapshot = overview.clone();
         *self.overview.borrow_mut() = Some(overview);
+        if !restart_snapshot.restart_required {
+            self.auto_restart_attempted.set(false);
+            self.restart_notice.set_revealed(false);
+        } else if !self.maybe_auto_restart_after_update(&restart_snapshot) {
+            self.restart_notice.set_revealed(true);
+        }
         // Disabling the active button can clear GTK's keyboard focus. Restore
         // it after saving, but preserve any focus the user moved meanwhile.
         if self.operation.borrow().is_none()

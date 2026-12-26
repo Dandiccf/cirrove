@@ -633,13 +633,27 @@ pub struct Overview {
     pub nextcloud_writes: bool,
     pub dropbox_mounted_shares: bool,
     /// The daemon is running a version that is no longer the one on disk,
-    /// because a package upgrade replaced its binary underneath it. Nothing
-    /// else tells the person, and the symptom is subtle -- the upgrade appears
-    /// to have done nothing at all.
+    /// because a package upgrade replaced its binary underneath it.
+    pub service_restart_required: bool,
+    /// This `cirrove-desktop` window process itself is running an older
+    /// executable that was replaced on disk by a package upgrade.
+    pub desktop_restart_required: bool,
+    /// Either the running daemon or this desktop window is running a binary
+    /// that was replaced on disk.
     pub restart_required: bool,
 }
 impl Overview {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
+        Self::from_snapshot_with_desktop_replaced(
+            snapshot,
+            cirrove_service::binary_replaced_on_disk(),
+        )
+    }
+
+    pub fn from_snapshot_with_desktop_replaced(
+        snapshot: Snapshot,
+        desktop_restart_required: bool,
+    ) -> Self {
         let reachable = snapshot.status.is_ok();
         let compatible = snapshot
             .status
@@ -653,10 +667,11 @@ impl Overview {
         let dropbox_mounted_shares = supports(cirrove_service::DROPBOX_MOUNTED_SHARES_CAPABILITY);
         // Only from a compatible daemon: an older one always answers false,
         // which would be indistinguishable from "no upgrade is pending".
-        let restart_required = snapshot
+        let service_restart_required = snapshot
             .status
             .as_ref()
             .is_ok_and(|s| compatible && s.restart_required);
+        let restart_required = service_restart_required || (compatible && desktop_restart_required);
         let service_error = match &snapshot.status {
             Err(error) => Some(error.clone()),
             Ok(status) if !compatible => Some(ServiceFailure::Incompatible {
@@ -677,6 +692,8 @@ impl Overview {
                     service_error,
                     nextcloud_writes,
                     dropbox_mounted_shares,
+                    service_restart_required,
+                    desktop_restart_required: compatible && desktop_restart_required,
                     restart_required,
                 };
             }
@@ -886,6 +903,8 @@ impl Overview {
             service_error,
             nextcloud_writes,
             dropbox_mounted_shares,
+            service_restart_required,
+            desktop_restart_required: compatible && desktop_restart_required,
             restart_required,
         }
     }

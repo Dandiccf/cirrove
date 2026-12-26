@@ -564,9 +564,94 @@ fn symlink_parent_traversal_follows_intermediate_symlinks_before_dotdot() {
 #[cfg(target_os = "linux")]
 #[test]
 fn discard_set_aside_refuses_same_device_bind_mounts_via_kernel_openat2() {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     use std::io::{BufRead, BufReader};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+
+    // 0. Unprivileged kernel probe that runs on every Linux host (including Ubuntu 24.04
+    //    runners where AppArmor restricts unprivileged user namespaces): crossing from `/`
+    //    into `/proc` with `NO_XDEV | NO_SYMLINKS | BENEATH` must fail with `EXDEV` unless
+    //    the kernel lacks `openat2` (`ENOSYS`).
+    {
+        let root = fs::File::open("/").expect("open /");
+        match openat2(
+            &root,
+            "proc",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+        ) {
+            Err(rustix::io::Errno::XDEV) => {}
+            Err(rustix::io::Errno::NOSYS) => return,
+            other => panic!("expected EXDEV from openat2(NO_XDEV) crossing /proc, got {other:?}"),
+        }
+    }
+
+    let userns_permitted = Command::new("unshare")
+        .args(["-Umr", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !userns_permitted {
+        // Ubuntu 24.04 GitHub Actions runners set `kernel.apparmor_restrict_unprivileged_userns=1`
+        // while granting passwordless `sudo -n`. When `sudo -n` is available, run the same
+        // cross-namespace same-device bind-mount checks through `cirrove local-data --discard-removed`
+        // inside a private root mount namespace so CI exercises `discard_set_aside` end-to-end too.
+        let sudo_ok = Command::new("sudo")
+            .args(["-n", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !sudo_ok {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let entry = state
+            .join("removed")
+            .join("00000000-0000-4000-8000-000000000002-1700000000");
+        cirrove_service::private_dir(&state).unwrap();
+        cirrove_service::private_dir(&state.join("removed")).unwrap();
+        cirrove_service::private_dir(&entry).unwrap();
+        let victim = temp.path().join("victim");
+        cirrove_service::private_dir(&victim).unwrap();
+        fs::write(victim.join("precious.bin"), b"must-survive-top").unwrap();
+
+        let status = Command::new("sudo")
+            .args([
+                "-n",
+                "sh",
+                "-eu",
+                "-c",
+                "unshare -m --propagation private sh -c 'mount --bind \"$1\" \"$2\" && echo $$ && sleep 5' -- \"$1\" \"$2\" >\"$3\" & \
+                 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s \"$3\" ] && break; sleep 0.05; done; \
+                 pid=$(cat \"$3\"); \
+                 if \"$4\" local-data --discard-removed --state-dir \"/proc/$pid/root$5\" >/dev/null 2>&1; then kill \"$pid\" 2>/dev/null || true; exit 1; fi; \
+                 kill \"$pid\" 2>/dev/null || true",
+                "--",
+            ])
+            .arg(&victim)
+            .arg(&entry)
+            .arg(temp.path().join("ns.pid"))
+            .arg(env!("CARGO_BIN_EXE_cirrove"))
+            .arg(&state)
+            .status()
+            .expect("run sudo cross-namespace openat2 probe");
+        assert!(
+            status.success(),
+            "cross-namespace discard_set_aside must refuse same-device bind mount"
+        );
+        assert_eq!(
+            fs::read(victim.join("precious.bin")).unwrap(),
+            b"must-survive-top"
+        );
+        return;
+    }
 
     struct NamespaceMount {
         child: Child,

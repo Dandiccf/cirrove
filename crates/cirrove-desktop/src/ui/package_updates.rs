@@ -1,10 +1,53 @@
 use super::{Backend, Window};
 use crate::daily_updates;
 use crate::i18n::{fill, gettext};
+use crate::model::Overview;
 use adw::prelude::*;
 use cirrove_service::package_update::{self, Update};
+use cirrove_service::post_update::{self, RestartBlockers};
 use gtk::{gio, glib};
-use std::{path::Path, rc::Rc};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+};
+
+pub type InspectBlockersHook =
+    Arc<dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = RestartBlockers> + Send>> + Send + Sync>;
+pub type RestartServiceHook = Arc<
+    dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send>> + Send + Sync,
+>;
+
+pub(super) struct PostUpdateConfig {
+    pub(super) auto_enabled: bool,
+    pub(super) inspect_blockers: InspectBlockersHook,
+    pub(super) restart_service: RestartServiceHook,
+}
+
+impl PostUpdateConfig {
+    pub(super) fn production() -> Self {
+        let auto_enabled = std::env::current_exe().is_ok_and(|exe| {
+            exe == Path::new("/usr/bin/cirrove-desktop")
+                || exe
+                    .to_str()
+                    .is_some_and(|s| s.ends_with("/.local/bin/cirrove-desktop"))
+        });
+        Self {
+            auto_enabled,
+            inspect_blockers: Arc::new(|socket| {
+                Box::pin(async move { post_update::inspect_live_blockers(&socket).await })
+            }),
+            restart_service: Arc::new(|socket| {
+                Box::pin(async move {
+                    post_update::restart_service_with(Path::new("/usr/bin/systemctl"), &socket)
+                        .await
+                })
+            }),
+        }
+    }
+}
 
 impl Window {
     pub(super) fn add_update_action(self: &Rc<Self>, header: &adw::HeaderBar) {
@@ -173,6 +216,221 @@ impl Window {
                     ui.notify(&gettext(
                         "Could not open a terminal. Use the release page to install the update.",
                     ));
+                }
+            }
+        });
+    }
+
+    pub fn set_post_update_hooks(
+        &self,
+        auto_enabled: bool,
+        inspect_blockers: InspectBlockersHook,
+        restart_service: RestartServiceHook,
+    ) {
+        *self.post_update.borrow_mut() = PostUpdateConfig {
+            auto_enabled,
+            inspect_blockers,
+            restart_service,
+        };
+        self.auto_restart_attempted.set(false);
+    }
+
+    pub(super) fn connect_restart_banner(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.restart_notice.connect_button_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            ui.request_post_update_restart();
+        });
+    }
+
+    fn can_auto_restart_now(&self) -> bool {
+        !self.closed.get()
+            && !self.restart_in_flight.get()
+            && self.operation.borrow().is_none()
+            && self
+                .window
+                .upgrade()
+                .is_some_and(|w| w.visible_dialog().is_none())
+    }
+
+    fn relaunch_replaced_desktop(&self) -> bool {
+        let Some(new_exe) = cirrove_service::replaced_executable_path() else {
+            return false;
+        };
+        use std::os::unix::process::CommandExt;
+        let _ = std::process::Command::new(&new_exe)
+            .args(std::env::args_os().skip(1))
+            .exec();
+        false
+    }
+
+    /// Returns `true` when an automatic idle check/relaunch took over so the banner
+    /// does not flash while switching seamlessly to the newly installed version.
+    pub(super) fn maybe_auto_restart_after_update(self: &Rc<Self>, overview: &Overview) -> bool {
+        let Backend::Live {
+            runtime, socket, ..
+        } = &self.backend
+        else {
+            return false;
+        };
+        if !self.can_auto_restart_now() {
+            return false;
+        }
+        // If `cirrove update` already restarted `cirroved.service`, only this GTK window
+        // is still running its old binary on disk: relaunch immediately in place.
+        if !overview.service_restart_required
+            && overview.desktop_restart_required
+            && self.relaunch_replaced_desktop()
+        {
+            return true;
+        }
+        if !overview.service_restart_required
+            || !self.post_update.borrow().auto_enabled
+            || self.auto_restart_attempted.get()
+        {
+            return false;
+        }
+        self.auto_restart_attempted.set(true);
+        self.restart_in_flight.set(true);
+        let inspect = self.post_update.borrow().inspect_blockers.clone();
+        let sock = socket.clone();
+        let check = runtime.spawn(async move { (inspect)(sock).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let blockers = check.await.ok();
+            let Some(ui) = weak.upgrade().filter(|u| !u.closed.get()) else {
+                return;
+            };
+            ui.restart_in_flight.set(false);
+            if blockers.as_ref().is_some_and(RestartBlockers::is_idle) && ui.can_auto_restart_now()
+            {
+                ui.execute_post_update_restart(true);
+            } else if ui
+                .overview
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| v.restart_required)
+            {
+                ui.restart_notice.set_revealed(true);
+            }
+        });
+        true
+    }
+
+    fn request_post_update_restart(self: &Rc<Self>) {
+        if self.restart_in_flight.get() || self.closed.get() {
+            return;
+        };
+        let Backend::Live {
+            runtime, socket, ..
+        } = &self.backend
+        else {
+            return;
+        };
+        self.restart_in_flight.set(true);
+        self.restart_notice.set_sensitive(false);
+        let inspect = self.post_update.borrow().inspect_blockers.clone();
+        let sock = socket.clone();
+        let check = runtime.spawn(async move { (inspect)(sock).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let blockers = check.await.unwrap_or_default();
+            let Some(ui) = weak.upgrade().filter(|u| !u.closed.get()) else {
+                return;
+            };
+            ui.restart_in_flight.set(false);
+            ui.restart_notice.set_sensitive(true);
+            if blockers.is_idle() {
+                ui.execute_post_update_restart(false);
+            } else {
+                ui.confirm_busy_post_update_restart(&blockers);
+            }
+        });
+    }
+
+    fn confirm_busy_post_update_restart(self: &Rc<Self>, blockers: &RestartBlockers) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let heading = gettext("Files or transfers are currently active");
+        let body = if !blockers.mount_users.is_empty() {
+            fill(
+                &gettext(
+                    "Close open files or folders on your Cirrove drives before restarting ({}). Restarting now can interrupt unsaved work.",
+                ),
+                &[&blockers.app_list()],
+            )
+        } else {
+            gettext(
+                "Wait for active transfers on your Cirrove drives to finish before restarting, or restart anyway.",
+            )
+        };
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
+        let cancel = gettext("Cancel");
+        dialog.add_response("cancel", &cancel);
+        dialog.add_response("restart", &gettext("Restart anyway"));
+        dialog.set_response_appearance("restart", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        super::guard_alert_dialog(&dialog, &window, Some(cancel));
+        let weak = Rc::downgrade(self);
+        dialog.choose(Some(&window), gio::Cancellable::NONE, move |answer| {
+            if answer == "restart"
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.execute_post_update_restart(false);
+            }
+        });
+    }
+
+    fn execute_post_update_restart(self: &Rc<Self>, from_auto: bool) {
+        if self.restart_in_flight.get() || self.closed.get() {
+            return;
+        }
+        let Backend::Live {
+            runtime, socket, ..
+        } = &self.backend
+        else {
+            return;
+        };
+        let need_service = self
+            .overview
+            .borrow()
+            .as_ref()
+            .is_none_or(|v| v.service_restart_required);
+        if !need_service {
+            let _ = self.relaunch_replaced_desktop();
+            return;
+        }
+        self.restart_in_flight.set(true);
+        self.restart_notice.set_sensitive(false);
+        let runner = self.post_update.borrow().restart_service.clone();
+        let sock = socket.clone();
+        let task = runtime.spawn(async move { (runner)(sock).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let outcome = task.await;
+            let Some(ui) = weak.upgrade().filter(|u| !u.closed.get()) else {
+                return;
+            };
+            ui.restart_in_flight.set(false);
+            ui.restart_notice.set_sensitive(true);
+            match outcome {
+                Ok(Ok(_)) => {
+                    if ui.relaunch_replaced_desktop() {
+                        return;
+                    }
+                    ui.restart_notice.set_revealed(false);
+                    ui.notify(&gettext("Cirrove switched to the newly installed version."));
+                    ui.refresh();
+                }
+                _ => {
+                    ui.restart_notice.set_revealed(true);
+                    if !from_auto {
+                        ui.notify(&gettext("Could not restart the Cirrove service. Log out and back in, or run systemctl --user restart cirroved.service."));
+                    }
                 }
             }
         });
