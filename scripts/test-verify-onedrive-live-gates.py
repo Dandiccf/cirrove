@@ -37,7 +37,7 @@ CLIENT_ID = "cccccccc-dddd-4eee-8fff-000000000000"
 
 def _disk_test_base() -> Path:
     env_tmp = os.environ.get("TMPDIR")
-    if env_tmp and Path(env_tmp).is_dir():
+    if env_tmp and len(env_tmp.encode("utf-8")) <= 50 and Path(env_tmp).is_dir():
         try:
             if MODULE.detect_fstype(Path(env_tmp)).lower() not in MODULE.TMPFS_TYPES:
                 return Path(env_tmp)
@@ -55,10 +55,14 @@ class MockControlSocket:
         self.recent_reply = recent_reply
         self._stop = threading.Event()
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server.bind(str(socket_path))
-        os.chmod(socket_path, 0o600)
-        self._server.listen(8)
-        self._server.settimeout(0.1)
+        try:
+            self._server.bind(str(socket_path))
+            os.chmod(socket_path, 0o600)
+            self._server.listen(8)
+            self._server.settimeout(0.1)
+        except BaseException:
+            self._server.close()
+            raise
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 

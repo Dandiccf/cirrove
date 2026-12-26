@@ -1,8 +1,10 @@
 # OneDrive 1.0 live-gate release-readiness runbook
 
-This runbook covers the execution procedure for closing the **3** remaining
+This runbook covers the execution procedure for closing the
 [Milestone 4](product-milestones.md#4-complete-onedrive-coverage) live Microsoft
-observations (`78/83` -> `81/83`) on an isolated test profile without touching
+observations (`78/83` -> `81/83`; Gate 1 Personal closed on 26 December 2026 at
+`79/83`, see [microsoft-personal-live-2026-12-26.md](benchmarks/microsoft-personal-live-2026-12-26.md))
+on an isolated test profile without touching
 production state (`~/.local/state/cirrove`), production mounts
 (`~/Cloud/Cirrove-OneDrive`), or `/run/user/<uid>/cirrove`.
 

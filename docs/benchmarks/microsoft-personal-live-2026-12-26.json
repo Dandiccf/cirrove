@@ -1,0 +1,97 @@
+{
+  "aliases": {
+    "collaborator_session": "trial_session_secondary",
+    "conflict_copy_file": "disposable_file_conflict_copy",
+    "primary_account": "trial_account_primary",
+    "target_file": "disposable_file_target"
+  },
+  "assertions": {
+    "conflict_copy_filename_pattern_valid": true,
+    "equal_byte_length_across_versions": true,
+    "exported_save_matches_edit_a": true,
+    "independent_cloud_conflict_copy_matches_edit_a": true,
+    "independent_cloud_original_matches_edit_b": true,
+    "keep_both_check_preserved_conflict": true,
+    "keep_both_check_reports_work_or_school_boundary": true,
+    "mounted_conflict_copy_matches_edit_a": true,
+    "mounted_original_matches_edit_b": true,
+    "offline_pinned_read_matches_baseline": true,
+    "post_conflict_export_matches_edit_a": true,
+    "remote_bytes_during_conflict_match_edit_b": true,
+    "three_distinct_payload_digests": true
+  },
+  "environment": {
+    "binaries": {
+      "cirrove_sha256": "ab4dc585dcb620ce3cd4aa66ce33fa7f510ae2c616aa92566700f45af99ae39b",
+      "cirroved_sha256": "dcc880d9571cf6843d34c46298f0554e6bc6f1eebde94a241cd04002a1336cbe"
+    },
+    "isolated_test_profile": true,
+    "mount_leaf_fstype": "fuse.cirrove",
+    "mount_parent_fstype": "btrfs",
+    "non_tmpfs_verified": true,
+    "socket_dir_fstype": "btrfs",
+    "state_dir_fstype": "btrfs"
+  },
+  "independent_online_confirmation": {
+    "cloud_conflict_copy": {
+      "bytes": 48,
+      "sha256": "8784b56f0ebab136b800a2c3a05b2bf17a047fc674c5cb7f6652c39d33cba24e"
+    },
+    "cloud_original": {
+      "bytes": 48,
+      "sha256": "746d3d8fb8d5c9144a2c31b5717f88bcaf31dface1dbb0bf93c2515ca07a8c88"
+    },
+    "disposable_folder_moved_to_recycle_bin": true,
+    "verified": true
+  },
+  "kind": "m4_live_gate_measurement",
+  "milestone": "M4 Complete OneDrive coverage",
+  "payload_digests": {
+    "baseline": {
+      "bytes": 48,
+      "sha256": "09b88009f30ae9bcab269e15112a41cea53686efe9c10d061a2c2c57df820cf6"
+    },
+    "edit_a": {
+      "bytes": 48,
+      "sha256": "8784b56f0ebab136b800a2c3a05b2bf17a047fc674c5cb7f6652c39d33cba24e"
+    },
+    "edit_b": {
+      "bytes": 48,
+      "sha256": "746d3d8fb8d5c9144a2c31b5717f88bcaf31dface1dbb0bf93c2515ca07a8c88"
+    },
+    "exported_recovery_save": {
+      "bytes": 48,
+      "sha256": "8784b56f0ebab136b800a2c3a05b2bf17a047fc674c5cb7f6652c39d33cba24e"
+    },
+    "mounted_conflict_copy_after_restart": {
+      "bytes": 48,
+      "sha256": "8784b56f0ebab136b800a2c3a05b2bf17a047fc674c5cb7f6652c39d33cba24e"
+    },
+    "mounted_original_after_restart": {
+      "bytes": 48,
+      "sha256": "746d3d8fb8d5c9144a2c31b5717f88bcaf31dface1dbb0bf93c2515ca07a8c88"
+    }
+  },
+  "post_trial_service_health": {
+    "account_class": "microsoft_personal_consumers",
+    "checked": true,
+    "drive_type": "personal",
+    "journal_settled": true,
+    "mounted": true,
+    "state": "ready",
+    "writable_mount": true
+  },
+  "prediction": "Offline edit_a exports byte-for-byte before and after HTTP 412 conflict without overwriting remote edit_b; after keep-both and restart, the original path serves edit_b and the conflict-copy path serves edit_a.",
+  "question": "Does an isolated OneDrive Personal (consumers) writable mount preserve both equal-length edits across offline save, active recovery export, competing remote replacement, keep-both rescue, and daemon restart?",
+  "recorded_on": "2026-12-26",
+  "redaction_attestation": {
+    "contains_account_or_tenant_ids": false,
+    "contains_operation_uuids": false,
+    "contains_paths": false,
+    "contains_provider_bodies": false,
+    "contains_tokens_or_urls": false
+  },
+  "schema_version": 1,
+  "status": "measured",
+  "trial_gate": "personal"
+}
