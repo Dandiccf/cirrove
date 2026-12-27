@@ -27,6 +27,11 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
         self.assertEqual(manifest["kinds"], ["bar-widget"])
         entry = manifest["entryPoints"]["barWidget"]
         self.assertTrue((PLUGIN_DIR / entry).is_file())
+        defaults = manifest["barWidget"]["defaults"]
+        self.assertEqual(defaults["checkUpdates"], True)
+        self.assertEqual(defaults["updateCheckHours"], 6)
+        schema_keys = {item["key"] for item in manifest["barWidget"]["schema"]}
+        self.assertEqual(schema_keys, {"checkUpdates", "updateCheckHours"})
         for rel in (
             "CirroveIcon.qml",
             "Model.js",
@@ -78,6 +83,12 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
         self.assertIsNotNone(ring_match)
         assert ring_match is not None
         self.assertIn(ring_match.group(1), icon_src)
+
+        # Must expose native update announcement card and safe argv launch.
+        self.assertIn("previewUpdate", widget_src)
+        self.assertIn("showUpdateSection", widget_src)
+        self.assertIn("omarchy-launch-floating-terminal-with-presentation", widget_src)
+        self.assertIn("--no-close-prompt", widget_src)
 
     def test_qml_never_uses_unprotected_autotext_or_reserved_item_properties(self) -> None:
         for qml_path in sorted(PLUGIN_DIR.glob("*.qml")):
@@ -158,6 +169,55 @@ assert.equal(parsed.readyCount, 1);
 assert.equal(parsed.attentionCount, 1);
 assert.equal(parsed.accounts[0].providerName, "OneDrive");
 assert.equal(parsed.accounts[1].mountPath, "");
+
+assert.equal(M.isStrictReleaseTag("v0.6.1"), true);
+for (const bad of ["", "0.6.1", "v0.6.1-rc.1", "v0.6.1;id", "v0.6.1 $(id)", "v1.2"]) {
+  assert.equal(M.isStrictReleaseTag(bad), false, `must reject tag ${bad}`);
+}
+
+const upd = M.parseUpdateInfo(JSON.stringify({
+  installed_version: "0.6.0",
+  can_install: true,
+  update_available: true,
+  tag: "v0.6.1",
+  version: "0.6.1",
+  release_url: "https://github.com/Dandiccf/cirrove/releases/tag/v0.6.1"
+}));
+assert.equal(upd.ok, true);
+assert.equal(upd.updateAvailable, true);
+assert.equal(upd.canInstall, true);
+assert.equal(upd.tag, "v0.6.1");
+
+const badHost = M.parseUpdateInfo(JSON.stringify({
+  installed_version: "0.6.0",
+  can_install: true,
+  update_available: true,
+  tag: "v0.6.1",
+  version: "0.6.1",
+  release_url: "https://evil.invalid/Dandiccf/cirrove/releases/tag/v0.6.1"
+}));
+assert.equal(badHost.updateAvailable, false);
+
+const badTag = M.parseUpdateInfo(JSON.stringify({
+  installed_version: "0.6.0",
+  can_install: true,
+  update_available: true,
+  tag: "v0.6.1;whoami",
+  version: "0.6.1",
+  release_url: "https://github.com/Dandiccf/cirrove/releases/tag/v0.6.1;whoami"
+}));
+assert.equal(badTag.updateAvailable, false);
+
+const legacyUp = M.parseUpdateInfo("Cirrove 0.6.0 is up to date.\\n");
+assert.equal(legacyUp.ok, true);
+assert.equal(legacyUp.updateAvailable, false);
+assert.equal(legacyUp.supportsNoClosePrompt, false);
+
+const legacyAvail = M.parseUpdateInfo("Cirrove v0.6.1 is available. See https://github.com/Dandiccf/cirrove/releases/tag/v0.6.1\\n");
+assert.equal(legacyAvail.ok, true);
+assert.equal(legacyAvail.updateAvailable, true);
+assert.equal(legacyAvail.tag, "v0.6.1");
+assert.equal(legacyAvail.supportsNoClosePrompt, false);
 """
             subprocess.run(["node", "-e", probe, str(mod_file)], check=True, timeout=10)
 
@@ -233,6 +293,12 @@ args = sys.argv[1:]
 if args == ["shell", "rescanPlugins"]:
     print("ok")
     sys.exit(0)
+if args == ["shell", "reloadPlugins"]:
+    st.setdefault("reloaded", 0)
+    st["reloaded"] += 1
+    st_path.write_text(json.dumps(st))
+    print("ok")
+    sys.exit(0)
 if args[:2] == ["shell", "putBarWidget"]:
     st["placed"].append((args[2], json.loads(args[3])))
     st_path.write_text(json.dumps(st))
@@ -240,6 +306,11 @@ if args[:2] == ["shell", "putBarWidget"]:
     sys.exit(0)
 if args == ["cirrove.tray", "probe"]:
     print(json.dumps({{"running": True, "health": "ready", "accounts": 1}}))
+    sys.exit(0)
+if args in (["cirrove.tray", "refresh"], ["cirrove.tray", "clearUpdate"]):
+    st.setdefault("ipc", []).append(args[1])
+    st_path.write_text(json.dumps(st))
+    print("ok")
     sys.exit(0)
 raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
 """,
@@ -254,6 +325,16 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
                 "XDG_STATE_HOME": str(state_dir),
             }
 
+            # Before enable, sync-if-enabled must be a clean no-op.
+            subprocess.run(
+                [sys.executable, str(INSTALLER), "sync-if-enabled", "--payload", str(PLUGIN_DIR)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertFalse((cfg_dir / "omarchy/plugins/cirrove.tray").exists())
+
             subprocess.run(
                 [sys.executable, str(INSTALLER), "enable", "--payload", str(PLUGIN_DIR)],
                 env=env,
@@ -267,11 +348,30 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             installed_manifest = json.loads(
                 (cfg_dir / "omarchy/plugins/cirrove.tray/manifest.json").read_text(encoding="utf-8")
             )
-            self.assertTrue(
-                installed_manifest["entryPoints"]["barWidget"].startswith("versions/")
-            )
+            first_entry = installed_manifest["entryPoints"]["barWidget"]
+            self.assertTrue(first_entry.startswith("versions/"))
             # Ensure daemon state dir was never created or polluted.
             self.assertFalse((state_dir / "cirrove").exists())
+
+            # Simulate an upgraded package payload and verify sync-if-enabled switches revision and refreshes IPC.
+            upgraded_payload = root / "upgraded-payload"
+            shutil.copytree(PLUGIN_DIR, upgraded_payload)
+            with (upgraded_payload / "Widget.qml").open("a", encoding="utf-8") as fh:
+                fh.write("\n// upgraded revision\n")
+            subprocess.run(
+                [sys.executable, str(INSTALLER), "sync-if-enabled", "--payload", str(upgraded_payload)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            synced_manifest = json.loads(
+                (cfg_dir / "omarchy/plugins/cirrove.tray/manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertNotEqual(synced_manifest["entryPoints"]["barWidget"], first_entry)
+            st_synced = json.loads(fake_state.read_text(encoding="utf-8"))
+            self.assertIn("clearUpdate", st_synced.get("ipc", []))
+            self.assertIn("refresh", st_synced.get("ipc", []))
 
             subprocess.run(
                 [sys.executable, str(INSTALLER), "disable"],

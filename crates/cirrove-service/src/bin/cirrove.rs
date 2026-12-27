@@ -497,6 +497,12 @@ enum Command {
         /// Install only this version if it is still the latest regular release.
         #[arg(long)]
         tag: Option<String>,
+        /// Print available-release status as JSON without downloading or installing.
+        #[arg(long)]
+        check_json: bool,
+        /// Omit the final Enter prompt when wrapped by a desktop terminal presenter.
+        #[arg(long)]
+        no_close_prompt: bool,
     },
     /// Copy one registered stopped synthetic account; opaque bytes only, no replay.
     #[cfg(feature = "icloud-write-probe")]
@@ -1484,7 +1490,18 @@ async fn main() -> Result<()> {
     let command = Args::parse().command;
     let validate_session = matches!(&command, Command::ValidateOnedriveReadSession { .. });
     match command {
-        Command::Update { tag } => update::run(tag.as_deref()).await?,
+        Command::Update {
+            tag,
+            check_json,
+            no_close_prompt,
+        } => {
+            update::run(update::Options {
+                expected_tag: tag.as_deref(),
+                check_json,
+                no_close_prompt,
+            })
+            .await?
+        }
         #[cfg(feature = "icloud-write-probe")]
         Command::OwnedAccountSnapshot {
             registration,

@@ -71,9 +71,32 @@ def preferred_anchor(shell_config: Path) -> dict[str, str]:
     return {"after": "omarchy.tray"}
 
 
+def payload_revision(payload: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(payload.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(payload).as_posix().encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def write_versioned_plugin(payload: Path, destination: Path) -> str:
+    destination.mkdir(parents=True, exist_ok=True)
+    revision = payload_revision(payload)
+    # Content-addressed version path invalidates Qt's QML component cache across upgrades.
+    version_dir = destination / "versions" / revision
+    shutil.copytree(payload, version_dir, dirs_exist_ok=True)
+    manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+    manifest["entryPoints"]["barWidget"] = f"versions/{revision}/Widget.qml"
+    temporary = destination / ".manifest-new"
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(destination / "manifest.json")
+    return revision
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("enable", "disable", "status"))
+    parser.add_argument("action", choices=("enable", "disable", "status", "sync-if-enabled"))
     parser.add_argument("--payload", type=Path, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
@@ -102,6 +125,46 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.action == "sync-if-enabled":
+        manifest_path = destination / "manifest.json"
+        if not manifest_path.is_file():
+            return 0
+        payload = resolve_payload(args.payload)
+        if not (payload / "manifest.json").is_file():
+            return 0
+        revision = payload_revision(payload)
+        expected_entry = f"versions/{revision}/Widget.qml"
+        try:
+            current_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current_manifest = {}
+        current_entry = current_manifest.get("entryPoints", {}).get("barWidget")
+        if current_entry != expected_entry:
+            run("omarchy", "plugin", "validate", str(payload))
+            write_versioned_plugin(payload, destination)
+            if receipt.is_file():
+                try:
+                    rec = json.loads(receipt.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    rec = {}
+                rec["payload_revision"] = revision
+                receipt.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+                os.chmod(receipt, 0o600)
+            subprocess.run(
+                ["omarchy-shell", "shell", "reloadPlugins"],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        for ipc_cmd in ("clearUpdate", "refresh"):
+            subprocess.run(
+                ["omarchy-shell", PLUGIN, ipc_cmd],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
         return 0
 
     hidden = hidden_items()
@@ -140,22 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     if destination.exists():
         shutil.copytree(destination, backup / PLUGIN)
 
-    destination.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    for path in sorted(payload.rglob("*")):
-        if path.is_file():
-            digest.update(path.relative_to(payload).as_posix().encode("utf-8"))
-            digest.update(path.read_bytes())
-    revision = digest.hexdigest()[:16]
-
-    # Content-addressed version path invalidates Qt's QML component cache across upgrades.
-    version_dir = destination / "versions" / revision
-    shutil.copytree(payload, version_dir, dirs_exist_ok=True)
-    manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
-    manifest["entryPoints"]["barWidget"] = f"versions/{revision}/Widget.qml"
-    temporary = destination / ".manifest-new"
-    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(destination / "manifest.json")
+    revision = write_versioned_plugin(payload, destination)
 
     run("omarchy-shell", "shell", "rescanPlugins")
     anchor = preferred_anchor(shell_config)
