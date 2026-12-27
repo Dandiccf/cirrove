@@ -10,7 +10,7 @@ const NC: &str = "http://nextcloud.org/ns";
 const MAX_ROWS: usize = 16_384;
 const PROPERTIES: &str = concat!(
     "<oc:fileid/><oc:id/><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/>",
-    "<nc:mount-type/><nc:is-mount-root/>",
+    "<nc:mount-type/><nc:is-mount-root/><oc:owner-id/>",
 );
 
 pub(super) fn propfind_body() -> String {
@@ -36,6 +36,7 @@ pub(super) fn search_body(user: &str, id: &str) -> String {
 pub(super) struct Entry {
     pub id: String,
     pub dav_id: Option<String>,
+    pub owner_id: Option<String>,
     pub path: Vec<String>,
     pub collection: bool,
     pub etag: Option<String>,
@@ -187,6 +188,10 @@ pub(super) fn parse_multi_status(
         entries.push(Entry {
             id,
             dav_id,
+            owner_id: property((OC, "owner-id"))
+                .and_then(|owner| owner.text())
+                .filter(|value| !value.is_empty() && value.len() <= 256)
+                .map(str::to_owned),
             path,
             collection,
             etag,

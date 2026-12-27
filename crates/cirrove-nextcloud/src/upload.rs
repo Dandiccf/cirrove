@@ -21,7 +21,7 @@ use std::{fs::File, future::Future, time::Duration};
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
-const CHECKPOINT_VERSION: u8 = 1;
+const CHECKPOINT_VERSION: u8 = 2;
 const STREAM_BUFFER: usize = 64 * 1024;
 // The shared worker has a 15 minute stream deadline. Leave time to validate
 // the receipt after a long body transfer.
@@ -31,6 +31,18 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(14 * 60);
 struct Checkpoint {
     version: u8,
     request: UploadRequest,
+    #[serde(default)]
+    phase: Phase,
+}
+
+// Version 1 was always persisted before streaming and may already have sent
+// PUT. Only an explicit, request-bound ResolveParent permits another lookup.
+#[derive(Default, Serialize, Deserialize)]
+enum Phase {
+    #[default]
+    Stream,
+    ResolveParent,
+    NestedStream(Vec<String>),
 }
 
 impl Checkpoint {
@@ -38,6 +50,10 @@ impl Checkpoint {
         Self {
             version: CHECKPOINT_VERSION,
             request: request.clone(),
+            phase: match &request.intent {
+                UploadIntent::Create { parent, .. } if parent != ROOT_ID => Phase::ResolveParent,
+                _ => Phase::Stream,
+            },
         }
     }
 
@@ -47,16 +63,24 @@ impl Checkpoint {
             .map_err(|_| UploadError::CheckpointInvalid)
     }
 
-    fn check(request: &UploadRequest, checkpoint: &SecretString) -> Result<()> {
+    fn check(request: &UploadRequest, checkpoint: &SecretString) -> Result<Self> {
         if checkpoint.expose_secret().len() > 32768 {
             return Err(UploadError::CheckpointInvalid);
         }
         let checkpoint: Self = serde_json::from_str(checkpoint.expose_secret())
             .map_err(|_| UploadError::CheckpointInvalid)?;
-        if checkpoint.version != CHECKPOINT_VERSION || checkpoint.request != *request {
+        let nested =
+            matches!(&request.intent, UploadIntent::Create {parent, ..} if parent != ROOT_ID);
+        let valid = match (checkpoint.version, &checkpoint.phase) {
+            (1, Phase::Stream) => true,
+            (CHECKPOINT_VERSION, Phase::Stream) => !nested,
+            (CHECKPOINT_VERSION, Phase::ResolveParent | Phase::NestedStream(_)) => nested,
+            _ => false,
+        };
+        if !valid || checkpoint.request != *request {
             return Err(UploadError::CheckpointInvalid);
         }
-        Ok(())
+        Ok(checkpoint)
     }
 }
 
@@ -147,17 +171,29 @@ impl NextcloudProvider {
         }
     }
 
-    async fn upload_destination(&self, intent: &UploadIntent) -> Result<Vec<String>> {
-        match intent {
+    async fn upload_destination(&self, checkpoint: Checkpoint) -> Result<Vec<String>> {
+        match &checkpoint.request.intent {
             UploadIntent::Create { parent, name } => {
-                let mut path = if parent == ROOT_ID {
-                    Vec::new()
-                } else {
-                    let entry = self.resolve(parent).await.map_err(upload_lookup_error)?;
-                    if !entry.collection {
-                        return Err(UploadError::Conflict);
+                let mut path = match checkpoint.phase {
+                    Phase::Stream if parent == ROOT_ID => Vec::new(),
+                    Phase::ResolveParent | Phase::Stream => {
+                        return Err(UploadError::CheckpointInvalid);
                     }
-                    entry.path
+                    Phase::NestedStream(path) => {
+                        // Only accept the binding observed during preparation.
+                        // A saved checkpoint alone cannot authorize an arbitrary path.
+                        if path.is_empty()
+                            || !self
+                                .paths
+                                .lock()
+                                .await
+                                .get(parent)
+                                .is_some_and(|hint| hint.collection && hint.path == path)
+                        {
+                            return Err(UploadError::CheckpointInvalid);
+                        }
+                        path
+                    }
                 };
                 path.push(name.clone());
                 Ok(path)
@@ -255,8 +291,13 @@ impl NextcloudProvider {
         Ok(hex::encode(digest.finalize()) == request.sha256)
     }
 
-    async fn put_upload(&self, request: &UploadRequest, payload: File) -> Result<UploadStep> {
-        let path = self.upload_destination(&request.intent).await?;
+    async fn put_upload(
+        &self,
+        request: &UploadRequest,
+        checkpoint: Checkpoint,
+        payload: File,
+    ) -> Result<UploadStep> {
+        let path = self.upload_destination(checkpoint).await?;
         let url = self.file_url(&path, false)?;
         let size = payload.metadata().map_err(|_| UploadError::Invalid)?.len();
         if size != request.size {
@@ -293,10 +334,19 @@ impl NextcloudProvider {
         if stored.collection
             || stored.size != size
             || entry_version(&stored) != Some(etag)
-            || header_text(&response, "oc-fileid")
-                .zip(stored.dav_id.as_deref())
-                .is_some_and(|(returned, observed)| returned != observed)
-            || matches!(&request.intent, UploadIntent::Replace { item, .. } if item != &stored.id)
+            || match (
+                &request.intent,
+                header_text(&response, "oc-fileid"),
+                stored.dav_id.as_deref(),
+            ) {
+                (UploadIntent::Create { .. }, Some(returned), Some(observed)) => {
+                    returned != observed
+                }
+                (UploadIntent::Create { .. }, _, _) => true,
+                (UploadIntent::Replace { item, .. }, returned, observed) => {
+                    item != &stored.id || returned.zip(observed).is_some_and(|(a, b)| a != b)
+                }
+            }
         {
             return Err(UploadError::Uncertain);
         }
@@ -366,7 +416,12 @@ impl UploadProvider for NextcloudProvider {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled.into());
         }
-        Ok(UploadStep::Stream(Checkpoint::new(request).secret()?))
+        let checkpoint = Checkpoint::new(request);
+        if matches!(checkpoint.phase, Phase::ResolveParent) {
+            Ok(UploadStep::Prepared(checkpoint.secret()?))
+        } else {
+            Ok(UploadStep::Stream(checkpoint.secret()?))
+        }
     }
 
     fn inspection_timeout(&self, _request: &UploadRequest) -> Duration {
@@ -380,7 +435,27 @@ impl UploadProvider for NextcloudProvider {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         self.check_upload(request)?;
-        Checkpoint::check(request, checkpoint)?;
+        let mut saved = Checkpoint::check(request, checkpoint)?;
+        if matches!(saved.phase, Phase::ResolveParent) {
+            let UploadIntent::Create { parent, .. } = &request.intent else {
+                return Err(UploadError::CheckpointInvalid);
+            };
+            // Until the worker persists Stream, a retry can only repeat this
+            // read. It can never infer a create from a matching pathname.
+            let entry = tokio::select! { biased;
+                _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+                result = async {
+                    let _permit = self.budget.acquire(Priority::Upload, cancel).await?;
+                    self.resolve(parent).await
+                } => result,
+            }
+            .map_err(upload_lookup_error)?;
+            if !entry.collection {
+                return Err(UploadError::Conflict);
+            }
+            saved.phase = Phase::NestedStream(entry.path);
+            return Ok(UploadStep::Stream(saved.secret()?));
+        }
         match self
             .reconcile_upload(request, Some(checkpoint), cancel)
             .await?
@@ -410,8 +485,8 @@ impl UploadProvider for NextcloudProvider {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         self.check_upload(request)?;
-        Checkpoint::check(request, checkpoint)?;
-        self.upload_call(cancel, self.put_upload(request, payload))
+        let checkpoint = Checkpoint::check(request, checkpoint)?;
+        self.upload_call(cancel, self.put_upload(request, checkpoint, payload))
             .await
     }
 
@@ -427,10 +502,16 @@ impl UploadProvider for NextcloudProvider {
     async fn reconcile_upload(
         &self,
         request: &UploadRequest,
-        _checkpoint: Option<&SecretString>,
+        checkpoint: Option<&SecretString>,
         cancel: &CancellationToken,
     ) -> Result<Reconciliation> {
         self.check_upload(request)?;
+        if checkpoint.is_some_and(|secret| {
+            Checkpoint::check(request, secret)
+                .is_ok_and(|saved| matches!(saved.phase, Phase::ResolveParent))
+        }) {
+            return Ok(Reconciliation::Uncommitted);
+        }
         let UploadIntent::Replace {
             item,
             expected_etag,

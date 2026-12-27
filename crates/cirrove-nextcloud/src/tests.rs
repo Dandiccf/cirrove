@@ -17,7 +17,7 @@ pub(super) struct Step {
     method: &'static str,
     path: &'static str,
     depth: Option<&'static str>,
-    status: u16,
+    pub(super) status: u16,
     response_headers: &'static str,
     response: String,
     expected_headers: Vec<(&'static str, &'static str)>,
@@ -367,4 +367,34 @@ async fn fresh_adapter_recovers_stable_ids_and_rejects_bad_range() {
         Err(ProviderError::Protocol(_))
     ));
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn home_verification_requires_a_single_owned_collection_at_depth_zero() {
+    for (owner, collection, accepted) in [
+        ("canonical", true, true),
+        ("another", true, false),
+        ("", true, false),
+        ("canonical", false, false),
+    ] {
+        let entry = if collection { root() } else { file(HOME, "3") };
+        let owned = entry.replace(
+            "<d:prop>",
+            &format!("<d:prop><oc:owner-id>{owner}</oc:owner-id>"),
+        );
+        let (provider, scope, task) = fixture(vec![dav(
+            "PROPFIND",
+            HOME,
+            Some("0"),
+            multistatus(&[owned]),
+        )])
+        .await;
+        let result = provider.check_home(&scope, &CancellationToken::new()).await;
+        assert_eq!(
+            result.is_ok(),
+            accepted,
+            "home verification must use the exact owned root"
+        );
+        task.await.unwrap();
+    }
 }

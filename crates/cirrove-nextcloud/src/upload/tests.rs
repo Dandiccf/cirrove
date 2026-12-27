@@ -208,3 +208,153 @@ async fn unsafe_condition_list_etag_is_refused_before_sending_a_request() {
     ));
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_failed_parent_lookup_never_arms_a_put_checkpoint() {
+    for status in [503, 429] {
+        let (provider, scope, task) =
+            fixture(vec![exchange("SEARCH", SEARCH, status, "", "")]).await;
+        let request = request(
+            scope,
+            UploadIntent::Create {
+                parent: "75".into(),
+                name: "File".into(),
+            },
+            b"data",
+        );
+        let cancel = CancellationToken::new();
+        let UploadStep::Prepared(unarmed) = provider.begin_upload(&request, &cancel).await.unwrap()
+        else {
+            panic!("lookup failure armed a PUT checkpoint");
+        };
+        let outcome = provider.inspect_upload(&request, &unarmed, &cancel).await;
+        assert!(matches!(
+            (status, outcome),
+            (503, Err(UploadError::Provider(ProviderError::Unavailable)))
+                | (429, Err(UploadError::Provider(ProviderError::Throttled(_))))
+        ));
+        assert!(matches!(
+            provider
+                .reconcile_upload(&request, Some(&unarmed), &cancel)
+                .await,
+            Ok(Reconciliation::Uncommitted)
+        ));
+        assert!(matches!(
+            provider
+                .upload_stream(&request, &unarmed, payload(b"data"), &cancel)
+                .await,
+            Err(UploadError::CheckpointInvalid)
+        ));
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn nested_create_resolves_parent_before_checkpoint_and_rechecks_after_put() {
+    const FOLDER: &str = "/cloud/remote.php/dav/files/canonical/Folder/";
+    const FILE: &str = "/cloud/remote.php/dav/files/canonical/Folder/File";
+    let parent = || multistatus(&[row(FOLDER, "75", "<d:collection/>", "folder", 0)]);
+    let created = row(FILE, "76", "", "created", 4)
+        .replace("<d:prop>", "<d:prop><oc:id>00000076test</oc:id>");
+    let (provider, scope, task) = fixture(vec![
+        dav("SEARCH", SEARCH, None, parent()),
+        dav("PROPFIND", FOLDER, Some("0"), parent()),
+        exchange("PUT", FILE, 201, concat!(
+            "ETag: \"created\"\r\nOC-FileId: 00000076test\r\n",
+            "X-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n"
+        ), "").expect_request(&[("if-none-match", "*")], Some("data")),
+        dav("PROPFIND", FILE, Some("0"), multistatus(&[created])),
+        dav("PROPFIND", FOLDER, Some("0"), parent()),
+    ])
+    .await;
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: "75".into(),
+            name: "File".into(),
+        },
+        b"data",
+    );
+    let cancel = CancellationToken::new();
+    let UploadStep::Prepared(unarmed) = provider.begin_upload(&request, &cancel).await.unwrap()
+    else {
+        panic!("unresolved parent at checkpoint");
+    };
+    let UploadStep::Stream(checkpoint) = provider
+        .inspect_upload(&request, &unarmed, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("resolved parent must arm PUT");
+    };
+    assert!(matches!(
+        provider
+            .inspect_upload(&request, &checkpoint, &cancel)
+            .await,
+        Err(UploadError::Conflict)
+    ));
+    // A v1 nested create without a stored parent path may already have sent PUT.
+    let old = SecretString::from(serde_json::json!({"version":1,"request":request}).to_string());
+    assert!(matches!(
+        provider.inspect_upload(&request, &old, &cancel).await,
+        Err(UploadError::Conflict)
+    ));
+    let receipt = provider
+        .upload_stream(
+            &request,
+            &checkpoint,
+            payload(b"data"),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(receipt, UploadStep::Complete(node) if node.parent_id.as_deref() == Some("75"))
+    );
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn put_create_requires_both_matching_dav_ids_even_with_matching_hash_and_etag() {
+    for (has_header, property) in [
+        (false, "<oc:id>00000076test</oc:id>"),
+        (true, ""),
+        (true, "<oc:id>00000077test</oc:id>"),
+        (false, ""),
+    ] {
+        let created =
+            row(NEW, "76", "", "created", 4).replace("<d:prop>", &format!("<d:prop>{property}"));
+        let headers = if !has_header {
+            "ETag: \"created\"\r\nX-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n"
+        } else {
+            "ETag: \"created\"\r\nOC-FileId: 00000076test\r\nX-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n"
+        };
+        let (provider, scope, task) = fixture(vec![
+            exchange("PUT", NEW, 201, headers, ""),
+            dav("PROPFIND", NEW, Some("0"), multistatus(&[created])),
+        ])
+        .await;
+        let request = request(
+            scope,
+            UploadIntent::Create {
+                parent: ROOT_ID.into(),
+                name: "New Report.txt".into(),
+            },
+            b"data",
+        );
+        let checkpoint = prepared(&provider, &request).await;
+        let result = provider
+            .upload_stream(
+                &request,
+                &checkpoint,
+                payload(b"data"),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(UploadError::Uncertain)),
+            "accepted uncorroborated PUT identity"
+        );
+        task.await.unwrap();
+    }
+}
