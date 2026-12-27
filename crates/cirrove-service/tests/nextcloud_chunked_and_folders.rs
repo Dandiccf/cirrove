@@ -40,6 +40,7 @@ const WAIT: Duration = Duration::from_secs(15);
 struct Vault {
     entries: Mutex<HashMap<String, SecretString>>,
     on_first_commit_sent: Mutex<Option<(Arc<NextcloudProvider>, String)>>,
+    fail_commit_sent_readback_once: std::sync::atomic::AtomicBool,
 }
 #[async_trait]
 impl CredentialVault for Vault {
@@ -54,6 +55,19 @@ impl CredentialVault for Vault {
             None
         };
         self.entries.lock().unwrap().insert(k.into(), v);
+        if trigger.is_none()
+            && self
+                .entries
+                .lock()
+                .unwrap()
+                .get(k)
+                .is_some_and(|saved| saved.expose_secret().contains("CommitSent"))
+            && self
+                .fail_commit_sent_readback_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            anyhow::bail!("simulated desktop vault readback failure after writing CommitSent");
+        }
         if let Some((provider, account)) = trigger {
             use cirrove_core::MetadataProvider;
             let scope = Scope {
@@ -1129,6 +1143,51 @@ async fn worker_recovers_chunked_create_when_shared_cooldown_throttles_final_mov
         second.state,
         UploadState::Uploaded,
         "locally throttled final MOVE turned into {:?} instead of Uploaded",
+        second.state
+    );
+    let dav = f.dav.lock().unwrap();
+    assert_eq!(dav.transfers, original_transfer);
+    assert_eq!(dav.puts, [1, 2, 3]);
+    assert_eq!(dav.moves, 1);
+    assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
+}
+
+#[tokio::test]
+async fn worker_recovers_chunked_create_when_commit_sent_readback_fails_after_vault_write() {
+    use cirrove_service::transfers::TransferWorker;
+    let f = Fixture::new().await;
+    f.vault
+        .fail_commit_sent_readback_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+    ));
+    let req = f.request(false);
+    let id = journal
+        .lock()
+        .unwrap()
+        .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+        .unwrap()
+        .id;
+    let worker = TransferWorker::new(
+        journal.clone(),
+        f.provider(),
+        f.vault.clone(),
+        CancellationToken::new(),
+    );
+
+    let first = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(first.state, UploadState::VerifyRequired);
+    assert_eq!(f.dav.lock().unwrap().moves, 0);
+    let original_transfer = f.dav.lock().unwrap().transfers.clone();
+    assert_eq!(original_transfer.len(), 1);
+
+    journal.lock().unwrap().request_retry(id).unwrap();
+    let second = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        second.state,
+        UploadState::Uploaded,
+        "interrupted CommitSent readback turned into {:?} instead of Uploaded",
         second.state
     );
     let dav = f.dav.lock().unwrap();

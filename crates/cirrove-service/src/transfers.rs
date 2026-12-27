@@ -677,11 +677,22 @@ impl TransferWorker {
                     if commit_steps > 4 {
                         return Err(UploadError::Invalid.into());
                     }
-                    self.checkpoint(record, checkpoint.clone(), request.size)
-                        .await?;
                     let fallback = self
                         .provider
                         .unpolled_commit_checkpoint(&request, &checkpoint);
+                    if let Err(error) = self
+                        .checkpoint(record, checkpoint.clone(), request.size)
+                        .await
+                    {
+                        if let Some(resumable) = fallback {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.vault.save(&Self::vault_key(id), resumable),
+                            )
+                            .await;
+                        }
+                        return Err(error);
+                    }
                     let mut commit_dispatch = if fallback.is_some() {
                         CreateDispatch::Checking
                     } else {

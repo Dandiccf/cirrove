@@ -691,7 +691,7 @@ async fn an_untrusted_provider_address_never_reaches_a_client() {
         ),
         ("googledrive", "https://x.googleusercontent.com/secret-page"),
         ("dropbox", "https://dl.dropboxusercontent.com/secret-page"),
-        ("icloud", "https://www.icloud.com/secret-page"),
+        ("nextcloud", "https://evil.example.test/secret-page"),
     ] {
         let f = Fixture::new(provider).await;
         f.list("drive", "root", &[file("item", "root", "a")]);
@@ -705,6 +705,24 @@ async fn an_untrusted_provider_address_never_reaches_a_client() {
                 .contains("secret-page")
         );
     }
+    // Unsupported providers are refused at mount validation before resolution,
+    // and `item_url` independently refuses their addresses as untrusted.
+    let f = Fixture::new("icloud").await;
+    f.list("drive", "root", &[file("item", "root", "a")]);
+    f.page("drive", "item", "https://www.icloud.com/secret-page");
+    let f = f.mounted().await;
+    let reply = f.ask("a").await;
+    assert_eq!(reply.code, Some(Refusal::UnsupportedProvider));
+    assert!(
+        !serde_json::to_string(&reply)
+            .unwrap()
+            .contains("secret-page")
+    );
+    assert!(f.asked().is_empty());
+    assert!(matches!(
+        item_url(&f.engine, &f.scope(), &file("item", "root", "a")).await,
+        Err(Refusal::UntrustedUrl)
+    ));
 }
 
 #[tokio::test]
@@ -1316,5 +1334,35 @@ async fn nextcloud_uncached_directory_during_recheck_reports_unavailable_not_abs
             Some(Refusal::Unavailable),
             "root-only cursor with invalidated directory snapshot falsely reported absence (writable={writable})"
         );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_icloud_browser_request_never_fetches_cold_package_contents() {
+    for writable in [false, true] {
+        let f = Fixture::new("icloud").await;
+        let mut deck = folder("pkg-1", "root", "Deck.key");
+        deck.package = true;
+        f.list("drive", "root", std::slice::from_ref(&deck));
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        let reply = f.ask("Deck.key/Index.zip").await;
+        assert_eq!(
+            reply.code,
+            Some(Refusal::UnsupportedProvider),
+            "cold iCloud package descendant was traversed before provider check (writable={writable})"
+        );
+        assert_eq!(
+            f.provider
+                .children_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "unsupported iCloud browser request triggered package children fetch (writable={writable})"
+        );
+        assert!(f.provider.looked_up.lock().unwrap().is_empty());
+        assert!(f.asked().is_empty());
     }
 }

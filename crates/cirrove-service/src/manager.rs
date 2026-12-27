@@ -1672,6 +1672,9 @@ impl Manager {
         if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
             return Err(Refusal::MountChanged);
         }
+        if !crate::browser_url::PROVIDERS.contains(&engine.provider.provider_id()) {
+            return Err(Refusal::UnsupportedProvider);
+        }
         let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
         let reply = crate::browser_url::item_url(&engine, &scope, &node).await?;
 
