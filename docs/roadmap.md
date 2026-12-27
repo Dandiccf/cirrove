@@ -6,11 +6,11 @@ The [product checklist](product-milestones.md) and [acceptance ledger](acceptanc
 track two release scopes. Run `python3 scripts/acceptance-ledger.py --blockers`
 for the decisions and reasons. The engineering stages below group work differently.
 
-The [acceptance breakdown](product-milestones.md#reading-progress-on-26-december-2026)
+The [acceptance breakdown](product-milestones.md#reading-progress-on-27-december-2026)
 separates the current release checklist from the work needed for all 83
 criteria. It also tracks locally verified progress on pending trials.
 
-The [external requirements](product-milestones.md#external-requirements-checked-on-26-december-2026)
+The [external requirements](product-milestones.md#external-requirements-checked-on-27-december-2026)
 identify the remaining trial evidence and publication decisions.
 Historical validation grants share the active business drive.
 
@@ -36,24 +36,22 @@ criteria changes the denominator, so these counts do not measure feature complet
 | [M4 Item permissions](product-milestones.md#item-permissions) | 2/3 | [Local checks](#onedrive-permission-evidence) cover replacement, recycling and recovery. The [live sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) passed. [Pending edit withdrawal](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) passed. [Local refusals](benchmarks/microsoft-move-rights-2026-12-24.md#existing-item-results) and [nine acknowledged operations](benchmarks/microsoft-move-rights-2026-12-24.md#independent-repeat-result) passed. Three earlier replacements failed despite positive flags. [Nameless moves](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) still needed Edit with Delete, and files left a read-only parent when the destination allowed Add. [Library roots](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals) expose no rights mask to a Graph token. Predicting every restricted operation remains open. |
 | [M4 Mounted behavior](product-milestones.md#mounted-behavior) | 3/3 | Remote changes, naming and packages, deletion within the [documented limits](compatibility.md) |
 | M5 Desktop | 20/20 | [Long recovery filenames](desktop-visual-review-2026-12-22.md#recovery-versions-with-long-filenames) checked at 150% text in English and [German](desktop-visual-review-2026-12-22.md#german-recovery-picker). [Orca and icons checked](desktop.md#keyboard-and-icon-checks). [Large text and high contrast](benchmarks/desktop-linked-warning-2026-12-22.json) checked on the account warning. [Narrow retest](benchmarks/desktop-narrow-warning-2026-12-22.json) shows both warnings at 640 pixels. GTK focus traversal revealed all five activity rows. All 14 English demo labels fit in both narrow runs. [Simulated Tab and Shift+Tab](benchmarks/desktop-activity-keys-2026-12-22.json) traversed the activity list in both directions. [Account keyboard tests](benchmarks/desktop-account-keys-2026-12-22.json) reached three actions and closed the row. [Long drive IDs](desktop-visual-review-2026-12-22.md#drive-selection-with-long-ids) remained distinguishable in both modes. Simulated Tab and Return selected the second library in both. [Independent visual and keyboard review](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026) passed after seven re-check rounds plus follow-up `N15`/`N16` verification. |
-| M6 Installation | 14/16 | [Release instructions](guide-review-2026-12-22.md#release-instructions-follow-up) distinguish manual and daily updates. [Diagnostic instructions](user-guide.md#diagnostics) checked with a synthetic journal. A [status fixture](validation.md#integrated-development-check-and-diagnostic-follow-up-22-december-2026) verified masking of pin paths and job names. Local checks cover [APT snapshot and signer transitions, expiry and candidate selection](distribution.md#local-apt-channel-test) and [Fedora source packaging](distribution.md#offline-fedora-source-rpm) with [454 bundled sources and 361 external build inputs](distribution.md#reviewing-bundled-rpm-sources). [Independent guide, support policy and diagnostics review](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) passed across packaged 0.5.0-1 and development 0.5.1 builds. [Independent security review](security-review-2026-12-25.md) passed across all five required areas after four re-check rounds. [Reporting instructions](../SECURITY.md) match the support and diagnostic guidance. Public APT and COPR channels remain outside the agreed release scope. |
+| M6 Installation | 16/16 | [Release instructions](guide-review-2026-12-22.md#release-instructions-follow-up) distinguish manual and daily updates. [Diagnostic instructions](user-guide.md#diagnostics) checked with a synthetic journal. A [status fixture](validation.md#integrated-development-check-and-diagnostic-follow-up-22-december-2026) verified masking of pin paths and job names. Local checks cover [APT snapshot and signer transitions, expiry and candidate selection](distribution.md#local-apt-channel-test) and [Fedora source packaging](distribution.md#offline-fedora-source-rpm) with [454 bundled sources and 361 external build inputs](distribution.md#reviewing-bundled-rpm-sources). [Live signed Ubuntu 24.04 APT and offline Fedora COPR channels](benchmarks/apt-and-copr-live-channels-2026-12-27.md) passed clean-VM AppArmor/SELinux-Enforcing install, reboot, offline pending-edit upgrade, rollback and uninstall checks on 27 December 2026. [Independent guide, support policy and diagnostics review](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) passed across packaged 0.5.0-1 and development 0.5.1 builds. [Independent security review](security-review-2026-12-25.md) passed across all five required areas after four re-check rounds. [Reporting instructions](../SECURITY.md) match the support and diagnostic guidance. |
 | M7 iCloud (separate scope) | 6/6 | [Bounded acceptance](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) with experimental support |
 
-Of 83 criteria, 79 are accepted. The ledger lists no open release blocker for
+Of 83 criteria, 81 are accepted. The ledger lists no open release blocker for
 OneDrive 1.0 or for the bounded iCloud scope. All three independent reviews
 closed on 25 December 2026:
 [visual and keyboard accessibility](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026),
 [user guide, support policy and diagnostics](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026),
 and [security](security-review-2026-12-25.md).
 
-Four criteria remain open and none of them blocks OneDrive 1.0:
+Two criteria remain open and neither blocks OneDrive 1.0:
 
 - Two [live M4 observations](onedrive-live-validation.md#required-observations):
   a folder-only share whose drive root is refused, and effective permissions
   before every restricted operation. Both sit outside the agreed 1.0 account
-  and permission matrix. Passing both would bring the count to 81.
-- Two public update channels, signed APT and Fedora COPR. Both are outside the
-  agreed initial release scope and need a hosting and signing-key decision.
+  and permission matrix. Passing both would bring the count to 83.
 
 The ledger groups open requirements by release separately from historical
 notes. The [compatibility matrix](compatibility.md) records provider boundaries,

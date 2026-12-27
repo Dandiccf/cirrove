@@ -77,6 +77,31 @@ impl Engine {
         if self.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
+        let state = self.package_source_state(scope, parent).await?;
+        let enclosing = state.as_ref().and_then(|s| {
+            s.bound
+                .as_ref()
+                .or(s.legacy_classification.as_ref())
+                .or(s.current.as_ref())
+                .filter(|node| self.provider.retry_package_source_on_version_change(node))
+                .and_then(|node| node.parent_id.clone())
+                .filter(|enclosing| enclosing != parent)
+        });
+        if let Some(enclosing) = enclosing {
+            self.recheck_single_package_source(scope, &enclosing)
+                .await?;
+        }
+        self.recheck_single_package_source(scope, parent).await
+    }
+
+    async fn recheck_single_package_source(
+        self: &Arc<Self>,
+        scope: &Scope,
+        parent: &str,
+    ) -> Result<(), ProviderError> {
+        if self.cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
         if self
             .changed_package_source(self.package_source_state(scope, parent).await?)?
             .is_none()

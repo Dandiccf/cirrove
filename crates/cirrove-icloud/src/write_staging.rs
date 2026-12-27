@@ -34,6 +34,7 @@ pub struct WriteStagingBudget {
 // Begin and allocation run on different adapters in the account router. Only
 // the shared runtime owns the live file. A persisted checkpoint cannot recreate it.
 struct PendingAllocation {
+    operation: String,
     file: Arc<WriteStagingFile>,
     cancel: CancellationToken,
     created: Instant,
@@ -48,6 +49,16 @@ impl WriteStagingBudget {
         Self {
             slots: Arc::new(Semaphore::new(SLOTS)),
             allocations: Arc::default(),
+        }
+    }
+
+    /// Reclaim an unconsumed armed hold for this exact operation before starting
+    /// a fresh mutation-free `begin_upload*` retry (for example after a vault save
+    /// failure or disposable wire-receipt check). Once taken by allocation, the
+    /// entry is gone from `allocations` and cannot be replayed.
+    pub(crate) fn release_unconsumed_operation(&self, operation: &str) {
+        if let Ok(mut pending) = self.allocations.lock() {
+            pending.retain(|_, entry| entry.operation != operation);
         }
     }
 
@@ -82,6 +93,7 @@ impl WriteStagingBudget {
 
     pub(crate) fn hold_allocation(
         &self,
+        operation: &str,
         key: [u8; 32],
         file: Arc<WriteStagingFile>,
         cancel: &CancellationToken,
@@ -90,12 +102,11 @@ impl WriteStagingBudget {
             .allocations
             .lock()
             .map_err(|_| ProviderError::Unavailable)?;
-        if pending.contains_key(&key) {
-            return Err(ProviderError::Unavailable);
-        }
+        pending.retain(|_, entry| entry.operation != operation);
         pending.insert(
             key,
             PendingAllocation {
+                operation: operation.to_owned(),
                 file,
                 cancel: cancel.clone(),
                 created: Instant::now(),

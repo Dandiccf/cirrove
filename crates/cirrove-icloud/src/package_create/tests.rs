@@ -353,6 +353,82 @@ async fn allocation_response_loss_retains_exact_armed_checkpoint_and_one_request
     task.await.unwrap();
 }
 
+#[tokio::test]
+async fn unconsumed_armed_allocation_is_reclaimed_when_same_operation_begins_again_with_one_free_slot()
+ {
+    let (dir, provider, request, saved) = fixture();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    {
+        let mut guard = provider.session.lock().await;
+        let Session::Ready(session) = &mut *guard else {
+            panic!("ready");
+        };
+        session.drive_endpoint = Some(format!("http://{address}/").parse().unwrap());
+        session.docs_endpoint = session.drive_endpoint.clone();
+    }
+    let task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            loop {
+                let mut chunk = [0; 4096];
+                let n = stream.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&chunk[..n]);
+                if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = json!([{"drivewsid":ROOT_ID,"type":"FOLDER","numberOfItems":0,"items":[]}])
+                .to_string();
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let worker_cancel = CancellationToken::new();
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(provider.staging_budget.create(dir.path()).await.unwrap());
+    }
+    // Simulate a failed vault checkpoint save after begin_upload_for_operation
+    // returns Allocate while the worker's CancellationToken stays active.
+    let UploadStep::Allocate(_discarded_checkpoint) = provider
+        .begin_upload_for_operation(&saved.operation, &request, &worker_cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("expected first armed allocation")
+    };
+    let UploadStep::Allocate(retried_checkpoint) = provider
+        .begin_upload_for_operation(&saved.operation, &request, &worker_cancel)
+        .await
+        .expect("retrying begin for the same operation must reclaim its unconsumed hold")
+    else {
+        panic!("expected retried armed allocation")
+    };
+    assert!(
+        matches!(
+            provider.staging_budget.create(dir.path()).await,
+            Err(ProviderError::Unavailable)
+        ),
+        "retried armed allocation must still reserve the fourth staging slot"
+    );
+    drop(retried_checkpoint);
+    task.await.unwrap();
+}
+
 mod roundtrip;
 
 struct CancellingVault {

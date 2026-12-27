@@ -2,9 +2,11 @@
 
 This runbook covers the execution procedure for the
 [Milestone 4](product-milestones.md#4-complete-onedrive-coverage) live Microsoft
-observations. Gate 1 Personal [closed on 26 December 2026](benchmarks/microsoft-personal-live-2026-12-26.md),
-which brought the checklist to `79/83`. Gates 2 and 3 remain open, do not block
-OneDrive 1.0 and would bring it to `81/83`. Run the procedure
+observations. Gate 1 Personal [closed on 26 December 2026](benchmarks/microsoft-personal-live-2026-12-26.md)
+and both Milestone 6 public update channels
+[closed on 27 December 2026](benchmarks/apt-and-copr-live-channels-2026-12-27.md),
+bringing the checklist to `81/83`. Gates 2 and 3 remain open, do not block
+OneDrive 1.0 and would bring it to `83/83`. Run the procedure
 on an isolated test profile without touching
 production state (`~/.local/state/cirrove`), production mounts
 (`~/Cloud/Cirrove-OneDrive`), or `/run/user/<uid>/cirrove`.

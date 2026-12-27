@@ -437,6 +437,15 @@ impl TransferWorker {
                 }
                 Reconciliation::Conflict => return Err(UploadError::Conflict.into()),
                 Reconciliation::Uncommitted => {
+                    if record.session_key.is_some()
+                        && saved_checkpoint.is_none()
+                        && matches!(
+                            request.intent,
+                            cirrove_core::upload::UploadIntent::Create { .. }
+                        )
+                    {
+                        return Err(UploadError::Uncertain.into());
+                    }
                     let restart = if record.session_key.is_some() || saved_checkpoint.is_some() {
                         self.remote(
                             Duration::from_secs(125),

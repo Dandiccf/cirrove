@@ -1076,6 +1076,77 @@ impl Manager {
         Some(activity)
     }
 
+    pub async fn quiesce_for_restart(&self, lease: Duration) -> crate::QuiesceRestartReply {
+        let status = self.status.read().await.clone();
+        let engines = self.engines.read().await.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut fenced: Vec<Arc<crate::filesystem::Inner>> = Vec::new();
+        let mut mounts = Vec::new();
+
+        let abort =
+            |fenced: &[Arc<crate::filesystem::Inner>], mounts: Vec<PathBuf>, reason: &str| {
+                for inner in fenced {
+                    inner.clear_restart_fence();
+                }
+                crate::QuiesceRestartReply {
+                    quiesced: false,
+                    mounts,
+                    refusal: Some(reason.to_owned()),
+                }
+            };
+
+        for account in &status {
+            seen.insert(account.account_id.clone());
+            if account.mounted {
+                mounts.push(account.mount_path.clone());
+            }
+            if account.unconfirmed_changes > 0 {
+                return abort(&fenced, mounts, "active transfers");
+            }
+            let Some(engine) = engines.get(&account.account_id).cloned() else {
+                if account.enabled || account.mounted {
+                    return abort(&fenced, mounts, "account mount transition in progress");
+                }
+                continue;
+            };
+            if engine.jobs.running() > 0 {
+                return abort(&fenced, mounts, "active background jobs");
+            }
+            let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) else {
+                return abort(&fenced, mounts, "mount session transition in progress");
+            };
+            let check_mount = mount.clone();
+            let ok =
+                tokio::task::spawn_blocking(move || check_mount.try_quiesce_for_restart(lease))
+                    .await
+                    .ok()
+                    .flatten();
+            if ok != Some(true) {
+                return abort(&fenced, mounts, "files or transfers are active");
+            }
+            fenced.push(mount);
+        }
+
+        if engines.keys().any(|id| !seen.contains(id)) {
+            return abort(&fenced, mounts, "account status refresh in progress");
+        }
+
+        crate::QuiesceRestartReply {
+            quiesced: true,
+            mounts,
+            refusal: None,
+        }
+    }
+
+    pub async fn unquiesce_for_restart(&self) {
+        let engines = self.engines.read().await.clone();
+        for engine in engines.values() {
+            if let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) {
+                mount.clear_restart_fence();
+            }
+        }
+    }
+
     /// What every running account is working on right now, by account id.
     ///
     /// Read from the engines rather than from the cached status vector, so a

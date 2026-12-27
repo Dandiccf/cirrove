@@ -1231,7 +1231,7 @@ async fn keep_both_checks_the_failed_creates_own_parent_before_changing_export_i
         vec![
             (COPY_PARENT, 200, NO_ADD),
             (COPY_PARENT, 403, "{}"),
-            (COPY_PARENT, 200, r#"{"id":"team-folder","name":"Team","file":{},"parentReference":{"driveId":"shared","id":"root"}}"#),
+            (COPY_PARENT, 200, r#"{"id":"team-folder","name":"Team","file":{},"size":0,"parentReference":{"driveId":"shared","id":"root"}}"#),
             (COPY_PARENT, 200, UNKNOWN_ADD),
             (COPY_PARENT, 200, ADD_ONLY),
         ],
@@ -1348,35 +1348,35 @@ async fn check_linked_save(indexed: bool) -> Result<()> {
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"moved"}}"#,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"moved"}}"#,
             ),
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Updated.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+                r#"{"id":"retained-remote-id","name":"Updated.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
             ),
             (PATH, 403, "{}"),
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"moved"}}"#,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"moved"}}"#,
             ),
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
             ),
             (COPY_PARENT, 200, NO_ADD),
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
             ),
             (COPY_PARENT, 200, UNKNOWN_ADD),
             (
                 PATH,
                 200,
-                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
+                r#"{"id":"retained-remote-id","name":"Team.txt","file":{},"size":0,"parentReference":{"driveId":"shared","id":"team-folder"}}"#,
             ),
             (COPY_PARENT, 200, ADD_ONLY),
         ]

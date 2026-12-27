@@ -23,6 +23,9 @@ impl EditAdmission {
         }
         Ok(self.tasks.token())
     }
+    pub fn is_idle(&self) -> bool {
+        self.tasks.is_empty()
+    }
     fn close(&self) {
         if let Ok(mut open) = self.open.lock() {
             *open = false;
@@ -383,6 +386,12 @@ impl WriteControl {
     pub async fn maintain(&self) -> std::io::Result<bool> {
         self.writer
             .maintain(&self.inner.engine)
+            .await
+            .map_err(|_| std::io::Error::other("local namespace maintenance failed"))
+    }
+    pub async fn maintain_urgent(&self) -> std::io::Result<bool> {
+        self.writer
+            .maintain_urgent(&self.inner.engine)
             .await
             .map_err(|_| std::io::Error::other("local namespace maintenance failed"))
     }

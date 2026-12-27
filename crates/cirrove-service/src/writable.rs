@@ -393,8 +393,34 @@ async fn maintain(
                 Duration::from_secs((1u64 << failed).min(60))
             }
         };
-        if failed > 0 || delay >= Duration::from_secs(2) {
+        if failed > 0 {
             tokio::select! {biased; _=cancel.cancelled()=>return, _=tokio::time::sleep(delay)=>{},}
+        } else if delay >= Duration::from_secs(2) {
+            let deadline = tokio::time::Instant::now() + delay;
+            let mut pending_wake = changed;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    _ = &mut pending_wake => {
+                        pending_wake.set(wake.notified());
+                        pending_wake.as_mut().enable();
+                        if let Err(error) = control.maintain_urgent().await {
+                            failed = failed.saturating_add(1).min(6);
+                            if let Ok(mut issue) = issue.lock() {
+                                *issue = Some(error.to_string());
+                            }
+                            let backoff = Duration::from_secs((1u64 << failed).min(60));
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => return,
+                                _ = tokio::time::sleep(backoff) => break,
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             tokio::select! {biased; _=cancel.cancelled()=>return, _=changed=>{}, _=tokio::time::sleep(delay)=>{},}
         }

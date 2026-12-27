@@ -441,6 +441,7 @@ impl ICloudPackageCreate {
         wire: Option<crate::package_wire::WireReceipt>,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        self.staging_budget.release_unconsumed_operation(operation);
         let file = self.staging_budget.create(&self.staging).await?;
         let mut state = self.session.lock().await;
         let session = Self::active(&mut state).await?;
@@ -460,7 +461,8 @@ impl ICloudPackageCreate {
             wire,
         })?;
         let key = Sha256::digest(checkpoint.expose_secret().as_bytes()).into();
-        self.staging_budget.hold_allocation(key, file, cancel)?;
+        self.staging_budget
+            .hold_allocation(operation, key, file, cancel)?;
         Ok(UploadStep::Allocate(checkpoint))
     }
 
@@ -870,6 +872,7 @@ impl UploadProvider for ICloudPackageCreate {
         if Uuid::parse_str(operation).is_err() {
             return Err(UploadError::Invalid);
         }
+        self.staging_budget.release_unconsumed_operation(operation);
         let (_, wire) = self.flat_wire(payload, request, cancel).await?;
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(UploadError::Uncertain),

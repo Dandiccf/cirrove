@@ -2756,7 +2756,7 @@ async fn onedrive_unsent_create_never_adopts_an_identical_file_after_restart() {
         );
         let server = tokio::spawn(async move {
             let other = r#"{"id":"other","name":"empty.txt","file":{},"size":0,"eTag":"other-v1","parentReference":{"driveId":"drive","id":"root"}}"#;
-            for step in 0..if lost_reply { 5 } else { 3 } {
+            for step in 0..if lost_reply { 4 } else { 3 } {
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(8), listener.accept())
                         .await
@@ -2836,13 +2836,14 @@ async fn onedrive_unsent_create_never_adopts_an_identical_file_after_restart() {
         assert!(detail().is_null());
         let retry = worker.run_once().await.unwrap().unwrap();
         if lost_reply {
-            // The first refusal cannot authorize replay of a later PUT.
+            // The first refusal cannot authorize replay of a later PUT, and an
+            // uncertain create must never adopt an existing file by name.
             assert_eq!(retry.state, UploadState::VerifyRequired);
             reopened.lock().unwrap().request_retry(id).unwrap();
             let verified = worker.run_once().await.unwrap().unwrap();
-            assert_eq!(verified.state, UploadState::Uploaded);
-            let receipt = reopened.lock().unwrap().get(id).unwrap().remote.unwrap();
-            assert_eq!(receipt.id, "other");
+            assert_eq!(verified.state, UploadState::Conflict);
+            assert!(reopened.lock().unwrap().get(id).unwrap().remote.is_none());
+            assert!(reopened.lock().unwrap().local_export_source(id).is_ok());
         } else {
             assert_eq!(retry.state, UploadState::Conflict);
             assert!(reopened.lock().unwrap().get(id).unwrap().remote.is_none());
@@ -3203,4 +3204,40 @@ async fn check_missing_add(after_allocation: bool) {
         }
     );
     assert!(serde_json::to_value(retry).unwrap()["creation_failure"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_create_with_missing_checkpoint_never_restarts_into_a_second_begin() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, provider, vault) = fixture();
+    let journal = journal(&temp.path().join("recorded-create-lost-checkpoint"), &probe);
+    let id = enqueue(&journal, "New.txt");
+    provider.prepare_once.store(true, Ordering::SeqCst);
+    provider.fail_inspect_once.store(true, Ordering::SeqCst);
+    let worker = TransferWorker::new(
+        journal.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    assert_eq!(
+        worker.run_once().await.unwrap().unwrap().state,
+        UploadState::VerifyRequired
+    );
+    let recorded_key = journal.lock().unwrap().get(id).unwrap().session_key;
+    assert!(recorded_key.is_some());
+    assert_eq!(provider.state.lock().unwrap().begins, 1);
+
+    // Even if the keyring entry disappears and reconciliation reports
+    // Uncommitted without a checkpoint, a recorded create must remain
+    // VerifyRequired rather than re-entering begin_upload to mint a second ID.
+    vault.values.lock().unwrap().clear();
+    journal.lock().unwrap().request_retry(id).unwrap();
+    let retry = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(retry.state, UploadState::VerifyRequired);
+    assert_eq!(
+        journal.lock().unwrap().get(id).unwrap().session_key,
+        recorded_key
+    );
+    assert_eq!(provider.state.lock().unwrap().begins, 1);
 }

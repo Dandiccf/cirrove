@@ -64,10 +64,16 @@ impl Manager {
             cancel,
             move |node, stage, token| async move {
                 let adapter = Self::native_original_capture_adapter(&capture_engine, node, stage)?;
-                Ok(adapter.capture_active_semantic(&token).await?)
+                Self::capture_original_semantic(&adapter, &token).await
             },
         )
         .await
+    }
+    pub(crate) async fn capture_original_semantic(
+        adapter: &cirrove_icloud::ICloudNativeTrash,
+        token: &CancellationToken,
+    ) -> Result<PackageSemanticIdentity> {
+        Ok(adapter.capture_active_semantic_strict_root(token).await?)
     }
     pub(in crate::manager) async fn enqueue_native_replacement_with<F, Fut>(
         self: &Arc<Self>,

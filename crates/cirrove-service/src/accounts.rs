@@ -4739,6 +4739,7 @@ mod tests {
         loop {
             match account_lock(directory) {
                 Ok(reacquired) => {
+                    let _ = fs2::FileExt::unlock(&reacquired);
                     drop(reacquired);
                     assert!(
                         std::time::Instant::now() <= deadline,
@@ -4866,7 +4867,9 @@ mod tests {
             "forget moved a directory owned by a stopping engine"
         );
         assert!(directory.is_dir());
+        fs2::FileExt::unlock(&owner)?;
         drop(owner);
+        assert_account_owner_released(&directory);
         forget(state, &account.label, false)?;
         Ok(())
     }

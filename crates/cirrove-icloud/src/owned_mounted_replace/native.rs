@@ -791,6 +791,7 @@ impl ICloudFileReplace {
         }
         let context = self.native_check(op, r)?;
         tokio::select! {biased; _ = c.cancelled() => Err(UploadError::Uncertain), result = async {
+            context.provider.staging_budget.release_unconsumed_operation(op);
             self.native_before_stage(c).await?;
             let step = context.provider.begin_upload_for_operation(op, &self.native_stage_request()?, c).await?;
             self.native_wrap_stage(step,c).await
@@ -805,6 +806,7 @@ impl ICloudFileReplace {
     ) -> UploadResult<UploadStep> {
         let context = self.native_check(op, request)?;
         tokio::select! {biased; _ = cancel.cancelled() => Err(UploadError::Uncertain), result = async {
+            context.provider.staging_budget.release_unconsumed_operation(op);
             self.native_before_stage(cancel).await?;
             let step = context.provider.begin_upload_from_payload_for_operation(op, &self.native_stage_request()?, file, cancel).await?;
             self.native_wrap_stage(step, cancel).await

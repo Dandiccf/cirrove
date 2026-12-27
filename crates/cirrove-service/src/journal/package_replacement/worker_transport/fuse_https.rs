@@ -717,3 +717,62 @@ async fn save_and_reopen(account_router: bool) {
 
 #[path = "fuse_https/chain.rs"]
 mod chain;
+
+#[tokio::test]
+async fn native_original_capture_rejects_trash_only_numbered_copy_root_alias() {
+    let root = directory();
+    let staging = directory();
+    let state = directory();
+    let mount = root.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let scope = Scope {
+        account: account.id.clone(),
+        provider: "icloud".into(),
+        collection: "drive".into(),
+    };
+    let mut numbered = original();
+    numbered.name = "Target 2.pages".into();
+    let (initial, initial_snapshot) = binding(&scope, numbered.clone(), true);
+    let (committed, committed_snapshot) = binding(&scope, numbered.clone(), false);
+    let metadata = Arc::new(MountedArchive {
+        initial,
+        initial_snapshot,
+        committed,
+        committed_snapshot,
+        server: Mutex::new(None),
+        resolutions: AtomicUsize::new(0),
+    });
+    let engine = Engine::new(account, metadata, state.path().to_path_buf())
+        .await
+        .unwrap();
+    let server = Server::start(
+        Plan {
+            target_name: "Target 2.pages".into(),
+            staged_name: "unused.pages".into(),
+        },
+        archive("Target.pages", false, false),
+        false,
+        false,
+        false,
+        None,
+    )
+    .await;
+    server.state.lock().unwrap().archive_root = Some("Target.pages".into());
+    let adapter = crate::manager::Manager::native_original_capture_adapter(
+        &engine,
+        numbered,
+        staging.path().to_owned(),
+    )
+    .unwrap()
+    .with_synthetic_native_transport(server.client.clone())
+    .unwrap();
+    let result =
+        crate::manager::Manager::capture_original_semantic(&adapter, &CancellationToken::new())
+            .await;
+    assert!(
+        result.is_err(),
+        "replacement admission accepted the Trash-only numbered-copy root alias"
+    );
+    engine.stop().await;
+}

@@ -89,20 +89,24 @@ impl Writeback {
         result.map_err(|error| errno(&error))?;
         Ok(true)
     }
+    /// Service pending replacement-source downloads and unlinked-reader barriers
+    /// during the background-retirement quiet window without retiring clean files.
+    pub async fn maintain_urgent(self: &Arc<Self>, engine: &Engine) -> Result<bool> {
+        if self.refresh_projection().await? {
+            engine.changed.notify_waiters();
+        }
+        let prepared = self.prepare_replacement_source(engine).await?;
+        let preserved = self.preserve_unlinked(engine).await?;
+        Ok(prepared || preserved)
+    }
+
     /// Publish one due metadata job, then inspect at most 16 cleanup candidates.
     /// Publication and retirement may each make one bounded exact-ID read.
     /// The cursor makes pending/open objects yield to others; missed publication
     /// callbacks are repaired without replaying the provider operation.
     pub async fn maintain(self: &Arc<Self>, engine: &Engine) -> Result<bool> {
         let publication_worked = self.publish_ordinary_metadata(engine).await?;
-        if self.refresh_projection().await? {
-            engine.changed.notify_waiters();
-        }
-        let prepared = self.prepare_replacement_source(engine).await?;
-        if self.preserve_unlinked(engine).await? {
-            return Ok(true);
-        }
-        if prepared {
+        if self.maintain_urgent(engine).await? {
             return Ok(true);
         }
         let after = *self.maintenance_cursor.lock().map_err(|_| Errno::EIO)?;
@@ -2730,5 +2734,67 @@ mod tests {
             visible
         );
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn preserve_unlinked_wraps_around_same_pass_after_replacement_source_prepares() {
+        let f = Fixture::new(false).await;
+        let scope = f.engine.scope("drive");
+        let rep = {
+            let mut j = f.journal.lock().unwrap();
+            let source = j
+                .observe_namespace_file(
+                    scope.clone(),
+                    Node {
+                        package: false,
+                        id: "src-remote".into(),
+                        parent_id: Some("root".into()),
+                        name: "source.txt".into(),
+                        kind: NodeKind::File,
+                        size: 0,
+                        modified_unix: 1,
+                        etag: Some("src-v1".into()),
+                        content_version: Some("src-v1".into()),
+                        target: None,
+                    },
+                )
+                .unwrap();
+            let victim = j
+                .observe_namespace_file(
+                    scope,
+                    Node {
+                        package: false,
+                        id: "dst-remote".into(),
+                        parent_id: Some("root".into()),
+                        name: "document.txt".into(),
+                        kind: NodeKind::File,
+                        size: 0,
+                        modified_unix: 1,
+                        etag: Some("dst-v1".into()),
+                        content_version: Some("dst-v1".into()),
+                        target: None,
+                    },
+                )
+                .unwrap();
+            j.replace_namespace_file(source.id, source.revision, victim.id, victim.revision, true)
+                .unwrap()
+        };
+        assert!(!rep.local_ready);
+        // Simulate an intervening `preserve_unlinked` pass advancing the cursor
+        // past `rep` while its online-only source was not prepared yet.
+        assert!(!f.writer.preserve_unlinked(&f.engine).await.unwrap());
+        // The very next `maintain` pass prepares the source and must wrap the
+        // preservation cursor around in the same pass instead of deferring
+        // local-reader release across another quiet sleep.
+        assert!(f.writer.maintain(&f.engine).await.unwrap());
+        assert!(
+            f.journal
+                .lock()
+                .unwrap()
+                .replacement(rep.id)
+                .unwrap()
+                .local_ready,
+            "local_ready remained false after source preparation completed in maintain()"
+        );
     }
 }

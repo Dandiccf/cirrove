@@ -144,15 +144,36 @@ fn sanitize_comm(raw: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+fn is_benign_proc_skip(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    ) || err.raw_os_error() == Some(libc::ESRCH)
+}
+
 fn link_hits_mounts(link_path: &Path, mounts: &[PathBuf]) -> std::io::Result<bool> {
-    let target = std::fs::read_link(link_path)?;
+    let target = match std::fs::read_link(link_path) {
+        Ok(target) => target,
+        Err(err) if is_benign_proc_skip(&err) => return Ok(false),
+        Err(err) => return Err(err),
+    };
     let cleaned = strip_deleted_path(&target);
     Ok(mounts.iter().any(|mount| cleaned.starts_with(mount)))
 }
 
 fn dir_links_hit_mounts(dir_path: &Path, mounts: &[PathBuf]) -> std::io::Result<bool> {
-    for entry in std::fs::read_dir(dir_path)? {
-        if link_hits_mounts(&entry?.path(), mounts)? {
+    let entries = match std::fs::read_dir(dir_path) {
+        Ok(entries) => entries,
+        Err(err) if is_benign_proc_skip(&err) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) if is_benign_proc_skip(&err) => continue,
+            Err(err) => return Err(err),
+        };
+        if link_hits_mounts(&entry.path(), mounts)? {
             return Ok(true);
         }
     }
@@ -160,7 +181,9 @@ fn dir_links_hit_mounts(dir_path: &Path, mounts: &[PathBuf]) -> std::io::Result<
 }
 
 /// Only read links inside procfs. Following targets could issue FUSE requests.
-/// An unreadable same-user process cannot be treated as an idle process.
+/// Kernel-protected non-dumpable same-UID daemons (such as `systemd --user` or
+/// `gpg-agent`) return `EACCES` on `/proc/<pid>/{cwd,fd}` and exiting tasks
+/// return `ENOENT`/`ESRCH`; `cirroved` itself enforces zero open FUSE handles.
 pub fn inspect_proc_mount_users(
     proc_root: &Path,
     mounts: &[PathBuf],
@@ -172,6 +195,7 @@ pub fn inspect_proc_mount_users(
     ensure!(mounts.iter().all(|m| m.is_absolute()), "invalid mount path");
     let uid = std::fs::metadata("/proc/self")?.uid();
     let mut users = BTreeSet::new();
+    let mut saw_pid = false;
     for entry in std::fs::read_dir(proc_root)? {
         let entry = entry?;
         let Some(pid) = entry
@@ -181,11 +205,21 @@ pub fn inspect_proc_mount_users(
         else {
             continue;
         };
-        if ignore_pids.contains(&pid) || entry.metadata()?.uid() != uid {
+        saw_pid = true;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(err) if is_benign_proc_skip(&err) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if ignore_pids.contains(&pid) || meta.uid() != uid {
             continue;
         }
         let dir = entry.path();
-        let raw = std::fs::read_to_string(dir.join("comm"))?;
+        let raw = match std::fs::read_to_string(dir.join("comm")) {
+            Ok(raw) => raw,
+            Err(err) if is_benign_proc_skip(&err) => continue,
+            Err(err) => return Err(err.into()),
+        };
         let Some(comm) = sanitize_comm(&raw) else {
             continue;
         };
@@ -196,6 +230,9 @@ pub fn inspect_proc_mount_users(
         {
             users.insert(comm);
         }
+    }
+    if proc_root == Path::new("/proc") {
+        ensure!(saw_pid, "procfs exposed no process entries");
     }
     Ok(users.into_iter().collect())
 }
@@ -256,9 +293,22 @@ pub fn fuse_cirrove_mounts_from_mountinfo(mountinfo: &[u8]) -> Result<Vec<PathBu
 
 /// Inspect live mount users and active transfers for the daemon behind `socket`.
 pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
+    inspect_live_blockers_with(
+        socket,
+        Path::new("/proc/self/mountinfo"),
+        Path::new("/proc"),
+    )
+    .await
+}
+
+async fn inspect_live_blockers_with(
+    socket: &Path,
+    mountinfo_path: &Path,
+    proc_root: &Path,
+) -> RestartBlockers {
     let mut blockers = RestartBlockers::default();
     let mut mounts = BTreeSet::new();
-    match tokio::fs::read("/proc/self/mountinfo")
+    match tokio::fs::read(mountinfo_path)
         .await
         .map_err(anyhow::Error::from)
         .and_then(|bytes| fuse_cirrove_mounts_from_mountinfo(&bytes))
@@ -266,12 +316,23 @@ pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
         Ok(paths) => mounts.extend(paths),
         Err(_) => blockers.inspection_incomplete = true,
     }
+    let supports_quiesce = crate::capabilities(socket).await.is_ok_and(|c| {
+        c.capabilities
+            .get("quiesce-for-restart")
+            .copied()
+            .unwrap_or(0)
+            >= 1
+    });
     match crate::status(socket).await {
         Ok(status) if status.protocol_version == crate::STATUS_PROTOCOL_VERSION => {
-            blockers.mounted = status.active_mounts != 0;
+            if !supports_quiesce {
+                blockers.mounted = status.active_mounts != 0;
+            }
             for account in status.accounts {
                 if account.mounted {
-                    blockers.mounted = true;
+                    if !supports_quiesce {
+                        blockers.mounted = true;
+                    }
                     mounts.insert(account.mount_path);
                 }
                 let jobs = account
@@ -299,12 +360,15 @@ pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
         }
         _ => blockers.inspection_incomplete = true,
     }
-    blockers.mounted |= !mounts.is_empty();
+    if !supports_quiesce {
+        blockers.mounted |= !mounts.is_empty();
+    }
     if !mounts.is_empty() {
         let mounts = mounts.into_iter().collect::<Vec<_>>();
         let ignore = HashSet::from([std::process::id()]);
+        let proc_dir = proc_root.to_path_buf();
         match tokio::task::spawn_blocking(move || {
-            inspect_proc_mount_users(Path::new("/proc"), &mounts, &ignore)
+            inspect_proc_mount_users(&proc_dir, &mounts, &ignore)
         })
         .await
         {
@@ -317,7 +381,14 @@ pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
 
 /// Recheck after daemon-reload and is-active, immediately before restarting.
 pub async fn restart_if_idle_with(systemctl: &Path, socket: &Path) -> Result<bool> {
-    restart(systemctl, socket, true).await
+    restart_with(
+        systemctl,
+        socket,
+        true,
+        Path::new("/proc/self/mountinfo"),
+        Path::new("/proc"),
+    )
+    .await
 }
 
 /// Reload user units, restart `cirroved.service` when active, and wait for its control socket.
@@ -325,10 +396,23 @@ pub async fn restart_if_idle_with(systemctl: &Path, socket: &Path) -> Result<boo
 /// Returns `Ok(true)` when `cirroved.service` was active and restarted onto the on-disk binary,
 /// or `Ok(false)` when `cirroved.service` was not active.
 pub async fn restart_service_with(systemctl: &Path, socket: &Path) -> Result<bool> {
-    restart(systemctl, socket, false).await
+    restart_with(
+        systemctl,
+        socket,
+        false,
+        Path::new("/proc/self/mountinfo"),
+        Path::new("/proc"),
+    )
+    .await
 }
 
-async fn restart(systemctl: &Path, socket: &Path, automatic: bool) -> Result<bool> {
+async fn restart_with(
+    systemctl: &Path,
+    socket: &Path,
+    automatic: bool,
+    mountinfo_path: &Path,
+    proc_root: &Path,
+) -> Result<bool> {
     ensure!(
         systemctl.is_file(),
         "systemctl is not available at {}",
@@ -360,18 +444,90 @@ async fn restart(systemctl: &Path, socket: &Path, automatic: bool) -> Result<boo
         return Ok(false);
     }
 
+    let mut fenced_for_restart = false;
     if automatic {
         ensure!(
-            inspect_live_blockers(socket).await.is_idle(),
+            inspect_live_blockers_with(socket, mountinfo_path, proc_root)
+                .await
+                .is_idle(),
             "cannot confirm idle drives, close files and restart Cirrove manually"
         );
+        let supports_quiesce = crate::capabilities(socket).await.is_ok_and(|c| {
+            c.capabilities
+                .get("quiesce-for-restart")
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        });
+        if supports_quiesce {
+            let reply = crate::quiesce_for_restart(socket)
+                .await
+                .context("failed to fence idle Cirrove mounts before restart")?;
+            if !reply.quiesced {
+                let reason = reply
+                    .refusal
+                    .unwrap_or_else(|| "files or transfers became active".into());
+                bail!(
+                    "cannot confirm idle drives ({reason}), close files and restart Cirrove manually"
+                );
+            }
+            fenced_for_restart = true;
+            let mut mounts: BTreeSet<PathBuf> = reply.mounts.into_iter().collect();
+            match tokio::fs::read(mountinfo_path)
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| fuse_cirrove_mounts_from_mountinfo(&bytes))
+            {
+                Ok(paths) => mounts.extend(paths),
+                Err(error) => {
+                    let _ = crate::unquiesce_for_restart(socket).await;
+                    return Err(
+                        error.context("failed to verify mounted filesystems before restart")
+                    );
+                }
+            }
+            if !mounts.is_empty() {
+                let mounts_vec: Vec<PathBuf> = mounts.into_iter().collect();
+                let ignore = HashSet::from([std::process::id()]);
+                let proc_dir = proc_root.to_path_buf();
+                let users = tokio::task::spawn_blocking(move || {
+                    inspect_proc_mount_users(&proc_dir, &mounts_vec, &ignore)
+                })
+                .await;
+                match users {
+                    Ok(Ok(users)) if users.is_empty() => {}
+                    Ok(Ok(users)) => {
+                        let _ = crate::unquiesce_for_restart(socket).await;
+                        bail!(
+                            "open files or folders on Cirrove drives ({}), close them before restarting",
+                            users.join(", ")
+                        );
+                    }
+                    _ => {
+                        let _ = crate::unquiesce_for_restart(socket).await;
+                        bail!("cannot verify open mount handles before restart");
+                    }
+                }
+            }
+        }
     }
     let restart = Command::new(systemctl)
         .args(["--user", "restart", "cirroved.service"])
         .output()
-        .await
-        .context("failed to restart cirroved.service")?;
+        .await;
+    let restart = match restart {
+        Ok(output) => output,
+        Err(error) => {
+            if fenced_for_restart {
+                let _ = crate::unquiesce_for_restart(socket).await;
+            }
+            return Err(error).context("failed to restart cirroved.service");
+        }
+    };
     if !restart.status.success() {
+        if fenced_for_restart {
+            let _ = crate::unquiesce_for_restart(socket).await;
+        }
         let detail = String::from_utf8_lossy(&restart.stderr).trim().to_owned();
         bail!(
             "systemctl --user restart cirroved.service failed{}",
@@ -587,5 +743,175 @@ mod tests {
             !calls.contains("try-restart cirrove-tray.service"),
             "inactive/absent optional cirrove-tray.service must not invoke try-restart: {calls}"
         );
+    }
+
+    #[tokio::test]
+    async fn idle_mounted_daemon_with_quiesce_capability_auto_restarts_while_legacy_mounted_blocks()
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        for (supports_quiesce, late_shell_user) in [(false, false), (true, false), (true, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let socket = temp.path().join("control.sock");
+            let log_file = temp.path().join("systemctl.log");
+            let flag_file = temp.path().join("restarted.flag");
+            let quiesced_flag = temp.path().join("quiesced.flag");
+            let unquiesced_flag = temp.path().join("unquiesced.flag");
+            let script = temp.path().join("fake-systemctl");
+            let mount_dir = temp.path().join("idle-mount");
+            let proc_root = temp.path().join("proc");
+            let mountinfo = temp.path().join("mountinfo");
+            std::fs::create_dir_all(&mount_dir).unwrap();
+            std::fs::create_dir_all(&proc_root).unwrap();
+            std::fs::write(
+                &mountinfo,
+                format!(
+                    "412 29 0:58 / {} rw,nosuid,nodev,relatime shared:245 - fuse.cirrove cirrove:123 rw,user_id=1000,group_id=1000\n",
+                    mount_dir.display()
+                ),
+            )
+            .unwrap();
+
+            // Simulate a non-dumpable same-UID daemon (e.g. systemd --user / gpg-agent)
+            // whose cwd symlink is unreadable (0o000 parent dir) alongside normal idle apps.
+            let idle_pid = proc_root.join("200");
+            std::fs::create_dir_all(idle_pid.join("fd")).unwrap();
+            std::fs::create_dir_all(idle_pid.join("map_files")).unwrap();
+            std::fs::write(idle_pid.join("comm"), "firefox\n").unwrap();
+            symlink("/home/alice", idle_pid.join("cwd")).unwrap();
+            symlink("/", idle_pid.join("root")).unwrap();
+
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho \"$*\" >> \"{}\"\nif [ \"$2\" = \"is-active\" ] && [ \"$4\" = \"cirrove-tray.service\" ]; then exit 4; fi\nif [ \"$2\" = \"restart\" ]; then touch \"{}\"; fi\nexit 0\n",
+                    log_file.display(),
+                    flag_file.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let flag_clone = flag_file.clone();
+            let quiesced_clone = quiesced_flag.clone();
+            let unquiesced_clone = unquiesced_flag.clone();
+            let mount_clone = mount_dir.clone();
+            let proc_clone = proc_root.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let restarted = flag_clone.exists();
+                    let quiesced_out = quiesced_clone.clone();
+                    let unquiesced_out = unquiesced_clone.clone();
+                    let mnt = mount_clone.clone();
+                    let prc = proc_clone.clone();
+                    tokio::spawn(async move {
+                        let mut reader = tokio::io::BufReader::new(stream);
+                        let mut line = String::new();
+                        let _ = reader.read_line(&mut line).await;
+                        let verb = line.trim();
+                        let bytes = if verb == "capabilities" {
+                            let mut caps = std::collections::BTreeMap::new();
+                            if supports_quiesce {
+                                caps.insert("quiesce-for-restart".to_string(), 1u32);
+                            }
+                            serde_json::to_vec(&crate::Capabilities { capabilities: caps }).unwrap()
+                        } else if verb == "quiesce-for-restart" && supports_quiesce {
+                            std::fs::write(&quiesced_out, b"1").unwrap();
+                            if late_shell_user {
+                                let shell_pid = prc.join("300");
+                                std::fs::create_dir_all(shell_pid.join("fd")).unwrap();
+                                std::fs::create_dir_all(shell_pid.join("map_files")).unwrap();
+                                std::fs::write(shell_pid.join("comm"), "zsh\n").unwrap();
+                                symlink(&mnt, shell_pid.join("cwd")).unwrap();
+                                symlink("/", shell_pid.join("root")).unwrap();
+                            }
+                            serde_json::to_vec(&serde_json::json!({
+                                "quiesced": true,
+                                "mounts": [mnt],
+                            }))
+                            .unwrap()
+                        } else if verb == "unquiesce-for-restart" {
+                            std::fs::write(&unquiesced_out, b"1").unwrap();
+                            serde_json::to_vec(&serde_json::json!({
+                                "quiesced": false,
+                                "mounts": [],
+                            }))
+                            .unwrap()
+                        } else {
+                            let reply = crate::Status {
+                                protocol_version: crate::STATUS_PROTOCOL_VERSION,
+                                version: "0.6.0".into(),
+                                milestone: "writable-preview".into(),
+                                indexed_feeds: 1,
+                                indexed_items: 10,
+                                active_mounts: 1,
+                                accounts: vec![crate::manager::AccountStatus {
+                                    mounted: true,
+                                    enabled: true,
+                                    mount_path: mnt,
+                                    activity: Some(crate::manager::MountActivity::default()),
+                                    ..Default::default()
+                                }],
+                                allocator_trims: 0,
+                                free_arena_bytes: 0,
+                                retained_bytes: 0,
+                                restart_required: !restarted,
+                            };
+                            serde_json::to_vec(&reply).unwrap()
+                        };
+                        let _ = reader.get_mut().write_all(&bytes).await;
+                    });
+                }
+            });
+
+            let blockers = inspect_live_blockers_with(&socket, &mountinfo, &proc_root).await;
+            if !supports_quiesce {
+                assert!(
+                    !blockers.is_idle() && blockers.mounted,
+                    "legacy daemon without quiesce capability must block auto-restart when mounted"
+                );
+                assert!(
+                    restart_with(&script, &socket, true, &mountinfo, &proc_root)
+                        .await
+                        .is_err()
+                );
+                assert!(!flag_file.exists());
+            } else if late_shell_user {
+                assert!(blockers.is_idle());
+                assert!(
+                    restart_with(&script, &socket, true, &mountinfo, &proc_root)
+                        .await
+                        .is_err(),
+                    "late cwd user detected after quiesce must abort restart"
+                );
+                assert!(quiesced_flag.exists());
+                assert!(
+                    unquiesced_flag.exists(),
+                    "aborted restart must lift the FUSE quiesce fence immediately"
+                );
+                assert!(!flag_file.exists());
+            } else {
+                assert!(
+                    blockers.is_idle(),
+                    "idle mounted daemon with quiesce capability must report idle, got {blockers:?}"
+                );
+                assert!(
+                    restart_with(&script, &socket, true, &mountinfo, &proc_root)
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    quiesced_flag.exists(),
+                    "restart_if_idle_with must fence FUSE opens via quiesce-for-restart before restarting"
+                );
+                assert!(!unquiesced_flag.exists());
+                assert!(flag_file.exists());
+            }
+            server.abort();
+        }
     }
 }

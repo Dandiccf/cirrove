@@ -60,11 +60,21 @@ Use `sudo pacman -U` with the exact core and desktop package paths printed
 by the script. Include its Dolphin package if you use that extension.
 A wildcard can also select debug packages or older builds.
 
-**Ubuntu 24.04 / Fedora:** `scripts/build-deb-package.sh` builds the core and
-desktop packages. Ubuntu 24.04 has no KF6 KIO development package, so it does
-not build the Dolphin plugin. `scripts/build-rpm-package.sh` also builds
-`cirrove-dolphin`; see [Distribution](distribution.md) for what is verified
-where.
+**Ubuntu 24.04 / Fedora:** On Ubuntu 24.04 (`noble`, `amd64`), configure the
+signed APT repository (`https://dandiccf.github.io/cirrove-apt`, archive master
+fingerprint `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) as shown in the
+[README](../README.md#ubuntu-2404) and install with
+`sudo apt install cirrove cirrove-desktop`. On Fedora 43 and Fedora 44
+(`x86_64`), enable the offline-built COPR channel with
+`sudo dnf copr enable dandiccf/cirrove` and run
+`sudo dnf install cirrove cirrove-desktop` (plus `cirrove-dolphin` for KDE
+Dolphin; public COPR SRPMs omit bundled Google OAuth secrets, so select
+**Use another Google OAuth app** for Google Drive or install the GitHub Release
+RPMs). To build from source instead, `scripts/build-deb-package.sh` builds the
+core and desktop `.deb` packages (Ubuntu 24.04 omits `cirrove-dolphin` because
+it ships no KF6 KIO development package), and `scripts/build-rpm-package.sh`
+builds `cirrove`, `cirrove-desktop` and `cirrove-dolphin`; see
+[Distribution](distribution.md) for what is verified where.
 
 The service is installed, not started. It starts the moment you connect a
 drive from the window, or with `systemctl --user enable --now cirroved`. The

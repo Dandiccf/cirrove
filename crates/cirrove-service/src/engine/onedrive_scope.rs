@@ -28,7 +28,7 @@ fn access_request(item: &str) -> String {
         ),
     };
     format!(
-        "GET /v1.0/drives/{item}?%24select=id%2Cname%2CparentReference%2CeTag%2Cfile%2Cfolder%2Cpackage%2CremoteItem%2Cdeleted%2Cpublication%2CsharepointIds%2CpendingOperations{expand} "
+        "GET /v1.0/drives/{item}?%24select=id%2Cname%2CparentReference%2CeTag%2Cfile%2Cfolder%2Cpackage%2CremoteItem%2Cdeleted%2Cpublication%2CsharepointIds%2Csize%2CpendingOperations{expand} "
     )
 }
 
@@ -161,13 +161,21 @@ async fn simultaneous_accounts_keep_identical_drive_and_item_ids_separate() {
     let (a, first) = engine(
         temp.path(),
         "first",
-        vec![(path, 200, r#"{"id":"same","name":"north","file":{}}"#)],
+        vec![(
+            path,
+            200,
+            r#"{"id":"same","name":"north","file":{},"size":0}"#,
+        )],
     )
     .await;
     let (b, second) = engine(
         temp.path(),
         "second",
-        vec![(path, 200, r#"{"id":"same","name":"south","file":{}}"#)],
+        vec![(
+            path,
+            200,
+            r#"{"id":"same","name":"south","file":{},"size":0}"#,
+        )],
     )
     .await;
     let left = a.scope("primary");
@@ -474,7 +482,7 @@ async fn role_inquiry_follows_the_link_and_keeps_local_policy_separate() {
         {"id":"link","name":"report","parentReference":{"id":"root"},"remoteItem":{
         "id":"target","file":{},"parentReference":{"driveId":"shared"}}}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-    let target = r#"{"id":"target","name":"actual","file":{},"eTag":"v1","parentReference":{"driveId":"shared"}}"#;
+    let target = r#"{"id":"target","name":"actual","file":{},"size":0,"eTag":"v1","parentReference":{"driveId":"shared"}}"#;
     let grants = r#"{"value":[{"roles":["owner"],"grantedToV2":{"user":{"id":"other"}}},
         {"roles":["write"],"grantedToV2":{"user":{"id":"reader"}},"inheritedFrom":{"id":"target","driveId":"primary"}}]}"#;
     let (engine, server) = engine(
@@ -530,7 +538,7 @@ async fn role_inquiry_follows_the_link_and_keeps_local_policy_separate() {
 async fn permanent_delete_checks_the_current_role_even_after_a_write_grant() {
     let temp = tempfile::tempdir().unwrap();
     let root = r#"{"id":"root","name":"Root","folder":{}}"#;
-    let children = r#"{"value":[{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"v1"}]}"#;
+    let children = r#"{"value":[{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"v1"}]}"#;
     let write = r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     let read = r#"{"value":[{"roles":["read"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     let policy = "primary/items/report/retentionLabel";
@@ -546,7 +554,7 @@ async fn permanent_delete_checks_the_current_role_even_after_a_write_grant() {
             (
                 "primary/items/report?access",
                 200,
-                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"v1"}"#,
+                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"v1"}"#,
             ),
             (query, 200, read),
             (query, 200, r#"{"value":[]}"#),
@@ -564,7 +572,7 @@ async fn permanent_delete_checks_the_current_role_even_after_a_write_grant() {
             (
                 "primary/items/report?access",
                 200,
-                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"v2"}"#,
+                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"v2"}"#,
             ),
             (query, 200, r#"{"value":[{"id":"grant","roles":["write"],"grantedToV2":{"user":{"id":"user"}}}],
                 "@odata.nextLink":"BASEdrives/primary/items/report/permissions?page=2"}"#),
@@ -585,7 +593,7 @@ async fn permanent_delete_checks_the_current_role_even_after_a_write_grant() {
             (
                 "primary/items/report?access",
                 200,
-                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"v1"}"#,
+                r#"{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"v1"}"#,
             ),
         ],
     )
@@ -650,8 +658,8 @@ async fn permanent_delete_checks_the_current_role_even_after_a_write_grant() {
 async fn writable_mount_keeps_shared_folder_role_separate_from_source_file() {
     let temp = tempfile::tempdir().unwrap();
     let baseline = r#"{"value":[{"id":"root","name":"Root","folder":{}},
-        {"id":"source","name":"report","file":{},"eTag":"v1","parentReference":{"id":"root"}},
-        {"id":"restricted","name":"notice","file":{},"eTag":"v2","parentReference":{"id":"root"}},
+        {"id":"source","name":"report","file":{},"size":0,"eTag":"v1","parentReference":{"id":"root"}},
+        {"id":"restricted","name":"notice","file":{},"size":0,"eTag":"v2","parentReference":{"id":"root"}},
         {"id":"link","name":"team","parentReference":{"id":"root"},"remoteItem":{
         "id":"folder","folder":{},"parentReference":{"driveId":"shared"}}}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
@@ -659,20 +667,20 @@ async fn writable_mount_keeps_shared_folder_role_separate_from_source_file() {
         ("primary/root/delta", 200, baseline),
         ("primary/items/source/permissions?", 200, r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#),
         ("primary/items/source/retentionLabel", 404, "{}"),
-        ("primary/items/source?access", 200, r#"{"id":"source","name":"report","file":{},"eTag":"v1","parentReference":{"id":"root"}}"#),
+        ("primary/items/source?access", 200, r#"{"id":"source","name":"report","file":{},"size":0,"eTag":"v1","parentReference":{"id":"root"}}"#),
         ("primary/items/restricted/permissions?", 200, r#"{"value":[{"id":"a","roles":["owner"],"grantedToV2":{"user":{"id":"other"}}}],"@odata.nextLink":"BASEdrives/primary/items/restricted/permissions?page=2"}"#),
         ("primary/items/restricted/permissions?page=2", 200, r#"{"value":[{"id":"b","roles":["read"],"grantedToV2":{"user":{"id":"user"}}}]}"#),
         ("primary/items/restricted/permissions?", 200, r#"{"value":[{"id":"b","roles":["read"],"grantedToV2":{"user":{"id":"user"}}},{"id":"a","roles":["owner"],"grantedToV2":{"user":{"id":"other"}}}]}"#),
         ("primary/items/restricted/retentionLabel", 404, "{}"),
-        ("primary/items/restricted?access",200,r#"{"id":"restricted","name":"notice","file":{},"eTag":"v2","parentReference":{"id":"root"}}"#),
+        ("primary/items/restricted?access",200,r#"{"id":"restricted","name":"notice","file":{},"size":0,"eTag":"v2","parentReference":{"id":"root"}}"#),
         ("shared/items/folder", 200, r#"{"id":"folder","name":"team","folder":{},"parentReference":{"driveId":"shared"}}"#),
         ("shared/items/folder/permissions?", 200, r#"{"value":[{"roles":["read"],"grantedToV2":{"user":{"id":"user"}}}]}"#),
         ("shared/items/folder?access", 200, r#"{"id":"folder","name":"team","folder":{},"parentReference":{"driveId":"shared"}}"#),
         ("primary/items/link?access",200,r#"{"id":"link","name":"team","parentReference":{"id":"root"},"remoteItem":{"id":"folder","folder":{},"parentReference":{"driveId":"shared"}}}"#),
-        ("shared/items/folder/children",200,r#"{"value":[{"id":"inner","name":"inner","file":{},"eTag":"v3","parentReference":{"driveId":"shared","id":"folder"}}]}"#),
+        ("shared/items/folder/children",200,r#"{"value":[{"id":"inner","name":"inner","file":{},"size":0,"eTag":"v3","parentReference":{"driveId":"shared","id":"folder"}}]}"#),
         ("shared/items/inner/permissions?",200,r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#),
         ("shared/items/inner/retentionLabel",404,"{}"),
-        ("shared/items/inner?access",200,r#"{"id":"inner","name":"inner","file":{},"eTag":"v3","parentReference":{"driveId":"shared","id":"folder"}}"#),
+        ("shared/items/inner?access",200,r#"{"id":"inner","name":"inner","file":{},"size":0,"eTag":"v3","parentReference":{"driveId":"shared","id":"folder"}}"#),
         ("shared/items/folder?access", 200, r#"{"id":"folder","name":"team","folder":{},"parentReference":{"driveId":"shared"}}"#),
         ("primary/items/link?access",403,"private detail"),
     ],cirrove_auth::AccessMode::ReadWrite).await;
@@ -841,7 +849,7 @@ async fn destination_role_requires_the_same_current_folder_location() {
         ),
         (
             200,
-            r#"{"id":"folder","name":"team","file":{},"parentReference":{"id":"root"}}"#,
+            r#"{"id":"folder","name":"team","file":{},"size":0,"parentReference":{"id":"root"}}"#,
             false,
         ),
         (
@@ -901,7 +909,7 @@ async fn stale_writable_file_cannot_reach_the_permanent_delete_prompt() {
             (
                 file,
                 200,
-                r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#,
+                r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#,
             ),
             (
                 "primary/items/report/permissions?",
@@ -912,7 +920,7 @@ async fn stale_writable_file_cannot_reach_the_permanent_delete_prompt() {
             (
                 "primary/items/report?access",
                 200,
-                r#"{"id":"report","name":"report","file":{},"eTag":"v2"}"#,
+                r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v2"}"#,
             ),
         ],
     )
@@ -936,15 +944,15 @@ async fn group_write_is_a_separate_diagnostic_and_cannot_offer_deletion() {
         {"roles":["write"],"inheritedFrom":{"id":"private-parent"},"expirationDateTime":"2100-01-01T00:00:00Z","grantedToV2":{"group":{"id":"88888888-0000-4000-8000-000000000001"}}}
     ]}"#;
     let (engine, server) = engine(temp.path(), "user", vec![
-        ("shared/items/report", 200, r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#),
+        ("shared/items/report", 200, r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#),
         (permissions, 200, grants),
         ("shared/items/report/retentionLabel", 404, "{}"),
-        ("shared/items/report?access",200,r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#),
+        ("shared/items/report?access",200,r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#),
         (permissions, 200, grants),
         ("shared/items/report/retentionLabel", 404, "{}"),
         ("shared/items/report?", 200, r#"{"id":"report","parentReference":{"driveId":"shared"},"sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018"}}"#),
         ("me/checkMemberGroups", 200, r#"{"value":["88888888-0000-4000-8000-000000000001"]}"#),
-        ("shared/items/report?access",200,r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#),
+        ("shared/items/report?access",200,r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#),
     ]).await;
     let scope = engine.scope("shared");
     let file = engine.node(&scope, "report").await.unwrap();
@@ -1038,7 +1046,7 @@ async fn exhausted_group_budget_preserves_the_direct_result_without_more_request
             (
                 "primary/items/report",
                 200,
-                r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#,
+                r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#,
             ),
             (
                 "primary/items/report/permissions?",
@@ -1049,7 +1057,7 @@ async fn exhausted_group_budget_preserves_the_direct_result_without_more_request
             (
                 "primary/items/report?access",
                 200,
-                r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#,
+                r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#,
             ),
         ],
     )
@@ -1077,7 +1085,7 @@ async fn exhausted_group_budget_preserves_the_direct_result_without_more_request
 
 #[tokio::test]
 async fn retention_blocks_a_direct_owner_before_confirmation() {
-    let report = r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#;
+    let report = r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#;
     let owner = r#"{"value":[{"roles":["owner"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     for (status, policy, allowed, locked, metadata, failed, prompt) in [
         (
@@ -1187,7 +1195,7 @@ async fn retargeted_shortcut_invalidates_item_inquiry_and_confirmed_delete() {
         {"id":"link","name":"team","parentReference":{"id":"root"},"remoteItem":{
         "id":"folder","folder":{},"parentReference":{"driveId":"shared"}}}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-    let file = r#"{"id":"target","name":"report","file":{},"eTag":"v1","parentReference":{"driveId":"shared","id":"folder"}}"#;
+    let file = r#"{"id":"target","name":"report","file":{},"size":0,"eTag":"v1","parentReference":{"driveId":"shared","id":"folder"}}"#;
     let write = r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     let changed = r#"{"id":"link","name":"team","parentReference":{"id":"root"},"remoteItem":{
         "id":"folder","folder":{},"parentReference":{"driveId":"elsewhere"}}}"#;
@@ -1219,7 +1227,7 @@ async fn retargeted_shortcut_invalidates_item_inquiry_and_confirmed_delete() {
                 (
                     "shared/items/folder/children",
                     200,
-                    r#"{"value":[{"id":"target","name":"report","file":{},"eTag":"v1","parentReference":{"driveId":"shared","id":"folder"}}]}"#,
+                    r#"{"value":[{"id":"target","name":"report","file":{},"size":0,"eTag":"v1","parentReference":{"driveId":"shared","id":"folder"}}]}"#,
                 ),
                 ("shared/items/target/permissions?", 200, write),
                 ("shared/items/target/retentionLabel", 404, "{}"),
@@ -1298,7 +1306,7 @@ async fn selecting_a_file_shortcut_does_not_authorize_destroying_its_target() {
         {"id":"link","name":"report","parentReference":{"id":"root"},"remoteItem":{
         "id":"target","file":{},"parentReference":{"driveId":"shared"}}}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-    let file = r#"{"id":"target","name":"actual","file":{},"eTag":"v1","parentReference":{"driveId":"shared"}}"#;
+    let file = r#"{"id":"target","name":"actual","file":{},"size":0,"eTag":"v1","parentReference":{"driveId":"shared"}}"#;
     let write = r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     let link = r#"{"id":"link","name":"report","parentReference":{"id":"root"},"remoteItem":{
         "id":"target","file":{},"parentReference":{"driveId":"shared"}}}"#;
@@ -1377,13 +1385,13 @@ async fn selecting_a_file_shortcut_does_not_authorize_destroying_its_target() {
     engine.stop().await;
 }
 
-const MISSING_SOURCE_PARENT: &str = r#"{"id":"source","name":"report","file":{},"eTag":"same"}"#;
+const MISSING_SOURCE_PARENT: &str =
+    r#"{"id":"source","name":"report","file":{},"size":0,"eTag":"same"}"#;
 const SOURCE_BASELINE: &str = r#"{"value":[{"id":"root","name":"Root","folder":{}},
-    {"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}],
+    {"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}],
     "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-const MOVED_SOURCE: &str = r#"{"id":"source","name":"report","parentReference":{"id":"elsewhere"},"file":{},"eTag":"same"}"#;
-const RENAMED_SOURCE: &str =
-    r#"{"id":"source","name":"renamed","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#;
+const MOVED_SOURCE: &str = r#"{"id":"source","name":"report","parentReference":{"id":"elsewhere"},"file":{},"size":0,"eTag":"same"}"#;
+const RENAMED_SOURCE: &str = r#"{"id":"source","name":"renamed","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#;
 const INVALID_FILE_FACET: &str =
     r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":false,"eTag":"same"}"#;
 const SOURCE_WRITE: &str =
@@ -1500,15 +1508,15 @@ async fn changed_source_location_stops_dispatch_even_with_the_same_version() {
 }
 
 const INVALID_FILE_TENANT: [&str; 4] = [
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000019"}}"#,
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","sharepointIds":{"tenantId":null}}"#,
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","sharepointIds":{"tenantId":"private-invalid"}}"#,
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-0000-0000-000000000000"}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000019"}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","sharepointIds":{"tenantId":null}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","sharepointIds":{"tenantId":"private-invalid"}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-0000-0000-000000000000"}}"#,
 ];
 
 #[tokio::test]
 async fn versioned_file_role_checks_the_reported_sharepoint_tenant() {
-    let matched = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018"}}"#;
+    let matched = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018"}}"#;
     for current in INVALID_FILE_TENANT.into_iter().chain([matched]) {
         let temp = tempfile::tempdir().unwrap();
         let (engine, server) = changed_source(temp.path(), SOURCE_WRITE, current).await;
@@ -1536,12 +1544,12 @@ async fn versioned_file_role_checks_the_reported_sharepoint_tenant() {
     }
 }
 
-const PUBLISHED_WITH_HOLDER: &str = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"published","checkedOutBy":{"user":{"id":"fed17812-9ac7-4879-ab22-0bdf0b732331","displayName":"private-name"}}}}"#;
+const PUBLISHED_WITH_HOLDER: &str = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"published","checkedOutBy":{"user":{"id":"fed17812-9ac7-4879-ab22-0bdf0b732331","displayName":"private-name"}}}}"#;
 
 const INCONSISTENT_CHECKOUT: [&str; 3] = [
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"checkedOutBy":{"user":{"id":"private-id"}}}}"#,
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"published","checkedOutBy":{"user":{"id":"private-id"}}}}"#,
-    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"future","checkedOutBy":{}}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"checkedOutBy":{"user":{"id":"private-id"}}}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"published","checkedOutBy":{"user":{"id":"private-id"}}}}"#,
+    r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"future","checkedOutBy":{}}}"#,
 ];
 
 #[tokio::test]
@@ -1577,14 +1585,14 @@ async fn inconsistent_checkout_stops_confirmation() {
 
 #[tokio::test]
 async fn checked_out_document_stops_confirmation_and_dispatch() {
-    let checked = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"private-id","displayName":"private-name"}}}}"#;
+    let checked = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"private-id","displayName":"private-name"}}}}"#;
     verify_held_deletion(checked, "checked_out").await;
     verify_held_deletion(PUBLISHED_WITH_HOLDER, "checked_out").await;
 }
 
 #[tokio::test]
 async fn pending_content_update_stops_confirmation_and_dispatch() {
-    let pending = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"published"},"pendingOperations":{"pendingContentUpdate":{"queuedDateTime":"private-time"}}}"#;
+    let pending = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"published"},"pendingOperations":{"pendingContentUpdate":{"queuedDateTime":"private-time"}}}"#;
     verify_held_deletion(pending, "pending_content_update").await;
 }
 
@@ -1641,19 +1649,19 @@ async fn checkout_inquiry_explains_the_replacement_hold_without_exposing_the_hol
     for (metadata, held) in [
         (PUBLISHED_WITH_HOLDER, true),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"user","displayName":"private-name"}}}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"user","displayName":"private-name"}}}}"#,
             false,
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"private-other"}}}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"private-other"}}}}"#,
             true,
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout"}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout"}}"#,
             true,
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"user","tenantId":"private-invalid"}}}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout","checkedOutBy":{"user":{"id":"user","tenantId":"private-invalid"}}}}"#,
             true,
         ),
     ] {
@@ -1680,23 +1688,23 @@ async fn checkout_inquiry_explains_the_replacement_hold_without_exposing_the_hol
 async fn publication_does_not_confer_access_or_expose_the_checkout_principal() {
     for (metadata, status) in [
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"published","checkedOutBy":null}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"published","checkedOutBy":null}}"#,
             Some(false),
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"published"}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"published"}}"#,
             Some(false),
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"future"}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"future"}}"#,
             None,
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#,
             None,
         ),
         (
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same","publication":{"level":"checkout"}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same","publication":{"level":"checkout"}}"#,
             Some(true),
         ),
     ] {
@@ -1856,12 +1864,12 @@ async fn shortcut_paths_refuse_ancestor_cycles_without_confusing_equal_ids_acros
         {"id":"second","name":"Second","parentReference":{"id":"root"},
          "remoteItem":{"id":"root","folder":{},"parentReference":{"driveId":"shared"}}},
         {"id":"other","name":"Other","folder":{},"parentReference":{"id":"root"}},
-        {"id":"note","name":"note","file":{},"eTag":"v3","parentReference":{"id":"other"}},
+        {"id":"note","name":"note","file":{},"size":0,"eTag":"v3","parentReference":{"id":"other"}},
         {"id":"chain","name":"Chain","parentReference":{"id":"root"},
          "remoteItem":{"id":"deeper","folder":{},"parentReference":{"driveId":"shared"}}},
         {"id":"cycle","name":"Cycle","parentReference":{"id":"root"},
          "remoteItem":{"id":"loop","folder":{},"parentReference":{"driveId":"shared"}}},
-        {"id":"local","name":"local","file":{},"eTag":"v1","parentReference":{"id":"root"}}
+        {"id":"local","name":"local","file":{},"size":0,"eTag":"v1","parentReference":{"id":"root"}}
     ],"@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
     let shared = r#"{"value":[
         {"id":"root","name":"Shared","folder":{}},
@@ -1871,7 +1879,7 @@ async fn shortcut_paths_refuse_ancestor_cycles_without_confusing_equal_ids_acros
          "remoteItem":{"id":"cycle","folder":{},"parentReference":{"driveId":"primary"}}},
         {"id":"back","name":"back","parentReference":{"id":"root"},
          "remoteItem":{"id":"root","folder":{},"parentReference":{"driveId":"primary"}}},
-        {"id":"file","name":"report","file":{},"eTag":"v2","parentReference":{"id":"root"}}
+        {"id":"file","name":"report","file":{},"size":0,"eTag":"v2","parentReference":{"id":"root"}}
     ],"@odata.deltaLink":"BASEdrives/shared/root/delta?step=2"}"#;
     let (engine, server) = engine_with_access(
         temp.path(),
@@ -1969,7 +1977,7 @@ async fn shortcut_paths_refuse_ancestor_cycles_without_confusing_equal_ids_acros
 
 #[tokio::test]
 async fn direct_grants_respect_user_tenant_at_inquiry_and_dispatch() {
-    let report = r#"{"id":"report","name":"report","file":{},"eTag":"v1"}"#;
+    let report = r#"{"id":"report","name":"report","file":{},"size":0,"eTag":"v1"}"#;
     let mixed = r#"{"value":[
         {"roles":["read"],"grantedToV2":{"user":{"id":"user","tenantId":"00000000-0000-4000-8000-000000000018"}}},
         {"roles":["owner"],"grantedToV2":{"user":{"id":"user"}},"grantedToIdentitiesV2":[{"user":{"id":"user"}}]},
@@ -2029,10 +2037,9 @@ async fn ordinary_ancestor_changes_stop_inquiry_and_dispatch_even_if_the_file_is
         {"id":"outer","name":"Work","folder":{},"parentReference":{"id":"root"}},
         {"id":"dept","name":"Dept","folder":{},"parentReference":{"id":"outer"}},
         {"id":"box","name":"Inbox","folder":{},"parentReference":{"id":"dept"}},
-        {"id":"source","name":"report","parentReference":{"id":"box"},"file":{},"eTag":"same"}],
+        {"id":"source","name":"report","parentReference":{"id":"box"},"file":{},"size":0,"eTag":"same"}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-    let file =
-        r#"{"id":"source","name":"report","parentReference":{"id":"box"},"file":{},"eTag":"same"}"#;
+    let file = r#"{"id":"source","name":"report","parentReference":{"id":"box"},"file":{},"size":0,"eTag":"same"}"#;
     let outer = r#"{"id":"outer","name":"Work","folder":{},"parentReference":{"id":"root"}}"#;
     let inbox = r#"{"id":"box","name":"Inbox","folder":{},"parentReference":{"id":"dept"}}"#;
     let moved = r#"{"id":"dept","name":"Dept","folder":{},"parentReference":{"id":"another"}}"#;
@@ -2171,14 +2178,14 @@ async fn ordinary_ancestor_changes_stop_inquiry_and_dispatch_even_if_the_file_is
 async fn checked_delete_refuses_replaced_or_revised_files_before_dispatch() {
     let temp = tempfile::tempdir().unwrap();
     let baseline = r#"{"value":[{"id":"root","name":"Root","folder":{}},
-        {"id":"note","name":"Note.txt","file":{},"eTag":"v1","parentReference":{"id":"root"}}],
+        {"id":"note","name":"Note.txt","file":{},"size":0,"eTag":"v1","parentReference":{"id":"root"}}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
     // Only the unchanged selection may reach the remote role and policy checks.
     let (engine, server) = engine_with_access(temp.path(), "user", vec![
         ("primary/root/delta", 200, baseline),
         ("primary/items/note/permissions?", 200, r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#),
         ("primary/items/note/retentionLabel", 404, "{}"),
-        ("primary/items/note?access", 200, r#"{"id":"note","name":"Note.txt","file":{},"eTag":"v1","parentReference":{"id":"root"}}"#),
+        ("primary/items/note?access", 200, r#"{"id":"note","name":"Note.txt","file":{},"size":0,"eTag":"v1","parentReference":{"id":"root"}}"#),
     ], cirrove_auth::AccessMode::ReadWrite).await;
     crate::refresh(
         engine.provider.as_ref(),
@@ -2245,7 +2252,7 @@ async fn checked_delete_refuses_replaced_or_revised_files_before_dispatch() {
 
 #[tokio::test]
 async fn only_a_known_personal_tenant_may_skip_the_retention_check() {
-    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#;
+    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#;
     let role = ("primary/items/source/permissions?", 200, SOURCE_WRITE);
     let metadata = ("primary/items/source?plain?access", 200, current);
     for (tenant, personal) in [
@@ -2336,10 +2343,11 @@ async fn only_a_known_personal_tenant_may_skip_the_retention_check() {
 
 #[tokio::test]
 async fn role_only_items_require_current_location_without_becoming_deletion_targets() {
-    let file = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{}}"#;
+    let file =
+        r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0}"#;
     let package = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"package":{}}"#;
     let folder = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"folder":{}}"#;
-    let other_drive = r#"{"id":"source","name":"report","parentReference":{"id":"root","driveId":"other"},"file":{}}"#;
+    let other_drive = r#"{"id":"source","name":"report","parentReference":{"id":"root","driveId":"other"},"file":{},"size":0}"#;
     let moved_package =
         r#"{"id":"source","name":"report","parentReference":{"id":"elsewhere"},"package":{}}"#;
     for (original, status, current, expected) in [
@@ -2352,7 +2360,7 @@ async fn role_only_items_require_current_location_without_becoming_deletion_targ
         (
             file,
             200,
-            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000019"}}"#,
+            r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000019"}}"#,
             false,
         ),
         (
@@ -2418,10 +2426,9 @@ async fn role_only_items_require_current_location_without_becoming_deletion_targ
 #[tokio::test]
 async fn read_only_role_check_does_not_promote_a_new_version_ahead_of_delta() {
     let baseline = r#"{"value":[{"id":"root","name":"Root","folder":{}},
-        {"id":"source","name":"report","parentReference":{"id":"root"},"file":{}}],
+        {"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0}],
         "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
-    let versioned =
-        r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"new"}"#;
+    let versioned = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"new"}"#;
     let role = ("primary/items/source/permissions?", 200, SOURCE_READ);
     let temp = tempfile::tempdir().unwrap();
     let (engine, server) = engine(
@@ -2487,7 +2494,7 @@ async fn optional_group_lookup_cannot_leave_a_role_at_a_renamed_path() {
             .await
             .unwrap();
         let server = tokio::spawn(async move {
-            let original = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#;
+            let original = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#;
             let mut renamed = false;
             let mut stalled = None;
             // The group binding request races an external rename. Return the
@@ -2689,8 +2696,8 @@ async fn check_local_change_during_inquiry(change: &str, delete: bool) {
             (
                 "root/delta",
                 r#"{"value":[{"id":"root","name":"Root","folder":{}},
-                {"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"},
-                {"id":"other","name":"sibling","parentReference":{"id":"root"},"file":{},"eTag":"same"}],
+                {"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"},
+                {"id":"other","name":"sibling","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}],
                 "@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#,
             ),
             ("items/source/permissions?", SOURCE_WRITE),
@@ -2700,7 +2707,7 @@ async fn check_local_change_during_inquiry(change: &str, delete: bool) {
             ),
             (
                 "items/source?%24select=",
-                r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#,
+                r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#,
             ),
         ] {
             let (mut client, request) = receive_request(&listener).await;
@@ -3069,7 +3076,7 @@ async fn restarted_engine_rejects_an_earlier_confirmation_for_the_same_file() {
     let metadata = (
         "primary/items/source?access",
         200,
-        r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#,
+        r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#,
     );
     let (first, server) = engine_with_access(
         temp.path(),
@@ -3283,7 +3290,7 @@ async fn deferred_group_lookup_has_its_own_timeout_without_a_service_budget() {
 #[tokio::test]
 async fn cached_views_refuse_misplaced_account_and_provider_rows() {
     let temp = tempfile::tempdir().unwrap();
-    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#;
+    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#;
     let (engine, server) = changed_source(temp.path(), SOURCE_READ, current).await;
     let own = engine.scope("primary");
     let file = engine.node(&own, "source").await.unwrap();
@@ -3508,13 +3515,13 @@ async fn unchanged_aliases_follow_a_moved_folder_and_stop_at_its_deletion() {
         {"id":"second","name":"Second","parentReference":{"id":"root"},
          "remoteItem":{"id":"target","folder":{},"parentReference":{"driveId":"shared"}}},
         {"id":"target","name":"Local","folder":{},"parentReference":{"id":"root"}},
-        {"id":"file","name":"report","file":{},"eTag":"local","parentReference":{"id":"target"}}
+        {"id":"file","name":"report","file":{},"size":0,"eTag":"local","parentReference":{"id":"target"}}
     ],"@odata.deltaLink":"BASEdrives/primary/root/delta?step=2"}"#;
     let shared = r#"{"value":[
         {"id":"root","name":"Shared","folder":{}},
         {"id":"other","name":"Other","folder":{},"parentReference":{"id":"root"}},
         {"id":"target","name":"Old","folder":{},"parentReference":{"id":"root"}},
-        {"id":"file","name":"report","file":{},"eTag":"remote","parentReference":{"id":"target"}}
+        {"id":"file","name":"report","file":{},"size":0,"eTag":"remote","parentReference":{"id":"target"}}
     ],"@odata.deltaLink":"BASEdrives/shared/root/delta?step=2"}"#;
     let moved = r#"{"value":[
         {"id":"target","name":"New","folder":{},"parentReference":{"id":"other"}}
@@ -3650,24 +3657,24 @@ async fn unchanged_aliases_follow_a_moved_folder_and_stop_at_its_deletion() {
 async fn sharepoint_item_rights_veto_confirmation_and_rechecked_delete() {
     let temp = tempfile::tempdir().unwrap();
     let root = r#"{"id":"root","name":"Root","folder":{}}"#;
-    let children = r#"{"value":[{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"v1"}]}"#;
+    let children = r#"{"value":[{"id":"report","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"v1"}]}"#;
     let write = r#"{"value":[{"roles":["write"],"grantedToV2":{"user":{"id":"user"}}}]}"#;
     let policy = "primary/items/report/retentionLabel";
     let query = "primary/items/report/permissions?";
     let access = "primary/items/report?access";
-    let permitted = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"eTag":"v1",
+    let permitted = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"size":0,"eTag":"v1",
         "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
         "listItem":{"id":"17","fields":{"FileLeafRef":"report","PermMask":"0x000000000000000f"}}}"#;
-    let unreported = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"eTag":"v1",
+    let unreported = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"size":0,"eTag":"v1",
         "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
         "listItem":{"id":"17","fields":{"FileLeafRef":"report"}}}"#;
-    let other_list = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"eTag":"v1",
+    let other_list = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"size":0,"eTag":"v1",
         "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17","listId":"aaaaaaaa-0000-4000-8000-000000000001"},
         "listItem":{"id":"17","sharepointIds":{"listId":"bbbbbbbb-0000-4000-8000-000000000002"},"fields":{"FileLeafRef":"report","PermMask":"0xf"}}}"#;
-    let other_list_without_mask = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"eTag":"v1",
+    let other_list_without_mask = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"size":0,"eTag":"v1",
         "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17","listId":"aaaaaaaa-0000-4000-8000-000000000001"},
         "listItem":{"id":"17","sharepointIds":{"listId":"bbbbbbbb-0000-4000-8000-000000000002"},"fields":{"FileLeafRef":"report"}}}"#;
-    let denied = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"eTag":"v1",
+    let denied = r#"{"id":"report","name":"report","parentReference":{"id":"root","driveId":"primary"},"file":{},"size":0,"eTag":"v1",
         "sharepointIds":{"tenantId":"00000000-0000-4000-8000-000000000018","listItemId":"17"},
         "listItem":{"id":"17","fields":{"FileLeafRef":"report","PermMask":"0x5"}}}"#;
     let (engine, server) = engine_with_access(
@@ -3748,7 +3755,7 @@ async fn retention_resource_change_after_confirmation_stops_permanent_deletion()
     let temp = tempfile::tempdir().unwrap();
     let role = ("primary/items/source/permissions?", 200, SOURCE_WRITE);
     let policy = "primary/items/source/retentionLabel";
-    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"eTag":"same"}"#;
+    let current = r#"{"id":"source","name":"report","parentReference":{"id":"root"},"file":{},"size":0,"eTag":"same"}"#;
     let (engine, server) = engine_with_access(
         temp.path(),
         "user",

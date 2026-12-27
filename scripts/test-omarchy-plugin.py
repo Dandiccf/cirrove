@@ -384,6 +384,15 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             self.assertEqual(st_after["hidden"], ["io.github.Dandiccf.Lumi"])
             self.assertEqual(st_after["disabled"], ["cirrove.tray"])
 
+    def test_active_jobs_classification_in_model_js(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+        subprocess.run(
+            [sys.executable, str(OMARCHY_DIR / "test_active_jobs.py")],
+            check=True,
+            timeout=10,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], "-v"])

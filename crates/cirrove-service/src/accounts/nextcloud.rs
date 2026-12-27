@@ -139,6 +139,23 @@ async fn check_home(
     password: &SecretString,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    check_home_with_instance(
+        account,
+        Instance::parse(&binding.server)?,
+        binding,
+        password,
+        cancel,
+    )
+    .await
+}
+
+async fn check_home_with_instance(
+    account: &Account,
+    instance: Instance,
+    binding: &Binding,
+    password: &SecretString,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let scope = Scope {
         account: account.id.clone(),
         provider: PROVIDER_ID.into(),
@@ -147,12 +164,12 @@ async fn check_home(
     let provider = NextcloudProvider::new(
         scope.account.clone(),
         scope.collection.clone(),
-        Instance::parse(&binding.server)?,
+        instance,
         binding.login_name.clone(),
         binding.user_id.clone(),
         Arc::new(cirrove_core::StaticToken(password.clone())),
     )?;
-    provider.children(&scope, ROOT_ID, None, cancel).await?;
+    provider.check_home(&scope, cancel).await?;
     Ok(())
 }
 
@@ -297,5 +314,104 @@ mod tests {
         other.user_id = "other".into();
         assert!(decode(&encoded, &other).is_err());
         assert!(decode(&SecretString::from("unbound-token"), &binding()).is_err());
+    }
+
+    #[tokio::test]
+    async fn check_home_uses_depth_zero_stat_instead_of_enumerating_children() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let instance =
+            Instance::parse_loopback(&format!("http://{}/cloud", listener.local_addr().unwrap()))
+                .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            loop {
+                let mut chunk = [0u8; 1024];
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = std::str::from_utf8(&buf[..pos]).unwrap();
+                    let len: usize = headers
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find_map(|(k, v)| {
+                            k.eq_ignore_ascii_case("content-length").then_some(v.trim())
+                        })
+                        .unwrap_or("0")
+                        .parse()
+                        .unwrap();
+                    while buf.len() < pos + 4 + len {
+                        let n = socket.read(&mut chunk).await.unwrap();
+                        assert!(n > 0);
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let headers = std::str::from_utf8(&buf[..pos]).unwrap();
+                    let depth = headers
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find_map(|(k, v)| k.eq_ignore_ascii_case("depth").then_some(v.trim()));
+                    if depth != Some("0") {
+                        socket
+                            .write_all(b"HTTP/1.1 500 DepthOneForbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await
+                            .unwrap();
+                        return;
+                    }
+                    let xml = r#"<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response><d:href>/cloud/remote.php/dav/files/ncuser/</d:href><d:propstat><d:prop><oc:fileid>3</oc:fileid><oc:owner-id>ncuser</oc:owner-id><d:resourcetype><d:collection/></d:resourcetype><d:getetag>"home"</d:getetag><d:getcontentlength>0</d:getcontentlength><d:getlastmodified>Fri, 02 Jan 2026 03:04:05 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+                    let reply = format!(
+                        "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                    return;
+                }
+            }
+        });
+
+        let account = Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "nc-home".into(),
+            registration: AppRegistration::Nextcloud {
+                server: instance.as_str().to_owned(),
+            },
+            identity: Identity {
+                tenant_id: String::new(),
+                subject: "ncuser".into(),
+                username: "nclogin".into(),
+                graph_user_id: "ncuser".into(),
+                display_name: "NC User".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: AccessMode::ReadOnly,
+            drive: DriveInfo {
+                id: "ncuser".into(),
+                name: "Nextcloud".into(),
+                drive_type: COLLECTION_TYPE.into(),
+                web_url: instance.as_str().to_owned(),
+            },
+            root_id: ROOT_ID.into(),
+            mount_path: PathBuf::from("/var/tmp/nc-mount"),
+            enabled: false,
+            poll_seconds: 60,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        let binding = Binding {
+            server: instance.as_str().to_owned(),
+            user_id: "ncuser".into(),
+            login_name: "nclogin".into(),
+        };
+        check_home_with_instance(
+            &account,
+            instance,
+            &binding,
+            &SecretString::from("app-secret"),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("check_home must succeed with Depth: 0 root stat");
+        server.await.unwrap();
     }
 }

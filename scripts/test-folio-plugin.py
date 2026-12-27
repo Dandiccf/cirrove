@@ -183,6 +183,13 @@ class FolioPlugin(SyntheticSocket):
         self.install("--remove")
         self.assertFalse(self.plugin.exists())
 
+    def test_cached_only_revision_availability(self):
+        subprocess.run(
+            [sys.executable, str(ROOT / "packaging/folio/test_cached_only.py")],
+            check=True,
+            timeout=10,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

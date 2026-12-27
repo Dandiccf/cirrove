@@ -227,6 +227,18 @@ pub struct StopJobReply {
     pub refusal: Option<String>,
 }
 
+/// Atomically confirm that all managed mounts and transfer workers are idle and
+/// fence new FUSE opens/mutations for a short restart lease window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QuiesceRestartReply {
+    #[serde(default)]
+    pub quiesced: bool,
+    #[serde(default)]
+    pub mounts: Vec<PathBuf>,
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
 pub fn state_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(value) => PathBuf::from(value),
@@ -1218,6 +1230,24 @@ pub async fn status(socket: &Path) -> Result<Status> {
 pub async fn capabilities(socket: &Path) -> Result<Capabilities> {
     request(socket, "capabilities", None::<()>, "Cirrove capabilities").await
 }
+pub async fn quiesce_for_restart(socket: &Path) -> Result<QuiesceRestartReply> {
+    request(
+        socket,
+        "quiesce-for-restart",
+        None::<()>,
+        "Cirrove restart quiesce",
+    )
+    .await
+}
+pub async fn unquiesce_for_restart(socket: &Path) -> Result<QuiesceRestartReply> {
+    request(
+        socket,
+        "unquiesce-for-restart",
+        None::<()>,
+        "Cirrove restart unquiesce",
+    )
+    .await
+}
 /// A live subscription to daemon changes.
 ///
 /// The client half of `subscribe`. Kept here rather than in the desktop crate
@@ -1554,6 +1584,7 @@ impl Capabilities {
                 ("delete-checked".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
+                ("quiesce-for-restart".to_string(), 1),
                 (NEXTCLOUD_WRITES_CAPABILITY.to_string(), 1),
                 (DROPBOX_MOUNTED_SHARES_CAPABILITY.to_string(), 1),
             ]
@@ -1987,6 +2018,31 @@ pub async fn serve_managed(
                                 (Err(_),_)=>StopJobReply{refusal:Some("malformed request body".into()),..Default::default()},
                             };
                             return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb=="quiesce-for-restart" {
+                            let reply = match &manager {
+                                Some(m) => m.quiesce_for_restart(Duration::from_secs(10)).await,
+                                None => QuiesceRestartReply {
+                                    quiesced: true,
+                                    mounts: Vec::new(),
+                                    refusal: None,
+                                },
+                            };
+                            return write_reply(&mut stream, &reply).await;
+                        }
+                        if verb=="unquiesce-for-restart" {
+                            if let Some(m) = &manager {
+                                m.unquiesce_for_restart().await;
+                            }
+                            return write_reply(
+                                &mut stream,
+                                &QuiesceRestartReply {
+                                    quiesced: false,
+                                    mounts: Vec::new(),
+                                    refusal: None,
+                                },
+                            )
+                            .await;
                         }
                         if verb!="status" {
                             // An error here used to end the exchange with no
