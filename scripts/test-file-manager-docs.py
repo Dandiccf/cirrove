@@ -70,13 +70,14 @@ def cli_verbs():
 def dolphin_verbs():
     """Queries and actions exposed by the KF6 plugins.
 
-    `subscribe` is an invalidation channel, not a user-visible control or state
-    of its own, so it does not belong to this parity check.
+    `subscribe` is an invalidation channel and `capabilities` asks what the
+    daemon can do. Neither is a user-visible control or state of its own, so
+    they do not belong to this parity check.
     """
     source = "\n".join(path.read_text() for path in DOLPHIN)
     # The paths member of a selected request is a JSON key, not a verb.
     source = re.sub(r'\{\s*QStringLiteral\("paths"\)\s*,', '{', source)
-    return set(re.findall(r'QStringLiteral\("(status|paths|paths-selected|pin|unpin|pin-selected|unpin-selected)"\)', source))
+    return set(re.findall(r'QStringLiteral\("(status|paths|paths-selected|pin|unpin|pin-selected|unpin-selected|item-web-url)"\)', source))
 
 
 class FileManagerPromise(unittest.TestCase):
@@ -88,15 +89,20 @@ class FileManagerPromise(unittest.TestCase):
             self.assertTrue({"paths-selected", "pin-selected", "unpin-selected"} <= verbs)
             self.assertFalse({"paths", "pin", "unpin"} & verbs)
 
+    def test_both_menus_open_items_in_the_browser(self):
+        for verbs in (extension_verbs(), dolphin_verbs()):
+            self.assertIn("item-web-url", verbs)
+
     def test_the_extension_speaks_no_verb_the_command_line_lacks(self):
-        extension = extension_verbs() | dolphin_verbs()
+        extension = (extension_verbs() | dolphin_verbs()) - {"capabilities"}
         self.assertTrue(extension, "found no verbs in the extension; the pattern has rotted")
         cli = cli_verbs()
         # The CLI selects the checked wire verb for OneDrive automatically.
         # onedrive_delete_cli.rs exercises this branch against a private socket.
         # The menus also send mount identity for the same two offline actions.
         commands = {"paths-selected": "paths", "delete-checked": "delete-permanently",
-                    "pin-selected": "pin", "unpin-selected": "unpin"}
+                    "pin-selected": "pin", "unpin-selected": "unpin",
+                    "item-web-url": "open-in-browser"}
         only_in_files = sorted({commands.get(verb, verb) for verb in extension} - cli)
         self.assertEqual(
             only_in_files, [],

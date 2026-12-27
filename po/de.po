@@ -2923,6 +2923,18 @@ msgstr "OneDrive-Zugriff prüfen …"
 msgid "Whether the file is kept offline"
 msgstr "Ob die Datei offline behalten wird"
 
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "Open in Browser"
+msgstr "Im Browser öffnen"
+
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "This item has not been uploaded to the cloud yet. Try again after the upload."
+msgstr "Dieses Element wurde noch nicht in die Cloud hochgeladen. Versuche es nach dem Hochladen erneut."
+
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "Cirrove could not open this item in the browser."
+msgstr "Cirrove konnte dieses Element nicht im Browser öffnen."
+
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1461
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:116
 msgid "Keep current version offline"

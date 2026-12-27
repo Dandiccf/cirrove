@@ -5,7 +5,9 @@ reply -- and uses ``status`` to locate mounted drives,
 ``paths`` for the state of the files a listing shows, ``pin-selected``/``unpin-selected`` for the
 menu. The separate OneDrive access action checks one selection on demand.
 The OneDrive deletion action checks each file with ``item-access`` and
-sends ``delete-checked`` only after confirmation. Files asks about a listing's
+sends ``delete-checked`` only after confirmation. Opening an item in the
+browser asks ``item-web-url`` for its page and checks the origin again here.
+Files asks about a listing's
 entries one at a time, waiting for each answer,
 so a badge costs one local round trip per file; ``paths`` takes many at once
 for a client that can batch, and the menu uses it that way. Everything the
@@ -56,6 +58,10 @@ ICON_SEARCH = [
 # a person clicks Mount, which is not often; asking on every listing would be
 # one more round trip in front of each.
 STATUS_TTL = 5.0
+# The daemon asks the provider for an item's page and gives up after seven
+# seconds. Wait a little longer, so its reason arrives instead of a timeout.
+BROWSER_TIMEOUT = 9.0
+BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 # The daemon's ceiling per request. Larger listings go in several.
 PATHS_PER_REQUEST = 200
 ICON = "io.github.Dandiccf.Cirrove-symbolic"
@@ -310,6 +316,34 @@ def states_for(label, entries, mount, path=None):
             return {}
         found.update(states)
     return found
+
+
+def trusted_browser_url(url, provider, server=None):
+    """Repeat the daemon's origin check before anything reaches a browser.
+
+    Compared as text on purpose: the daemon sends a normalized address, so
+    anything a URL parser would have to repair is refused instead. ``server`` is
+    the configured Nextcloud instance from the same reply.
+    """
+    def plain(value):
+        return (isinstance(value, str) and len(value) <= 2048 and value.startswith("https://")
+                and value.isascii() and value.isprintable() and not set(value) & set(' \\"<>'))
+
+    if not plain(url):
+        return False
+    host, slash, path = url[len("https://"):].partition("/")
+    if not host or not slash or any(char in host for char in "@?#"):
+        return False
+    if provider == "nextcloud":
+        steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
+        return (plain(server) and server.endswith("/") and url.startswith(server)
+                and not {".", ".."} & set(steps))
+    if provider == "onedrive":
+        return (host in ("onedrive.live.com", "1drv.ms")
+                or any(host.endswith(domain) and host[0] != "."
+                       for domain in (".onedrive.live.com", ".sharepoint.com", ".sharepoint-df.com")))
+    return host in {"googledrive": ("drive.google.com", "docs.google.com"),
+                    "dropbox": ("www.dropbox.com",)}.get(provider, ())
 
 
 def valid_checked_file(target):
@@ -805,6 +839,18 @@ class Mounts:
         self.onedrive = {}
         self.deletion_mounts = {}
         self.offline = {}
+        self._browser = None
+
+    def opens_in_browser(self):
+        """Whether the daemon can look up pages. Asked once per status answer,
+        and only for a selection that could use it."""
+        if self._browser is None:
+            try:
+                reply = request("capabilities", path=self._path)
+                self._browser = reply.get("capabilities", {}).get("item-web-url") == 1
+            except (OSError, ValueError, AttributeError):
+                return False
+        return self._browser
 
     def still_selected(self, label, mount, located, *, require_writer=False):
         mounts = self.deletion_mounts if require_writer else self.onedrive
@@ -826,6 +872,8 @@ class Mounts:
     def adopt(self, status):
         """Take a status answer, or None for a daemon that did not answer."""
         self._accounts = mounted_accounts(status) if status else []
+        # The next answer may come from a different version of the daemon.
+        self._browser = None
         self.onedrive = onedrive_mounts(status)
         self.deletion_mounts = onedrive_mounts(status, require_writer=True)
         self.offline = offline_mounts(status)
@@ -887,14 +935,15 @@ if Nautilus is not None:
     class _Request:
         """One line to the daemon and its reply, released when it is delivered."""
 
-        def __init__(self, line, on_reply):
+        def __init__(self, line, on_reply, timeout=TIMEOUT):
             self._line = line
+            self._timeout = int(timeout)
             self._on_reply = on_reply
             self._received = bytearray()
 
         def start(self, path):
             client = Gio.SocketClient.new()
-            client.set_timeout(int(TIMEOUT))
+            client.set_timeout(self._timeout)
             client.connect_async(Gio.UnixSocketAddress.new(path or SOCKET), None, self._connected)
 
         def _finish(self, reply):
@@ -942,11 +991,11 @@ if Nautilus is not None:
                 reply = None
             self._finish(reply)
 
-    def request_async(verb, body, on_reply, path=None):
+    def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
         """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
         for a daemon that did not answer, always from the main thread."""
         line = verb if body is None else f"{verb} {json.dumps(body)}"
-        _Request(line, on_reply).start(path)
+        _Request(line, on_reply, timeout).start(path)
 
     def dialog_parent():
         app = Gio.Application.get_default()
@@ -955,6 +1004,50 @@ if Nautilus is not None:
     def alert_dialog(message):
         # The C varargs constructor is unavailable through introspection.
         return Gtk.AlertDialog(message=message)
+
+    def browser_item(mounts, located):
+        """Open one item's page. The provider is only asked after the click."""
+        _file, label, relative, _is_dir = located[0]
+        mount = mounts.offline.get(label)
+        if (mount is None or mount["provider"] not in BROWSER_PROVIDERS
+                or not hasattr(Gtk, "AlertDialog") or "\0" in relative
+                or (relative and any(part in ("", ".", "..") for part in relative.split("/")))
+                or not mounts.opens_in_browser()):
+            return None
+        # The callbacks hold names only, never the object Files handed over.
+        body = dict(selection=dict(mount, label=label), path=relative)
+
+        def failed(code=None):
+            if code == "pending_upload":
+                message = _("This item has not been uploaded to the cloud yet. Try again after the upload.")
+            else:
+                message = _("Cirrove could not open this item in the browser.")
+            alert_dialog(message).show(dialog_parent())
+
+        def answered(reply):
+            if not isinstance(reply, dict) or reply.get("refusal") is not None:
+                failed(reply.get("code") if isinstance(reply, dict) else None)
+                return
+            if not trusted_browser_url(reply.get("url"), mount["provider"], reply.get("server")):
+                failed()
+                return
+            try:
+                opened = Gio.AppInfo.launch_default_for_uri(reply["url"], None)
+            except GLib.Error:
+                opened = False
+            if not opened:
+                failed()
+
+        def activate(_item):
+            if mounts.offline.get(label) != mount:
+                failed()
+                return
+            request_async("item-web-url", body, answered, timeout=BROWSER_TIMEOUT)
+
+        item = Nautilus.MenuItem(name="CirroveNautilus::open_in_browser",
+                                 label=_("Open in Browser"), icon=ICON)
+        item.connect("activate", activate)
+        return item
 
     def access_item(mounts, located):
         """One explicit inquiry. No provider lookup while building the menu."""
@@ -1467,6 +1560,9 @@ if Nautilus is not None:
             located = self._located(files)
             items = self._offline_items(located) if len(located) == len(files) else []
             if len(located) == len(files) == 1:
+                browser = browser_item(self._mounts, located)
+                if browser:
+                    items.append(browser)
                 access = access_item(self._mounts, located)
                 if access:
                     items.append(access)

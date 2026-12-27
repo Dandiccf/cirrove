@@ -287,6 +287,15 @@ shows what Cirrove keeps offline and offers to change it:
   selection or a folder background, recursive for folders. Un-keeping is
   offered only when every selected item is pinned in its own right: an
   inherited pin belongs to the folder above, which the user did not select.
+- **Open in Browser** for one selected file or folder in a OneDrive, Google
+  Drive, Nextcloud or Dropbox mount (development builds). It appears when
+  `capabilities` reports `item-web-url: 1`. The click sends `item-web-url` with
+  the mount identity and relative path. The service finds the item, which can
+  take one provider request, and answers within seven seconds. Files waits for
+  it without blocking and checks the scheme, the host and, for Nextcloud, the
+  configured server again before it starts the browser. No sharing link is
+  created. An item without a cloud identity yet, and every other refusal, opens
+  a dialog. The CLI equivalent is `cirrove open-in-browser PATH`.
 
 Files caches the mounts from `status` for five seconds and invalidates
 them on mount changes. It requests kind, pin coverage and resident bytes
@@ -321,9 +330,11 @@ Both file managers also offer **Keep current version offline** for a
 single directly pinned file when the current version is only temporarily
 cached. This sends one `pin-selected` request with the original mount
 identity. **Stop keeping offline** remains a separate choice.
+Dolphin offers **Open in Browser** on the same terms as Files, except for the
+top folder of a mount, and shows a refusal in its message bar.
 
 Dolphin’s plugin is provider-neutral: it locates the mounted account through
-`status`, asks `paths-selected`, sends `pin-selected` or `unpin-selected`, and follows `subscribe` for
+`status`, asks `paths-selected`, sends `pin-selected`, `unpin-selected` or `item-web-url`, and follows `subscribe` for
 changes. It therefore behaves the same for OneDrive and Google Drive. Dolphin
 does not yet have a Cirrove column or custom properties page. See the revised
 [ADR 0010](adr/0010-file-managers-and-dolphin.md).

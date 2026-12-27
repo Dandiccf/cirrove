@@ -417,6 +417,19 @@ pub trait ReadProvider: MetadataProvider {
         Ok(GroupGrant::default())
     }
 
+    /// Return a permission-preserving browser URL for `id` in `scope`, if supported.
+    /// Implementations must never create sharing links, change grants, or return
+    /// signed content-download URLs. Explicit user request only, never per entry
+    /// during a listing. Callers still validate the origin before opening it.
+    async fn item_web_url(
+        &self,
+        _scope: &Scope,
+        _id: &str,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        Ok(None)
+    }
+
     /// Resolve one selected native-document export archive, if supported. This
     /// may perform bounded content reads and semantic validation; never call it
     /// for menu rendering or while holding a journal/filesystem lock. None means

@@ -5,7 +5,8 @@ import argparse
 import json
 import os
 
-from cirrove_provider import Provider, describe, exchange, locate, pin_identity, pin_request, valid_path
+from cirrove_provider import (Provider, browser_identity, describe, exchange, launch_browser, locate,
+                              open_in_browser, pin_identity, pin_request, valid_path)
 
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
@@ -45,12 +46,26 @@ def details(state, language):
     return [["Cirrove availability", message]]
 
 
-def run(provider, command, path=None, language="en"):
+def run(provider, command, path=None, language="en", launch=launch_browser):
     if command == "poll":
-        eligible = any(pin_identity(account) for account in mounted_accounts(provider))
-        return {"actions": ["pin", "unpin"] if eligible else []}
+        accounts = mounted_accounts(provider)
+        actions = ["pin", "unpin"] if any(pin_identity(account) for account in accounts) else []
+        if provider.browser and any(browser_identity(account) for account in accounts):
+            actions.append("open-in-browser")
+        return {"actions": actions}
     if not valid_path(path):
         return [] if command == "details" else {"error": "Choose an item in a mounted Cirrove drive."}
+
+    if command == "open-in-browser":
+        # The daemon resolves the path, including names changed only locally.
+        accounts, _ = provider.mounts(fresh=True)
+        located = locate(accounts, path)
+        if not located:
+            return {"error": "Choose an item in a mounted Cirrove drive."}
+        if not provider.browser or not browser_identity(located[0]):
+            return {"error": "Cirrove cannot open items from this drive in the browser."}
+        failure = open_in_browser(provider.address, *located, launch=launch)
+        return {"error": failure} if failure else {"notice": "Opened in the browser."}
 
     entries = provider.states([path], fresh=True)
     if not entries:
@@ -79,7 +94,7 @@ def run(provider, command, path=None, language="en"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", default=socket_address())
-    parser.add_argument("command", choices=("poll", "details", "pin", "unpin"))
+    parser.add_argument("command", choices=("poll", "details", "pin", "unpin", "open-in-browser"))
     parser.add_argument("path", nargs="?")
     args = parser.parse_args()
     try:

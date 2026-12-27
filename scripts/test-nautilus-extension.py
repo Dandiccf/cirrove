@@ -35,6 +35,8 @@ def load():
     spec = importlib.util.spec_from_file_location("cirrove_nautilus", SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # A developer's own daemon may be running. Tests that need one bring theirs.
+    module.SOCKET = "/nonexistent/cirrove-test.sock"
     return module
 
 
@@ -49,6 +51,7 @@ class FakeDaemon:
         self.status = status
         self.states = states
         self.refuse = refuse
+        self.page = {}
         self.requests = []
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(self.path)
@@ -76,6 +79,10 @@ class FakeDaemon:
                     reply = {"refusal": "unknown control request"}
                 elif verb == "status":
                     reply = self.status
+                elif verb == "capabilities":
+                    reply = {"capabilities": {"item-web-url": 1}}
+                elif verb == "item-web-url":
+                    reply = self.page
                 elif verb == "item-access":
                     reply = dict(inquiry=json.loads(body), direct_role="read", writable_mount=False,
                                  folder_scope=dict(provider="onedrive", account="a", collection="shared"))
@@ -521,6 +528,68 @@ class ItemAccess(unittest.TestCase):
         dialog.set_cancel_button(0)
         self.assertEqual(dialog.get_default_button(), 0)
         self.assertEqual(dialog.get_cancel_button(), 0)
+
+    @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
+    def test_browser_action_is_for_one_supported_item(self):
+        from unittest.mock import Mock, patch
+
+        row = dict(mounted=True, label="work", provider="onedrive",
+                   mount_path="/m/work", account_id="a", drive_id="primary", root_id="root")
+        identity = dict(label="work", account="a", provider="onedrive", drive="primary", root="root", mount="/m/work")
+        page = dict(url="https://contoso.sharepoint.com/a%20b")
+        browser = "CirroveNautilus::open_in_browser"
+
+        def names(rows, paths=("team/Q1 ü%20.docx",), count=None, capability=1):
+            with patch.object(ext, "Nautilus") as nautilus, patch.object(ext, "Gtk"), \
+                    patch.object(ext, "_", lambda message: message), \
+                    patch.object(ext, "request", return_value=dict(capabilities={"item-web-url": capability})) as ask, \
+                    patch.object(ext, "request_async") as send:
+                menu = Mock()
+                menu._mounts = ext.Mounts()
+                menu._mounts.adopt(dict(accounts=rows))
+                files = [self.selected_file(path) for path in paths]
+                menu._located.return_value = [(file, "work", path, False) for file, path in zip(files, paths)]
+                menu._offline_items.return_value = []
+                menu._destroy_item.return_value = None
+                ext.CirroveExtension.get_file_items(menu, files + [Mock()] * ((count or len(files)) - len(files)))
+                send.assert_not_called()
+                return [call.kwargs["name"] for call in nautilus.MenuItem.call_args_list], ask.call_count
+
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
+            self.assertIn(browser, names([dict(row, provider=name)])[0], name)
+        self.assertIn(browser, names([row], paths=("",))[0])
+        for case in (dict(rows=[dict(row, provider="icloud")]), dict(rows=[dict(row, recovery_only=True)]),
+                     dict(rows=[row], paths=("a", "b")), dict(rows=[row], count=2)):
+            found, asked = names(**case)
+            self.assertNotIn(browser, found, case)
+            self.assertEqual(asked, 0, "only a selection that could use it costs a request")
+        self.assertNotIn(browser, names([row], capability=0)[0])
+
+        for changed in (False, True):
+            with self.subTest(changed=changed), patch.object(ext, "Nautilus"), patch.object(ext, "Gtk") as gtk, \
+                    patch.object(ext, "request", return_value=dict(capabilities={"item-web-url": 1})), \
+                    patch.object(ext.Gio.AppInfo, "launch_default_for_uri", return_value=True) as launch, \
+                    patch.object(ext, "request_async") as send:
+                mounts = ext.Mounts()
+                mounts.adopt(dict(accounts=[row]))
+                item = ext.browser_item(mounts, [(Mock(), "work", "team/Q1 ü%20.docx", False)])
+                if changed:
+                    mounts.adopt(dict(accounts=[dict(row, account_id="other")]))
+                item.connect.call_args.args[1](item)
+                if changed:
+                    send.assert_not_called()
+                    gtk.AlertDialog.assert_called_once()
+                    continue
+                verb, body, done = send.call_args.args
+                self.assertEqual((verb, body), ("item-web-url", dict(selection=identity, path="team/Q1 ü%20.docx")))
+                self.assertGreater(send.call_args.kwargs["timeout"], 7, "the daemon answers within seven seconds")
+                done(page)
+                launch.assert_called_once_with(page["url"], None)
+                gtk.AlertDialog.assert_not_called()
+                launch.return_value = False
+                done(page)
+                done(None)
+                self.assertEqual(gtk.AlertDialog.call_count, 2)
 
     @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
     def test_access_menu_only_reads_on_activation_and_rechecks_the_selection(self):
@@ -1916,6 +1985,35 @@ class LettingGo(unittest.TestCase):
             self.assertIn("Mount: Read-only", dialog.set_detail.call_args.args[0])
             self.assertEqual([r.split()[0] for r in self.daemon.requests], ["status", "item-access", "status"])
             self.assertIsNone(alive())
+
+    def test_opening_in_the_browser_releases_the_file_and_reports_the_reason(self):
+        from unittest.mock import patch
+
+        self.daemon.status["accounts"][0].update(provider="onedrive", account_id="a",
+                                                  drive_id="primary", root_id="root")
+        with patch.object(ext, "SOCKET", self.daemon.path), patch.object(ext, "Gtk") as gtk, \
+                patch.object(ext.Gio.AppInfo, "launch_default_for_uri", return_value=True) as launch:
+            mounts = ext.Mounts()
+            mounts.adopt(self.daemon.status)
+            for page, opened, words in (
+                    (dict(url="https://contoso.sharepoint.com/a%20b"), 1, None),
+                    (dict(refusal="private detail", code="pending_upload"), 0, "not been uploaded"),
+                    (dict(url="https://attacker.example.test/"), 0, "could not open")):
+                with self.subTest(page=page):
+                    self.daemon.page = page
+                    launch.reset_mock()
+                    gtk.reset_mock()
+                    held, alive = self._held()
+                    item = ext.browser_item(mounts, [(held, "work", "team", True)])
+                    item.activate()
+                    del item, held
+                    self._settle(lambda: launch.called or gtk.AlertDialog.called)
+                    self.assertIsNone(alive())
+                    self.assertEqual(launch.call_count, opened)
+                    if words:
+                        self.assertIn(words, gtk.AlertDialog.call_args.kwargs["message"])
+                        gtk.AlertDialog.return_value.show.assert_called_once()
+            self.assertEqual([r.split()[0] for r in self.daemon.requests], ["capabilities"] + ["item-web-url"] * 3)
 
     def test_an_answered_request_lets_go_of_what_its_callback_held(self):
         held, alive = self._held()

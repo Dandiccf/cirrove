@@ -22,11 +22,19 @@ class InstallError(ValueError):
     """An installer diagnostic with no account or socket details."""
 
 
-def manifest(mounts, address):
+def manifest(mounts, address, browser_mounts=()):
     # Folio v1 evaluates action scope in the manifest, not in the poll output.
     # Each activation also validates the selected path with the running daemon.
     command = ["/usr/bin/python3", "-B", "./cirrove-folio.py", "--socket", address]
-    under = sorted({path.rstrip("/") + "/" for path in mounts})
+    def inside(paths):
+        return sorted({path.rstrip("/") + "/" for path in paths})
+
+    under = inside(mounts)
+    # The poll withholds this action while the daemon cannot look up pages, so
+    # an updated daemon needs no new installation.
+    browser = [{"id": "open-in-browser", "label": "Open in Browser",
+                "command": [*command, "open-in-browser"],
+                "under": inside(browser_mounts), "single": True}] if browser_mounts else []
     return {"folio": 1,
             "poll": {"command": [*command, "poll"]},
             "details": {"command": [*command, "details"], "under": under},
@@ -35,6 +43,7 @@ def manifest(mounts, address):
                  "under": under, "single": True},
                 {"id": "unpin", "label": "Stop Keeping Offline", "command": [*command, "unpin"],
                  "under": under, "single": True},
+                *browser,
             ]}
 
 
@@ -78,7 +87,10 @@ def detected_mounts(address):
     folio_spec = importlib.util.spec_from_file_location("cirrove_folio", PLUGIN / "cirrove-folio.py")
     folio = importlib.util.module_from_spec(folio_spec)
     folio_spec.loader.exec_module(folio)
-    return [account["mount_path"] for account in folio.mounted_accounts(provider.Provider(address))]
+    accounts = folio.mounted_accounts(provider.Provider(address))
+    return ([account["mount_path"] for account in accounts],
+            [account["mount_path"] for account in accounts
+             if account.get("provider") in provider.BROWSER_PROVIDERS])
 
 
 def install(data_home, address, remove=False):
@@ -89,11 +101,11 @@ def install(data_home, address, remove=False):
         return
     contents = {}
     if not remove:
-        mounts = detected_mounts(address)
+        mounts, browser_mounts = detected_mounts(address)
         if not mounts:
             raise InstallError("No mounted accounts found on a daemon with cached file status.")
         contents = {name: source.read_bytes() for name, source in ASSETS.items()}
-        contents["manifest.json"] = (json.dumps(manifest(mounts, address), indent=2) + "\n").encode()
+        contents["manifest.json"] = (json.dumps(manifest(mounts, address, browser_mounts), indent=2) + "\n").encode()
         contents[MARKER] = (json.dumps({name: digest(data) for name, data in contents.items()}) + "\n").encode()
     for directory in (data_home, data_home / "folio", target.parent, target):
         if directory.exists() or directory.is_symlink():

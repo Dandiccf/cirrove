@@ -29,6 +29,8 @@ class Daemon:
         self.rows = {}
         self.requests = []
         self.capable = True
+        self.browser = False
+        self.page = {"url": "https://contoso.sharepoint.com/a%20b"}
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(self.path)
         self.server.listen()
@@ -49,8 +51,12 @@ class Daemon:
                 self.requests.append((verb, body))
                 if verb == "capabilities":
                     reply = {"capabilities": {"paths-cached-selected": 1} if self.capable else {"paths-cached": 1}}
+                    if self.browser:
+                        reply["capabilities"]["item-web-url"] = 1
                 elif verb == "status":
                     reply = {"protocol_version": 1, "accounts": self.accounts}
+                elif verb == "item-web-url":
+                    reply = self.page
                 elif verb == "paths-cached-selected":
                     reply = {"states": [dict(self.rows.get(p, {"refusal": "missing"}), path=p) for p in body["paths"]]}
                 else:
@@ -66,7 +72,9 @@ class Protocol(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.daemon = Daemon(Path(self.temp.name) / "socket")
         self.emitted = []
+        self.opened = []
         self.client = provider.Provider(self.daemon.path, self.emitted.append)
+        self.client.launch = lambda url: self.opened.append(url) or True
         self.daemon.rows = {"file": self.state(), "folder": self.state(kind="folder"), "": self.state(kind="folder")}
     def tearDown(self):
         self.daemon.close()
@@ -172,6 +180,68 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.ids(paths=[f"/cloud/{i}" for i in range(201)]),[])
         self.client.address += "-missing"
         self.assertEqual(self.ids(),[])
+    def test_one_supported_item_opens_its_verified_page(self):
+        self.assertNotIn("open_in_browser", self.ids(), "the daemon does not advertise the lookup")
+        self.daemon.browser = True
+        self.assertNotIn("open_in_browser", self.ids(paths=["/cloud/file", "/cloud/folder"]))
+        self.assertNotIn("open_in_browser", self.ids(paths=["/cloud/file", "/home/other"]))
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud"):
+            self.daemon.accounts[0]["provider"] = name
+            self.assertEqual("open_in_browser" in self.ids(), name != "icloud", name)
+        self.daemon.accounts[0]["provider"] = "onedrive"
+        self.assertIn("open_in_browser", self.ids(paths=["/cloud"]))
+        self.assertFalse(any(verb == "item-web-url" for verb, _ in self.daemon.requests), "a menu asks no provider")
+        reply = self.ask("activate", action="open_in_browser")
+        self.assertEqual(reply["message"], "Opened in the browser.")
+        self.assertEqual(self.opened, [self.daemon.page["url"]])
+        self.assertEqual(self.daemon.requests[-1], ("item-web-url", {"path": "file", "selection": {
+            "label": "Cloud", "account": "one", "provider": "onedrive", "drive": "drive",
+            "root": "root", "mount": "/cloud"}}))
+        for page, message in (
+                ({"refusal": "private detail", "code": "pending_upload"}, provider.PENDING_UPLOAD),
+                ({"refusal": "private detail", "code": "not_found"}, provider.NOT_OPENED),
+                ({"url": "https://attacker.example.test/a"}, provider.NOT_OPENED), ({}, provider.NOT_OPENED)):
+            self.daemon.page = page
+            self.assertEqual(self.ask("activate", action="open_in_browser")["message"], message)
+        self.assertEqual(len(self.opened), 1)
+        self.daemon.accounts[0]["recovery_only"] = True
+        self.assertNotIn("open_in_browser", self.ids())
+    def test_only_the_providers_own_pages_are_trusted(self):
+        nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
+        cloud = "https://cloud.example.test/base/"
+        trusted = [("onedrive", "https://contoso.sharepoint.com/a%20b?web=1", None), ("onedrive", "https://1drv.ms/f/a", None),
+                   ("onedrive", "https://onedrive.live.com/?id=1", None), ("googledrive", "https://drive.google.com/open?id=a", None),
+                   ("googledrive", "https://docs.google.com/document/d/a", None), ("dropbox", "https://www.dropbox.com/home/a", None),
+                   ("nextcloud", cloud + "f/42", cloud), ("nextcloud", "https://localhost:8443/f/42", "https://localhost:8443/")]
+        refused = [("onedrive", value, None) for value in (
+            None, 7, "", "http://contoso.sharepoint.com/a", "https://user@contoso.sharepoint.com/a",
+            "https://contoso.sharepoint.com:8443/a", "https://contoso.sharepoint.com.attacker.example.test/a",
+            "https://attacker.example.test/contoso.sharepoint.com/", "https://attacker.example.test?.sharepoint.com/a",
+            "https://attacker.example.test#.sharepoint.com/a", "https://attacker.example.test\\.sharepoint.com/a",
+            "https://.sharepoint.com/a", "https://sharepoint.com/a", "https://contoso.sharepoint.com",
+            "https://contoso.sharepoint.com/a b", "https://contoso.sharepoint.com/a\n", "file:///etc/passwd",
+            "javascript:alert(1)", "https://contoso.sharepoint.com/" + "a" * 2048)]
+        refused += [("googledrive", "https://contoso.sharepoint.com/a", None), ("dropbox", "https://dropbox.com.example.test/a", None),
+                    ("icloud", "https://www.icloud.com/a", None), ("nextcloud", cloud + "f/42", None),
+                    ("nextcloud", cloud + "../f/42", cloud), ("nextcloud", cloud + "%2E%2e/f/42", cloud),
+                    ("nextcloud", "https://cloud.example.test/based/f/42", cloud), ("nextcloud", "http://a.test/f/1", "http://a.test/"),
+                    ("nextcloud", "https://cloud.example.test/base.evil/", "https://cloud.example.test/base")]
+        for module in (provider, nautilus):
+            for name, url, server in trusted:
+                self.assertTrue(module.trusted_browser_url(url, name, server), (module.__name__, name, url))
+            for name, url, server in refused:
+                self.assertFalse(module.trusted_browser_url(url, name, server), (module.__name__, name, url))
+    def test_the_launcher_falls_back_and_never_uses_a_shell(self):
+        seen = Path(self.temp.name) / "seen"
+        for name, code in (("gio", 1), ("xdg-open", 0)):
+            tool = Path(self.temp.name) / name
+            tool.write_text(f'#!/bin/sh\nprintf "%s|" {name} "$@" >> "{seen}"\nexit {code}\n')
+            tool.chmod(0o755)
+        with patch.dict(os.environ, PATH=self.temp.name):
+            self.assertTrue(provider.launch_browser("https://a.test/$(id)"))
+            (Path(self.temp.name) / "xdg-open").unlink()
+            self.assertFalse(provider.launch_browser("https://a.test/b"))
+        self.assertEqual(seen.read_text(), "gio|open|https://a.test/$(id)|xdg-open|https://a.test/$(id)|gio|open|https://a.test/b|")
     def test_unsupported_pin_keeps_availability_and_no_pin_action(self):
         self.daemon.rows["file"]["can_pin"] = False
         self.assertEqual(self.ids(),["availability"])

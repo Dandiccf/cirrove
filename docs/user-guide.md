@@ -283,6 +283,29 @@ adds the same badges and right-click offline action; the column and properties
 section remain specific to Files. Everything is also in the Cirrove window and
 the `cirrove` command, described below.
 
+**Opening an item in the browser (development builds).** Right-click one file
+or folder in Files, Dolphin, Folio or Strata and choose **Open in Browser**.
+In a terminal, name the item by its path:
+
+```sh
+cirrove open-in-browser ~/Cloud/Work/Documents/report.docx
+cirrove open-in-browser --print-only ~/Cloud/Work/Documents/report.docx
+```
+
+The second command prints the address without opening it. Cirrove looks up the
+item in the connected account, so this also works in linked libraries and after
+you rename or move something. It opens the item's own page. It does not create
+a sharing link or change who has access, and the browser may ask you to sign in.
+Folio and Strata need their Cirrove integration.
+
+- An item that has not reached the cloud has no page yet. Cirrove says so; try
+  again after the upload.
+- OneDrive needs a connection and a valid sign-in for each lookup.
+- Nextcloud uses the server's short `/f/` address. A server without rewritten
+  addresses may answer that the page does not exist.
+- The Dropbox lookup is not available yet, and the action reports that it could
+  not open the item. iCloud Drive does not offer the action.
+
 **OneNote notebooks are read-only.** A notebook is a folder in OneDrive, and
 what is inside it are section files that only OneNote knows how to write. You
 can open the folder, read the sections and copy them out. Changing anything

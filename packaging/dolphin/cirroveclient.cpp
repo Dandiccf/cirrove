@@ -212,6 +212,66 @@ QJsonObject pinBody(QJsonObject identity, const QString &relative,
   return identity;
 }
 
+bool opensInBrowser(const QString &provider) {
+  return provider == QLatin1String("onedrive") ||
+         provider == QLatin1String("googledrive") ||
+         provider == QLatin1String("nextcloud") ||
+         provider == QLatin1String("dropbox");
+}
+
+std::optional<QUrl> trustedBrowserUrl(const QString &raw,
+                                      const QString &provider,
+                                      const QString &server) {
+  // Compared as text on purpose: the daemon sends a normalized address, so
+  // anything QUrl would have to repair is refused instead.
+  const QLatin1String https("https://");
+  const auto plain = [&](const QString &value) {
+    return value.size() <= 2048 && value.startsWith(https) &&
+           std::all_of(value.cbegin(), value.cend(), [](QChar c) {
+             return c > QLatin1Char(' ') && c < QChar(0x7f) &&
+                    !QStringLiteral("\\\"<>").contains(c);
+           });
+  };
+  if (!plain(raw)) {
+    return std::nullopt;
+  }
+  const auto slash = raw.indexOf(QLatin1Char('/'), https.size());
+  if (slash <= https.size()) {
+    return std::nullopt;
+  }
+  const auto host = raw.mid(https.size(), slash - https.size());
+  bool trusted = false;
+  if (provider == QLatin1String("nextcloud")) {
+    auto path = raw.mid(slash + 1).toLower();
+    path = path.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('#'), 0, 0);
+    path.replace(QLatin1String("%2e"), QLatin1String("."));
+    const auto steps = path.split(QLatin1Char('/'));
+    trusted = plain(server) && server.endsWith(QLatin1Char('/')) &&
+              raw.startsWith(server) && !steps.contains(QLatin1String(".")) &&
+              !steps.contains(QLatin1String(".."));
+  } else if (provider == QLatin1String("onedrive")) {
+    trusted = host == QLatin1String("onedrive.live.com") ||
+              host == QLatin1String("1drv.ms");
+    for (const auto *domain :
+         {".onedrive.live.com", ".sharepoint.com", ".sharepoint-df.com"}) {
+      trusted |= host.endsWith(QLatin1String(domain)) &&
+                 !host.startsWith(QLatin1Char('.'));
+    }
+  } else if (provider == QLatin1String("googledrive")) {
+    trusted = host == QLatin1String("drive.google.com") ||
+              host == QLatin1String("docs.google.com");
+  } else if (provider == QLatin1String("dropbox")) {
+    trusted = host == QLatin1String("www.dropbox.com");
+  }
+  const QUrl url(raw, QUrl::StrictMode);
+  if (!trusted || !url.isValid() || url.scheme() != QLatin1String("https") ||
+      !url.userInfo().isEmpty() || url.host().isEmpty() ||
+      url.authority() != host) {
+    return std::nullopt;
+  }
+  return url;
+}
+
 std::optional<QJsonObject> requestSync(const QString &verb,
                                        const QJsonObject &body, int timeoutMs) {
   QLocalSocket socket;
