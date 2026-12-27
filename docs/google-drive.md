@@ -467,6 +467,8 @@ detects the missing guard; it does not establish Google's live consistency.
 cargo test -p cirrove-auth -p cirrove-googledrive --locked
 cargo test -p cirrove-service --test google_drive --locked
 cargo test -p cirrove-service --test google_drive --locked real_ -- --ignored --test-threads=1
+cargo test -p cirrove-service --test google_slides_and_folders --locked
+cargo test -p cirrove-service --test google_slides_and_folders --locked real_ -- --ignored --test-threads=1
 scripts/check.sh
 ```
 
@@ -479,8 +481,9 @@ Temporary test files used a short directory on `/home` (btrfs). An earlier
 attempt with the full nested worktree path exceeded Unix socket path limits;
 that environment failure is not counted as provider evidence.
 
-The `google_drive` target includes the Slides and folder relocation scenarios
-so that `scripts/check.sh` and CI run them. These are correctness
+The standalone `google_slides_and_folders` target covers the Slides export
+packages and mounted folder relocation scenarios, and both `scripts/check.sh`
+and CI run it alongside `google_drive`. These are correctness
 scenarios, not memory or latency measurements and not evidence of live Google
 reliability. Broader live acceptance still needs independent byte comparison,
 token refresh, external changes and offline/restart checks with evidence recorded

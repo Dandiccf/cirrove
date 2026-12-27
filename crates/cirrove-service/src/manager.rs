@@ -1675,8 +1675,10 @@ impl Manager {
         let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
         let reply = crate::browser_url::item_url(&engine, &scope, &node).await?;
 
-        // Resolution and the lookup both wait on the network. Do not answer for
-        // a mount or a local/indexed name that has since been given to something else.
+        // Resolution and the lookup both wait on the network. Re-resolve from
+        // local/indexed metadata: a vanished or newly pending path reports its
+        // typed refusal (`NotFound`, `PendingUpload`, `Unavailable`), while a
+        // mount swap or reassignment to another item reports `MountChanged`.
         let current = self.browser_mount(request).await?;
         let same_mode = match self.writers.read().await.get(&engine.account.id) {
             Some(control) => writer.is_some() && control.belongs_to(&engine),

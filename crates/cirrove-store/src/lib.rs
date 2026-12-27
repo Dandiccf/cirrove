@@ -973,6 +973,29 @@ impl Store {
         tx.commit()?;
         Ok(node)
     }
+    /// Fetch all cached entries in `(scope, parent)` that match `name`, plus
+    /// any sparse `extra_ids` bound by a writable overlay, within one read
+    /// transaction and without decoding unrelated directory siblings.
+    pub fn children_for_overlay(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        extra_ids: &[String],
+        require_snapshot: bool,
+    ) -> Result<Option<Vec<Node>>> {
+        let tx = self.db.unchecked_transaction()?;
+        let nodes = directories::children_for_overlay_on(
+            &tx,
+            scope,
+            parent,
+            name,
+            extra_ids,
+            require_snapshot,
+        )?;
+        tx.commit()?;
+        Ok(nodes)
+    }
     /// Consume a known directory through a fallible iterator in one consistent
     /// read transaction. Unknown directories return None without calling consume.
     /// The callback must finish local blocking work promptly; never retain this

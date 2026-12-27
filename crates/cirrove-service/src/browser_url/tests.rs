@@ -955,8 +955,20 @@ async fn restarted_mounts_resolve_cached_google_exports_without_refreshing_or_ex
 async fn pending_atomic_editor_replacement_refuses_temporary_id_until_confirmed() {
     let temp = file("temp-cloud-id", "root", ".report.swp");
     let victim = file("report-cloud-id", "root", "Report.txt");
+    let mut shortcut = node(
+        "report-link",
+        Some("root"),
+        "ReportLink",
+        NodeKind::Shortcut,
+    );
+    shortcut.target = Some(Box::new(RemoteRef {
+        collection: "drive".into(),
+        item: "report-cloud-id".into(),
+        kind: Some(NodeKind::File),
+    }));
     let f = Fixture::new("onedrive").await;
-    f.list("drive", "root", &[temp.clone(), victim.clone()]);
+    f.list("drive", "root", &[temp.clone(), victim.clone(), shortcut]);
+    f.remote("drive", victim.clone());
     f.page(
         "drive",
         "temp-cloud-id",
@@ -994,6 +1006,7 @@ async fn pending_atomic_editor_replacement_refuses_temporary_id_until_confirmed(
         Some(Refusal::PendingUpload),
         "pending editor replacement exposed temporary cloud ID"
     );
+    assert_eq!(f.ask("ReportLink").await.code, Some(Refusal::PendingUpload));
     assert_eq!(f.asked(), [], "temporary cloud ID must not be queried");
 
     let operation = {
@@ -1006,6 +1019,26 @@ async fn pending_atomic_editor_replacement_refuses_temporary_id_until_confirmed(
             .unwrap();
         record.id
     };
+    // Before `TransferWorker` finishes checkpoint cleanup and calls
+    // `refresh_operation`, the in-memory projection still lags behind the
+    // journal receipt. Browser resolution must never query `temp-cloud-id`.
+    let before_refresh = f.ask("Report.txt").await;
+    assert_ne!(
+        before_refresh.url.as_deref(),
+        Some("https://contoso.sharepoint.com/temp"),
+        "acknowledged replacement queried obsolete temporary cloud ID before projection refresh"
+    );
+    assert_eq!(
+        before_refresh.url.as_deref(),
+        Some("https://contoso.sharepoint.com/report")
+    );
+    assert_eq!(f.asked(), [key("drive", "report-cloud-id")]);
+    assert_eq!(
+        f.url("ReportLink").await,
+        "https://contoso.sharepoint.com/report"
+    );
+    assert_eq!(f.asked(), [key("drive", "report-cloud-id")]);
+
     f.writer
         .as_ref()
         .unwrap()
@@ -1048,4 +1081,99 @@ async fn provider_metadata_refresh_reassigning_name_during_lookup_withdraws_the_
             "metadata refresh during lookup returned stale item-a page (writable={writable})"
         );
     }
+}
+
+#[tokio::test]
+async fn provider_metadata_refresh_removing_name_during_lookup_reports_not_found() {
+    for writable in [false, true] {
+        let f = Fixture::new("onedrive").await;
+        f.list("drive", "root", &[file("item-a", "root", "Report.txt")]);
+        f.page("drive", "item-a", "https://contoso.sharepoint.com/a");
+        let release = Arc::new(tokio::sync::Notify::new());
+        *f.provider.release.lock().unwrap() = Some(release.clone());
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        let request = serde_json::to_string(&f.request("Report.txt")).unwrap();
+        let manager = f.manager.clone();
+        let asking = tokio::spawn(async move { handle(&request, manager.as_deref()).await });
+        f.provider.entered.notified().await;
+        f.list("drive", "root", &[]);
+        release.notify_one();
+        let reply = asking.await.unwrap();
+        assert_eq!(
+            reply.code,
+            Some(Refusal::NotFound),
+            "disappearing selection during lookup must report NotFound (writable={writable})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn writable_oversized_directory_supports_browser_lookup_and_detects_reassignment() {
+    let mut entries: Vec<Node> = (0..10_000)
+        .map(|i| file(&format!("item-{i:05}"), "root", &format!("file-{i:05}.txt")))
+        .collect();
+    let hidden = entries[0].clone();
+    entries.push(file("report-a", "root", "Report.txt"));
+
+    let f = Fixture::new("onedrive").await;
+    f.list("drive", "root", &entries);
+    f.page(
+        "drive",
+        "report-a",
+        "https://contoso.sharepoint.com/report-a",
+    );
+    f.page(
+        "drive",
+        "report-b",
+        "https://contoso.sharepoint.com/report-b",
+    );
+    f.page(
+        "drive",
+        "item-00000",
+        "https://contoso.sharepoint.com/renamed",
+    );
+    let f = f
+        .writable(move |journal, scope| {
+            let observed = journal.observe_namespace_file(scope, hidden).unwrap();
+            journal
+                .relocate_namespace_item(
+                    observed.id,
+                    observed.revision,
+                    "root".into(),
+                    "Renamed.txt".into(),
+                )
+                .unwrap();
+        })
+        .await;
+
+    assert_eq!(
+        f.url("Report.txt").await,
+        "https://contoso.sharepoint.com/report-a"
+    );
+    assert_eq!(f.asked(), [key("drive", "report-a")]);
+    assert_eq!(
+        f.url("Renamed.txt").await,
+        "https://contoso.sharepoint.com/renamed"
+    );
+    assert_eq!(f.asked(), [key("drive", "item-00000")]);
+    assert_eq!(f.ask("file-00000.txt").await.code, Some(Refusal::NotFound));
+
+    // Concurrent reassignment inside the 10,001-entry directory must still be caught.
+    let _ = tokio::time::timeout(Duration::ZERO, f.provider.entered.notified()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    *f.provider.release.lock().unwrap() = Some(release.clone());
+    let request = serde_json::to_string(&f.request("Report.txt")).unwrap();
+    let manager = f.manager.clone();
+    let asking = tokio::spawn(async move { handle(&request, manager.as_deref()).await });
+    f.provider.entered.notified().await;
+    let mut reassigned = entries;
+    *reassigned.last_mut().unwrap() = file("report-b", "root", "Report.txt");
+    f.list("drive", "root", &reassigned);
+    release.notify_one();
+    let reply = asking.await.unwrap();
+    assert_eq!(reply.code, Some(Refusal::MountChanged));
 }

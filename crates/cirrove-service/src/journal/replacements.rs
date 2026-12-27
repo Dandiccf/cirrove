@@ -296,6 +296,72 @@ impl UploadJournal {
         )?)
     }
 
+    /// Resolve replacement status and confirmed provider identities from one
+    /// coherent journal snapshot so an acknowledged replacement never exposes
+    /// its retired temporary cloud ID before the in-memory projection refreshes.
+    pub(crate) fn browser_remote_identity(
+        &self,
+        scope: &Scope,
+        item: &str,
+        parent: Option<&str>,
+        remote_coordinates: bool,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let object = if remote_coordinates {
+            self.namespace_by_remote(scope, item)?
+        } else {
+            self.namespace_by_local(scope, item)?
+        };
+        let resolved_item = match object {
+            Some(object) => {
+                if object.unlinked {
+                    if remote_coordinates {
+                        let victim_pending: bool = self.db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM file_replacements WHERE victim=?1
+                                AND json_extract(body,'$.remote_applied')=0
+                                AND json_extract(body,'$.rescued_as') IS NULL)",
+                            [object.id.to_string()],
+                            |row| row.get(0),
+                        )?;
+                        if victim_pending {
+                            return Ok(None);
+                        }
+                    }
+                    return Err(JournalError::Missing);
+                }
+                let pending: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM file_replacements WHERE source=?1
+                        AND json_extract(body,'$.remote_applied')=0
+                        AND json_extract(body,'$.rescued_as') IS NULL)",
+                    [object.id.to_string()],
+                    |row| row.get(0),
+                )?;
+                if pending || !object.remote_owned {
+                    return Ok(None);
+                }
+                match object.remote {
+                    Some(remote) => remote.id,
+                    None => return Ok(None),
+                }
+            }
+            None => item.to_owned(),
+        };
+        let resolved_parent = match parent {
+            Some(parent_id) if !remote_coordinates => {
+                match self.namespace_by_local(scope, parent_id)? {
+                    Some(folder) => folder
+                        .remote
+                        .filter(|_| folder.remote_owned && !folder.unlinked)
+                        .map(|remote| remote.id)
+                        .or_else(|| Some(parent_id.to_owned())),
+                    None => Some(parent_id.to_owned()),
+                }
+            }
+            Some(parent_id) => Some(parent_id.to_owned()),
+            None => None,
+        };
+        Ok(Some((resolved_item, resolved_parent)))
+    }
+
     pub fn replacement(&self, id: Uuid) -> Result<ReplacementRecord> {
         load(&self.db, id)
     }

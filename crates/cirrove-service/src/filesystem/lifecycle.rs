@@ -52,6 +52,7 @@ enum VisiblePathLookup {
     Cached,
     Normal,
     Browser,
+    BrowserCached,
     Pin,
     Unpin,
 }
@@ -221,34 +222,41 @@ impl WriteControl {
         path: &str,
         cached: bool,
     ) -> std::io::Result<Option<(Scope, Node)>> {
+        self.writer
+            .refresh_projection()
+            .await
+            .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
         let lookup = if cached {
-            VisiblePathLookup::Cached
+            VisiblePathLookup::BrowserCached
         } else {
             VisiblePathLookup::Browser
         };
-        let (scope, mut node) = self.resolve_path(engine, path, lookup, None).await?;
-        if self
+        let mut remote_coordinates = false;
+        let (scope, mut node) = self
+            .resolve_path_with_origin(engine, path, lookup, None, &mut remote_coordinates)
+            .await?;
+        match self
             .writer
-            .pin_binding_pending(scope.clone(), node.id.clone())
+            .browser_remote_identity(
+                scope.clone(),
+                node.id.clone(),
+                node.parent_id.clone(),
+                remote_coordinates,
+            )
             .await
-            .map_err(|_| std::io::Error::other("could not check replacement status"))?
         {
-            return Ok(None);
+            Ok(None) => Ok(None),
+            Ok(Some((id, parent))) => {
+                node.id = id;
+                node.parent_id = parent;
+                Ok(Some((scope, node)))
+            }
+            Err(Errno::ENOENT) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "remote item not found",
+            )),
+            Err(error) => Err(std::io::Error::from_raw_os_error(error.code())),
         }
-        // Resolution already follows a confirmed binding. Ask once more: an
-        // upload can finish in between, and its local ID must not be sent out.
-        match self.writer.provider_identity(&scope, &node.id) {
-            Ok(None) => {}
-            Ok(Some(None)) => return Ok(None),
-            Ok(Some(Some(id))) => node.id = id,
-            Err(error) => return Err(std::io::Error::from_raw_os_error(error.code())),
-        }
-        if let Some(parent) = &mut node.parent_id
-            && let Ok(Some(Some(id))) = self.writer.provider_identity(&scope, parent)
-        {
-            *parent = id;
-        }
-        Ok(Some((scope, node)))
     }
 
     pub(crate) async fn resolve_unpin_path(
@@ -274,9 +282,25 @@ impl WriteControl {
         engine: &Arc<Engine>,
         path: &str,
         lookup: VisiblePathLookup,
-        mut links: Option<&mut crate::item_access::ShortcutRoute>,
+        links: Option<&mut crate::item_access::ShortcutRoute>,
     ) -> std::io::Result<(Scope, Node)> {
-        let cached = lookup == VisiblePathLookup::Cached;
+        let mut remote_coordinates = false;
+        self.resolve_path_with_origin(engine, path, lookup, links, &mut remote_coordinates)
+            .await
+    }
+
+    async fn resolve_path_with_origin(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        lookup: VisiblePathLookup,
+        mut links: Option<&mut crate::item_access::ShortcutRoute>,
+        remote_coordinates: &mut bool,
+    ) -> std::io::Result<(Scope, Node)> {
+        let cached = matches!(
+            lookup,
+            VisiblePathLookup::Cached | VisiblePathLookup::BrowserCached
+        );
         if cached
             && (path.len() > 16384
                 || path.starts_with('/')
@@ -321,46 +345,91 @@ impl WriteControl {
                 .writer
                 .directory_identity(&scope, &parent)
                 .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
-            let children = match provider_parent {
-                Some(provider_parent) => {
-                    if lookup == VisiblePathLookup::Browser && in_package {
-                        engine
-                            .browser_children(&scope, &provider_parent, true)
-                            .await
-                            .map_err(|err| {
-                                if err
-                                    .downcast_ref::<std::io::Error>()
-                                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
-                                {
-                                    std::io::Error::new(
-                                        std::io::ErrorKind::NotFound,
-                                        "generated export is not cached",
-                                    )
-                                } else {
-                                    unavailable(err)
-                                }
-                            })?
-                    } else {
-                        engine
-                            .status_children(&scope, &provider_parent, cached)
-                            .await
-                            .map_err(unavailable)?
+            node = if matches!(
+                lookup,
+                VisiblePathLookup::Browser | VisiblePathLookup::BrowserCached
+            ) {
+                let candidates = match provider_parent {
+                    Some(provider_parent) => {
+                        if lookup == VisiblePathLookup::BrowserCached {
+                            let extra_ids = self
+                                .writer
+                                .overlay_remote_ids(&scope)
+                                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+                            engine
+                                .cached_overlay_children(&scope, &provider_parent, name, extra_ids)
+                                .await
+                                .map_err(unavailable)?
+                        } else if in_package {
+                            engine
+                                .browser_children(&scope, &provider_parent, true)
+                                .await
+                                .map_err(|err| {
+                                    if err
+                                        .downcast_ref::<std::io::Error>()
+                                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                                    {
+                                        std::io::Error::new(
+                                            std::io::ErrorKind::NotFound,
+                                            "generated export is not cached",
+                                        )
+                                    } else {
+                                        unavailable(err)
+                                    }
+                                })?
+                        } else {
+                            let extra_ids = self
+                                .writer
+                                .overlay_remote_ids(&scope)
+                                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+                            match engine
+                                .try_cached_overlay_children(
+                                    &scope,
+                                    &provider_parent,
+                                    name,
+                                    extra_ids,
+                                    engine.provider.unknown_directories_require_fetch(),
+                                )
+                                .await
+                                .map_err(unavailable)?
+                            {
+                                Some(candidates) => candidates,
+                                None => engine
+                                    .status_children(&scope, &provider_parent, false)
+                                    .await
+                                    .map_err(unavailable)?,
+                            }
+                        }
                     }
-                }
-                None => Vec::new(),
+                    None => Vec::new(),
+                };
+                self.writer
+                    .overlay_child(&scope, &parent, name, candidates)
+                    .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    .ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
+                    })?
+            } else {
+                let children = match provider_parent {
+                    Some(provider_parent) => engine
+                        .status_children(&scope, &provider_parent, cached)
+                        .await
+                        .map_err(unavailable)?,
+                    None => Vec::new(),
+                };
+                self.writer
+                    .overlay(&scope, &parent, children)
+                    .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    .into_iter()
+                    .find(|child| child.name == name)
+                    .ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
+                    })?
             };
-            node = self
-                .writer
-                .overlay(&scope, &parent, children)
-                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
-                .into_iter()
-                .find(|child| child.name == name)
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
-                })?;
             in_package |= node.package;
         }
         if let Some(target) = node.target.clone() {
+            *remote_coordinates = true;
             crate::engine::check_shortcut(&parents, &target)?;
             if let Some(route) = &mut links {
                 route.selected = true;
@@ -394,7 +463,10 @@ impl WriteControl {
                     .await
                     .map_err(unavailable)?;
             }
-        } else if let Some(item) = self
+        } else if !matches!(
+            lookup,
+            VisiblePathLookup::Browser | VisiblePathLookup::BrowserCached
+        ) && let Some(item) = self
             .writer
             .remote_identity(&scope, &node.id)
             .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?

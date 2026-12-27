@@ -47,6 +47,44 @@ impl Engine {
         .await?
     }
 
+    pub(crate) async fn try_cached_overlay_children(
+        self: &Arc<Self>,
+        scope: &Scope,
+        id: &str,
+        name: &str,
+        extra_ids: Vec<String>,
+        require_snapshot: bool,
+    ) -> Result<Option<Vec<Node>>> {
+        self.check_scope(scope)?;
+        let (db, s, p, n) = (
+            self.db.clone(),
+            scope.clone(),
+            id.to_owned(),
+            name.to_owned(),
+        );
+        let nodes = tokio::task::spawn_blocking(move || -> Result<Option<Vec<Node>>> {
+            let store = Store::open(db)?;
+            Ok(store.children_for_overlay(&s, &p, &n, &extra_ids, require_snapshot)?)
+        })
+        .await??;
+        if nodes.is_some() {
+            self.activity.touch(scope, id);
+        }
+        Ok(nodes)
+    }
+
+    pub(crate) async fn cached_overlay_children(
+        self: &Arc<Self>,
+        scope: &Scope,
+        id: &str,
+        name: &str,
+        extra_ids: Vec<String>,
+    ) -> Result<Vec<Node>> {
+        self.try_cached_overlay_children(scope, id, name, extra_ids, false)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("metadata is not indexed"))
+    }
+
     pub(crate) async fn cached_path_states(
         self: &Arc<Self>,
         paths: &[String],
@@ -145,10 +183,47 @@ impl Engine {
         );
         tokio::task::spawn_blocking(move || -> Result<(Scope, Node)> {
             let store = Store::open(db)?;
-            cached_resolve(&store, scope, &root, &path)
+            cached_browser_resolve(&store, scope, &root, &path)
         })
         .await?
     }
+}
+fn cached_browser_resolve(
+    store: &Store,
+    mut scope: Scope,
+    root: &str,
+    path: &str,
+) -> Result<(Scope, Node)> {
+    anyhow::ensure!(
+        path.len() <= 16384
+            && !path.starts_with('/')
+            && path.split('/').count() <= 128
+            && !path.split('/').any(|p| matches!(p, "." | "..")),
+        "invalid path"
+    );
+    let unindexed = || anyhow::anyhow!("metadata is not indexed");
+    let mut node = store.node(&scope, root)?.ok_or_else(unindexed)?;
+    let mut parents = Vec::new();
+    for name in path.split('/').filter(|s| !s.is_empty()) {
+        if let Some(target) = &node.target {
+            crate::engine::check_shortcut(&parents, target)?;
+            scope.collection = target.collection.clone();
+            node = store.node(&scope, &target.item)?.ok_or_else(unindexed)?;
+            crate::engine::check_link_target(&node)?;
+        }
+        crate::engine::remember_parent(&mut parents, &scope, &node);
+        node = store
+            .child(&scope, &node.id, name)?
+            .ok_or_else(unindexed)?
+            .ok_or(ProviderError::NotFound)?;
+    }
+    if let Some(target) = &node.target {
+        crate::engine::check_shortcut(&parents, target)?;
+        scope.collection = target.collection.clone();
+        node = store.node(&scope, &target.item)?.ok_or_else(unindexed)?;
+        crate::engine::check_link_target(&node)?;
+    }
+    Ok((scope, node))
 }
 fn cached_resolve(
     store: &Store,

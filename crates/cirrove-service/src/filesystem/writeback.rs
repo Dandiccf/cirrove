@@ -417,8 +417,26 @@ impl Writeback {
     }
 
     pub(super) async fn pin_binding_pending(&self, scope: Scope, item: String) -> Result<bool> {
-        self.local(move |j| j.pin_binding_pending(&scope, &item))
-            .await
+        let projection = self.projection.clone();
+        self.local(move |j| {
+            let _ = Self::publish_locked(j, &projection);
+            j.pin_binding_pending(&scope, &item)
+        })
+        .await
+    }
+    pub(super) async fn browser_remote_identity(
+        &self,
+        scope: Scope,
+        item: String,
+        parent: Option<String>,
+        remote_coordinates: bool,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let projection = self.projection.clone();
+        self.local(move |j| {
+            let _ = Self::publish_locked(j, &projection);
+            j.browser_remote_identity(&scope, &item, parent.as_deref(), remote_coordinates)
+        })
+        .await
     }
     pub(super) async fn pending_item_changes(&self, scope: Scope, item: String) -> Result<bool> {
         self.local(move |journal| journal.pending_item_changes(&scope, &item))
@@ -867,6 +885,53 @@ impl Writeback {
             projection.conflicts.insert(identity, listing.conflicts);
         }
         Ok(listing.nodes)
+    }
+    pub(super) fn overlay_remote_ids(&self, scope: &Scope) -> Result<Vec<String>> {
+        let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
+        let mut ids = Vec::new();
+        for object in projection.objects.values() {
+            if object.scope != *scope {
+                continue;
+            }
+            if let Some(remote) = &object.remote {
+                ids.push(remote.id.clone());
+            }
+            if let Some(role) = &object.native_archive {
+                ids.push(role.artifact.clone());
+            }
+        }
+        Ok(ids)
+    }
+    pub(super) fn overlay_child(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        mut nodes: Vec<Node>,
+    ) -> Result<Option<Node>> {
+        let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
+        for node in &mut nodes {
+            let Some(object) = projection
+                .remote_bindings
+                .get(&key(scope, &node.id))
+                .and_then(|id| projection.objects.get(id))
+            else {
+                continue;
+            };
+            let Some(expected) = object.remote.as_ref() else {
+                continue;
+            };
+            *node = self.present_observation(expected, node.clone())?;
+        }
+        let listing = project_retained_namespace(
+            projection.objects.values(),
+            projection.retained(),
+            scope,
+            parent,
+            nodes,
+        )
+        .map_err(error)?;
+        Ok(listing.nodes.into_iter().find(|child| child.name == name))
     }
     async fn observed_folder_source(
         &self,
