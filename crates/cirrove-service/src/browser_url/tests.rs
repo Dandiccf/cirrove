@@ -785,7 +785,18 @@ async fn a_stale_malformed_or_recovery_selection_is_refused_before_any_lookup() 
         let reply = handle(&stale.to_string(), Some(manager)).await;
         assert_eq!(reply.code, Some(Refusal::MountChanged), "{field}");
     }
-    for path in ["/a", "../a", "a//b", "./a", "a/", "a\0"] {
+    let deep = vec!["a"; 129].join("/");
+    let oversized = "a".repeat(16385);
+    for path in [
+        "/a",
+        "../a",
+        "a//b",
+        "./a",
+        "a/",
+        "a\0",
+        deep.as_str(),
+        oversized.as_str(),
+    ] {
         assert_eq!(
             f.ask(path).await.code,
             Some(Refusal::InvalidRequest),

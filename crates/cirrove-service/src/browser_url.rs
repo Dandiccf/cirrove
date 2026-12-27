@@ -117,7 +117,10 @@ pub(crate) fn resolution_refusal(error: &anyhow::Error) -> Refusal {
 
 pub(crate) fn valid_path(path: &str) -> bool {
     path.is_empty()
-        || (!path.contains('\0') && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+        || (path.len() <= 16384
+            && path.split('/').count() <= 128
+            && !path.contains('\0')
+            && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
 /// The instance a Nextcloud account is configured with, as a base address that
