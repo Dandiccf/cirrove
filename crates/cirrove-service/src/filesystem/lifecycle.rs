@@ -327,10 +327,55 @@ impl WriteControl {
                     route.hops.push((scope.clone(), node.clone()));
                 }
                 scope = engine.scope(&target.collection);
-                node = engine
-                    .status_node(&scope, &target.item, cached)
-                    .await
-                    .map_err(unavailable)?;
+                let (local, retained) =
+                    self.writer
+                        .reference_view(&scope, &target.item)
+                        .map_err(|error| {
+                            if error == Errno::ENOENT {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "remote item not found",
+                                )
+                            } else {
+                                std::io::Error::from_raw_os_error(error.code())
+                            }
+                        })?;
+                if let Some(local_id) = local {
+                    if let Some(local_node) = self
+                        .writer
+                        .node(&scope, &local_id)
+                        .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    {
+                        node = local_node;
+                    } else {
+                        node = engine
+                            .status_node(&scope, &target.item, cached)
+                            .await
+                            .map_err(unavailable)?;
+                        node.id = local_id;
+                    }
+                } else if target.kind == Some(NodeKind::Folder) && retained {
+                    node = match engine.status_node(&scope, &target.item, cached).await {
+                        Ok(found) => found,
+                        Err(_) => Node {
+                            id: target.item.clone(),
+                            parent_id: None,
+                            name: node.name.clone(),
+                            kind: NodeKind::Folder,
+                            size: 0,
+                            etag: None,
+                            content_version: None,
+                            modified_unix: 0,
+                            target: None,
+                            package: false,
+                        },
+                    };
+                } else {
+                    node = engine
+                        .status_node(&scope, &target.item, cached)
+                        .await
+                        .map_err(unavailable)?;
+                }
                 crate::engine::check_link_target(&node)?;
                 in_package = node.package;
             }
@@ -339,12 +384,17 @@ impl WriteControl {
             {
                 route.folders.push((scope.clone(), node.clone()));
             }
-            crate::engine::remember_parent(&mut parents, &scope, &node);
             let parent = node.id.clone();
             let provider_parent = self
                 .writer
                 .directory_identity(&scope, &parent)
                 .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+            if parents.len() <= 128 {
+                parents.push((
+                    scope.collection.clone(),
+                    provider_parent.clone().unwrap_or_else(|| parent.clone()),
+                ));
+            }
             node = if matches!(
                 lookup,
                 VisiblePathLookup::Browser | VisiblePathLookup::BrowserCached

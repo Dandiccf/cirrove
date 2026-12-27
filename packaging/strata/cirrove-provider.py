@@ -225,9 +225,21 @@ def badge(state):
     return "kept" if state.get("kind") == "folder" or state.get("resident", 0) >= state.get("size", 0) else "fetching"
 
 
+def browser_target(accounts, paths, enabled):
+    if not enabled or len(paths) != 1:
+        return None
+    located = locate(accounts, paths[0])
+    if not located:
+        return None
+    account, relative = located
+    if not browser_identity(account) or (relative and not all(relative.split("/"))):
+        return None
+    return account, relative
+
+
 def menu(entries, total, browser=False):
     if len(entries) != total or not entries or len({e[1]["account_id"] for e in entries}) != 1:
-        return []
+        return [{"id": "open_in_browser", "label": "Open in browser", "icon": "mark"}] if browser else []
     actions = []
     eligible = all(pin_request(a, relative, state) for _, a, relative, state in entries)
     if eligible and all(e[3].get("pinned") == "direct" for e in entries):
@@ -236,7 +248,7 @@ def menu(entries, total, browser=False):
         folders = all(e[3]["kind"] == "folder" for e in entries)
         label = ("Keep folder offline" if total == 1 else "Keep folders offline") if folders else "Keep offline"
         actions.append({"id": "pin", "label": label, "icon": "mark"})
-    if browser and total == 1 and browser_identity(entries[0][1]):
+    if browser:
         actions.append({"id": "open_in_browser", "label": "Open in browser", "icon": "mark"})
     actions.append({"id": "availability", "label": "Show availability", "icon": "mark"})
     return actions
@@ -282,7 +294,7 @@ class Provider:
             self.cached_at = time.monotonic()
         return accounts, generation
 
-    def states(self, paths, fresh=False):
+    def states_with_accounts(self, paths, fresh=False):
         accounts, generation = self.mounts(fresh)
         groups = {}
         for path in paths:
@@ -292,7 +304,8 @@ class Provider:
                 groups.setdefault(a["account_id"], []).append((path, a, relative))
         # Bound the number of accounts queried for a selection.
         if len(groups) > 2:
-            return []
+            with self.lock:
+                return (accounts if generation == self.generation else []), []
         entries = {}
         for group in groups.values():
             identity = mount_identity(group[0][1])
@@ -307,7 +320,13 @@ class Provider:
                 if state and not state.get("refusal") and state.get("kind") in ("file", "folder") and state.get("item"):
                     entries[path] = (path, account, relative, state)
         with self.lock:
-            return [entries[p] for p in paths if p in entries] if generation == self.generation else []
+            if generation != self.generation:
+                return [], []
+            return accounts, [entries[p] for p in paths if p in entries]
+
+    def states(self, paths, fresh=False):
+        _, entries = self.states_with_accounts(paths, fresh=fresh)
+        return entries
 
     def handle(self, request):
         reply = {"version": 1, "id": request.get("id"), "decorations": [], "actions": []}
@@ -320,19 +339,21 @@ class Provider:
                 or (request.get("background") and len(paths) != 1)):
             return reply
         try:
-            entries = self.states(paths, fresh=method in ("menu", "activate"))
+            accounts, entries = self.states_with_accounts(paths, fresh=method in ("menu", "activate"))
+            target = browser_target(accounts, paths, self.browser)
+            actions = menu(entries, len(paths), bool(target))
             if method == "query":
                 reply["decorations"] = [{"path": p, "badge": badge(s), "description": describe(s)} for p, _, _, s in entries]
             elif method == "menu":
-                reply["actions"] = menu(entries, len(paths), self.browser)
+                reply["actions"] = actions
             elif method == "activate":
                 action = request.get("action")
-                if action not in {a["id"] for a in menu(entries, len(paths), self.browser)}:
+                if action not in {a["id"] for a in actions}:
                     reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
                 elif action == "availability":
                     reply["message"] = "\n".join("{}: {}".format(os.path.basename(p) or p, describe(s)) for p, _, _, s in entries)[:16000]
                 elif action == "open_in_browser":
-                    _, account, relative, _ = entries[0]
+                    account, relative = target
                     # Other requests wait behind this one, as they do for a pin batch.
                     failure = open_in_browser(self.address, account, relative, self.launch, timeout=4)
                     reply["message"] = failure or "Opened in the browser."

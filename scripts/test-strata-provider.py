@@ -206,6 +206,16 @@ class Protocol(unittest.TestCase):
         self.assertEqual(len(self.opened), 1)
         self.daemon.accounts[0]["recovery_only"] = True
         self.assertNotIn("open_in_browser", self.ids())
+    def test_browser_action_survives_directory_limit_badge_refusal(self):
+        self.daemon.browser = True
+        self.daemon.rows["big/Report.txt"] = {"refusal": "directory exceeds cached badge limit"}
+        self.assertEqual(self.ids(paths=["/cloud/big/Report.txt"]), ["open_in_browser"])
+        reply = self.ask("activate", paths=["/cloud/big/Report.txt"], action="open_in_browser")
+        self.assertEqual(reply["message"], "Opened in the browser.")
+        self.assertEqual(self.opened, [self.daemon.page["url"]])
+        self.assertEqual(self.daemon.requests[-1], ("item-web-url", {"path": "big/Report.txt", "selection": {
+            "label": "Cloud", "account": "one", "provider": "onedrive", "drive": "drive",
+            "root": "root", "mount": "/cloud"}}))
     def test_only_the_providers_own_pages_are_trusted(self):
         nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
         cloud = "https://cloud.example.test/base/"

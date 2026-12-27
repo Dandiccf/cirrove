@@ -71,30 +71,35 @@ impl ICloudWriteProvider {
         let authority = operation.map(|id| (id, request.clone()));
         let journal = self.journal.clone();
         tokio::task::spawn_blocking(move || {
+            let journal_guard = journal.lock().map_err(|_| MutationError::Uncertain)?;
             let store = Store::open(&metadata).map_err(|_| MutationError::Uncertain)?;
-            let source = match store
-                .node(&scope, &id)
-                .map_err(|_| MutationError::Uncertain)?
-            {
-                Some(source) => source,
-                None => {
-                    let (operation, request) = authority.ok_or(MutationError::Conflict)?;
-                    let confirmed = journal
-                        .lock()
+            store
+                .with_node_snapshot(|snapshot| {
+                    let source = match snapshot
+                        .node(&scope, &id)
                         .map_err(|_| MutationError::Uncertain)?
-                        .confirmed_file_mutation_base(operation, &request)
-                        .map_err(|_| MutationError::Conflict)?
-                        .ok_or(MutationError::Conflict)?;
-                    if !ancestry::never_indexed(&store, &scope, &confirmed).map_err(local_error)? {
-                        return Err(MutationError::Conflict);
-                    }
-                    confirmed
-                }
-            };
-            let parent = source.parent_id.as_deref().ok_or(MutationError::Conflict)?;
-            ancestry::folder_chain(&metadata, &journal, &scope, parent, operation)
-                .map_err(local_error)?;
-            Ok(source)
+                    {
+                        Some(source) => source,
+                        None => {
+                            let (operation, request) = authority.ok_or(MutationError::Conflict)?;
+                            let confirmed = journal_guard
+                                .confirmed_file_mutation_base(operation, &request)
+                                .map_err(|_| MutationError::Conflict)?
+                                .ok_or(MutationError::Conflict)?;
+                            if !ancestry::never_indexed_on(snapshot, &scope, &confirmed)
+                                .map_err(local_error)?
+                            {
+                                return Err(MutationError::Conflict);
+                            }
+                            confirmed
+                        }
+                    };
+                    let parent = source.parent_id.as_deref().ok_or(MutationError::Conflict)?;
+                    ancestry::folder_chain_on(snapshot, &journal_guard, &scope, parent, operation)
+                        .map_err(local_error)?;
+                    Ok(source)
+                })
+                .map_err(|_| MutationError::Uncertain)?
         })
         .await
         .map_err(|_| MutationError::Uncertain)?

@@ -741,39 +741,20 @@ async fn nested_mkdir_preflight_failures_stay_unsent() {
 }
 
 #[tokio::test]
-async fn nested_mkdir_race_cleans_only_confirmed_empty_stage() {
-    for (entries, more) in [
-        (vec![], false),
-        (vec![file("Child", "/stage/child")], false),
-        (vec![], true),
-    ] {
-        let mut steps = stage_steps();
-        steps.extend([
-            conflict(move_args("id:stage", "id:folder/New")),
-            metadata("id:stage", staged()),
-            rpc(
-                "list_folder",
-                json!({"path":"id:stage","recursive":false,"include_non_downloadable_files":true}),
-                json!({"cursor":"end","has_more":more,"entries":entries}),
-            ),
-        ]);
-        if entries.is_empty() && !more {
-            steps.push(rpc(
-                "delete_v2",
-                json!({"path":"id:stage"}),
-                json!({"metadata":staged()}),
-            ));
-        }
-        steps.push(metadata("id:folder", folder("Projects", "/projects")));
-        let (provider, scope, task) = fixture(steps).await;
-        let error = tracked(&provider, &nested(scope)).await.err().unwrap();
-        assert!(
-            matches!(error, MutationError::Conflict),
-            "move race: {error:?}"
-        );
-        provider.home_folder("id:folder").await.unwrap();
-        task.await.unwrap();
-    }
+async fn nested_mkdir_rejection_never_issues_recursive_folder_delete() {
+    let mut steps = stage_steps();
+    steps.extend([
+        conflict(move_args("id:stage", "id:folder/New")),
+        metadata("id:folder", folder("Projects", "/projects")),
+    ]);
+    let (provider, scope, task) = fixture(steps).await;
+    let error = tracked(&provider, &nested(scope)).await.err().unwrap();
+    assert!(
+        matches!(error, MutationError::Conflict),
+        "move race: {error:?}"
+    );
+    provider.home_folder("id:folder").await.unwrap();
+    task.await.unwrap();
 }
 
 #[tokio::test]

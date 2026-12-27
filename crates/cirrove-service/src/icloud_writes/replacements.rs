@@ -160,13 +160,19 @@ fn indexed_file(
     scope: &Scope,
     item: &str,
 ) -> Result<(Node, String)> {
-    let original = Store::open(metadata)
-        .and_then(|store| store.node(scope, item))
+    let journal = journal.lock().map_err(|_| UploadError::Uncertain)?;
+    let store = Store::open(metadata).map_err(|_| UploadError::Uncertain)?;
+    store
+        .with_node_snapshot(|snapshot| {
+            let original = snapshot
+                .node(scope, item)
+                .map_err(|_| UploadError::Uncertain)?
+                .ok_or(UploadError::Conflict)?;
+            let parent = original.parent_id.clone().ok_or(UploadError::Conflict)?;
+            ancestry::folder_chain_on(snapshot, &journal, scope, &parent, None)?;
+            Ok((original, parent))
+        })
         .map_err(|_| UploadError::Uncertain)?
-        .ok_or(UploadError::Conflict)?;
-    let parent = original.parent_id.clone().ok_or(UploadError::Conflict)?;
-    ancestry::folder_chain(metadata, journal, scope, &parent, None)?;
-    Ok((original, parent))
 }
 
 #[cfg(test)]

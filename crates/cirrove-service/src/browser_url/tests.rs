@@ -50,6 +50,9 @@ impl MetadataProvider for Fake {
 }
 #[async_trait::async_trait]
 impl ReadProvider for Fake {
+    fn unknown_directories_require_fetch(&self) -> bool {
+        matches!(self.provider, "icloud" | "nextcloud")
+    }
     fn refresh_cached_packages_on_first_open(&self) -> bool {
         self.refresh_packages
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -948,6 +951,13 @@ async fn restarted_mounts_resolve_cached_google_exports_without_refreshing_or_ex
             0,
             "browser resolution triggered package directory fetch/export (writable={writable})"
         );
+        let scheduled = f.engine.active_directory_parents();
+        assert!(
+            !scheduled
+                .iter()
+                .any(|p| p == "doc_1-A" || p.starts_with("cirrove_format_")),
+            "browser resolution registered package/format directory for background export: {scheduled:?} (writable={writable})"
+        );
     }
 }
 
@@ -1176,4 +1186,135 @@ async fn writable_oversized_directory_supports_browser_lookup_and_detects_reassi
     release.notify_one();
     let reply = asking.await.unwrap();
     assert_eq!(reply.code, Some(Refusal::MountChanged));
+}
+
+#[tokio::test]
+async fn intermediate_folder_shortcut_preserves_writable_local_overlay() {
+    let f = Fixture::new("onedrive").await;
+    let remote_folder = folder("remote-folder", "root", "Projects");
+    let original_child = file("child-cloud-id", "remote-folder", "Original.txt");
+    let mut shortcut = node(
+        "folder-link",
+        Some("root"),
+        "ProjectsLink",
+        NodeKind::Shortcut,
+    );
+    shortcut.target = Some(Box::new(RemoteRef {
+        collection: "drive".into(),
+        item: "remote-folder".into(),
+        kind: Some(NodeKind::Folder),
+    }));
+    f.list("drive", "root", &[remote_folder.clone(), shortcut]);
+    f.list(
+        "drive",
+        "remote-folder",
+        std::slice::from_ref(&original_child),
+    );
+    f.remote("drive", remote_folder);
+    f.page(
+        "drive",
+        "child-cloud-id",
+        "https://contoso.sharepoint.com/child",
+    );
+    let f = f
+        .writable(move |journal, scope| {
+            // Locally created folder acknowledged with provider ID `remote-folder`
+            // keeps its stable local identity `local-...` while local edits remain inside it.
+            let created = journal
+                .create_namespace_directory(scope.clone(), "root".into(), "Projects".into())
+                .unwrap();
+            let dir_op = journal.claim_mutation().unwrap().unwrap();
+            journal
+                .acknowledge_mutation(
+                    dir_op.id,
+                    dir_op.attempt.unwrap(),
+                    MutationReceipt::Upsert(folder("remote-folder", "root", "Projects")),
+                )
+                .unwrap();
+
+            let mut child_in_local = original_child;
+            child_in_local.parent_id = Some(created.node.id.clone());
+            let observed = journal
+                .observe_namespace_file(scope.clone(), child_in_local)
+                .unwrap();
+            journal
+                .relocate_namespace_item(
+                    observed.id,
+                    observed.revision,
+                    created.node.id.clone(),
+                    "Renamed.txt".into(),
+                )
+                .unwrap();
+
+            let mut pending = file("unused", &created.node.id, "Pending.txt");
+            pending.size = 0;
+            pending.etag = None;
+            journal
+                .create_working(scope, pending, true, &b""[..])
+                .unwrap();
+        })
+        .await;
+
+    assert_eq!(
+        f.url("ProjectsLink/Renamed.txt").await,
+        "https://contoso.sharepoint.com/child"
+    );
+    assert_eq!(f.asked(), [key("drive", "child-cloud-id")]);
+    assert_eq!(
+        f.ask("ProjectsLink/Original.txt").await.code,
+        Some(Refusal::NotFound)
+    );
+    assert_eq!(
+        f.ask("ProjectsLink/Pending.txt").await.code,
+        Some(Refusal::PendingUpload)
+    );
+}
+
+#[tokio::test]
+async fn nextcloud_uncached_directory_during_recheck_reports_unavailable_not_absent() {
+    use cirrove_core::{Change, Checkpoint};
+    for writable in [false, true] {
+        let f = Fixture::new("nextcloud").await;
+        let mut root = node("root", None, "Fixture", NodeKind::Folder);
+        root.etag = Some("etag-1".into());
+        let sub = folder("10", "root", "Docs");
+        let report = file("42", "10", "Report.txt");
+        f.list("drive", "root", std::slice::from_ref(&sub));
+        f.list("drive", "10", std::slice::from_ref(&report));
+        f.remote("drive", report);
+        let release = Arc::new(tokio::sync::Notify::new());
+        *f.provider.release.lock().unwrap() = Some(release.clone());
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        // Pause inside `confirm` (`node` lookup for Nextcloud). Let's pause via `nodes` or wrap `item_web_url`:
+        // `Fake::item_web_url` pauses on `release` before returning `Ok(None)`, then `nextcloud_url` calls `confirm`.
+        let request = serde_json::to_string(&f.request("Docs/Report.txt")).unwrap();
+        let manager = f.manager.clone();
+        let asking = tokio::spawn(async move { handle(&request, manager.as_deref()).await });
+        f.provider.entered.notified().await;
+        // Simulate a root-only Nextcloud poll resetting cached directory snapshots
+        // while keeping a completed root feed cursor.
+        let mut store = f.store();
+        store.begin_snapshot(&f.scope()).unwrap();
+        store
+            .stage(
+                &f.scope(),
+                None,
+                &ChangePage {
+                    changes: vec![Change::Upsert(root), Change::Upsert(sub)],
+                    checkpoint: Checkpoint::Complete(Cursor("etag-2".into())),
+                },
+            )
+            .unwrap();
+        release.notify_one();
+        let reply = asking.await.unwrap();
+        assert_eq!(
+            reply.code,
+            Some(Refusal::Unavailable),
+            "root-only cursor with invalidated directory snapshot falsely reported absence (writable={writable})"
+        );
+    }
 }

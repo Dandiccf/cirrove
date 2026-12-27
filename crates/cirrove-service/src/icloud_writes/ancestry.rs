@@ -102,6 +102,11 @@ pub(super) struct Chain {
     pub moving: bool,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_FIRST_HOP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// Resolve one folder and every ancestor below the drive root, nearest first.
 /// `own` is the operation being prepared; its own attempt is not a competitor.
 pub(super) fn folder_chain(
@@ -111,7 +116,23 @@ pub(super) fn folder_chain(
     id: &str,
     own: Option<Uuid>,
 ) -> Result<Chain> {
+    // Lock the journal before pinning the metadata WAL read snapshot so any
+    // handoff between the two can only make the metadata snapshot newer, while
+    // every hop reads from one consistent SQLite snapshot.
+    let journal = journal.lock().map_err(|_| UploadError::Uncertain)?;
     let store = Store::open(metadata).map_err(|_| UploadError::Uncertain)?;
+    store
+        .with_node_snapshot(|snapshot| folder_chain_on(snapshot, &journal, scope, id, own))
+        .map_err(|_| UploadError::Uncertain)?
+}
+
+pub(super) fn folder_chain_on(
+    snapshot: &cirrove_store::NodeSnapshot<'_>,
+    journal: &UploadJournal,
+    scope: &Scope,
+    id: &str,
+    own: Option<Uuid>,
+) -> Result<Chain> {
     let mut chain: Vec<Node> = Vec::new();
     let mut moving = false;
     let mut id = id.to_owned();
@@ -119,14 +140,11 @@ pub(super) fn folder_chain(
         if chain.len() == MAX_DEPTH || chain.iter().any(|node| node.id == id) {
             return Err(UploadError::Conflict);
         }
-        // Read the receipt first: a handoff between these two reads can only
-        // make the index newer, and a newer index wins below.
-        let (receipt, folder_moving) = {
-            let journal = journal.lock().map_err(|_| UploadError::Uncertain)?;
-            confirmed(&journal, scope, &id, own)?
-        };
+        let (receipt, folder_moving) = confirmed(journal, scope, &id, own)?;
         moving |= chain.is_empty() && folder_moving;
-        let indexed = store.node(scope, &id).map_err(|_| UploadError::Uncertain)?;
+        let indexed = snapshot
+            .node(scope, &id)
+            .map_err(|_| UploadError::Uncertain)?;
         let node = match (indexed, receipt) {
             (Some(node), Some(receipt))
                 if receipt.superseded.contains(&place(&node))
@@ -137,7 +155,9 @@ pub(super) fn folder_chain(
                 receipt.node
             }
             (Some(node), _) => node,
-            (None, Some(receipt)) if never_indexed(&store, scope, &receipt.node)? => receipt.node,
+            (None, Some(receipt)) if never_indexed_on(snapshot, scope, &receipt.node)? => {
+                receipt.node
+            }
             (None, _) => return Err(UploadError::Conflict),
         };
         if node.id != id || node.kind != NodeKind::Folder || node.package || node.target.is_some() {
@@ -145,6 +165,12 @@ pub(super) fn folder_chain(
         }
         id = node.parent_id.clone().ok_or(UploadError::Conflict)?;
         chain.push(node);
+        #[cfg(test)]
+        if chain.len() == 1
+            && let Some(hook) = AFTER_FIRST_HOP.with(|slot| slot.take())
+        {
+            hook();
+        }
     }
     Ok(Chain {
         nodes: chain,
@@ -152,17 +178,16 @@ pub(super) fn folder_chain(
     })
 }
 
-/// Distinguish "not observed yet" from a published absence. Rooting the hint
-/// itself keeps this about one item, whatever its ancestors look like.
-pub(super) fn never_indexed(store: &Store, scope: &Scope, node: &Node) -> Result<bool> {
-    let hint = Node {
-        parent_id: Some(ROOT_ID.into()),
-        ..node.clone()
-    };
-    Ok(store
-        .node_chain_to_root_with_unindexed_leaf(scope, &hint, ROOT_ID)
-        .map_err(|_| UploadError::Uncertain)?
-        .is_some())
+/// Distinguish "not observed yet" from a published absence within the same
+/// pinned metadata snapshot.
+pub(super) fn never_indexed_on(
+    snapshot: &cirrove_store::NodeSnapshot<'_>,
+    scope: &Scope,
+    node: &Node,
+) -> Result<bool> {
+    snapshot
+        .never_observed(scope, &node.id, ROOT_ID)
+        .map_err(|_| UploadError::Uncertain)
 }
 
 impl ICloudWriteProvider {
@@ -469,6 +494,59 @@ mod tests {
         assert!(
             !p.folder_in_use("FOLDER::com.apple.CloudDocs::other", own)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn folder_chain_uses_one_consistent_metadata_snapshot_across_hops() {
+        let (_temp, p) = fixture();
+        let mut forbidden = folder(ROOT_ID);
+        forbidden.id = "FOLDER::com.apple.CloudDocs::forbidden".into();
+        forbidden.name = "Deck.key".into();
+        forbidden.package = true;
+
+        let mut mid = folder(&forbidden.id);
+        mid.id = "FOLDER::com.apple.CloudDocs::mid".into();
+        mid.name = "Mid".into();
+
+        let mut child = folder(&mid.id);
+        child.id = "FOLDER::com.apple.CloudDocs::child".into();
+        child.name = "Child".into();
+
+        // State 1: Child -> Mid -> Deck.key (package) -> ROOT_ID (forbidden).
+        {
+            let mut store = Store::open(&p.metadata).unwrap();
+            store.observe_node(&p.scope, &forbidden).unwrap();
+            store.observe_node(&p.scope, &mid).unwrap();
+            store.observe_node(&p.scope, &child).unwrap();
+        }
+
+        // Between hop 1 (reading Child) and hop 2 (reading Mid), a concurrent
+        // writer commits State 2: Child -> Deck.key (package) and Mid -> ROOT_ID.
+        // Neither State 1 nor State 2 allows Child, so stitching Child@State1 with
+        // Mid@State2 must never produce a permitted chain.
+        let metadata = p.metadata.clone();
+        let scope = p.scope.clone();
+        let child_under_pkg = Node {
+            parent_id: Some(forbidden.id.clone()),
+            ..child.clone()
+        };
+        let mid_under_root = Node {
+            parent_id: Some(ROOT_ID.into()),
+            ..mid
+        };
+        AFTER_FIRST_HOP.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                let mut store = Store::open(&metadata).unwrap();
+                store.observe_node(&scope, &child_under_pkg).unwrap();
+                store.observe_node(&scope, &mid_under_root).unwrap();
+            })));
+        });
+
+        let outcome = folder_chain(&p.metadata, &p.journal, &p.scope, &child.id, None);
+        assert!(
+            matches!(outcome, Err(UploadError::Invalid)),
+            "inconsistent multi-hop snapshot accepted forbidden package ancestry"
         );
     }
 }

@@ -67,9 +67,6 @@ impl Engine {
             Ok(store.children_for_overlay(&s, &p, &n, &extra_ids, require_snapshot)?)
         })
         .await??;
-        if nodes.is_some() {
-            self.activity.touch(scope, id);
-        }
         Ok(nodes)
     }
 
@@ -80,7 +77,8 @@ impl Engine {
         name: &str,
         extra_ids: Vec<String>,
     ) -> Result<Vec<Node>> {
-        self.try_cached_overlay_children(scope, id, name, extra_ids, false)
+        let require_snapshot = self.provider.unknown_directories_require_fetch();
+        self.try_cached_overlay_children(scope, id, name, extra_ids, require_snapshot)
             .await?
             .ok_or_else(|| anyhow::anyhow!("metadata is not indexed"))
     }
@@ -175,15 +173,16 @@ impl Engine {
         self: &Arc<Self>,
         path: &str,
     ) -> Result<(Scope, Node)> {
-        let (db, root, scope, path) = (
+        let (db, root, scope, path, require_snapshot) = (
             self.db.clone(),
             self.account.root_id.clone(),
             self.scope(&self.account.drive.id),
             path.to_owned(),
+            self.provider.unknown_directories_require_fetch(),
         );
         tokio::task::spawn_blocking(move || -> Result<(Scope, Node)> {
             let store = Store::open(db)?;
-            cached_browser_resolve(&store, scope, &root, &path)
+            cached_browser_resolve(&store, scope, &root, &path, require_snapshot)
         })
         .await?
     }
@@ -193,6 +192,7 @@ fn cached_browser_resolve(
     mut scope: Scope,
     root: &str,
     path: &str,
+    require_snapshot: bool,
 ) -> Result<(Scope, Node)> {
     anyhow::ensure!(
         path.len() <= 16384
@@ -212,8 +212,12 @@ fn cached_browser_resolve(
             crate::engine::check_link_target(&node)?;
         }
         crate::engine::remember_parent(&mut parents, &scope, &node);
-        node = store
-            .child(&scope, &node.id, name)?
+        let child = if require_snapshot {
+            store.child_from_snapshot(&scope, &node.id, name)?
+        } else {
+            store.child(&scope, &node.id, name)?
+        };
+        node = child
             .ok_or_else(unindexed)?
             .ok_or(ProviderError::NotFound)?;
     }

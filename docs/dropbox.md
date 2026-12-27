@@ -61,13 +61,13 @@ name in the same folder. Both moves target the same item ID and refuse name
 collisions.
 
 Other clients can see these temporary names. If Dropbox rejects the second
-step, Cirrove tries to restore the original spelling or remove its staging
-folder. Cleanup checks that the folder is still at its staging location and
-that a fresh, complete listing is empty. Dropbox cannot make that check and
-deletion atomic. Avoid placing files in a staging folder. An interruption or
-failed cleanup can leave a temporary name behind. After a lost reply,
-Cirrove can confirm a rename by item ID, but a matching path alone cannot
-confirm a folder creation. Check Dropbox and the journal before retrying.
+step of a capitalization rename, Cirrove tries to restore the original
+spelling. Because Dropbox deletes folders recursively and cannot make an
+emptiness check atomic with folder deletion, Cirrove never deletes a rejected
+`.cirrove-mkdir-…` staging folder automatically; delete unused staging folders
+in Dropbox directly. After a lost reply, Cirrove can confirm a rename by item
+ID, but a matching path alone cannot confirm a folder creation. Check Dropbox
+and the journal before retrying.
 
 Dropbox cannot atomically check the source's old location or revision on a
 move. Cirrove checks the source first and validates the returned item. For

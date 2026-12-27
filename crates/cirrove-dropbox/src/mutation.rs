@@ -272,23 +272,6 @@ impl DropboxProvider {
         Ok(response.metadata)
     }
 
-    async fn cleanup_stage(&self, stage: &Node, dispatch: &mut CreateDispatch) {
-        // Never delete a moved, shared, occupied or incompletely listed stage.
-        // Include non-downloadable children too. Dropbox cannot make this
-        // check atomic with delete_v2, so keep the two requests adjacent.
-        if let Ok(item) = self.home_folder(&stage.id).await
-            && item.name == stage.name
-            && item.path_lower == Some(format!("/{}", stage.name))
-            && let Ok(listing) = self.list_entries(&stage.id, None, false, true).await
-            && listing.entries.is_empty()
-            && !listing.has_more
-        {
-            let _ = self
-                .write_rpc::<Response>("delete_v2", &json!({"path": stage.id}), dispatch)
-                .await;
-        }
-    }
-
     async fn mkdir(
         &self,
         operation: &str,
@@ -316,15 +299,10 @@ impl DropboxProvider {
         if stage.id == parent {
             return Err(MutationError::Uncertain);
         }
-        let entry = match self.move_item(&stage.id, &destination, dispatch).await {
-            Ok(entry) => entry,
-            Err(error) => {
-                if definite_rejection(&error) {
-                    self.cleanup_stage(&stage, dispatch).await;
-                }
-                return Err(error);
-            }
-        };
+        // Dropbox folder deletion is unconditionally recursive and cannot be
+        // made atomic with an emptiness check, so leave a rejected staging
+        // folder untouched rather than risking concurrent children.
+        let entry = self.move_item(&stage.id, &destination, dispatch).await?;
         let moved = self
             .entry_with_parent(entry)
             .await
