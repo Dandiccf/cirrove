@@ -8,16 +8,22 @@
 # packaging/rpm/cirrove.spec on why cargo is not a BuildRequires.
 #
 # Usage: scripts/build-rpm-package.sh [output-dir]   default: target/rpm/
-#        scripts/build-rpm-package.sh --offline-srpm NEW_OUTPUT_DIR
+#        scripts/build-rpm-package.sh --offline-srpm [--copr] NEW_OUTPUT_DIR
 # The latter stages sources for a network-isolated rebuild. Preparing the
 # vendor archive needs a populated registry cache or access to crates.io.
+# --copr omits reviewed Windows objects and test fixtures for Linux x86_64.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 offline=false
+copr=false
 if [[ ${1:-} == --offline-srpm ]]; then
   offline=true
   shift
+  if [[ ${1:-} == --copr ]]; then
+    copr=true
+    shift
+  fi
   [[ $# == 1 ]] || { echo "provide a new SRPM output directory" >&2; exit 2; }
 fi
 out=${1:-$repo/target/rpm}
@@ -62,6 +68,34 @@ if $offline; then
     cd "cirrove-$ver"
     mkdir -p .cargo
     cargo vendor --locked --versioned-dirs vendor-crates > .cargo/config.toml
+    if $copr; then
+      # Only the fresh Source1 staging tree. Keep the registry digest and
+      # every retained file checksum. New versions need a fresh review.
+      python3 - <<'PY'
+import json
+from pathlib import Path
+
+reviewed = {
+    "aws-lc-sys-0.45.0": ["builder/prebuilt-nasm/*.obj"],
+    "ring-0.17.14": ["pregenerated/*.o"],
+    "system-deps-7.0.8": ["src/tests/lib/libteststatic.a"],
+    "system-deps-9.0.0": ["src/tests/lib/libteststatic.a", "src/tests/uninstalled/lib/libtest.a"],
+    "vcpkg-0.2.15": ["test-data/**/*.dll", "test-data/**/*.lib", "test-data/**/*.a"],
+}
+for crate, patterns in reviewed.items():
+    root = Path("vendor-crates") / crate
+    if not root.exists():
+        continue
+    manifest = root / ".cargo-checksum.json"
+    checksum = json.loads(manifest.read_text())
+    paths = [path for pattern in patterns for path in root.glob(pattern)]
+    for path in paths:
+        del checksum["files"][path.relative_to(root).as_posix()]
+        path.unlink()
+    manifest.write_text(json.dumps(checksum, sort_keys=True))
+    print(f"COPR: omitted {len(paths)} reviewed files from {crate}")
+PY
+    fi
     CARGO_HOME="$top/empty-cargo" cargo metadata --format-version 1 --frozen >/dev/null
     tar --sort=name --mtime="@$(git -C "$repo" show -s --format=%ct HEAD)" \
       --owner=0 --group=0 --numeric-owner -cf - vendor-crates .cargo/config.toml |

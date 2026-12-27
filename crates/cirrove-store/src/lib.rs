@@ -2545,6 +2545,40 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn process_holds_posix_lock_on_inode(ino: u64) -> bool {
+        let pid = std::process::id();
+        let needle_pid = format!(" {pid} ");
+        let needle_ino = format!(":{ino} ");
+        let expected_ino_line = format!("ino:\t{ino}");
+        let Ok(entries) = std::fs::read_dir("/proc/self/fdinfo") else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            // Reading procfs fdinfo inspects only that descriptor's inode lock list
+            // without opening or closing the underlying SQLite file, avoiding both
+            // POSIX close-drops-locks semantics and /proc/locks seq_file page races.
+            let Ok(info) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if !info
+                .lines()
+                .any(|line| line.trim_end() == expected_ino_line)
+            {
+                continue;
+            }
+            if info.lines().any(|line| {
+                line.starts_with("lock:\t")
+                    && line.contains("POSIX")
+                    && line.contains(&needle_pid)
+                    && line.contains(&needle_ino)
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn second_store_open_preserves_sqlite_posix_locks_and_blocks_db_is_private() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2552,26 +2586,13 @@ mod tests {
         let path = temp.path().join("metadata.db");
         let first = Store::open(&path).unwrap();
         let ino = std::fs::symlink_metadata(&path).unwrap().ino();
-        let pid = std::process::id();
-        let has_posix_lock = || {
-            let needle_pid = format!(" {pid} ");
-            let needle_ino = format!(":{ino} ");
-            std::fs::read_to_string("/proc/locks")
-                .unwrap()
-                .lines()
-                .any(|line| {
-                    line.contains("POSIX")
-                        && line.contains(&needle_pid)
-                        && line.contains(&needle_ino)
-                })
-        };
         assert!(
-            has_posix_lock(),
+            process_holds_posix_lock_on_inode(ino),
             "first Store::open must hold SQLite's WAL DMS POSIX lock on metadata.db"
         );
         let second = Store::open(&path).unwrap();
         assert!(
-            has_posix_lock(),
+            process_holds_posix_lock_on_inode(ino),
             "opening a second Store connection must not close a descriptor that drops SQLite's POSIX lock"
         );
         drop((second, first));
@@ -2595,19 +2616,7 @@ mod tests {
     fn preexisting_wal_and_shm_are_tightened_to_owner_only_without_dropping_posix_locks() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-        let pid = std::process::id();
-        let has_posix_lock = |ino: u64| {
-            let needle_pid = format!(" {pid} ");
-            let needle_ino = format!(":{ino} ");
-            std::fs::read_to_string("/proc/locks")
-                .unwrap()
-                .lines()
-                .any(|line| {
-                    line.contains("POSIX")
-                        && line.contains(&needle_pid)
-                        && line.contains(&needle_ino)
-                })
-        };
+        let has_posix_lock = process_holds_posix_lock_on_inode;
         let assert_private = |p: &Path| {
             let mode = std::fs::symlink_metadata(p).unwrap().permissions().mode();
             assert_eq!(
@@ -2760,6 +2769,88 @@ mod tests {
                 0o644,
                 "refusing symlinked {suffix} must leave target permissions untouched"
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn posix_lock_check_is_immune_to_concurrent_sqlite_lock_churn() {
+        use std::{
+            os::unix::fs::MetadataExt,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let churn_dbs: Arc<Vec<PathBuf>> = Arc::new(
+            (0..96)
+                .map(|idx| {
+                    let db_path = temp.path().join(format!("churn-{idx}.db"));
+                    let conn = Connection::open(&db_path).unwrap();
+                    conn.execute_batch("CREATE TABLE t(x INTEGER);").unwrap();
+                    db_path
+                })
+                .collect(),
+        );
+        let ready = Arc::new(std::sync::Barrier::new(17));
+        let go = Arc::new(std::sync::Barrier::new(17));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        for worker in 0..16usize {
+            let dbs = Arc::clone(&churn_dbs);
+            let ready_b = Arc::clone(&ready);
+            let go_b = Arc::clone(&go);
+            let stop_flag = Arc::clone(&stop);
+            handles.push(std::thread::spawn(move || {
+                let conns: Vec<Connection> = dbs
+                    .iter()
+                    .skip(worker)
+                    .step_by(16)
+                    .map(|p| {
+                        let c = Connection::open(p).unwrap();
+                        c.execute_batch("BEGIN IMMEDIATE;").unwrap();
+                        c
+                    })
+                    .collect();
+                ready_b.wait();
+                go_b.wait();
+                while !stop_flag.load(Ordering::Relaxed) {
+                    for conn in &conns {
+                        conn.execute_batch("ROLLBACK; BEGIN IMMEDIATE;").unwrap();
+                    }
+                }
+                for conn in &conns {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                }
+            }));
+        }
+        ready.wait();
+
+        let target_path = temp.path().join("target-blocks.db");
+        let mut target = crate::blocks::BlockIndex::open(&target_path).unwrap();
+        target.touch("blk-1", 4096).unwrap();
+        assert_eq!(target.oldest().unwrap(), vec![("blk-1".to_owned(), 4096)]);
+        let target_ino = std::fs::symlink_metadata(&target_path).unwrap().ino();
+        go.wait();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for round in 0..2_000 {
+                assert!(
+                    process_holds_posix_lock_on_inode(target_ino),
+                    "POSIX lock probe missed live blocks.db lock on round {round}"
+                );
+            }
+        }));
+
+        stop.store(true, Ordering::Relaxed);
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        drop(target);
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
         }
     }
 }

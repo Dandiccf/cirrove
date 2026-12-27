@@ -2,7 +2,8 @@
 
 These are trial requirements for [milestone 4](product-milestones.md#4-complete-onedrive-coverage).
 The [compatibility matrix](compatibility.md#drives-and-libraries) records what
-already ran. No row below is a result or permission to operate on an account.
+already ran. A row marked as passed links to its result. No row is permission
+to operate on an account.
 
 ## Before a trial
 
@@ -26,14 +27,14 @@ cursor URLs and provider response bodies from logs and records.
 
 | Scenario | Test arrangement | Evidence needed |
 | --- | --- | --- |
-| Personal | Personal Microsoft account and a second editor for one test file | Complete browser sign-in, read known bytes through the mount and save an approved replacement through the writable mount. Verify its complete bytes from a second session. Check an authorised edit in the opposite direction before racing two versions separately. Follow the [Personal conflict trial](#personal-conflict-recovery) to check both versions. |
+| [Personal, bounded trial passed 26 December](benchmarks/microsoft-personal-live-2026-12-26.md) | Personal Microsoft account and a second editor for one test file | Complete browser sign-in, read known bytes through the mount and save an approved replacement through the writable mount. Verify its complete bytes from a second session. Check an authorised edit in the opposite direction before racing two versions separately. Follow the [Personal conflict trial](#personal-conflict-recovery) to check both versions. |
 | [Two accounts, passed 24 December](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026) | Two distinct Microsoft identities mounted simultaneously, with different bytes at the same relative path | Verify distinct accounts and storage, read both files concurrently and pin one. Check both roles, byte sequences and pin states before and after signing back into the first. Keep both folders visible and compare each badge and availability menu with its own pin state after refresh. Compare offline reads after restarting the isolated service. Record which IDs and versions actually matched without disclosing them. |
 | [Non-default drive, passed 24 December](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) | One identity offered at least two drives at sign-in | Select a non-default row in the window or enter its number in the CLI. For duplicate names compare the displayed ID with the intended drive before selecting. Check its unique marker, drive and root against the intended choice after mounting and reauthentication. Direct ID lookup skips this selection. |
 | [Independent SharePoint library, passed 24 December](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) | A library with a known Graph drive ID and permission to list its root | Use [direct selection](onedrive-setup.md#select-a-sharepoint-document-library-directly). Verify an independent mount, root listing, known file bytes and a collaborator's approved update without traversing a shortcut. |
 | [Direct duplicates and cycles, passed 24 December](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) | Two real aliases of the same target and a separate cyclic reference | Compare identity and contents through both aliases. For an eligible file, cancel each individual deletion prompt. Select both paths together in the CLI without `--yes` and expect refusal before confirmation. Never approve a deletion. Verify bounded traversal and continued access to unrelated files. If the tenant disallows a cycle, record that limitation and leave the cycle check open. |
 | [Moved and deleted links and targets, passed 24 December](benchmarks/microsoft-shortcuts-2026-12-24.md#pending-edit-results) | Separate disposable shortcuts and targets across drives | Observe a moved link, removed link, moved target and removed target separately. Check old and new paths after refresh, the remaining alias, pending edits and whether obsolete feeds retire. |
-| [Folder-only share, filtered roots on Business and SharePoint](benchmarks/microsoft-folder-only-2026-12-24.md#private-library-result) | A user with access to one linked folder and no right to enumerate the source drive root | Establish the restriction separately. Verify listing and known bytes inside the share, no unrelated siblings, the linked refresh warning when applicable, and pinned bytes after an offline restart on the test desktop. |
-| [Effective item permissions, conflicting runs](benchmarks/microsoft-move-rights-2026-12-24.md#file-level-result-and-conflicting-observations) | Known direct, inherited, group and link grants, a restricted item and an unrestricted control | Compare the [operation checks](#effective-permissions) with what the client offers. Record the provider outcome separately for each authorised action. Cancel deletion prompts. |
+| [Folder-only share, denied root still open after filtered roots on Business and SharePoint](benchmarks/microsoft-folder-only-2026-12-24.md#private-library-result) | A user with access to one linked folder and no right to enumerate the source drive root | Establish the restriction separately. Verify listing and known bytes inside the share, no unrelated siblings, the linked refresh warning when applicable, and pinned bytes after an offline restart on the test desktop. |
+| [Effective item permissions, open after conflicting runs](benchmarks/microsoft-move-rights-2026-12-24.md#file-level-result-and-conflicting-observations) | Known direct, inherited, group and link grants, a restricted item and an unrestricted control | Compare the [operation checks](#effective-permissions) with what the client offers. Record the provider outcome separately for each authorised action. Cancel deletion prompts. |
 | [Read-only file, passed 24 December](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) | A writable mount with a readable restricted file and a writable sibling | Compare both direct roles, available actions and actual outcomes. Confirm a permitted save on the sibling. For an approved refused edit, verify unchanged remote bytes, visible failure and local recovery. |
 | [Item revocation, all three cases passed](benchmarks/microsoft-item-revocation-2026-12-24.md) | An owner and recipient with three separately granted disposable files and an unaffected control | Follow the sequence below. Revoking the app's consent tests a different condition. |
 
@@ -44,6 +45,13 @@ shared folder and read its marker while both root enumeration forms
 still refuse access. Record empty listings separately. A 404 for the
 intermediate folder does not establish a denied root.
 
+[SharePoint lockdown](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance)
+does not produce this case either. On 26 December, a fresh library with broken
+inheritance refused its root before sharing. With the feature active, sharing a
+folder two levels down changed the root, listing and delta to HTTP 200 with no
+visible children. Do not repeat that arrangement to close this row. It needs a
+grant that keeps refusing the root while the shared folder stays readable.
+
 If the recipient previously had full access, record the last completed
 linked checkpoint separately from the current feed state. After the
 restriction takes effect, have the owner add a new marker in the granted
@@ -53,6 +61,16 @@ does not expose the private sibling. Compare with the [synthetic restart
 sequence](benchmarks/microsoft-folder-only-2026-12-24.md#loss-of-root-access-after-a-completed-feed-25-december-2026).
 
 ## Personal conflict recovery
+
+This sequence [passed on 26 December 2026](benchmarks/microsoft-personal-live-2026-12-26.md#step-by-step-outcomes)
+on one Personal account, with 48-byte files in one disposable folder. A blocked
+proxy stood in for a disconnected network, and the competing edit was made
+online. The save was exported before and after the conflict, and both versions
+matched through the mount and online after a daemon restart.
+
+The record does not separately show an uncontested replacement of an existing
+file, a collaborator's edit arriving in the running mount, large files or a
+long unattended session. Use the steps below for a repeat or for those cases.
 
 Use a dedicated **enabled** connection on the isolated test desktop for
 this mounted trial. The [developer validators](write-validation.md#disable-the-test-connection-before-validation)
@@ -76,7 +94,9 @@ two-session comparison below. Keep the two states separate.
    Stop on an unexpected overwrite or a missing recovery copy.
 5. Only with approval for creating the conflict copy, check that no
    unrelated saves could be affected and run `cirrove keep-both --label work`
-   with the test label. The original save UUID ceases to be exportable
+   with the test label. On a Personal drive, skip `keep-both --check`. It
+   exits with status 1 because its folder checks cover work and school drives,
+   and it leaves the conflict unchanged. The original save UUID ceases to be exportable
    when resolved. Wait for upload completion. Read both files independently
    online and compare the original with the second edit and the conflict
    copy with the first. Record byte equality, operation states and any
@@ -163,7 +183,8 @@ A 403 alone cannot establish that the owner withdrew the write grant.
 The [linked Business recovery trial](benchmarks/microsoft-recovery-rights-2026-12-24.md#result)
 compared the same conflict before and after the destination gained
 Add. The earlier refusal preserved the export. The later upload
-delivered both versions. Personal recovery requires its own trial.
+delivered both versions. The [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#step-by-step-outcomes)
+covers conflict recovery there, without a restricted folder.
 
 At a directly mounted SharePoint root, both test users lacked a rights
 mask. The [restricted connection](benchmarks/microsoft-recovery-rights-2026-12-24.md#restricted-root-recovery-result)
@@ -176,6 +197,11 @@ The [team library control](benchmarks/microsoft-recovery-rights-2026-12-24.md#te
 compared ordinary creation by the same recipient at two library roots.
 Both omitted item rights and reported Unknown for direct and group
 roles. Only the team library creation reached the other account.
+A [follow-up on 26 December](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals)
+found no usable signal for this case. Graph omitted the list item at the root
+in all four user and library views, and SharePoint REST refused the Graph token
+with HTTP 401. Expect **Create files or folders** to stay unknown at such a
+root, and judge creation by the provider's response.
 Record the site assignment separately. Do not infer the parent’s Add
 right from a file or from a successful read.
 
@@ -514,6 +540,20 @@ second request on a fresh item. Check for local refusal without queued
 work when either right is missing. Test missing Add independently on
 the target. Record the source parent's rights separately to distinguish
 inherited permissions from item-specific ones.
+
+The [26 December trial](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation)
+covered these cases with direct Graph requests on ten files in one tenant:
+
+| File rights | Folder rights | Request | Result |
+| --- | --- | --- | --- |
+| Delete without Edit | Destination allows Add | Move, name omitted | Refused twice with 403 |
+| Edit and Delete | Destination allows Add | Move, name omitted | Moved twice |
+| Direct Write | Source is read-only, destination allows Add | Move, name omitted | Moved twice |
+| Direct Write | Read-only | Rename in place | Refused twice with 403 |
+| Read | Source is read-only, destination allows Add | Move, name omitted | Refused twice with 403 |
+
+A repeat in the same tenant adds little. Another tenant or a named-link grant
+would extend the evidence.
 
 The OneDrive mount currently refuses folder renames and moves. Confirm
 that the folder inquiry identifies this limit even for an owner.

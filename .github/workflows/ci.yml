@@ -165,12 +165,11 @@ jobs:
         # running its mounts concurrently -- twenty-one of them on a two-core
         # runner -- and it produced a sealing failure that neither reproduces
         # locally standalone nor when the same group is run one at a time. The
-        # budget matches the read-only step; serialized, the group takes 34 s
-        # here.
+        # expanded 67-test Personal and SharePoint suite takes ~136 s serialized.
         # The full-device test is skipped here and run by the loop-image step
         # below: this one supplies no filesystem for it to fill, and it refuses
         # rather than silently measuring the wrong device.
-        run: timeout 150s cargo test -p cirrove-service --test writable_session --locked real_ -- --ignored --nocapture --test-threads=1 --skip real_a_save_on_a_full_device_is_reported_as_a_device_and_not_a_budget
+        run: timeout 240s cargo test -p cirrove-service --test writable_session --locked real_ -- --ignored --nocapture --test-threads=1 --skip real_a_save_on_a_full_device_is_reported_as_a_device_and_not_a_budget
       - name: A save on a filesystem with no free block
         # The test consumes every free block of the filesystem it is handed, so
         # it gets one of its own rather than the runner's disk: a loop-backed
@@ -519,17 +518,28 @@ jobs:
           # %prep without requiring the distribution's Rust packages.
           rpmbuild -rp --nodeps --define "_topdir $work/check" "$work"/source/*.src.rpm
           cd "$work"/check/BUILD/cirrove-*-build/cirrove-*
-          export CARGO_HOME="$work/empty-cargo"
-          cargo metadata --format-version 1 --frozen > "$work/metadata.json"
-          cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+          CARGO_HOME="$work/empty-cargo" cargo metadata --format-version 1 --frozen > "$work/metadata.json"
+          CARGO_HOME="$work/empty-cargo" cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
             --edges normal,build --prefix none --format '{p}' > "$work/build-tree"
           python3 scripts/test-rpm-source-inventory.py
           python3 scripts/rpm-source-inventory.py . --metadata "$work/metadata.json" \
             --build-tree "$work/build-tree" > "$GITHUB_WORKSPACE/target/rpm-source-inventory.json"
+          cd "$GITHUB_WORKSPACE"
+          scripts/build-rpm-package.sh --offline-srpm --copr "$work/copr-source"
+          rpmbuild -rp --nodeps --define "_topdir $work/copr-check" "$work"/copr-source/*.src.rpm
+          cd "$work"/copr-check/BUILD/cirrove-*-build/cirrove-*
+          CARGO_HOME="$work/empty-cargo-copr" cargo metadata --format-version 1 --frozen > "$work/copr-metadata.json"
+          CARGO_HOME="$work/empty-cargo-copr" cargo tree --frozen --workspace --target x86_64-unknown-linux-gnu \
+            --edges normal,build --prefix none --format '{p}' > "$work/copr-build-tree"
+          python3 scripts/rpm-source-inventory.py . --metadata "$work/copr-metadata.json" \
+            --build-tree "$work/copr-build-tree" --enforce-copr-policy \
+            > "$GITHUB_WORKSPACE/target/rpm-copr-source-inventory.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rpm-source-review
-          path: target/rpm-source-inventory.json
+          path: |
+            target/rpm-source-inventory.json
+            target/rpm-copr-source-inventory.json
           if-no-files-found: error
       # The packages are the artefact a release takes and a VM installs; every
       # push leaves a set to download.

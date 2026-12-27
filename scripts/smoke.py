@@ -15,7 +15,8 @@ DAEMON = TARGET / "debug/cirroved"
 with tempfile.TemporaryDirectory(prefix="cirrove-smoke-") as directory:
     root = Path(directory)
     subprocess.run([str(CLI), "demo", "--state-dir", str(root / "demo")], check=True)
-    socket = root / "run/control.sock"
+    # Leave room for a worktree-local TMPDIR in sockaddr_un.sun_path.
+    socket = root / "s"
     with (root / "daemon.log").open("w+") as log:
         command = [str(DAEMON), "--state-dir", str(root / "state"), "--socket", str(socket)]
         process = None

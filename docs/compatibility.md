@@ -7,12 +7,31 @@ and what not at all. A row says "real" only where a live run is recorded in
 tests against a synthetic provider and has never met the real service;
 "no" means nothing claims it. Updated when a row changes hands.
 
+## Provider maturity at a glance
+
+Live evidence here means bounded trials on specific accounts. It is not a
+reliability guarantee for any provider. The last column is not a promise.
+Planned work is on the [roadmap](roadmap.md#6--additional-providers).
+
+| Provider | Implemented and checked live | Implemented, fixtures only | Refused, missing or not yet shown |
+| --- | --- | --- | --- |
+| OneDrive | Business drives and linked libraries for reads, offline pins, ordinary-file writes and conflicts. SharePoint libraries mounted by ID for reads, one [file creation and one conflict recovery](benchmarks/microsoft-recovery-rights-2026-12-24.md#team-library-result). One [Personal account](benchmarks/microsoft-personal-live-2026-12-26.md) in a disposable folder. | Permanent deletion of single files. A linked folder whose drive root is refused with `HTTP 403`. | Changes inside OneNote packages are refused. Restricted operations cannot all be predicted from the reported rights. Live restrictive retention labels and long Personal use are untested. |
+| Google Drive (preview) | My Drive and one administrator-owned Shared Drive for reads, ordinary-file writes and conflicts. Read-only Docs and Sheets exports on selected documents. | See the [Google record](google-drive.md) for individual controls. | Native Docs and Sheets writeback is disabled. Restricted Shared Drive roles are untested. Sign-in with the bundled app is limited to approved testers until [public verification](google-oauth-verification-prep.md) is complete. |
+| Dropbox | [Home drive](dropbox.md) on one account for reads, ordinary-file writes, one conflict, an offline pin across restart and change notifications. | Separate read-only connections to mounted shared folders. | Folder removal is refused. Team spaces and shares not added to the account are outside the setup. Production app review is open. |
+| Nextcloud | [Home files](nextcloud.md) on one isolated 34.0.7 server for reads, ordinary-file writes, one conflict, an offline pin across restart and Deleted files. | None listed separately. | Folder removal is refused. Moves and deletion are unavailable in received shares, group folders and external mounts. Other server versions are untested. |
+| iCloud Drive (experimental) | [Six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) for native sign-in, reads, opt-in ordinary-file writes, recovery and explicit iWork archive copies. | Elapsed-session handling. The live trial used a deliberate rejection. | Linux applications cannot save native iWork formats. Permanent deletion is unsupported. Natural Apple session expiry and arbitrary document fidelity are unproved. The transport is undocumented. |
+
+New connections start read-only on every provider unless you choose
+**Allow changes** or `--write-access`. No adapter in the current source enables
+renaming or moving a folder, so every mount refuses it. Files can be renamed
+and moved within the limits above.
+
 ## Accounts and sign-in
 
 | | Status | Where it is recorded |
 | --- | --- | --- |
 | Microsoft work/school account (Entra tenant), single-tenant app registration | real -- the development account, in daily use | validation.md, the benchmarks |
-| Personal Microsoft account | Synthetic commit, conflict, [lost response recovery](validation.md#onedrive-personal-lost-commit-response-22-december-2026) and [copy readback with a collision control](validation.md#personal-conflict-copy-readback-25-december-2026). Live sign-in, mounted reads, writes and conflict recovery remain unverified. | [Setup](onedrive-setup.md), [HTTP fixture](../crates/cirrove-onedrive/src/upload/tests.rs) |
+| Personal Microsoft account (`--tenant consumers`, drive type `personal`) | real, one bounded trial on 26 December 2026 in a disposable folder with 48-byte files. Sign-in with write access, a mounted read, an offline pin, an offline save and its export passed. A same-size remote edit became a conflict and was not overwritten. **Keep both copies** uploaded the local version, and both files matched after a daemon restart. Long sessions, large files and sustained use remain unverified. [Lost response recovery](validation.md#onedrive-personal-lost-commit-response-22-december-2026) and the [collision control](validation.md#personal-conflict-copy-readback-25-december-2026) have synthetic coverage. | [Live record](benchmarks/microsoft-personal-live-2026-12-26.md#measured-results-26-december-2026), [setup](onedrive-setup.md), [HTTP fixture](../crates/cirrove-onedrive/src/upload/tests.rs) |
 | Two simultaneous Microsoft accounts | Two synthetic Graph clients with identical item and drive IDs keep separate metadata, roles and [offline content and pins](validation.md#onedrive-account-isolation-across-offline-restarts-22-december-2026). [Two real Business mounts](validation.md#microsoft-test-account-readiness-24-december-2026) passed parallel same-path file comparisons, reauthentication and offline restart with alternating pins. | [Account isolation](../crates/cirrove-service/src/engine/onedrive_scope.rs) |
 | Multiple accounts mounted at once | real -- OneDrive, personal Google My Drive and Workspace My Drive remained mounted together during the isolated Shared Drive runs | benchmarks/google-shared-drive-live.json; manager and window tests |
 | Browser sign-in with PKCE, token refresh at the token's lifetime | real | validation.md |
@@ -25,6 +44,7 @@ tests against a synthetic provider and has never met the real service;
 | | Status | Where |
 | --- | --- | --- |
 | The account's own OneDrive (drive type `business`) | real | everything |
+| The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both --check` is unavailable there because its folder checks apply to work and school drives. `keep-both` itself worked. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
 | Dropbox Home and notification-driven updates | real | [Dropbox setup and validation](dropbox.md) |
 | Dropbox mounted shared folders | fixture, separate read-only connections | [Dropbox setup and validation](dropbox.md) |
 | Nextcloud home files and ordinary-file writes | real, isolated Nextcloud 34.0.7 with local opt-in | [Nextcloud setup and validation](nextcloud.md) |
@@ -32,8 +52,8 @@ tests against a synthetic provider and has never met the real service;
 | SharePoint document libraries as separate drives | [Real read-only team library](benchmarks/microsoft-drive-selection-2026-12-22.md#observations-from-the-direct-mount) mounted by ID with matching root after reauthentication. [File comparisons](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) passed after a collaborator update and restart. | [Connection code](../crates/cirrove-service/src/accounts.rs) |
 | A linked folder into another drive | real -- the development account's `Dokumente` is a shortcut to a second collection's root, so every recorded run has gone through one; traversed, read, kept offline, written to and deleted through the link on 2026-09-16 | validation.md § a linked folder into a second drive |
 | Duplicate links, moved or deleted links, link cycles | Live moves and removals of shortcuts and targets. Three pending saves reached their original files. A recycled target left an exportable local conflict. [Fresh mounts after the fix](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results) read the moved child on first open in both modes. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A forced lookup of the hidden cyclic return produced EIO. | [Two Business drives and SharePoint](benchmarks/microsoft-shortcuts-2026-12-24.md) |
-| Folder-only access | Synthetic Graph refused both drive delta and root listing. A shortcut led to a folder listing, a first file download and an offline read after restart. [Live](benchmarks/microsoft-folder-only-2026-12-24.md) reads and offline pin passed with a filtered root and delta. Live denial of root enumeration remains open. | [Service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs) |
-| Per-item restricted permissions, revoked access to one item | A [live sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) verified a permitted replacement, a failed view-only save, remote bytes and local export after restart. [Live withdrawals](benchmarks/microsoft-item-revocation-2026-12-24.md) removed cached and unopened paths after refresh. [Pending edit withdrawal](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) preserved an exportable conflict. Effective write capabilities remain open. | [Service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs). Account-wide consent is a separate trial. |
+| Folder-only access | Synthetic Graph refused both drive delta and root listing. A shortcut led to a folder listing, a first file download and an offline read after restart. [Live](benchmarks/microsoft-folder-only-2026-12-24.md) reads and offline pin passed with a filtered root and delta. Active [SharePoint lockdown with broken root inheritance](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance) also returned an empty `HTTP 200` root and delta once a nested folder was shared. Live denial of root enumeration remains open. | [Service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs) |
+| Per-item restricted permissions, revoked access to one item | A [live sibling comparison](benchmarks/microsoft-folder-only-2026-12-24.md#sibling-result) verified a permitted replacement, a failed view-only save, remote bytes and local export after restart. [Live withdrawals](benchmarks/microsoft-item-revocation-2026-12-24.md) removed cached and unopened paths after refresh. [Pending edit withdrawal](benchmarks/microsoft-item-revocation-2026-12-24.md#pending-edit-result) preserved an exportable conflict. [File moves and renames](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) matched the reported rights in one tenant. Predicting every restricted write remains open. | [Service fixture](../crates/cirrove-service/src/engine/onedrive_scope.rs). Account-wide consent is a separate trial. |
 
 See the [live acceptance plan](onedrive-live-validation.md) for the account
 arrangements and observations still required.
@@ -101,6 +121,16 @@ the recipient could read the marker with an empty permission list.
 The owner saw the group grant. An empty listing cannot establish
 denial. Live sharing and background subscription behaviour with
 a denied root remain unverified.
+
+On 26 December a [SharePoint lockdown trial](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance)
+tried to produce that denied root. A fresh library with broken inheritance
+returned HTTP 403 for its root, listing and delta before anything was shared.
+After the owner shared one nested folder, all three returned HTTP 200. The
+listing was empty and the delta held only the root. The private sibling and
+the unshared outer folder returned 404, and the shared marker downloaded
+intact. An empty root therefore does not mean an empty library, and SharePoint
+lockdown does not provide a live test of the denied-root path. These were
+direct Graph requests and did not use a Cirrove mount.
 
 In the [two-user withdrawal trial](benchmarks/microsoft-item-revocation-2026-12-24.md#local-retention-and-limits),
 the recipient received 404 for withdrawn files. A successful refresh
@@ -285,7 +315,13 @@ principal. The result excludes group, link, invitation and expired grants.
 For a work or school identity, development builds request the related
 [list item fields](https://learn.microsoft.com/en-us/graph/api/listitem-get?view=graph-rest-1.0)
 in the same drive item inquiry. The [observed field](benchmarks/microsoft-conditional-content-2026-12-24.md#caller-comparison)
-`PermMask` is optional. Its availability across libraries is unverified.
+`PermMask` is optional. SharePoint [library roots omitted the whole list item](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals)
+in all four user and library views tested on 26 December. Graph rejected the
+rights field on the list itself with HTTP 400, and SharePoint REST refused the
+Graph token with HTTP 401. The site group rows looked the same to a reader
+and a writer. At such a root the right to add files stays unknown. Cirrove
+neither claims nor denies it, and the provider decides after dispatch.
+Availability across other libraries is unverified.
 The adapter matches the tenant, drive, list item ID and filename and
 retains only the [add, edit and delete bits](https://learn.microsoft.com/en-us/openspecs/sharepoint_protocols/ms-wssfo/e301f73a-002c-40a0-a24d-25a43784e840)
 as `item_rights`. A malformed mask or mismatched binding stops the inquiry.
@@ -562,7 +598,11 @@ An unreadable source or destination stops a queued move. For a
 [cross-folder move](benchmarks/microsoft-folder-relocation-2026-12-24.md#cross-parent-results),
 the mount and worker check reported Edit and Delete rights on the
 source and Add on the destination. In one library Delete alone failed
-even when the file kept its name. A readable destination can still
+even when the file kept its name. [Leaving the name out](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation)
+of the request made no difference. In the same trial, files with direct Write
+moved out of a read-only folder into one that allowed Add. Renaming them in
+place failed because the read-only folder lacked Add. These ten files in one
+tenant do not establish the rule elsewhere. A readable destination can still
 refuse the write. For [file renames](benchmarks/microsoft-rename-bits-2026-12-24.md#mounted-result),
 a reported SharePoint mask triggers checks for Edit and Delete on
 the file and Add on its current parent during admission and again at
@@ -850,6 +890,7 @@ Check the drive before trying again.
 | Permanent deletion as a second gesture | fixture for confirmed individual files on writable OneDrive. Folders refused. Development builds also refuse missing or ambiguous versions locally. The mount defaults to the recycle bin. | [Service checks](../crates/cirrove-service/src/engine/deletion.rs), [OneDrive](../crates/cirrove-onedrive/src/mutation.rs) |
 | OneDrive folder removal | live for observed-empty folders. Unsettled folders are refused. A concurrent addition can race the provider deletion. | [Live trials](validation.md#a-folders-etag-moves-right-after-it-is-created-and-a-fix-relied-on-it-not-moving) |
 | Conflict: a change the cloud refused, discarded from the window or CLI | real -- fourteen folder removals stranded by a chaining fault, cleared with `discard-stuck` | ADR 0005 correction, mutations tests |
+| Conflict: two versions of one OneDrive file, both kept | real on linked Business files and in one Personal trial with equal file sizes | [Business](benchmarks/microsoft-recovery-rights-2026-12-24.md#result), [Personal](benchmarks/microsoft-personal-live-2026-12-26.md#step-by-step-outcomes) |
 | Names the provider refuses (`:`, trailing `.`, `CON`, `~$`, 256 characters) | fixture -- the rules are Microsoft's published ones, enforced at the mount and tested there; no live attempt recorded | onedrive naming tests, writable_session |
 | OneNote notebooks and other packages | decided and enforced -- a package is shown as a folder so its contents can be listed and copied, and every change inside it is refused with `EOPNOTSUPP` at the mount, at any depth: a section file is written by OneNote alone, and letting a text editor save over one offers to corrupt a notebook. Refused before anything is journalled, so it cannot become a stuck change. Fixture-tested end to end through a real mount | writable_session real_a_package_is_readable_and_refuses_every_change_inside_it |
 | Offline pinning, per file and per folder, reads with the network gone | real | benchmarks/live-offline-pinning.json, benchmarks/offline-pinning-reachability.json |
@@ -873,6 +914,7 @@ filesystem gives in the same situation.
 | A `.Trash` folder in the drive's root, or moving into one | `EOPNOTSUPP` (the provider's recycle bin is the wastebasket) |
 | A name the provider would refuse | `EINVAL`; `ENAMETOOLONG` past the limit |
 | Renaming with flags other than `RENAME_NOREPLACE` | `EOPNOTSUPP` |
+| Renaming or moving a folder | `EOPNOTSUPP`: no provider adapter currently enables it |
 | Any change inside a provider package (a OneNote notebook and what is under it) | `EOPNOTSUPP`: the contents are readable and copyable, and only the application that writes that format can change them safely |
 | Shared, writable memory mapping (`mmap` `MAP_SHARED`) | `ENODEV`: files open with `FOPEN_DIRECT_IO`, and the kernel permits only private (`MAP_PRIVATE`) mappings on a direct-I/O file even with `FUSE_DIRECT_IO_ALLOW_MMAP`. Read and private mmap work, so ordinary applications -- text editors, LibreOffice -- open files; a program that requires a shared mapping does not. |
 
@@ -934,7 +976,9 @@ replacement, an externally renamed file followed and edited through the mount,
 and pin/unpin through the natural path presented by Files and Dolphin. The last
 case exposed and corrected a mismatch between FUSE's writable-name overlay and
 control-socket path resolution; its negative regression control and installed
-live retest are recorded. This establishes the bounded workflows on that account,
+live retest are recorded. The folder rename and move results date from
+20 September, before the mount required each adapter to enable those operations.
+The current Google adapter does not, so the mount now refuses them. This establishes the bounded workflows on that account,
 not broad provider reliability. Folder removal remains a non-atomic
 list-then-PATCH sequence, and Drive offers no atomic sibling-name reservation. See
 [Google Drive](google-drive.md), the

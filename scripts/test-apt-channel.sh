@@ -6,40 +6,77 @@ export LC_ALL=C
 scripts=$(cd "$(dirname "$0")" && pwd)
 
 # Produce an older, empty pair for download tests only. Never install it.
-old_pair() {
-    local name dir
+fixture_pair() {
+    local prefix=$1 version=$2 name dir
+    local depends=${3:-"cirrove (= $version)"}
     for name in cirrove cirrove-desktop; do
-        dir="$work/old-$name"
+        dir="$work/$prefix-$name"
         mkdir -p "$dir/DEBIAN"
         cat > "$dir/DEBIAN/control" <<CONTROL
 Package: $name
-Version: 0.0.2-1
+Version: $version
 Architecture: amd64
 Maintainer: Test <test@example.invalid>
 Description: download fixture only
 CONTROL
         if [[ $name == cirrove-desktop ]]; then
-            echo 'Depends: cirrove (= 0.0.2-1)' >> "$dir/DEBIAN/control"
+            echo "Depends: $depends" >> "$dir/DEBIAN/control"
         fi
         dpkg-deb --root-owner-group --build "$dir" "$dir.deb"
     done
-    "$scripts/stage-apt.sh" "$work/previous" "$work/old-cirrove.deb" "$work/old-cirrove-desktop.deb"
+}
+
+expect_rejected() {
+    local label=$1 diagnostic=$2
+    shift 2
+    if "$scripts/stage-apt.sh" "$work/$label" "$@" > "$work/$label.log" 2>&1; then
+        echo "accepted $label" >&2
+        exit 1
+    fi
+    grep -F "$diagnostic" "$work/$label.log" >/dev/null
+}
+
+check_pairs() {
+    local packages=$1/main/binary-amd64/Packages version name
+    shift
+    [[ $(grep -c '^Package: ' "$packages") == $((2 * $#)) ]]
+    for version in "$@"; do
+        for name in cirrove cirrove-desktop; do
+            grep -Fx "Filename: pool/main/c/cirrove/${name}_${version}_amd64.deb" "$packages" >/dev/null
+        done
+    done
 }
 
 stage() {
-    if "$scripts/stage-apt.sh" "$work/wrong-pair" "$1" "$1" > "$work/pair.log" 2>&1; then
-        echo "accepted core package as desktop" >&2
-        exit 1
-    fi
-    grep -F 'expected matching amd64 packages' "$work/pair.log" >/dev/null
-    old_pair
+    local name
+    fixture_pair older 0.0.1-1
+    fixture_pair old 0.0.2-1
+    fixture_pair wrong 0.0.2-1 'cirrove (= 0.0.1-1)'
+    fixture_pair conflict 0.0.2-1 'cirrove (= 0.0.2-1), cirrove (= 0.0.1-1)'
+    fixture_pair dev 0.0.3~dev-1
+    local old=("$work/old-cirrove.deb" "$work/old-cirrove-desktop.deb")
+    local older=("$work/older-cirrove.deb" "$work/older-cirrove-desktop.deb")
+    "$scripts/stage-apt.sh" "$work/previous" "${older[@]}" "${old[@]}"
+    check_pairs "$work/previous/dists/noble" 0.0.2-1 0.0.1-1
+    expect_rejected wrong-pair 'expected matching amd64 packages' "${old[0]}" "${old[0]}"
+    expect_rejected mixed-versions 'expected matching amd64 packages' "${old[0]}" "${older[1]}"
+    expect_rejected incomplete 'usage:' "${old[@]}" "${older[0]}"
+    expect_rejected mismatched 'desktop must require exactly' "${older[@]}" "${old[0]}" "$work/wrong-cirrove-desktop.deb"
+    expect_rejected conflicting-deps 'desktop must require exactly' "${old[0]}" "$work/conflict-cirrove-desktop.deb"
+    expect_rejected prerelease 'regular release' "${old[@]}" "$work/dev-cirrove.deb" "$work/dev-cirrove-desktop.deb"
+    expect_rejected duplicate 'duplicate version' "${old[@]}" "${old[@]}"
     if "$scripts/stage-apt.sh" --previous "$work/previous" "$work/repeated" \
         "$work/old-cirrove.deb" "$work/old-cirrove-desktop.deb" > "$work/repeated.log" 2>&1; then
         echo "accepted previous snapshot as an upgrade to itself" >&2
         exit 1
     fi
     grep -F 'previous snapshot must have an older version' "$work/repeated.log" >/dev/null
-    "$scripts/stage-apt.sh" --previous "$work/previous" "$work/repo" "$1" "$2"
+    "$scripts/stage-apt.sh" --allow-prerelease --previous "$work/previous" "$work/repo" "$1" "$2"
+    check_pairs "$work/repo/dists/noble" "$(dpkg-deb -f "$1" Version)" 0.0.2-1
+    # The previous signed index still references this now unadvertised version.
+    for name in cirrove cirrove-desktop; do
+        cmp "$work/older-$name.deb" "$work/repo/pool/main/c/cirrove/${name}_0.0.1-1_amd64.deb"
+    done
     local index=main/binary-amd64 dist file digest
     for dist in "$work"/{previous,repo}/dists/noble; do
         grep -Fx 'Acquire-By-Hash: yes' "$dist/Release" >/dev/null
@@ -144,6 +181,9 @@ Dir::Etc::sourceparts "$client/empty";
 Dir::State "$client";
 Dir::State::status "$client/status";
 Dir::Cache "$client";
+// The simulated status can change twice within one second at the same size.
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
 Dir::Log "$client";
 Acquire::Languages "none";
 APT::Update::Error-Mode "any";
@@ -185,6 +225,17 @@ CONFIG
     # Cache the previous index, then replace only our fixture's symlink.
     apt-get update
     grep -F 'Candidate: 0.0.2-1' < <(apt-cache policy cirrove)
+    apt-get -s upgrade > "$client/upgrade.log"
+    for name in cirrove cirrove-desktop; do
+        grep -F "Inst $name [0.0.1-1] (0.0.2-1 " "$client/upgrade.log"
+    done
+    # Both fixtures have no external dependencies, so the isolated client
+    # can resolve both directions from the same signed Packages file.
+    sed -i 's/^Version: .*/Version: 0.0.2-1/' "$client/status"
+    apt-get -s install --allow-downgrades cirrove=0.0.1-1 cirrove-desktop=0.0.1-1 > "$client/previous-rollback.log"
+    for name in cirrove cirrove-desktop; do
+        grep -F "Inst $name [0.0.2-1] (0.0.1-1 " "$client/previous-rollback.log"
+    done
     echo "APT retrieved the previous signed index by hash from the new snapshot"
     ln -s repo "$work/next"
     mv -Tf "$work/next" "$endpoint"
@@ -208,13 +259,22 @@ CONFIG
     version=$(cat "$work/version")
     for name in cirrove cirrove-desktop; do
         policy=$(apt-cache policy "$name")
-        grep -F 'Installed: 0.0.1-1' <<<"$policy"
+        grep -F 'Installed: 0.0.2-1' <<<"$policy"
         candidate=$(echo "$policy" | awk '/Candidate:/ {print $2}')
         [[ $candidate == "$version" ]]
         apt-get download "$name=$version"
         cmp "${name}_"*.deb "$work/repo/pool/main/c/cirrove/${name}_${version}_amd64.deb"
     done
     echo "APT verified both upgrade candidates and downloads ($version)"
+    # Model N installed, then resolve N-1 using only the new signed index.
+    sed -i "s/^Version: .*/Version: $version/" "$client/status"
+    apt-get -s install --allow-downgrades cirrove=0.0.2-1 cirrove-desktop=0.0.2-1 > "$client/rollback.log"
+    for name in cirrove cirrove-desktop; do
+        grep -F "Inst $name [$version] (0.0.2-1 " "$client/rollback.log"
+        apt-get download "$name=0.0.2-1"
+        cmp "${name}_0.0.2-1_amd64.deb" "$work/old-$name.deb"
+    done
+    echo "APT resolved both downgrades and downloaded the rollback pair"
 }
 
 check_transition() {
