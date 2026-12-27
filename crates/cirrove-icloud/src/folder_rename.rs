@@ -1,4 +1,5 @@
-//! Exact-ID, ETag-bound iCloud folder rename for the shared mutation journal.
+//! Exact-ID iCloud folder rename for the shared mutation journal, conditional on
+//! the ETag observed immediately before the request.
 //! The normal account writer remains disabled until all operations are validated.
 use crate::{ICloudReadSession, ROOT_ID, SealedSessionVault};
 use async_trait::async_trait;
@@ -23,7 +24,11 @@ enum SessionState {
 }
 
 enum Observation {
-    AtSource,
+    /// The folder still has its original name and parent, at this revision.
+    /// The revision may be newer than the captured one: adding a child advances
+    /// a folder's ETag without moving or renaming it. The observed value is the
+    /// precondition of the request, so a later change is still refused.
+    AtSource(String),
     AtDestination(Node),
     Conflict,
     Unknown,
@@ -200,10 +205,10 @@ impl ICloudFolderRename {
             return Ok(Observation::Conflict);
         }
         if entry.display_name() == self.before.name {
-            if Some(entry.etag.as_str()) != self.before.etag.as_deref() {
+            if entry.etag.is_empty() {
                 return Ok(Observation::Conflict);
             }
-            return Ok(Observation::AtSource);
+            return Ok(Observation::AtSource(entry.etag.clone()));
         }
         if entry.display_name() == self.target_name && !entry.etag.is_empty() {
             return Ok(Observation::AtDestination(Node {
@@ -239,7 +244,7 @@ impl MutationProvider for ICloudFolderRename {
             return Err(MutationError::Uncertain);
         }
         match self.observe().await? {
-            Observation::AtSource => Ok(Some(self.before.id.clone())),
+            Observation::AtSource(_) => Ok(Some(self.before.id.clone())),
             Observation::AtDestination(_) | Observation::Conflict => Err(MutationError::Conflict),
             Observation::Unknown => Err(MutationError::Uncertain),
         }
@@ -272,18 +277,14 @@ impl MutationProvider for ICloudFolderRename {
         if cancel.is_cancelled() {
             return Err(MutationError::Uncertain);
         }
-        if !matches!(self.observe().await?, Observation::AtSource) {
+        let Observation::AtSource(etag) = self.observe().await? else {
             return Err(MutationError::Conflict);
-        }
+        };
         let accepted = {
             let mut state = self.session.lock().await;
             let session = Self::active_session(&mut state).await?;
             session
-                .send_rename(
-                    &self.before.id,
-                    self.before.etag.as_deref().ok_or(MutationError::Invalid)?,
-                    &self.target_name,
-                )
+                .send_rename(&self.before.id, &etag, &self.target_name)
                 .await
                 .map_err(crate::mutation_error)?
         };
@@ -293,7 +294,7 @@ impl MutationProvider for ICloudFolderRename {
         match self.observe().await? {
             Observation::AtDestination(node) => Ok(MutationReceipt::Upsert(node)),
             Observation::Conflict => Err(MutationError::Conflict),
-            Observation::AtSource | Observation::Unknown => Err(MutationError::Uncertain),
+            Observation::AtSource(_) | Observation::Unknown => Err(MutationError::Uncertain),
         }
     }
 
@@ -320,7 +321,7 @@ impl MutationProvider for ICloudFolderRename {
                 MutationReceipt::Upsert(node),
             )),
             Observation::Conflict => Ok(MutationReconciliation::Conflict),
-            Observation::AtSource | Observation::Unknown => {
+            Observation::AtSource(_) | Observation::Unknown => {
                 Ok(MutationReconciliation::Indeterminate)
             }
         }

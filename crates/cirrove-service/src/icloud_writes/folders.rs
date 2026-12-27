@@ -8,6 +8,7 @@ use cirrove_icloud::{
     ICloudFileMove, ICloudFileRename, ICloudFileTrash, ICloudFolderCreate, ICloudFolderMove,
     ICloudFolderRename, ICloudFolderTrash, ICloudReadSession, SealedSessionVault,
 };
+pub(super) use relocations::temporary_name;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +55,10 @@ impl ICloudWriteProvider {
         operation: Option<Uuid>,
     ) -> MutationResult<Node> {
         if before.kind == NodeKind::Folder {
-            return self.parent(&before.id).await.map_err(local_error);
+            return self
+                .parent_excluding(&before.id, None, operation)
+                .await
+                .map_err(local_error);
         }
         if before.kind != NodeKind::File
             || before.size > cirrove_icloud::MAX_WRITE_FILE_SIZE
@@ -68,11 +72,11 @@ impl ICloudWriteProvider {
         let journal = self.journal.clone();
         tokio::task::spawn_blocking(move || {
             let store = Store::open(&metadata).map_err(|_| MutationError::Uncertain)?;
-            let chain = match store
-                .node_chain_to_root(&scope, &id, ROOT_ID)
+            let source = match store
+                .node(&scope, &id)
                 .map_err(|_| MutationError::Uncertain)?
             {
-                Some(chain) => chain,
+                Some(source) => source,
                 None => {
                     let (operation, request) = authority.ok_or(MutationError::Conflict)?;
                     let confirmed = journal
@@ -81,20 +85,16 @@ impl ICloudWriteProvider {
                         .confirmed_file_mutation_base(operation, &request)
                         .map_err(|_| MutationError::Conflict)?
                         .ok_or(MutationError::Conflict)?;
-                    store
-                        .node_chain_to_root_with_unindexed_leaf(&scope, &confirmed, ROOT_ID)
-                        .map_err(|_| MutationError::Uncertain)?
-                        .ok_or(MutationError::Conflict)?
+                    if !ancestry::never_indexed(&store, &scope, &confirmed).map_err(local_error)? {
+                        return Err(MutationError::Conflict);
+                    }
+                    confirmed
                 }
             };
-            if chain
-                .iter()
-                .skip(1)
-                .any(|node| node.kind != NodeKind::Folder || node.package || node.target.is_some())
-            {
-                return Err(MutationError::Invalid);
-            }
-            chain.into_iter().next().ok_or(MutationError::Conflict)
+            let parent = source.parent_id.as_deref().ok_or(MutationError::Conflict)?;
+            ancestry::folder_chain(&metadata, &journal, &scope, parent, operation)
+                .map_err(local_error)?;
+            Ok(source)
         })
         .await
         .map_err(|_| MutationError::Uncertain)?
@@ -182,6 +182,12 @@ impl ICloudWriteProvider {
                 // independent digest verification still precedes any request.
                 current.content_version = None;
                 expected.content_version = None;
+            } else if matches!(request.intent, MutationIntent::Relocate { .. }) {
+                // A folder's ETag also advances when a child is added, which
+                // neither moves nor renames it. The adapter observes the current
+                // revision and sends that one as its precondition.
+                current.etag = None;
+                expected.etag = None;
             }
             if current != expected {
                 return Err(MutationError::Conflict);
@@ -197,9 +203,11 @@ impl ICloudWriteProvider {
     ) -> MutationResult<FolderPlan> {
         self.validate_source(request, operation).await?;
         let destination = match &request.intent {
-            MutationIntent::CreateFolder { parent, .. } => {
-                Some(self.parent(parent).await.map_err(local_error)?)
-            }
+            MutationIntent::CreateFolder { parent, .. } => Some(
+                self.parent_excluding(parent, None, operation)
+                    .await
+                    .map_err(local_error)?,
+            ),
             MutationIntent::Relocate {
                 before,
                 parent,
@@ -211,7 +219,7 @@ impl ICloudWriteProvider {
                     ));
                 }
                 Some(
-                    self.parent_excluding(parent, Some(before.id.clone()))
+                    self.parent_excluding(parent, Some(before.id.clone()), operation)
                         .await
                         .map_err(local_error)?,
                 )
@@ -406,7 +414,7 @@ impl ICloudWriteProvider {
         if value.expose_secret().len() > 32 * 1024 {
             return Err(MutationError::Invalid);
         }
-        let saved: SavedPlan =
+        let mut saved: SavedPlan =
             serde_json::from_str(value.expose_secret()).map_err(|_| MutationError::Invalid)?;
         if saved.operation != operation
             || saved.plan.request != *request
@@ -416,8 +424,39 @@ impl ICloudWriteProvider {
         {
             return Err(MutationError::Invalid);
         }
+        if let Some(destination) = &saved.plan.destination {
+            saved.plan.destination = Some(self.follow_destination(operation, destination)?);
+        }
         self.folder_adapter(&saved.plan)?;
         Ok(Some(saved))
+    }
+
+    fn follow_destination(&self, operation: Uuid, captured: &Node) -> MutationResult<Node> {
+        let sequence = self
+            .journal
+            .lock()
+            .map_err(|_| MutationError::Uncertain)?
+            .mutation(operation)
+            .map_err(|_| MutationError::Invalid)?
+            .sequence;
+        self.follow(sequence, captured).map_err(local_error)
+    }
+
+    /// Let uploads and moves already writing into a folder finish first.
+    fn yield_to_writers(&self, operation: &str, request: &MutationRequest) -> MutationResult<()> {
+        let MutationIntent::Relocate { before, .. } = &request.intent else {
+            return Ok(());
+        };
+        let operation = self.mutation_operation(operation, request)?;
+        if before.kind == NodeKind::Folder
+            && self
+                .folder_in_use(&before.id, operation)
+                .map_err(local_error)?
+        {
+            // Preparation sends nothing, so the queue simply tries again.
+            return Err(MutationError::Uncertain);
+        }
+        Ok(())
     }
 
     async fn save_plan(&self, saved: &SavedPlan) -> MutationResult<()> {
@@ -489,6 +528,7 @@ impl MutationProvider for ICloudWriteProvider {
                 .prepare_mutation_for_operation(operation, request, cancel)
                 .await;
         }
+        self.yield_to_writers(operation, request)?;
         if relocations::combined(request) {
             return self.prepare_combined(operation, request, cancel).await;
         }

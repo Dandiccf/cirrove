@@ -34,22 +34,11 @@ impl ICloudWriteProvider {
         else {
             return Err(UploadError::Invalid);
         };
-        let original =
-            if let Some(original) = predecessor {
-                original
-            } else {
-                let store = Store::open(&self.metadata).map_err(|_| UploadError::Uncertain)?;
-                let chain = store
-                    .node_chain_to_root(&self.scope, item, ROOT_ID)
-                    .map_err(|_| UploadError::Uncertain)?
-                    .ok_or(UploadError::Conflict)?;
-                if chain.iter().skip(1).any(|node| {
-                    node.kind != NodeKind::Folder || node.package || node.target.is_some()
-                }) {
-                    return Err(UploadError::Invalid);
-                }
-                chain.into_iter().next().ok_or(UploadError::Conflict)?
-            };
+        let original = if let Some(original) = predecessor {
+            original
+        } else {
+            indexed_file(&self.metadata, &self.journal, &self.scope, item)?.0
+        };
         if original.id != *item
             || original.kind != NodeKind::File
             || original.package
@@ -141,41 +130,43 @@ impl ICloudWriteProvider {
             item.to_owned(),
             expected_etag.to_owned(),
         );
-        let (original, folder) =
-            tokio::task::spawn_blocking(move || {
-                let store = Store::open(&metadata).map_err(|_| UploadError::Uncertain)?;
-                let chain = store
-                    .node_chain_to_root(&scope, &item, ROOT_ID)
-                    .map_err(|_| UploadError::Uncertain)?
-                    .ok_or(UploadError::Conflict)?;
-                if chain.iter().skip(1).any(|node| {
-                    node.kind != NodeKind::Folder || node.package || node.target.is_some()
-                }) {
-                    return Err(UploadError::Invalid);
-                }
-                let mut chain = chain.into_iter();
-                let original = chain.next().ok_or(UploadError::Conflict)?;
-                if original.kind != NodeKind::File
-                    || original.package
-                    || original.target.is_some()
-                    || original.etag.as_deref() != Some(&expected_etag)
-                {
-                    return Err(UploadError::Conflict);
-                }
-                Ok((original, chain.next()))
-            })
-            .await
-            .map_err(|_| UploadError::Uncertain)??;
-        let folder = match folder {
-            Some(folder) => folder,
-            None if original.parent_id.as_deref() == Some(ROOT_ID) => self.parent(ROOT_ID).await?,
-            None => return Err(UploadError::Conflict),
-        };
+        let journal = self.journal.clone();
+        let (original, folder) = tokio::task::spawn_blocking(move || {
+            let (original, folder) = indexed_file(&metadata, &journal, &scope, &item)?;
+            if original.kind != NodeKind::File
+                || original.package
+                || original.target.is_some()
+                || original.etag.as_deref() != Some(&expected_etag)
+            {
+                return Err(UploadError::Conflict);
+            }
+            Ok((original, folder))
+        })
+        .await
+        .map_err(|_| UploadError::Uncertain)??;
+        // Resolving the parent again also waits for our own relocation of it.
+        let folder = self.parent(&folder).await?;
         if original.parent_id.as_deref() != Some(&folder.id) {
             return Err(UploadError::Conflict);
         }
         Ok((original, folder))
     }
+}
+
+/// An indexed file below ordinary folders, with the ID of its parent.
+fn indexed_file(
+    metadata: &std::path::Path,
+    journal: &Mutex<UploadJournal>,
+    scope: &Scope,
+    item: &str,
+) -> Result<(Node, String)> {
+    let original = Store::open(metadata)
+        .and_then(|store| store.node(scope, item))
+        .map_err(|_| UploadError::Uncertain)?
+        .ok_or(UploadError::Conflict)?;
+    let parent = original.parent_id.clone().ok_or(UploadError::Conflict)?;
+    ancestry::folder_chain(metadata, journal, scope, &parent, None)?;
+    Ok((original, parent))
 }
 
 #[cfg(test)]

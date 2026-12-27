@@ -428,6 +428,8 @@ remain open; the experimental ordinary-file opt-in does not enable package write
   iCloud selects sealed operation checkpoints and other providers keep
   `DesktopVault`. The production factory now selects the context-aware iCloud
   router. Existing saved account access is preserved unless explicitly changed.
+  Regular writable mounts now also accept [ordinary folder rename and
+  cross-parent move](#ordinary-folder-rename-and-move-in-regular-mounts).
   The router implements new-file uploads, staged replacement, simple folder
   operations and rename/move/Trash of regular files with bounded streaming checks;
   combined move/rename now has a durable three-step implementation and a bounded
@@ -456,7 +458,8 @@ remain open; the experimental ordinary-file opt-in does not enable package write
   a scoped metadata snapshot before returning a mutation-free checkpoint.
   That checkpoint captures the parent node and request alongside the inner
   provider checkpoint; recovery uses this captured identity even if the index
-  has changed. Unknown operations, mismatched checkpoints and request-only
+  has changed. Its name and parent advance only through this journal's own
+  confirmed relocations of that same folder. Unknown operations, mismatched checkpoints and request-only
   calls are refused. Folder creation, rename, same-name move and empty-folder
   Trash now route through the same account journal. They persist a sealed plan
   before sending the mutation, with the exact request, prepared identity and
@@ -761,7 +764,7 @@ with one closed and five open; these rows are not additional release criteria.
 | Gate | Current evidence | Required before enabling ordinary writes |
 | --- | --- | --- |
 | Create/edit/replace and editor saves | Owned live arms, including consecutive atomic saves and [create registration-confirmation loss](benchmarks/icloud-registration-recovery-2026-10-01.md) | Repeat representative application workflows; preserve all failures |
-| Rename/move and recoverable deletion | Owned adapter/router arms; mounted combined file and populated-folder relocation, including file acknowledgement-loss and both intermediate checkpoint-loss recoveries without repeating completed steps; mounted unlink recovered after confirmed Trash before journal acknowledgement | In-flight uncertainty, concurrent intermediate changes, other deletion boundaries and repeatability |
+| Rename/move and recoverable deletion | Regular writable mounts accept [ordinary folder rename and cross-parent move](#ordinary-folder-rename-and-move-in-regular-mounts), so far with synthetic coverage only for that enabled path; owned adapter/router arms; mounted combined file and populated-folder relocation, including file acknowledgement-loss and both intermediate checkpoint-loss recoveries without repeating completed steps; mounted unlink recovered after confirmed Trash before journal acknowledgement | In-flight uncertainty, concurrent intermediate changes, other deletion boundaries and repeatability |
 | Interrupted replacement | Mounted process-recovery arms passed after [confirmed Trash](benchmarks/icloud-mounted-process-recovery-2026-09-30.md) and [final installation](benchmarks/icloud-mounted-final-recovery-2026-09-30.md), with both versions, journal ownership and remount verified; isolated [staging-body interruption](benchmarks/icloud-replace-stream-interruption-2026-10-01.md) recovered with original preserved, local export and fresh retry; [replacement-stage registration confirmation loss](benchmarks/icloud-replace-registration-recovery-2026-10-01.md) recovered the same staged ID without reupload/registration | Other in-flight boundaries and repeatability; preserve both versions |
 | Concurrent changes | Controlled mounted same-ID races passed for ordinary saves, two pending autosaves and one atomic editor replacement and [two consecutive atomic saves](benchmarks/icloud-mounted-atomic-chain-2026-10-01.md); separate versions, receipt-gated editor cleanup and remount verified | More complex chains, intervening namespace operations, repeated competing edits and abandoned internal staging cleanup |
 | Recovery UX | Durable retained journals/checkpoints; local export picker and receipt-checked progress dialog; separate account notice and upload activity for unconfirmed outcomes, covered by synthetic journal/event/window tests; offline sealed/working-byte selection and real native-dialog export | Active-account and [read-only downgrade recovery](benchmarks/icloud-readonly-recovery-2026-10-01.md) have core/socket/CLI/FUSE and native-window evidence; installed validation, per-operation explanation and audit of earlier retained fixtures remain open |
@@ -930,6 +933,81 @@ paths, repeatability, deletion interruption and installed write acceptance remai
 open. Setup for two tiny files still takes minutes in these runs; stage-specific
 latency measurement remains necessary before claiming usable ordinary write speed.
 
+## Ordinary folder rename and move in regular mounts
+
+`ICloudDrive` now advertises same-parent folder rename and cross-parent folder
+move. A regular iCloud mount that the user explicitly made writable therefore
+accepts `rename(2)` on ordinary CloudDocs folders: a new name, a new parent, or
+both. This includes moves out of and into the drive root. Read-only connections
+stay read-only. The confirmed three-step order for a combined change is unchanged.
+
+These stay refused:
+
+- iWork packages, app containers (`APP_CONTAINER`) and app libraries
+  (`APP_LIBRARY`), as source or as destination, and folders inside a container
+  or library. The mount answers `EOPNOTSUPP` before a journal entry exists. The
+  router refuses the same requests if they are submitted directly.
+- Moving a folder below itself, relocating the drive root, and a destination
+  name that is already taken.
+
+### What the router had to handle
+
+The metadata index trails the journal, so enabling the operations alone was not
+enough. Synthetic tests failed first on each of these points:
+
+- **Folders not indexed yet.** A confirmed creation could stand in for a missing
+  folder, but a confirmed rename or move could not, and only for the folder
+  itself. The router now resolves the folder and every ancestor from the index
+  plus the exact confirmed receipts of this journal. A receipt fills a missing
+  entry or replaces the precise former place that it changed. It never overrides
+  a published absence, a changed shape, or a place set by someone else.
+- **Folder revisions.** Adding a child advances its folder's ETag, as the
+  [owned Numbers trial](#folder-revision-changes-after-an-owned-numbers-import)
+  observed live. Folder rename and move now compare identity, kind, parent and
+  name, and send the ETag they have just observed as the precondition. Creating
+  something in a folder and then renaming it no longer conflicts with itself.
+  Folder Trash and all file operations keep their strict revision checks.
+- **Uploads running beside a relocation.** An upload verifies its parent folder by
+  name. A folder relocation therefore waits, before sending anything, while a
+  dispatched upload, folder creation or move is writing into that folder. A new
+  upload waits in turn while its folder is being relocated.
+- **Plans saved before a relocation.** A saved creation or move follows its folder
+  through this journal's own confirmed relocations only. Any other change to the
+  folder still ends as a conflict.
+- **The drive root as destination.** The shared journal refused every destination
+  that it had not captured, and the root is never captured. The mount now names
+  its own root for a move in the same collection. Any other uncaptured
+  destination is still refused.
+
+After a lost response, recovery observes the same item ID and kind. It confirms
+a relocation found at its destination without sending it again. A plan that was
+never sent returns to the queue, and a competing rename or move is a conflict.
+
+### Evidence and limits
+
+`crates/cirrove-service/tests/icloud_mounted_folders.rs` runs the regular
+`ICloudDrive`, router, journal and workers against a synthetic loopback CloudDocs
+server. Some of these tests use a real kernel FUSE mount. **This is synthetic
+evidence.** The fixture encodes our understanding of Apple's rules and cannot
+confirm them.
+
+Live evidence remains what the registered arms above recorded: folder operations
+through the account router, one mounted populated-folder move and the combined
+relocation arms. They ran through authorized development wrappers. No live run has yet
+exercised folder relocation with this newly enabled regular path, the ETag
+handling or the ordering with concurrent uploads. The change makes no
+reliability claim for Apple's service.
+
+Known limits:
+
+- Renaming or moving a folder before its own creation is confirmed is still
+  refused with `EIO`. This comes from the shared journal and affects every
+  provider that relocates folders.
+- A replacement upload that already failed with a saved checkpoint still names its
+  old folder. If that folder is renamed before the retry, the retry ends as a
+  conflict and keeps the local bytes.
+- If a sent relocation is not found at its destination afterwards, it needs
+  review, even when the folder is still at its source. It is never sent again.
 
 ## Write-latency diagnosis
 

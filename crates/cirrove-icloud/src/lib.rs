@@ -935,6 +935,8 @@ impl ICloudReadSession {
         session.headers = snapshot.headers;
         session.drive_endpoint = Some(drive);
         session.docs_endpoint = Some(docs);
+        #[cfg(feature = "test-support")]
+        synthetic_account::attach(&mut session)?;
         Ok(session)
     }
 
@@ -2300,3 +2302,9 @@ pub use write_staging::WriteStagingBudget as ICloudWriteStagingBudget;
 
 mod native_restore;
 pub use native_restore::{ICloudNativeRestore, NativeRestoreRequest};
+
+#[cfg(feature = "test-support")]
+mod synthetic_account;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use synthetic_account::SyntheticAccount;

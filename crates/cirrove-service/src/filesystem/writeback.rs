@@ -1018,6 +1018,10 @@ impl Writeback {
         let (node, folder_snapshot) = self
             .observed_folder_source(engine, &scope, &node, &engine.cancel)
             .await?;
+        // Only the mount's own root, in the scope being changed. A shortcut target
+        // or any other folder has to be captured before something moves into it.
+        let scope_root = (destination.inode == ROOT_INODE && *destination.scope == scope)
+            .then(|| parent.clone());
         let source_cancel = engine.cancel.clone();
         let object = self
             .local(move |j| {
@@ -1040,7 +1044,13 @@ impl Writeback {
                 {
                     return Err(JournalError::Stale);
                 }
-                j.relocate_namespace_item(object.id, object.revision, parent, name)?;
+                j.relocate_namespace_item_with_root(
+                    object.id,
+                    object.revision,
+                    parent,
+                    name,
+                    scope_root.as_deref(),
+                )?;
                 j.namespace_object(object.id)
             })
             .await?;
