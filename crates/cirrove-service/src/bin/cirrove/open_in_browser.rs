@@ -5,9 +5,25 @@ use cirrove_service::{
     browser_url::{self, ItemWebUrlRequest},
 };
 use std::{
+    collections::VecDeque,
+    ffi::OsString,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
 
 /// The drive holding a path, bound to the mount the daemon reports right now.
 fn select(status: &Status, path: &Path) -> Result<ItemWebUrlRequest> {
@@ -15,14 +31,17 @@ fn select(status: &Status, path: &Path) -> Result<ItemWebUrlRequest> {
     let account = status
         .accounts
         .iter()
-        .filter(|account| account.mounted && path.starts_with(&account.mount_path))
-        .max_by_key(|account| account.mount_path.components().count())
+        .filter(|account| {
+            account.mounted && path.starts_with(normalize_lexical(&account.mount_path))
+        })
+        .max_by_key(|account| normalize_lexical(&account.mount_path).components().count())
         .context("this path is not inside a mounted Cirrove drive")?;
     if account.recovery_only {
         bail!("{}", browser_url::Refusal::RecoveryOnly);
     }
+    let mount = normalize_lexical(&account.mount_path);
     let relative = path
-        .strip_prefix(&account.mount_path)?
+        .strip_prefix(&mount)?
         .to_str()
         .context("this path is not valid UTF-8")?;
     Ok(ItemWebUrlRequest {
@@ -38,17 +57,74 @@ fn select(status: &Status, path: &Path) -> Result<ItemWebUrlRequest> {
     })
 }
 
-/// Follow links that lead into a drive, but still name an item whose drive
-/// cannot answer a lookup right now.
-fn absolute(path: &Path) -> Result<PathBuf> {
-    if let Ok(path) = std::fs::canonicalize(path) {
-        return Ok(path);
+#[derive(Clone)]
+enum Step {
+    Root(OsString),
+    Parent,
+    Normal(OsString),
+}
+
+fn push_steps(path: &Path, front: bool, queue: &mut VecDeque<Step>) {
+    let steps: Vec<Step> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Prefix(p) => Some(Step::Root(p.as_os_str().to_owned())),
+            Component::RootDir => Some(Step::Root(Component::RootDir.as_os_str().to_owned())),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Step::Parent),
+            Component::Normal(part) => Some(Step::Normal(part.to_owned())),
+        })
+        .collect();
+    if front {
+        for step in steps.into_iter().rev() {
+            queue.push_front(step);
+        }
+    } else {
+        queue.extend(steps);
     }
-    let path = std::path::absolute(path)?;
-    if path.components().any(|part| part == Component::ParentDir) {
-        bail!("this path does not exist");
+}
+
+/// Follow host symlinks outside mounted Cirrove drives, then resolve components
+/// inside a mount purely lexically so cold FUSE package exports are never woken.
+fn resolve_outside_mounts(path: &Path, mounts: &[PathBuf]) -> Result<PathBuf> {
+    let raw = std::path::absolute(path)?;
+    let inside_mount = |candidate: &Path| {
+        mounts
+            .iter()
+            .any(|mount| candidate == mount || candidate.starts_with(mount))
+    };
+    let mut queue = VecDeque::new();
+    push_steps(&raw, false, &mut queue);
+    let mut resolved = PathBuf::new();
+    let mut followed = 0usize;
+    while let Some(step) = queue.pop_front() {
+        match step {
+            Step::Root(root) => resolved.push(root),
+            Step::Parent => {
+                resolved.pop();
+            }
+            Step::Normal(part) => {
+                resolved.push(part);
+                if !inside_mount(&resolved)
+                    && let Ok(meta) = std::fs::symlink_metadata(&resolved)
+                    && meta.file_type().is_symlink()
+                {
+                    followed += 1;
+                    if followed > 40 {
+                        bail!("too many symbolic links while resolving path");
+                    }
+                    let target = std::fs::read_link(&resolved)?;
+                    if target.is_absolute() {
+                        resolved.clear();
+                    } else {
+                        resolved.pop();
+                    }
+                    push_steps(&target, true, &mut queue);
+                }
+            }
+        }
     }
-    Ok(path)
+    Ok(resolved)
 }
 
 /// The caller has verified an `https://` address, so it cannot be an option.
@@ -69,8 +145,14 @@ fn open(url: &str) -> Result<()> {
 }
 
 pub async fn run(socket: &Path, path: &Path, print_only: bool) -> Result<()> {
-    let path = absolute(path)?;
     let status = cirrove_service::status(socket).await?;
+    let mounts: Vec<PathBuf> = status
+        .accounts
+        .iter()
+        .filter(|account| account.mounted)
+        .map(|account| normalize_lexical(&account.mount_path))
+        .collect();
+    let path = resolve_outside_mounts(path, &mounts)?;
     let request = select(&status, &path)?;
     let url = browser_url::item_web_url(socket, &request).await?;
     if print_only {

@@ -132,6 +132,23 @@ impl Engine {
         }
         Ok((scope, node))
     }
+
+    pub(crate) async fn resolve_cached_browser_path(
+        self: &Arc<Self>,
+        path: &str,
+    ) -> Result<(Scope, Node)> {
+        let (db, root, scope, path) = (
+            self.db.clone(),
+            self.account.root_id.clone(),
+            self.scope(&self.account.drive.id),
+            path.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || -> Result<(Scope, Node)> {
+            let store = Store::open(db)?;
+            cached_resolve(&store, scope, &root, &path)
+        })
+        .await?
+    }
 }
 fn cached_resolve(
     store: &Store,

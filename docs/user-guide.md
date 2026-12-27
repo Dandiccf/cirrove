@@ -312,10 +312,13 @@ can open the folder, read the sections and copy them out. Changing anything
 inside a notebook is refused, because a file manager or a text editor saving
 over a section would damage the notebook rather than edit it.
 
-**Renaming, moving, creating and deleting** files and creating or deleting
-folders works as in any folder, except that Cirrove cannot rename or move
-OneDrive folders (rename or move OneDrive folders in the browser and wait for
-Cirrove to refresh). Deleting sends the item to the cloud's own recycle bin, not to your
+**Renaming, moving, creating and deleting** files and creating folders works as
+in any folder on a writable drive. Writable Google Drive, Dropbox home and
+iCloud Drive mounts also rename and move ordinary folders within the same drive,
+while OneDrive and Nextcloud mounts refuse folder rename and move (rename or
+move folders there in the browser and wait for Cirrove to refresh). Empty
+folders can be removed on OneDrive and Google Drive; Dropbox and Nextcloud
+refuse folder removal. Deleting sends an item to the cloud's own recycle bin, not to your
 desktop's wastebasket -- Cirrove refuses a `.Trash` folder in the drive's root
 rather than pretend it has one. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 

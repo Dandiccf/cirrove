@@ -1641,6 +1641,26 @@ impl Manager {
             .map_err(|error| resolution_refusal(&error))
     }
 
+    async fn browser_item_cached(
+        engine: &Arc<Engine>,
+        writer: Option<&crate::filesystem::WriteControl>,
+        path: &str,
+    ) -> std::result::Result<(cirrove_core::Scope, cirrove_core::Node), crate::browser_url::Refusal>
+    {
+        use crate::browser_url::{Refusal, resolution_refusal};
+        if let Some(writer) = writer {
+            return writer
+                .resolve_remote_path_cached(engine, path)
+                .await
+                .map_err(|error| resolution_refusal(&error.into()))?
+                .ok_or(Refusal::PendingUpload);
+        }
+        engine
+            .resolve_cached_browser_path(path)
+            .await
+            .map_err(|error| resolution_refusal(&error))
+    }
+
     /// Find the provider page of one selected item. Reads metadata only.
     pub(crate) async fn item_web_url(
         &self,
@@ -1652,19 +1672,11 @@ impl Manager {
         if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
             return Err(Refusal::MountChanged);
         }
-        let frontier = |writer: &Option<crate::filesystem::WriteControl>| {
-            writer
-                .as_ref()
-                .map(|w| w.access_frontier())
-                .transpose()
-                .map_err(|_| Refusal::Unavailable)
-        };
-        let before = frontier(&writer)?;
         let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
         let reply = crate::browser_url::item_url(&engine, &scope, &node).await?;
 
         // Resolution and the lookup both wait on the network. Do not answer for
-        // a mount or a local name that has since been given to something else.
+        // a mount or a local/indexed name that has since been given to something else.
         let current = self.browser_mount(request).await?;
         let same_mode = match self.writers.read().await.get(&engine.account.id) {
             Some(control) => writer.is_some() && control.belongs_to(&engine),
@@ -1673,8 +1685,9 @@ impl Manager {
         if !Arc::ptr_eq(&current, &engine) || !same_mode {
             return Err(Refusal::MountChanged);
         }
-        if frontier(&writer)? != before {
-            let (now, again) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
+        if !request.path.is_empty() {
+            let (now, again) =
+                Self::browser_item_cached(&engine, writer.as_ref(), &request.path).await?;
             if now != scope || again.id != node.id {
                 return Err(Refusal::MountChanged);
             }

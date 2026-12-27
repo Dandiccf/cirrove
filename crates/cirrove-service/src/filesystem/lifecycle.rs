@@ -197,15 +197,44 @@ impl WriteControl {
     }
 
     /// Resolve the visible path to an item the provider knows. None means the
-    /// item exists only in this mount because its first upload is outstanding.
+    /// item exists only in this mount because its first upload or an atomic
+    /// editor replacement is still awaiting remote confirmation.
     pub(crate) async fn resolve_remote_path(
         &self,
         engine: &Arc<Engine>,
         path: &str,
     ) -> std::io::Result<Option<(Scope, Node)>> {
-        let (scope, mut node) = self
-            .resolve_path(engine, path, VisiblePathLookup::Browser, None)
-            .await?;
+        self.resolve_remote_path_mode(engine, path, false).await
+    }
+
+    pub(crate) async fn resolve_remote_path_cached(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        self.resolve_remote_path_mode(engine, path, true).await
+    }
+
+    async fn resolve_remote_path_mode(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        cached: bool,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        let lookup = if cached {
+            VisiblePathLookup::Cached
+        } else {
+            VisiblePathLookup::Browser
+        };
+        let (scope, mut node) = self.resolve_path(engine, path, lookup, None).await?;
+        if self
+            .writer
+            .pin_binding_pending(scope.clone(), node.id.clone())
+            .await
+            .map_err(|_| std::io::Error::other("could not check replacement status"))?
+        {
+            return Ok(None);
+        }
         // Resolution already follows a confirmed binding. Ask once more: an
         // upload can finish in between, and its local ID must not be sent out.
         match self.writer.provider_identity(&scope, &node.id) {

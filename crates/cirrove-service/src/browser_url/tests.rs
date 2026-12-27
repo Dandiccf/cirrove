@@ -950,3 +950,102 @@ async fn restarted_mounts_resolve_cached_google_exports_without_refreshing_or_ex
         );
     }
 }
+
+#[tokio::test]
+async fn pending_atomic_editor_replacement_refuses_temporary_id_until_confirmed() {
+    let temp = file("temp-cloud-id", "root", ".report.swp");
+    let victim = file("report-cloud-id", "root", "Report.txt");
+    let f = Fixture::new("onedrive").await;
+    f.list("drive", "root", &[temp.clone(), victim.clone()]);
+    f.page(
+        "drive",
+        "temp-cloud-id",
+        "https://contoso.sharepoint.com/temp",
+    );
+    f.page(
+        "drive",
+        "report-cloud-id",
+        "https://contoso.sharepoint.com/report",
+    );
+    let f = f
+        .writable(|journal, scope| {
+            journal
+                .create_working(scope.clone(), temp, false, &b"abc"[..])
+                .unwrap();
+            let source = journal
+                .namespace_by_remote(&scope, "temp-cloud-id")
+                .unwrap()
+                .unwrap();
+            let target = journal.observe_namespace_file(scope, victim).unwrap();
+            journal
+                .replace_namespace_file(
+                    source.id,
+                    source.revision,
+                    target.id,
+                    target.revision,
+                    false,
+                )
+                .unwrap();
+        })
+        .await;
+    let reply = f.ask("Report.txt").await;
+    assert_eq!(
+        reply.code,
+        Some(Refusal::PendingUpload),
+        "pending editor replacement exposed temporary cloud ID"
+    );
+    assert_eq!(f.asked(), [], "temporary cloud ID must not be queried");
+
+    let operation = {
+        let mut journal = f.journal.as_ref().unwrap().lock().unwrap();
+        let record = journal.claim_next().unwrap().unwrap();
+        let mut confirmed = file("report-cloud-id", "root", "Report.txt");
+        confirmed.etag = Some("etag-report-v2".into());
+        journal
+            .acknowledge(record.id, record.attempt.unwrap(), confirmed)
+            .unwrap();
+        record.id
+    };
+    f.writer
+        .as_ref()
+        .unwrap()
+        .refresh_operation(operation)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.url("Report.txt").await,
+        "https://contoso.sharepoint.com/report"
+    );
+    assert_eq!(f.asked(), [key("drive", "report-cloud-id")]);
+}
+
+#[tokio::test]
+async fn provider_metadata_refresh_reassigning_name_during_lookup_withdraws_the_answer() {
+    for writable in [false, true] {
+        let f = Fixture::new("onedrive").await;
+        f.list("drive", "root", &[file("item-a", "root", "Report.txt")]);
+        f.page("drive", "item-a", "https://contoso.sharepoint.com/a");
+        f.page("drive", "item-b", "https://contoso.sharepoint.com/b");
+        let release = Arc::new(tokio::sync::Notify::new());
+        *f.provider.release.lock().unwrap() = Some(release.clone());
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        let request = serde_json::to_string(&f.request("Report.txt")).unwrap();
+        let manager = f.manager.clone();
+        let asking = tokio::spawn(async move { handle(&request, manager.as_deref()).await });
+        f.provider.entered.notified().await;
+        // Independent metadata refresh replaces Report.txt with item-b without
+        // advancing the UploadJournal frontier.
+        f.list("drive", "root", &[file("item-b", "root", "Report.txt")]);
+        release.notify_one();
+        let reply = asking.await.unwrap();
+        assert_eq!(
+            reply.code,
+            Some(Refusal::MountChanged),
+            "metadata refresh during lookup returned stale item-a page (writable={writable})"
+        );
+    }
+}

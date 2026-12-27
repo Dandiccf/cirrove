@@ -484,6 +484,34 @@ async fn real_google_folder_relocation_keeps_children_and_reconciles_a_lost_move
     .await;
 }
 
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    loop {
+        let mut chunk = [0; 2048];
+        let n = socket.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..n]);
+        assert!(request.len() < 65536);
+        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = std::str::from_utf8(&request[..end])
+                .unwrap()
+                .to_ascii_lowercase();
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap_or("0")
+                .parse::<usize>()
+                .unwrap();
+            if request.len() >= end + 4 + length {
+                break;
+            }
+        }
+    }
+    request
+}
+
 #[tokio::test]
 async fn pure_cross_parent_move_of_projected_folder_preserves_raw_remote_title_and_reconciles() {
     use cirrove_core::{
@@ -505,12 +533,11 @@ async fn pure_cross_parent_move_of_projected_folder_preserves_raw_remote_title_a
         let remote = remote.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = vec![0; 16384];
-                let n = socket.read(&mut buf).await.unwrap();
-                if n == 0 {
+                let raw = read_http_request(&mut socket).await;
+                if raw.is_empty() {
                     continue;
                 }
-                let req = std::str::from_utf8(&buf[..n]).unwrap();
+                let req = std::str::from_utf8(&raw).unwrap();
                 let mut words = req.split_ascii_whitespace();
                 let method = words.next().unwrap();
                 let url = reqwest::Url::parse(&format!("http://fixture{}", words.next().unwrap()))
@@ -594,4 +621,155 @@ async fn pure_cross_parent_move_of_projected_folder_preserves_raw_remote_title_a
     );
     assert_eq!(remote.lock().unwrap().item("src")["name"], "Reports / Q4");
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires /dev/fuse; synthetic Google HTTP only"]
+async fn real_cli_open_in_browser_print_only_avoids_materializing_cold_google_exports() {
+    use cirrove_service::{filesystem::CloudFs, manager::AccountStatus};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        net::UnixListener,
+    };
+    for writable in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("mount");
+        fs::create_dir_all(&root).unwrap();
+        let remote = Arc::new(Mutex::new(Remote::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/drive/v3/", listener.local_addr().unwrap());
+        let server = tokio::spawn(serve(listener, remote.clone()));
+        let drive = Arc::new(
+            GoogleDrive::synthetic_loopback(ACCOUNT.into(), "root-id".into(), &endpoint).unwrap(),
+        );
+        let state_dir = temp.path().join("state");
+        let engine = Engine::new(account(root.clone()), drive.clone(), state_dir)
+            .await
+            .unwrap();
+        refresh(
+            engine.provider.as_ref(),
+            &engine.scope("root-id"),
+            &engine.db,
+            false,
+            &engine.cancel,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (ro_mount, rw_session) = if writable {
+            let journal =
+                UploadJournal::open(&temp.path().join("journal"), ACCOUNT, 1024 * 1024).unwrap();
+            let session = WritableSession::mount(
+                engine.clone(),
+                Arc::new(Mutex::new(journal)),
+                drive,
+                Arc::new(NoCredentials),
+            )
+            .await
+            .unwrap();
+            (None, Some(session))
+        } else {
+            let handle = CloudFs::new(engine.clone()).unwrap().mount(&root).unwrap();
+            (Some(handle), None)
+        };
+
+        let socket = temp.path().join("control.sock");
+        let unix = UnixListener::bind(&socket).unwrap();
+        let status_account = json!(AccountStatus {
+            account_id: ACCOUNT.into(),
+            label: "google-fixture".into(),
+            provider: "googledrive".into(),
+            drive_id: "root-id".into(),
+            root_id: "root-id".into(),
+            mount_path: root.clone(),
+            mounted: true,
+            ..Default::default()
+        });
+        let daemon = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = unix.accept().await {
+                let mut line = String::new();
+                if BufReader::new(&mut stream)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let (verb, body) = line.trim().split_once(' ').unwrap_or((line.trim(), "{}"));
+                let reply = match verb {
+                    "status" => json!({
+                        "version": "test",
+                        "milestone": "",
+                        "indexed_feeds": 1,
+                        "indexed_items": 5,
+                        "active_mounts": 1,
+                        "accounts": [status_account]
+                    }),
+                    "capabilities" => json!({"capabilities": {"item-web-url": 1}}),
+                    "item-web-url" => {
+                        let req: Value = serde_json::from_str(body).unwrap();
+                        if req["path"].as_str().unwrap().ends_with("Presentation.pptx") {
+                            json!({"code": "not_found", "refusal": "the item was not found in the cloud"})
+                        } else {
+                            json!({"url": "https://drive.google.com/open?id=deck"})
+                        }
+                    }
+                    other => panic!("unexpected control verb {other}"),
+                };
+                let _ = stream.write_all(reply.to_string().as_bytes()).await;
+            }
+        });
+
+        let cold_export = root.join(SLIDES).join("PPTX/Presentation.pptx");
+        let cold_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+            .args(["open-in-browser", "--print-only", "--socket"])
+            .arg(&socket)
+            .arg(&cold_export)
+            .output()
+            .await
+            .unwrap();
+        assert!(!cold_out.status.success(), "cold export path should refuse");
+        assert_eq!(
+            remote.lock().unwrap().exports,
+            0,
+            "CLI canonicalize materialized cold Google export through FUSE (writable={writable})"
+        );
+
+        let format_dir = root.join(SLIDES).join("PPTX");
+        let format_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+            .args(["open-in-browser", "--print-only", "--socket"])
+            .arg(&socket)
+            .arg(&format_dir)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            format_out.status.success(),
+            "format folder failed (writable={writable}): {}",
+            String::from_utf8_lossy(&format_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&format_out.stdout).trim(),
+            "https://drive.google.com/open?id=deck"
+        );
+        assert_eq!(
+            remote.lock().unwrap().exports,
+            0,
+            "CLI format-folder open materialized Google export (writable={writable})"
+        );
+
+        daemon.abort();
+        if let Some(session) = rw_session {
+            session.shutdown().await.unwrap();
+        }
+        if let Some(handle) = ro_mount {
+            tokio::task::spawn_blocking(move || handle.umount_and_join())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        server.abort();
+    }
 }
