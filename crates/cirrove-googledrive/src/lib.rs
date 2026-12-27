@@ -11,7 +11,7 @@ use reqwest::{Client, Url, redirect::Policy};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct NativeExportObservation {
     pub kind: &'static str,
@@ -24,7 +24,7 @@ pub struct NativeExportObservation {
     pub listed_revision_available: bool,
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct NativeExportPreflight {
     pub scanned_files: usize,

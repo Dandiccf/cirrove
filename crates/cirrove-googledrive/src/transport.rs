@@ -53,6 +53,13 @@ impl GoogleDrive {
                 )
                 .await?;
             if !response.status().is_redirection() {
+                if response.status() != StatusCode::OK
+                    || response
+                        .headers()
+                        .contains_key(reqwest::header::CONTENT_RANGE)
+                {
+                    return Err(ProviderError::Protocol("partial Google export"));
+                }
                 return Ok(response);
             }
             let location = response
@@ -191,7 +198,7 @@ impl GoogleDrive {
             _ => Err(ProviderError::Protocol("Google request refused")),
         }
     }
-    async fn throttle(&self, delay: Duration) -> Result<Response, ProviderError> {
+    pub(super) async fn throttle(&self, delay: Duration) -> Result<Response, ProviderError> {
         let until = Instant::now() + delay;
         let mut cooldown = self.cooldown.lock().await;
         *cooldown = Some(cooldown.map_or(until, |old| old.max(until)));
@@ -207,7 +214,21 @@ impl GoogleDrive {
     }
 }
 pub(super) async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>, ProviderError> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
+    let declared = response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or(ProviderError::Protocol("invalid Google content length"))
+        })
+        .transpose()?;
+    if declared
+        .or(response.content_length())
+        .is_some_and(|n| n > limit as u64)
+    {
         return Err(ProviderError::Protocol("Google response exceeds limit"));
     }
     let mut bytes = Vec::new();
@@ -220,6 +241,9 @@ pub(super) async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>
             return Err(ProviderError::Protocol("Google response exceeds limit"));
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if declared.is_some_and(|length| length != bytes.len() as u64) {
+        return Err(ProviderError::Protocol("incorrect Google content length"));
     }
     Ok(bytes)
 }

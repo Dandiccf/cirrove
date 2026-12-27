@@ -7,7 +7,7 @@ use cirrove_core::{
 };
 use serde::Deserialize;
 
-pub(super) const FIELDS: &str = "id,name,mimeType,parents,size,version,headRevisionId,modifiedTime,trashed,driveId,capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey)";
+pub(super) const FIELDS: &str = "id,name,mimeType,parents,size,version,headRevisionId,sha256Checksum,modifiedTime,trashed,driveId,capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey)";
 pub(super) const FOLDER: &str = "application/vnd.google-apps.folder";
 const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
 const NATIVE_DOCUMENT: &str = "application/vnd.google-apps.document";
@@ -17,6 +17,7 @@ const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 const PDF: &str = "application/pdf";
 const ODT: &str = "application/vnd.oasis.opendocument.text";
 const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
+const NATIVE_EXPORT_TIMEOUT: Duration = Duration::from_secs(360);
 const MAX_NATIVE_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NATIVE_EXPORT_CACHE_BYTES: usize = 96 * 1024 * 1024;
 const EXPORT_DOCX_PREFIX: &str = "cirrove_export_docx_";
@@ -56,7 +57,7 @@ impl NativeKind {
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn primary_format(self) -> NativeFormat {
         match self {
             Self::Document => NativeFormat::Docx,
@@ -91,6 +92,38 @@ enum NativeFormat {
 }
 
 impl NativeFormat {
+    const ALL: [Self; 6] = [
+        Self::Docx,
+        Self::PdfDocument,
+        Self::Odt,
+        Self::Xlsx,
+        Self::PdfSpreadsheet,
+        Self::Ods,
+    ];
+
+    fn folder(self, source: &Node, version: &str) -> Node {
+        Node {
+            id: format!("{}{}", self.folder_id_prefix(), source.id),
+            parent_id: Some(source.id.clone()),
+            name: self.folder_name().into(),
+            kind: NodeKind::Folder,
+            size: 0,
+            modified_unix: source.modified_unix,
+            etag: None,
+            content_version: Some(format!("{}{version}", self.folder_version_prefix())),
+            target: None,
+            package: true,
+        }
+    }
+
+    fn from_folder_id(id: &str) -> Option<(Self, &str)> {
+        Self::ALL.into_iter().find_map(|format| {
+            let source_id = id.strip_prefix(format.folder_id_prefix())?;
+            valid_id(source_id).ok()?;
+            Some((format, source_id))
+        })
+    }
+
     fn kind(self) -> NativeKind {
         match self {
             Self::Docx | Self::PdfDocument | Self::Odt => NativeKind::Document,
@@ -185,6 +218,7 @@ pub(super) struct File {
     pub(super) size: Option<String>,
     pub(super) version: Option<String>,
     pub(super) head_revision_id: Option<String>,
+    pub(super) sha256_checksum: Option<String>,
     modified_time: Option<String>,
     #[serde(default)]
     pub trashed: bool,
@@ -545,7 +579,7 @@ impl GoogleDrive {
         Ok(page)
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn native_export_preflight(
         &self,
         cancel: &CancellationToken,
@@ -678,7 +712,8 @@ fn derived_representation_id(prefix: &str, source_id: &str) -> String {
 }
 
 fn native_parent_version(parent: &Node, kind: NativeKind) -> Result<&str, ProviderError> {
-    if parent.kind != NodeKind::Folder || !parent.package {
+    valid_id(&parent.id)?;
+    if parent.kind != NodeKind::Folder || !parent.package || parent.target.is_some() {
         return Err(ProviderError::Protocol("invalid Google native package"));
     }
     parent
@@ -703,32 +738,21 @@ fn native_kind_from_parent(parent: &Node) -> Option<NativeKind> {
 }
 
 fn native_format_from_parent(parent: &Node) -> Option<(NativeFormat, &str, &str)> {
-    if parent.kind != NodeKind::Folder || !parent.package {
+    if parent.kind != NodeKind::Folder || !parent.package || parent.target.is_some() {
         return None;
     }
-    let source_id = parent.parent_id.as_deref()?;
-    valid_id(source_id).ok()?;
-    let version = parent.content_version.as_deref()?;
-    for format in [
-        NativeFormat::Docx,
-        NativeFormat::PdfDocument,
-        NativeFormat::Odt,
-        NativeFormat::Xlsx,
-        NativeFormat::PdfSpreadsheet,
-        NativeFormat::Ods,
-    ] {
-        if parent.id != format!("{}{source_id}", format.folder_id_prefix())
-            || parent.name != format.folder_name()
-        {
-            continue;
-        }
-        let source_version = version.strip_prefix(format.folder_version_prefix())?;
-        if source_version.is_empty() || !source_version.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        return Some((format, source_id, source_version));
+    let (format, source_id) = NativeFormat::from_folder_id(&parent.id)?;
+    if parent.parent_id.as_deref() != Some(source_id) || parent.name != format.folder_name() {
+        return None;
     }
-    None
+    let version = parent
+        .content_version
+        .as_deref()?
+        .strip_prefix(format.folder_version_prefix())?;
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((format, source_id, version))
 }
 
 impl GoogleDrive {
@@ -781,22 +805,8 @@ impl GoogleDrive {
             serde_json::from_slice(&super::transport::body(response, 64 * 1024).await?)
                 .map_err(|_| ProviderError::Protocol("invalid Google download operation"))?;
         for poll in 0..12 {
-            if operation.error.is_some() {
-                return Err(ProviderError::Protocol("Google export failed"));
-            }
-            if operation.done {
-                let uri = operation
-                    .response
-                    .ok_or(ProviderError::Protocol("Google export lacks download URI"))?
-                    .download_uri;
-                let url = Url::parse(&uri)
-                    .map_err(|_| ProviderError::Protocol("invalid Google download URI"))?;
-                return Ok(super::transport::body(
-                    self.download_response(url).await?,
-                    MAX_NATIVE_EXPORT_BYTES,
-                )
-                .await?
-                .into());
+            if operation.done || operation.error.is_some() {
+                break;
             }
             let parts: Vec<_> = operation.name.split('/').collect();
             if parts.len() != 2 || parts[0] != "operations" || parts[1].len() > 128 {
@@ -808,7 +818,26 @@ impl GoogleDrive {
             operation = serde_json::from_slice(&super::transport::body(response, 64 * 1024).await?)
                 .map_err(|_| ProviderError::Protocol("invalid Google download operation"))?;
         }
-        Err(ProviderError::Unavailable)
+        // The last permitted poll can also carry the terminal response.
+        if operation.error.is_some() {
+            return Err(ProviderError::Protocol("Google export failed"));
+        }
+        if !operation.done {
+            return Err(ProviderError::Unavailable);
+        }
+        let uri = operation
+            .response
+            .ok_or(ProviderError::Protocol("Google export lacks download URI"))?
+            .download_uri;
+        let url =
+            Url::parse(&uri).map_err(|_| ProviderError::Protocol("invalid Google download URI"))?;
+        let bytes =
+            super::transport::body(self.download_response(url).await?, MAX_NATIVE_EXPORT_BYTES)
+                .await?;
+        if bytes.is_empty() {
+            return Err(ProviderError::Protocol("empty Google export"));
+        }
+        Ok(bytes.into())
     }
 
     async fn cached_native_materialization(
@@ -849,6 +878,23 @@ impl GoogleDrive {
         })
     }
 
+    async fn check_native_source(
+        &self,
+        source_id: &str,
+        format: NativeFormat,
+        version: &str,
+    ) -> Result<(), ProviderError> {
+        let file = self.file(source_id).await?;
+        if file.trashed
+            || file.id != source_id
+            || NativeKind::from_mime(&file.mime_type) != Some(format.kind())
+            || file.version.as_deref() != Some(version)
+        {
+            return Err(ProviderError::VersionChanged);
+        }
+        Ok(())
+    }
+
     async fn materialize_native_export(
         &self,
         source_id: &str,
@@ -859,20 +905,11 @@ impl GoogleDrive {
     ) -> Result<NativeExport, ProviderError> {
         use sha2::{Digest, Sha256};
 
-        valid_id(source_id)?;
-        let before = self.file(source_id).await?;
-        if NativeKind::from_mime(&before.mime_type) != Some(format.kind())
-            || before.version.as_deref() != Some(expected_version)
-        {
-            return Err(ProviderError::VersionChanged);
-        }
+        self.check_native_source(source_id, format, expected_version)
+            .await?;
         let bytes = self.native_export_bytes(source_id, format).await?;
-        let after = self.file(source_id).await?;
-        if NativeKind::from_mime(&after.mime_type) != Some(format.kind())
-            || after.version.as_deref() != Some(expected_version)
-        {
-            return Err(ProviderError::VersionChanged);
-        }
+        self.check_native_source(source_id, format, expected_version)
+            .await?;
         let digest = hex::encode(Sha256::digest(bytes.as_ref()));
         let id = derived_representation_id(format.export_id_prefix(), source_id);
         let content_version = format!(
@@ -916,18 +953,7 @@ impl GoogleDrive {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
-            nodes.push(Node {
-                id: format!("{}{}", format.folder_id_prefix(), parent.id),
-                parent_id: Some(parent.id.clone()),
-                name: format.folder_name().into(),
-                kind: NodeKind::Folder,
-                size: 0,
-                modified_unix: parent.modified_unix,
-                etag: None,
-                content_version: Some(format!("{}{version}", format.folder_version_prefix())),
-                target: None,
-                package: true,
-            });
+            nodes.push(format.folder(parent, version));
         }
         let link_id = derived_representation_id(NATIVE_LINK_PREFIX, &parent.id);
         let link = browser_link(&parent.id);
@@ -961,25 +987,20 @@ impl GoogleDrive {
         let (format, source_id, version) = native_format_from_parent(parent).ok_or(
             ProviderError::Protocol("invalid Google native format folder"),
         )?;
-        let export = if let Some(export) = self
-            .cached_native_materialization(
-                source_id,
-                &parent.id,
-                format,
-                version,
-                parent.modified_unix,
-            )
-            .await
-        {
-            export
-        } else {
-            tokio::select! { biased;
-                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-                result = async {
-                    let _permit = self.budget.acquire(Priority::Content, cancel).await?;
-                    self.materialize_native_export(source_id, &parent.id, format, version, parent.modified_unix).await
-                } => result?,
-            }
+        let export = tokio::select! { biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Content, cancel).await?;
+                if let Some(export) = self.cached_native_materialization(
+                    source_id, &parent.id, format, version, parent.modified_unix,
+                ).await {
+                    // Reuse bytes only for the same live source. Already-open handles
+                    // continue to read their digest-bound snapshot independently.
+                    self.check_native_source(source_id, format, version).await?;
+                    return Ok(export);
+                }
+                self.materialize_native_export(source_id, &parent.id, format, version, parent.modified_unix).await
+            } => result?,
         };
         Ok(DirectoryPage {
             nodes: vec![export.node],
@@ -994,16 +1015,10 @@ impl GoogleDrive {
         let Some(parent_id) = node.parent_id.as_deref() else {
             return Ok(None);
         };
-        let Some(format) = [
-            NativeFormat::Docx,
-            NativeFormat::PdfDocument,
-            NativeFormat::Odt,
-            NativeFormat::Xlsx,
-            NativeFormat::PdfSpreadsheet,
-            NativeFormat::Ods,
-        ]
-        .into_iter()
-        .find(|format| node.id.starts_with(format.export_id_prefix())) else {
+        let Some(format) = NativeFormat::ALL
+            .into_iter()
+            .find(|format| node.id.starts_with(format.export_id_prefix()))
+        else {
             return Ok(None);
         };
         // Older package snapshots put exports directly below the source item.
@@ -1150,11 +1165,35 @@ impl ReadSession for GoogleReadSession {
 impl ReadProvider for GoogleDrive {
     fn directory_fetch_timeout(&self, parent: Option<&Node>) -> Duration {
         if parent.is_some_and(|node| native_format_from_parent(node).is_some()) {
-            Duration::from_secs(360)
+            NATIVE_EXPORT_TIMEOUT
         } else {
             Duration::from_secs(60)
         }
     }
+
+    fn content_read_timeout(&self, node: &Node) -> Duration {
+        if node.kind == NodeKind::File
+            && !node.package
+            && node.target.is_none()
+            && matches!(self.native_representation(node), Ok(Some(_)))
+        {
+            NATIVE_EXPORT_TIMEOUT
+        } else {
+            Duration::from_secs(30)
+        }
+    }
+
+    fn retry_package_source_on_version_change(&self, parent: &Node) -> bool {
+        // Each format folder embeds the exact source ID and the version that
+        // generated it. Bind both levels so a refreshed package invalidates
+        // its selected format's previously published artifact.
+        parent.id != self.collection
+            && (native_kind_from_parent(parent)
+                .is_some_and(|kind| native_parent_version(parent, kind).is_ok())
+                || native_format_from_parent(parent)
+                    .is_some_and(|(_, source, _)| source != self.collection))
+    }
+
     fn refresh_cached_packages_on_first_open(&self) -> bool {
         true
     }
@@ -1195,6 +1234,17 @@ impl ReadProvider for GoogleDrive {
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                // A source-change retry refreshes the selected directory by ID.
+                // Format directories are projections, not Drive file resources.
+                if let Some((format, source_id)) = NativeFormat::from_folder_id(id) {
+                    let source = self.file(source_id).await?.node(&scope.collection)?;
+                    if source.id != source_id || source_id == self.collection
+                        || native_kind_from_parent(&source) != Some(format.kind())
+                    {
+                        return Err(ProviderError::VersionChanged);
+                    }
+                    return Ok(format.folder(&source, native_parent_version(&source, format.kind())?));
+                }
                 self.file(id).await?.node(&scope.collection)
             } => result,
         }
