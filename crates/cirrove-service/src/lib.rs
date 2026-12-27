@@ -3681,8 +3681,17 @@ mod tests {
         let fenced = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
         assert!(fenced.quiesced, "{:?}", fenced.refusal);
 
-        // Wait across one 5-second manager tick where !status.mounted defers remount.
-        tokio::time::sleep(Duration::from_millis(5300)).await;
+        // Deterministically wait until a subsequent manager tick observes the
+        // unmounted account under the active restart fence and defers remount.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while mgr.status.read().await.first().map(|s| s.state.as_str())
+                != Some("service is preparing to restart")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("manager tick did not observe deferred remount state");
         assert_eq!(
             mgr.status.read().await.len(),
             1,

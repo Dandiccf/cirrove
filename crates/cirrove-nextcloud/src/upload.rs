@@ -440,12 +440,27 @@ impl UploadProvider for NextcloudProvider {
         checkpoint: &SecretString,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        let mut dispatch = CreateDispatch::Unknown;
+        self.inspect_upload_tracking_create("", request, checkpoint, cancel, &mut dispatch)
+            .await
+    }
+
+    async fn inspect_upload_tracking_create(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
         self.check_upload(request)?;
         let mut saved = Checkpoint::check(request, checkpoint)?;
         if matches!(saved.phase, Phase::ResolveParent) {
             let UploadIntent::Create { parent, .. } = &request.intent else {
                 return Err(UploadError::CheckpointInvalid);
             };
+            *dispatch = CreateDispatch::Checking;
             // Until the worker persists Stream, a retry can only repeat this
             // read. It can never infer a create from a matching pathname.
             let entry = tokio::select! { biased;

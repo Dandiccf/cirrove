@@ -1368,6 +1368,32 @@ impl UploadJournal {
     pub fn retry_verified_uncommitted(&mut self, id: Uuid) -> Result<()> {
         self.retry_verified_uncommitted_with_cleanup(id, false)
     }
+    pub(crate) fn begin_verified_uncommitted_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        needs_vault_cleanup: bool,
+    ) -> Result<bool> {
+        let mut record = self.active_attempt(id, attempt)?;
+        self.payload(id)?;
+        record.replacement_failure = None;
+        record.creation_failure = None;
+        record.create_not_sent = false;
+        record.retry_at = 0;
+        record.session_key = None;
+        record.transferred_bytes = 0;
+        if needs_vault_cleanup {
+            record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+            self.save(&record)?;
+            Ok(true)
+        } else {
+            record.unsent_checkpoint_cleanup = None;
+            record.attempt = None;
+            record.state = UploadState::Pending;
+            self.save(&record)?;
+            Ok(false)
+        }
+    }
     pub(crate) fn retry_verified_uncommitted_with_cleanup(
         &mut self,
         id: Uuid,

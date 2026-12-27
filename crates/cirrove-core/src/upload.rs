@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::time::Duration;
 
-/// Volatile evidence for a single future. Only a fresh create can enter
-/// Checking. Workers clear it on the first poll and providers reset it before the
+/// Volatile evidence for a single future. Providers enter Checking only while a
+/// create or conditional namespace change is still in its read-only preflight
+/// phase. Workers clear it on the first poll and providers reset it before the
 /// first mutating request, even when the response might never arrive.
 /// Workers inspect this only after dropping the future on interruption.
 /// Crashes and providers without this signal always require verification.
@@ -385,6 +386,21 @@ pub trait UploadProvider: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         self.inspect_upload(request, checkpoint, cancel).await
+    }
+    /// Report whether an inspection transitioning to `UploadStep::Stream` was a
+    /// purely read-only preflight step (such as resolving a nested parent path)
+    /// with no prior remote allocation or write.
+    async fn inspect_upload_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
+        self.inspect_upload_for_operation(operation, request, checkpoint, cancel)
+            .await
     }
     async fn upload_part(
         &self,

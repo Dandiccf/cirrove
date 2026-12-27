@@ -59,6 +59,7 @@ struct Vault {
     fail_save: AtomicBool,
     save_then_fail: AtomicBool,
     fail_remove: AtomicBool,
+    panic_after_remove: AtomicBool,
     cancel_on_save_count: AtomicU64,
     saves_seen: AtomicU64,
     cancel_token: Mutex<Option<CancellationToken>>,
@@ -119,6 +120,9 @@ impl CredentialVault for Vault {
             anyhow::bail!("PRIVATE-VAULT-ERROR");
         }
         self.values.lock().unwrap().remove(key);
+        if self.panic_after_remove.swap(false, Ordering::SeqCst) {
+            panic!("SIMULATED-CRASH-AFTER-VAULT-REMOVE");
+        }
         Ok(())
     }
 }
@@ -172,6 +176,7 @@ struct Provider {
     streams: AtomicU64,
     pause_stream_pre_dispatch: AtomicBool,
     allocate_before_stream: AtomicBool,
+    non_mutating_inspect_to_stream: AtomicBool,
 }
 impl Provider {
     fn new(probe: Arc<LockProbe>) -> Self {
@@ -214,6 +219,7 @@ impl Provider {
             streams: AtomicU64::new(0),
             pause_stream_pre_dispatch: AtomicBool::new(false),
             allocate_before_stream: AtomicBool::new(false),
+            non_mutating_inspect_to_stream: AtomicBool::new(false),
         }
     }
     fn more(&self, request: &UploadRequest) -> UploadStep {
@@ -289,6 +295,26 @@ impl UploadProvider for Provider {
         self.begin_upload(request, cancel).await
     }
 
+    async fn inspect_upload_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut cirrove_core::upload::CreateDispatch,
+    ) -> UploadResult<UploadStep> {
+        let non_mutating = self
+            .non_mutating_inspect_to_stream
+            .swap(false, Ordering::SeqCst);
+        *dispatch = if non_mutating {
+            cirrove_core::upload::CreateDispatch::Checking
+        } else {
+            cirrove_core::upload::CreateDispatch::Unknown
+        };
+        self.inspect_upload_for_operation(operation, request, checkpoint, cancel)
+            .await
+    }
+
     async fn upload_stream_tracking_create(
         &self,
         operation: &str,
@@ -324,9 +350,7 @@ impl UploadProvider for Provider {
     }
 
     fn stream_is_mutation_free_before_poll(&self, request: &UploadRequest) -> bool {
-        self.stream.load(Ordering::SeqCst)
-            && !self.allocate_before_stream.load(Ordering::SeqCst)
-            && matches!(request.intent, UploadIntent::Create { .. })
+        self.stream.load(Ordering::SeqCst) && matches!(request.intent, UploadIntent::Create { .. })
     }
 
     fn staged_recovery_location(
@@ -3601,6 +3625,9 @@ async fn allocated_icloud_style_stream_cancelled_before_first_poll_requires_veri
     provider
         .allocate_before_stream
         .store(true, Ordering::SeqCst);
+    // Opt provider into stream_is_mutation_free_before_poll too so only
+    // remote_step_executed protects the post-Allocate stream checkpoint.
+    provider.stream.store(true, Ordering::SeqCst);
     let cancel = CancellationToken::new();
     // Save #1 is "alloc-prep", Save #2 is the post-allocation Stream checkpoint SECRET.
     // Cancel immediately after Save #2 so upload_stream_tracking_create is never polled.
@@ -3617,4 +3644,126 @@ async fn allocated_icloud_style_stream_cancelled_before_first_poll_requires_veri
     );
     assert_eq!(j.lock().unwrap().get(id).unwrap().session_key, Some(id));
     assert_eq!(vault.values.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_uncommitted_disposal_survives_crash_after_vault_remove() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("verified-uncommitted-crash");
+    let (probe, provider, vault) = fixture();
+    provider.prepare_once.store(true, Ordering::SeqCst);
+    provider.fail_inspect_once.store(true, Ordering::SeqCst);
+    provider
+        .reconciliation_uncertain
+        .store(true, Ordering::SeqCst);
+    let j = journal(&root, &probe);
+    let id = enqueue(&j, "UncommittedCrash.txt");
+    let worker = TransferWorker::new(
+        j.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    assert_eq!(
+        worker.run_once().await.unwrap().unwrap().state,
+        UploadState::VerifyRequired
+    );
+    assert_eq!(j.lock().unwrap().get(id).unwrap().session_key, Some(id));
+    assert_eq!(vault.values.lock().unwrap().len(), 1);
+
+    // Next verification proves Uncommitted, deletes vault[id], and crashes
+    // immediately before persisting the post-disposal journal transition.
+    provider.fail_inspect_once.store(true, Ordering::SeqCst);
+    provider
+        .reconciliation_uncertain
+        .store(false, Ordering::SeqCst);
+    vault.panic_after_remove.store(true, Ordering::SeqCst);
+    j.lock().unwrap().request_retry(id).unwrap();
+    let crashed = tokio::spawn({
+        let j = j.clone();
+        let provider = provider.clone();
+        let vault = vault.clone();
+        async move {
+            let w = TransferWorker::new(j, provider, vault, CancellationToken::new());
+            w.run_once().await
+        }
+    })
+    .await;
+    assert!(
+        crashed.is_err(),
+        "expected simulated crash after vault.remove"
+    );
+    assert!(vault.values.lock().unwrap().is_empty());
+    drop(worker);
+    drop(j);
+
+    // Reopen runs startup crash recovery; the operation must recover to Pending
+    // and upload cleanly instead of getting wedged in VerifyRequired with missing vault key.
+    let reopened = journal(&root, &probe);
+    let recovered_worker = TransferWorker::new(
+        reopened.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    let recovered = recovered_worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        recovered.state,
+        UploadState::Pending,
+        "crash after verified-uncommitted vault removal permanently wedged create in VerifyRequired"
+    );
+    assert_eq!(
+        recovered_worker.run_once().await.unwrap().unwrap().state,
+        UploadState::Uploaded
+    );
+}
+
+#[tokio::test]
+async fn resumed_nested_stream_inspection_cancelled_before_first_poll_recovers_to_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, provider, vault) = fixture();
+    provider.prepare_once.store(true, Ordering::SeqCst);
+    provider.fail_inspect_once.store(true, Ordering::SeqCst);
+    provider
+        .reconciliation_uncertain
+        .store(true, Ordering::SeqCst);
+    let j = journal(&temp.path().join("resumed-nested-stream"), &probe);
+    let id = enqueue(&j, "NestedCreate.txt");
+    let first_worker = TransferWorker::new(
+        j.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    // Attempt 1 saves ResolveParent-style Prepared checkpoint and pauses in VerifyRequired
+    // with a recorded session_key = Some(id).
+    assert_eq!(
+        first_worker.run_once().await.unwrap().unwrap().state,
+        UploadState::VerifyRequired
+    );
+    assert_eq!(j.lock().unwrap().get(id).unwrap().session_key, Some(id));
+
+    // Attempt 2 resumes from Verifying, performs non-mutating parent inspection
+    // returning Stream(SECRET), saves SECRET (Save #2), and is cancelled before
+    // upload_stream_tracking_create is first polled.
+    provider
+        .reconciliation_uncertain
+        .store(false, Ordering::SeqCst);
+    provider.stream.store(true, Ordering::SeqCst);
+    provider
+        .non_mutating_inspect_to_stream
+        .store(true, Ordering::SeqCst);
+    let cancel = CancellationToken::new();
+    vault.cancel_on_save_count.store(2, Ordering::SeqCst);
+    *vault.cancel_token.lock().unwrap() = Some(cancel.clone());
+    j.lock().unwrap().request_retry(id).unwrap();
+    let second_worker = TransferWorker::new(j.clone(), provider, vault.clone(), cancel);
+    let resumed = second_worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        resumed.state,
+        UploadState::Pending,
+        "resumed non-mutating nested-create inspection cancelled before PUT entered VerifyRequired"
+    );
+    assert!(j.lock().unwrap().get(id).unwrap().session_key.is_none());
+    assert!(vault.values.lock().unwrap().is_empty());
 }

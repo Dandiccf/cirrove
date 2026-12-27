@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum MutationError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
-    /// Only for a failure before a folder creation request was sent.
+    /// Only for a failure before a mutating namespace request was sent.
     /// Never return this after dispatch, including on a lost response.
     #[error(transparent)]
     CreateNotSent(ProviderError),

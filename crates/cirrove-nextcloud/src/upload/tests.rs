@@ -556,3 +556,56 @@ async fn upload_stream_tracking_create_leaves_checking_when_outer_future_dropped
         "dropped pre-PUT stream future lost CreateDispatch::Checking provenance"
     );
 }
+
+#[tokio::test]
+async fn resolve_parent_inspection_marks_checking_while_nested_stream_inspection_stays_unknown() {
+    use cirrove_core::upload::CreateDispatch;
+    let (provider, scope, task) = fixture(vec![
+        dav("SEARCH", SEARCH, None, parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
+    ])
+    .await;
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: "75".into(),
+            name: "File".into(),
+        },
+        b"data",
+    );
+    let cancel = CancellationToken::new();
+    let UploadStep::Prepared(resolve_parent) =
+        provider.begin_upload(&request, &cancel).await.unwrap()
+    else {
+        panic!("expected ResolveParent Prepared checkpoint");
+    };
+    let mut dispatch = CreateDispatch::Unknown;
+    let UploadStep::Stream(nested_stream) = provider
+        .inspect_upload_tracking_create("op", &request, &resolve_parent, &cancel, &mut dispatch)
+        .await
+        .unwrap()
+    else {
+        panic!("expected NestedStream checkpoint");
+    };
+    assert!(
+        dispatch == CreateDispatch::Checking,
+        "non-mutating ResolveParent -> NestedStream transition did not set CreateDispatch::Checking"
+    );
+
+    let mut second_dispatch = CreateDispatch::Checking;
+    let second = provider
+        .inspect_upload_tracking_create(
+            "op",
+            &request,
+            &nested_stream,
+            &cancel,
+            &mut second_dispatch,
+        )
+        .await;
+    assert!(matches!(second, Err(UploadError::Conflict)));
+    assert!(
+        second_dispatch == CreateDispatch::Unknown,
+        "already-armed NestedStream inspection must clear CreateDispatch::Unknown"
+    );
+    task.await.unwrap();
+}
