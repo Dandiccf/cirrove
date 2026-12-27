@@ -137,6 +137,183 @@ async fn transient_source_checks_defer_in_preparation_before_move_or_delete() {
 }
 
 #[tokio::test]
+async fn expired_move_and_delete_preflights_report_transient_failures_as_unsent() {
+    for (endpoint, status) in [("delete_v2", 429), ("move_v2", 503)] {
+        let (provider, scope, task) = fixture(vec![
+            rpc(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                file("Old.txt", "/old.txt"),
+            ),
+            rpc_status(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                status,
+                Value::Null,
+            ),
+        ])
+        .await;
+        let request = file_mutation(scope, endpoint);
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        provider.prepared.lock().await.as_mut().unwrap().checked -= Duration::from_secs(6);
+        let mut dispatch = CreateDispatch::Unknown;
+        let error = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        task.await.unwrap();
+        assert!(
+            matches!(
+                (status, &error),
+                (
+                    503,
+                    MutationError::CreateNotSent(ProviderError::Unavailable)
+                ) | (
+                    429,
+                    MutationError::CreateNotSent(ProviderError::Throttled(_))
+                )
+            ),
+            "{endpoint} preflight returned {error:?}"
+        );
+        assert!(dispatch == CreateDispatch::Checking);
+    }
+}
+
+fn file_mutation(scope: cirrove_core::Scope, endpoint: &str) -> MutationRequest {
+    let mut request = rename(scope, "New.txt");
+    if endpoint == "delete_v2" {
+        request.intent = MutationIntent::RemoveFile {
+            before: request.intent.before().unwrap().clone(),
+        };
+    }
+    request
+}
+
+#[tokio::test]
+async fn move_and_delete_distinguish_cooldown_from_a_lost_response() {
+    for (endpoint, args) in [
+        (
+            "delete_v2",
+            json!({"path":"id:file", "parent_rev":INITIAL_REV}),
+        ),
+        (
+            "move_v2",
+            json!({"from_path":"id:file","to_path":"/New.txt"}),
+        ),
+    ] {
+        let source = || {
+            rpc(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                file("Old.txt", "/old.txt"),
+            )
+        };
+        let (provider, scope, task) = fixture(vec![
+            source(),
+            source(),
+            rpc_status(endpoint, args, 0, Value::Null),
+        ])
+        .await;
+        let request = file_mutation(scope, endpoint);
+        let cancel = CancellationToken::new();
+        let mut dispatch = CreateDispatch::Unknown;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        *provider.cooldown.lock().await =
+            Some(tokio::time::Instant::now() + Duration::from_secs(30));
+        let blocked = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        let checking = dispatch == CreateDispatch::Checking;
+        *provider.cooldown.lock().await = None;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        let lost = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        task.await.unwrap();
+        assert!(matches!(lost, MutationError::Uncertain));
+        assert!(dispatch == CreateDispatch::Unknown);
+        assert!(
+            matches!(
+                blocked,
+                MutationError::CreateNotSent(ProviderError::Throttled(_))
+            ),
+            "{endpoint} cooldown returned {blocked:?}"
+        );
+        assert!(checking);
+    }
+}
+
+#[tokio::test]
+async fn move_preserves_token_failure_and_cancellation_reasons_before_dispatch() {
+    struct Denied(ProviderError);
+    #[async_trait]
+    impl cirrove_core::TokenSource for Denied {
+        async fn access_token(&self) -> std::result::Result<secrecy::SecretString, ProviderError> {
+            Err(self.0.clone())
+        }
+    }
+
+    for reason in [ProviderError::Permission, ProviderError::Unavailable] {
+        let (mut provider, scope, task) = fixture(vec![rpc(
+            "get_metadata",
+            json!({"path":"id:file"}),
+            file("Old.txt", "/old.txt"),
+        )])
+        .await;
+        let request = rename(scope, "New.txt");
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        task.await.unwrap();
+        provider.tokens = std::sync::Arc::new(Denied(reason.clone()));
+        let mut dispatch = CreateDispatch::Unknown;
+        let error = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(
+                (reason, &error),
+                (
+                    ProviderError::Permission,
+                    MutationError::Provider(ProviderError::Permission)
+                ) | (
+                    ProviderError::Unavailable,
+                    MutationError::CreateNotSent(ProviderError::Unavailable)
+                )
+            ),
+            "move token failure returned {error:?}"
+        );
+    }
+    let (provider, scope, task) = fixture(vec![]).await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        provider.mutate(&rename(scope, "New.txt"), &cancel).await,
+        Err(MutationError::CreateNotSent(ProviderError::Cancelled))
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn relocation_internal_error_and_lost_post_require_verification() {
     for status in [409, 503] {
         let (provider, scope, task) = fixture(vec![

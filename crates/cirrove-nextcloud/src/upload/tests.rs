@@ -7,6 +7,38 @@ use std::io::{Seek, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SEARCH: &str = "/cloud/remote.php/dav/";
+const FOLDER: &str = "/cloud/remote.php/dav/files/canonical/Folder/";
+
+fn parent(id: &str) -> String {
+    multistatus(&[row(FOLDER, id, "<d:collection/>", "folder", 0)])
+}
+
+async fn nested_stream(
+    provider: &NextcloudProvider,
+    scope: Scope,
+) -> (UploadRequest, SecretString) {
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: "75".into(),
+            name: "File".into(),
+        },
+        b"data",
+    );
+    let cancel = CancellationToken::new();
+    let UploadStep::Prepared(unarmed) = provider.begin_upload(&request, &cancel).await.unwrap()
+    else {
+        panic!("unresolved parent at checkpoint");
+    };
+    let UploadStep::Stream(checkpoint) = provider
+        .inspect_upload(&request, &unarmed, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("resolved parent must arm PUT");
+    };
+    (request, checkpoint)
+}
 
 fn payload(bytes: &[u8]) -> File {
     static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -250,43 +282,24 @@ async fn a_failed_parent_lookup_never_arms_a_put_checkpoint() {
 }
 
 #[tokio::test]
-async fn nested_create_resolves_parent_before_checkpoint_and_rechecks_after_put() {
-    const FOLDER: &str = "/cloud/remote.php/dav/files/canonical/Folder/";
+async fn nested_create_revalidates_evicted_parent_before_and_after_put() {
     const FILE: &str = "/cloud/remote.php/dav/files/canonical/Folder/File";
-    let parent = || multistatus(&[row(FOLDER, "75", "<d:collection/>", "folder", 0)]);
     let created = row(FILE, "76", "", "created", 4)
         .replace("<d:prop>", "<d:prop><oc:id>00000076test</oc:id>");
     let (provider, scope, task) = fixture(vec![
-        dav("SEARCH", SEARCH, None, parent()),
-        dav("PROPFIND", FOLDER, Some("0"), parent()),
+        dav("SEARCH", SEARCH, None, parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
         exchange("PUT", FILE, 201, concat!(
             "ETag: \"created\"\r\nOC-FileId: 00000076test\r\n",
             "X-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n"
         ), "").expect_request(&[("if-none-match", "*")], Some("data")),
         dav("PROPFIND", FILE, Some("0"), multistatus(&[created])),
-        dav("PROPFIND", FOLDER, Some("0"), parent()),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
     ])
     .await;
-    let request = request(
-        scope,
-        UploadIntent::Create {
-            parent: "75".into(),
-            name: "File".into(),
-        },
-        b"data",
-    );
+    let (request, checkpoint) = nested_stream(&provider, scope).await;
     let cancel = CancellationToken::new();
-    let UploadStep::Prepared(unarmed) = provider.begin_upload(&request, &cancel).await.unwrap()
-    else {
-        panic!("unresolved parent at checkpoint");
-    };
-    let UploadStep::Stream(checkpoint) = provider
-        .inspect_upload(&request, &unarmed, &cancel)
-        .await
-        .unwrap()
-    else {
-        panic!("resolved parent must arm PUT");
-    };
     assert!(matches!(
         provider
             .inspect_upload(&request, &checkpoint, &cancel)
@@ -299,6 +312,7 @@ async fn nested_create_resolves_parent_before_checkpoint_and_rechecks_after_put(
         provider.inspect_upload(&request, &old, &cancel).await,
         Err(UploadError::Conflict)
     ));
+    provider.paths.lock().await.clear();
     let receipt = provider
         .upload_stream(
             &request,
@@ -311,7 +325,137 @@ async fn nested_create_resolves_parent_before_checkpoint_and_rechecks_after_put(
     assert!(
         matches!(receipt, UploadStep::Complete(node) if node.parent_id.as_deref() == Some("75"))
     );
+    assert!(provider.paths.lock().await.contains_key("75"));
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn nested_create_refuses_a_recycled_parent_without_put() {
+    let (provider, scope, task) = fixture(vec![
+        dav("SEARCH", SEARCH, None, parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("99")),
+    ])
+    .await;
+    let (request, checkpoint) = nested_stream(&provider, scope).await;
+    let error = provider
+        .upload_stream(
+            &request,
+            &checkpoint,
+            payload(b"data"),
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, UploadError::Conflict),
+        "recycled parent returned {error:?}"
+    );
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn nested_create_reports_transient_parent_revalidation_as_unsent() {
+    let mut unavailable = dav("PROPFIND", FOLDER, Some("0"), String::new());
+    unavailable.status = 503;
+    let (provider, scope, task) = fixture(vec![
+        dav("SEARCH", SEARCH, None, parent("75")),
+        dav("PROPFIND", FOLDER, Some("0"), parent("75")),
+        unavailable,
+    ])
+    .await;
+    let (request, checkpoint) = nested_stream(&provider, scope).await;
+    let error = provider
+        .upload_stream(
+            &request,
+            &checkpoint,
+            payload(b"data"),
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            error,
+            UploadError::CreateNotSent(ProviderError::Unavailable)
+        ),
+        "parent revalidation returned {error:?}"
+    );
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn create_stream_distinguishes_unsent_failures_from_a_lost_put() {
+    struct Unavailable;
+    #[async_trait]
+    impl cirrove_core::TokenSource for Unavailable {
+        async fn access_token(&self) -> std::result::Result<SecretString, ProviderError> {
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let (mut provider, scope, task) = fixture(vec![exchange("PUT", NEW, 503, "", "")]).await;
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "New Report.txt".into(),
+        },
+        b"data",
+    );
+    let checkpoint = prepared(&provider, &request).await;
+    let cancel = CancellationToken::new();
+    let stopped = CancellationToken::new();
+    let permits = [
+        provider
+            .budget
+            .acquire(Priority::Upload, &cancel)
+            .await
+            .unwrap(),
+        provider
+            .budget
+            .acquire(Priority::Upload, &cancel)
+            .await
+            .unwrap(),
+    ];
+    let (cancelled, ()) = tokio::join!(
+        biased;
+        provider.upload_stream(&request, &checkpoint, payload(b"data"), &stopped),
+        async { stopped.cancel() },
+    );
+    drop(permits);
+    *provider.cooldown.lock().await = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+    let cooldown = provider
+        .upload_stream(&request, &checkpoint, payload(b"data"), &cancel)
+        .await
+        .err();
+    *provider.cooldown.lock().await = None;
+    let tokens = std::mem::replace(&mut provider.tokens, std::sync::Arc::new(Unavailable));
+    let token = provider
+        .upload_stream(&request, &checkpoint, payload(b"data"), &cancel)
+        .await
+        .err();
+    provider.tokens = tokens;
+    let sent = provider
+        .upload_stream(&request, &checkpoint, payload(b"data"), &cancel)
+        .await
+        .err();
+    task.await.unwrap();
+    assert!(
+        matches!(
+            cancelled,
+            Err(UploadError::CreateNotSent(ProviderError::Cancelled))
+        ) && matches!(
+            cooldown,
+            Some(UploadError::CreateNotSent(ProviderError::Throttled(_)))
+        ) && matches!(
+            token,
+            Some(UploadError::CreateNotSent(ProviderError::Unavailable))
+        ) && matches!(sent, Some(UploadError::Uncertain)),
+        "expected unsent cancellation, cooldown and token failure, then uncertain PUT"
+    );
 }
 
 #[tokio::test]

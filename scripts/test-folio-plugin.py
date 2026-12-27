@@ -24,8 +24,9 @@ MUTATIONS = {"pin", "unpin", "pin-selected", "unpin-selected"}
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        line = self.rfile.readline().decode().strip()
-        verb, _, raw = line.partition(" ")
+        line = self.rfile.readline()
+        self.server.line_sizes.append(len(line))
+        verb, _, raw = line.decode().strip().partition(" ")
         body = json.loads(raw) if raw else None
         self.server.requests.append((verb, body))
         if verb == "capabilities":
@@ -34,6 +35,8 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"protocol_version": 1, "accounts": self.server.accounts}
         elif verb == "paths-cached-selected":
             reply = {"states": [{"path": path, **self.server.state} for path in body["paths"]]}
+            if self.server.fail_batch and body["paths"][0].startswith("second"):
+                reply = self.server.fail_batch
         elif verb in MUTATIONS:
             reply = self.server.response
         else:
@@ -51,6 +54,8 @@ class SyntheticSocket(unittest.TestCase):
         self.server.accounts = [ACCOUNT]
         self.server.capabilities = {"paths-cached-selected": 1}
         self.server.requests = []
+        self.server.line_sizes = []
+        self.server.fail_batch = None
         self.server.response = {"accepted": True}
         self.server.state = {"kind": "file", "item": "fictional-id", "can_pin": True,
                              "pinned": "inherited", "resident": 1, "size": 2}
@@ -73,6 +78,40 @@ class FolioCommands(SyntheticSocket):
             self.folio = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(self.folio)
         self.client = module.Provider(str(self.address))
+
+    def test_long_path_batches_fit_the_socket_and_preserve_decoration_order(self):
+        names = [f'{i:03}-' + ('ä雪"\\' * 30 if i % 2 else 'a' * 210) for i in range(200)]
+        paths = [ACCOUNT["mount_path"] + "/" + name for name in names]
+        result = self.client.handle(dict(version=1, id=1, method="query", paths=paths, background=False))
+        self.assertLessEqual(max(self.server.line_sizes), 7680)
+        batches = [body for verb, body in self.server.requests if verb == "paths-cached-selected"]
+        self.assertGreater(len(batches), 1)
+        self.assertTrue(all(batch["selection"] == IDENTITY for batch in batches))
+        self.assertEqual([p for batch in batches for p in batch["paths"]], names)
+        self.assertEqual([d["path"] for d in result["decorations"]], paths)
+
+    def test_bad_later_batch_discards_only_its_account(self):
+        self.server.accounts.append(dict(ACCOUNT, account_id="second", label="Other", mount_path="/other"))
+        prefix = ACCOUNT["mount_path"] + "/"
+        paths = [prefix + "first" + "雪" * 800, "/other/valid", prefix + "second" + "雪" * 800]
+        for failure in ({"refusal": "unavailable"}, {"states": [{"path": "wrong"}]}, {"states": [None]}):
+            with self.subTest(failure=failure):
+                self.server.fail_batch = failure
+                result = self.client.handle(dict(version=1, id=1, method="query", paths=paths, background=False))
+                self.assertEqual(len(result["decorations"]), 1)
+                self.assertEqual(result["decorations"][0]["path"], "/other/valid")
+
+    def test_interleaved_accounts_keep_query_order(self):
+        self.server.accounts.append(dict(ACCOUNT, account_id="second", label="Other", mount_path="/other"))
+        paths = [ACCOUNT["mount_path"] + "/a", "/other/b", ACCOUNT["mount_path"] + "/c"]
+        result = self.client.handle(dict(version=1, id=1, method="query", paths=paths, background=False))
+        self.assertEqual([d["path"] for d in result["decorations"]], paths)
+
+    def test_oversized_single_path_fails_closed_for_its_account(self):
+        paths = [ACCOUNT["mount_path"] + "/" + name for name in ["valid", "雪" * 1500]]
+        result = self.client.handle(dict(version=1, id=1, method="query", paths=paths, background=False))
+        self.assertLessEqual(max(self.server.line_sizes), 7680)
+        self.assertEqual(result["decorations"], [])
 
     def test_file_actions_bind_to_the_fresh_mount(self):
         path = ACCOUNT["mount_path"] + "/child"

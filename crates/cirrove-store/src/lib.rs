@@ -438,14 +438,28 @@ fn initial_wal(db: &Connection) -> rusqlite::Result<()> {
 }
 // Start at actual shortcuts and walk their ancestors. Walking every descendant
 // of a library root turns an idle discovery poll into a whole-library operation.
-const SHORTCUTS_UNDER: &str = "WITH RECURSIVE ancestors(shortcut,id,parent) AS (
-    SELECT id,id,json_extract(body,'$.parent_id') FROM nodes
-    WHERE scope=?1 AND json_type(body,'$.target')='object'
+// A mount root may lack its own row. Follow the parent ID even then, unless
+// a foreground observation explicitly hides it.
+const SHORTCUTS_UNDER: &str = "WITH RECURSIVE shortcuts(id,body) AS MATERIALIZED (
+    SELECT o.id,o.body FROM observed o
+    WHERE o.scope=?1 AND json_type(o.body,'$.target')='object'
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=o.id)
+    UNION ALL
+    SELECT n.id,n.body FROM nodes n
+    WHERE n.scope=?1 AND json_type(n.body,'$.target')='object'
+      AND NOT EXISTS (SELECT 1 FROM observed WHERE scope=?1 AND id=n.id)
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=n.id)
+), ancestors(shortcut,id,parent) AS (
+    SELECT id,id,json_extract(body,'$.parent_id') FROM shortcuts
     UNION
-    SELECT a.shortcut,n.id,json_extract(n.body,'$.parent_id') FROM ancestors a
-    JOIN nodes n ON n.scope=?1 AND n.id=a.parent WHERE a.id!=?2
-) SELECT body FROM nodes WHERE scope=?1 AND id IN (
-    SELECT shortcut FROM ancestors WHERE id=?2 OR parent=?2
+    SELECT a.shortcut,a.parent,json_extract(coalesce(o.body,n.body),'$.parent_id')
+    FROM ancestors a
+    LEFT JOIN observed o ON o.scope=?1 AND o.id=a.parent
+    LEFT JOIN nodes n ON o.id IS NULL AND n.scope=?1 AND n.id=a.parent
+    WHERE a.id!=?2 AND a.parent IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=a.parent)
+) SELECT body FROM shortcuts WHERE id IN (
+    SELECT shortcut FROM ancestors WHERE id=?2
 )";
 impl Store {
     /// Call from a blocking worker, never from a filesystem callback or while a
@@ -2036,6 +2050,104 @@ mod tests {
         assert_eq!(db.shortcuts_under(&scope, "loop-a").unwrap().len(), 1);
     }
 
+    fn shortcut(id: &str, parent: &str) -> Node {
+        Node {
+            kind: NodeKind::Shortcut,
+            target: Some(Box::new(cirrove_core::RemoteRef {
+                collection: "library".into(),
+                item: "shared".into(),
+                kind: Some(NodeKind::Folder),
+            })),
+            ..ancestry_node(id, parent)
+        }
+    }
+
+    #[test]
+    fn shortcut_discovery_follows_foreground_only_ancestry() {
+        let mut db = Store::open(":memory:").unwrap();
+        let s = scope("owner");
+        let mut root = ancestry_node("root", "unused");
+        root.parent_id = None;
+        db.begin(&s, false).unwrap();
+        db.stage(&s, None, &page(vec![Change::Upsert(root)], true, "delta"))
+            .unwrap();
+        db.observe_node(&s, &ancestry_node("folder", "root"))
+            .unwrap();
+        let link = shortcut("link", "folder");
+        db.observe_node(&s, &link).unwrap();
+        assert_eq!(db.shortcuts_under(&s, "root").unwrap(), vec![link]);
+    }
+
+    #[test]
+    fn shortcut_discovery_hides_absent_and_superseded_baseline_rows() {
+        let mut db = Store::open(":memory:").unwrap();
+        let s = scope("owner");
+        let changes = [
+            shortcut("deleted", "root"),
+            shortcut("converted", "root"),
+            shortcut("moved", "folder"),
+            ancestry_node("folder", "root"),
+            shortcut("hidden", "missing"),
+            ancestry_node("missing", "root"),
+        ]
+        .map(Change::Upsert);
+        db.begin(&s, false).unwrap();
+        db.stage(&s, None, &page(changes.into(), true, "delta"))
+            .unwrap();
+        for id in ["deleted", "missing"] {
+            let ticket = db.node_observation(&s, id).unwrap();
+            db.publish_absence(&ticket).unwrap();
+        }
+        db.observe_node(&s, &ancestry_node("converted", "root"))
+            .unwrap();
+        db.observe_node(&s, &ancestry_node("folder", "elsewhere"))
+            .unwrap();
+        assert!(db.shortcuts_under(&s, "root").unwrap().is_empty());
+        assert_eq!(
+            db.shortcuts_under(&s, "elsewhere").unwrap(),
+            vec![shortcut("moved", "folder")]
+        );
+        assert!(db.shortcuts_under(&s, "missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn shortcut_discovery_uses_indexed_seeds_and_foreground_ancestor_lookups() {
+        let db = Store::open(":memory:").unwrap();
+        let plan = db
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {SHORTCUTS_UNDER}"))
+            .unwrap()
+            .query_map(
+                params![Store::key(&scope("owner")).unwrap(), "root"],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("node_shortcuts")),
+            "{plan:?}"
+        );
+        for line in &plan {
+            if matches!(line.split_whitespace().nth(1), Some("n" | "nodes")) {
+                assert!(
+                    line.contains("node_shortcuts") || line.contains("(scope=? AND id=?)"),
+                    "{line}"
+                );
+            }
+        }
+        let walk = plan
+            .iter()
+            .skip_while(|line| !line.contains("RECURSIVE STEP"));
+        for table in ["observed", "nodes", "observed_absent"] {
+            let lookup = format!("sqlite_autoindex_{table}_1 (scope=? AND id=?)");
+            assert!(
+                walk.clone().any(|line| line.contains(&lookup)),
+                "missing indexed {table} ancestor lookup"
+            );
+        }
+    }
+
     #[test]
     fn shortcut_discovery_work_does_not_scale_with_unrelated_regular_files() {
         let mut db = Store::open(":memory:").unwrap();
@@ -2048,17 +2160,7 @@ mod tests {
             item.parent_id = Some("root".into());
             changes.push(Change::Upsert(item));
         }
-        let Change::Upsert(mut shortcut) = node("link") else {
-            unreachable!()
-        };
-        shortcut.parent_id = Some("root".into());
-        shortcut.kind = NodeKind::Shortcut;
-        shortcut.target = Some(Box::new(cirrove_core::RemoteRef {
-            collection: "library".into(),
-            item: "shared".into(),
-            kind: Some(NodeKind::Folder),
-        }));
-        changes.push(Change::Upsert(shortcut));
+        changes.push(Change::Upsert(shortcut("link", "root")));
         db.begin(&scope, false).unwrap();
         db.stage(&scope, None, &page(changes, true, "delta"))
             .unwrap();

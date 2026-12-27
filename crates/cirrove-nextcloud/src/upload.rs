@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use cirrove_core::{
     CancellationToken, Node, Priority, ProviderError,
     upload::{
-        Reconciliation, Result, UploadError, UploadIntent, UploadProvider, UploadRequest,
-        UploadStep,
+        CreateDispatch, Reconciliation, Result, UploadError, UploadIntent, UploadProvider,
+        UploadRequest, UploadStep,
     },
 };
 use reqwest::{Body, RequestBuilder, Response, StatusCode, header};
@@ -180,18 +180,16 @@ impl NextcloudProvider {
                         return Err(UploadError::CheckpointInvalid);
                     }
                     Phase::NestedStream(path) => {
-                        // Only accept the binding observed during preparation.
-                        // A saved checkpoint alone cannot authorize an arbitrary path.
-                        if path.is_empty()
-                            || !self
-                                .paths
-                                .lock()
-                                .await
-                                .get(parent)
-                                .is_some_and(|hint| hint.collection && hint.path == path)
-                        {
+                        if path.is_empty() || path.iter().any(|part| !valid_segment(part)) {
                             return Err(UploadError::CheckpointInvalid);
                         }
+                        // The path can be reused between inspection and streaming.
+                        // This read leaves the PUT's dispatch marker untouched.
+                        let folder = self.stat(&path, true).await.map_err(upload_lookup_error)?;
+                        if !folder.collection || &folder.id != parent {
+                            return Err(UploadError::Conflict);
+                        }
+                        self.remember(&folder).await;
                         path
                     }
                 };
@@ -211,9 +209,15 @@ impl NextcloudProvider {
         }
     }
 
-    async fn request_upload(&self, request: RequestBuilder) -> Result<Response> {
-        match self.write_request(request).await {
-            Err(ProviderError::Unavailable | ProviderError::VersionChanged) => {
+    async fn request_upload(
+        &self,
+        request: RequestBuilder,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Response> {
+        match self.send_tracking_create(request, dispatch).await {
+            Err(ProviderError::Unavailable | ProviderError::VersionChanged)
+                if *dispatch == CreateDispatch::Unknown =>
+            {
                 Err(UploadError::Uncertain)
             }
             result => Ok(result?),
@@ -254,6 +258,7 @@ impl NextcloudProvider {
                     .get(url)
                     .header(header::IF_MATCH, etag)
                     .timeout(STREAM_TIMEOUT),
+                &mut CreateDispatch::Unknown,
             )
             .await?;
         if response.status() != StatusCode::OK
@@ -296,6 +301,7 @@ impl NextcloudProvider {
         request: &UploadRequest,
         checkpoint: Checkpoint,
         payload: File,
+        dispatch: &mut CreateDispatch,
     ) -> Result<UploadStep> {
         let path = self.upload_destination(checkpoint).await?;
         let url = self.file_url(&path, false)?;
@@ -323,7 +329,7 @@ impl NextcloudProvider {
                 put.header(header::IF_MATCH, expected_etag)
             }
         };
-        let response = self.request_upload(put).await?;
+        let response = self.request_upload(put, dispatch).await?;
         upload_status(response.status(), &request.intent)?;
         let etag = receipt_etag(&response).ok_or(UploadError::Uncertain)?;
         let stored = self
@@ -486,8 +492,26 @@ impl UploadProvider for NextcloudProvider {
     ) -> Result<UploadStep> {
         self.check_upload(request)?;
         let checkpoint = Checkpoint::check(request, checkpoint)?;
-        self.upload_call(cancel, self.put_upload(request, checkpoint, payload))
-            .await
+        let mut dispatch = if matches!(request.intent, UploadIntent::Create { .. }) {
+            CreateDispatch::Checking
+        } else {
+            CreateDispatch::Unknown
+        };
+        let result = self
+            .upload_call(
+                cancel,
+                self.put_upload(request, checkpoint, payload, &mut dispatch),
+            )
+            .await;
+        match result {
+            Err(UploadError::Uncertain) if dispatch == CreateDispatch::Checking => {
+                Err(UploadError::CreateNotSent(ProviderError::Cancelled))
+            }
+            Err(UploadError::Provider(reason)) if dispatch == CreateDispatch::Checking => {
+                Err(UploadError::CreateNotSent(reason))
+            }
+            other => other,
+        }
     }
 
     async fn commit_upload(

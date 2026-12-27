@@ -81,8 +81,11 @@ fn rejected(error: &Value) -> MutationError {
     }
 }
 
-fn write_error(error: WriteError) -> MutationError {
+fn write_error(error: WriteError, dispatch: &CreateDispatch) -> MutationError {
     match error {
+        // Keep the original cooldown or credential error until the caller can
+        // distinguish a retryable pre-dispatch failure from a lost response.
+        WriteError::Provider(reason) if *dispatch == CreateDispatch::Checking => reason.into(),
         WriteError::Rejected(error) => rejected(&error),
         WriteError::Status(400) => MutationError::Invalid,
         WriteError::Status(404 | 412) => MutationError::Conflict,
@@ -212,12 +215,7 @@ impl DropboxProvider {
                 dispatch,
             )
             .await
-            .map_err(|error| match error {
-                WriteError::Provider(reason) if *dispatch == CreateDispatch::Checking => {
-                    MutationError::CreateNotSent(reason)
-                }
-                other => write_error(other),
-            })?;
+            .map_err(|error| write_error(error, dispatch))?;
         item.sharing
             .check_home()
             .map_err(|_| MutationError::Uncertain)?;
@@ -239,6 +237,7 @@ impl DropboxProvider {
         parent: &str,
         name: &str,
         source_hash: Option<String>,
+        dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
         if before.parent_id.as_deref() == Some(parent) && before.name == name {
             return Ok(MutationReceipt::Upsert(before.clone()));
@@ -257,10 +256,10 @@ impl DropboxProvider {
                     "autorename": false,
                     "allow_ownership_transfer": false,
                 }),
-                &mut CreateDispatch::Unknown,
+                dispatch,
             )
             .await
-            .map_err(write_error)?;
+            .map_err(|error| write_error(error, dispatch))?;
         let result_hash = content_hash(&response.metadata).map(str::to_owned);
         let moved = self
             .entry_with_parent(response.metadata)
@@ -285,15 +284,19 @@ impl DropboxProvider {
         Ok(MutationReceipt::Upsert(moved))
     }
 
-    async fn remove_file(&self, before: &Node) -> Result<MutationReceipt> {
+    async fn remove_file(
+        &self,
+        before: &Node,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
         let response: Response = self
             .write_rpc(
                 "delete_v2",
                 &json!({"path": before.id, "parent_rev": before.etag}),
-                &mut CreateDispatch::Unknown,
+                dispatch,
             )
             .await
-            .map_err(write_error)?;
+            .map_err(|error| write_error(error, dispatch))?;
         let Entry::File { item, rev, .. } = response.metadata else {
             return Err(MutationError::Uncertain);
         };
@@ -338,7 +341,6 @@ impl MutationProvider for DropboxProvider {
         self.check_mutation(request)?;
         if request.intent.before().is_some() {
             // This phase has its own retry/backoff path for every mutation.
-            // CreateNotSent is reserved for folder creates.
             let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
             let source_hash = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
@@ -376,9 +378,7 @@ impl MutationProvider for DropboxProvider {
             return Err(MutationError::Invalid);
         }
         self.check_mutation(request)?;
-        if matches!(request.intent, MutationIntent::CreateFolder { .. }) {
-            *dispatch = CreateDispatch::Checking;
-        }
+        *dispatch = CreateDispatch::Checking;
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(MutationError::Uncertain),
             result = async {
@@ -396,9 +396,9 @@ impl MutationProvider for DropboxProvider {
                 let receipt = match &request.intent {
                     MutationIntent::CreateFolder { name, .. } => self.mkdir(name, dispatch).await?,
                     MutationIntent::Relocate { before, parent, name } => {
-                        self.relocate(before, parent, name, source_hash).await?
+                        self.relocate(before, parent, name, source_hash, dispatch).await?
                     }
-                    MutationIntent::RemoveFile { before } => self.remove_file(before).await?,
+                    MutationIntent::RemoveFile { before } => self.remove_file(before, dispatch).await?,
                     _ => return Err(MutationError::Invalid),
                 };
                 if !request.accepts(&receipt) {
@@ -407,11 +407,22 @@ impl MutationProvider for DropboxProvider {
                 Ok(receipt)
             } => result,
         };
+        if *dispatch == CreateDispatch::Unknown {
+            return result;
+        }
         match result {
-            Err(MutationError::Uncertain) if *dispatch == CreateDispatch::Checking => {
+            Err(MutationError::Uncertain) => {
                 Err(MutationError::CreateNotSent(ProviderError::Cancelled))
             }
-            Err(MutationError::Provider(reason)) if *dispatch == CreateDispatch::Checking => {
+            Err(MutationError::Provider(reason))
+                if matches!(request.intent, MutationIntent::CreateFolder { .. })
+                    || matches!(
+                        reason,
+                        ProviderError::Throttled(_)
+                            | ProviderError::Unavailable
+                            | ProviderError::Cancelled
+                    ) =>
+            {
                 Err(MutationError::CreateNotSent(reason))
             }
             other => other,

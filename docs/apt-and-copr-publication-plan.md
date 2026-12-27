@@ -20,7 +20,7 @@ local packaging scripts — [scripts/stage-apt.sh](../scripts/stage-apt.sh),
 [scripts/build-rpm-package.sh](../scripts/build-rpm-package.sh)
 (`--offline-srpm`), [scripts/rpm-source-inventory.py](../scripts/rpm-source-inventory.py)
 and [packaging/rpm/cirrove.spec](../packaging/rpm/cirrove.spec) — into
-production public update channels (`81/83 -> 83/83` once the three remaining
+production public update channels (`81/83 -> 83/83` once the two remaining
 Milestone 4 live Microsoft trials in
 [product-milestones.md](product-milestones.md#4-complete-onedrive-coverage)
 also close).

@@ -3278,6 +3278,10 @@ impl MutationProvider for GoogleDrive {
 
 #[async_trait]
 impl UploadProvider for GoogleDrive {
+    fn begin_is_mutation_free_until_checkpoint(&self, request: &UploadRequest) -> bool {
+        self.check_upload(request).is_ok()
+    }
+
     async fn begin_upload_tracking_create(
         &self,
         _operation: &str,
@@ -4040,6 +4044,33 @@ mod tests {
         };
         assert_eq!(node.etag.as_deref(), Some("google-version:7"));
         assert_eq!(node.size, 0);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mutation_free_begin_does_not_authorize_replacing_a_lost_create_checkpoint() {
+        let (provider, server) = fixture(|_| vec![]).await;
+        let create = request(b"data");
+        let replace = UploadRequest {
+            intent: UploadIntent::Replace {
+                item: "existing-id".into(),
+                expected_etag: "google-version:1".into(),
+            },
+            ..create.clone()
+        };
+        let mut invalid = create.clone();
+        invalid.scope.account = "other".into();
+        assert!(matches!(
+            provider
+                .reconcile_upload(&create, None, &CancellationToken::new())
+                .await,
+            Err(UploadError::Uncertain)
+        ));
+        assert_eq!(
+            [&create, &replace, &invalid]
+                .map(|r| provider.begin_is_mutation_free_until_checkpoint(r)),
+            [true, true, false]
+        );
         server.await.unwrap();
     }
 

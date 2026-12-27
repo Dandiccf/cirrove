@@ -164,6 +164,10 @@ pub(super) async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHa
                     assert_eq!(&args[key], value);
                 }
             }
+            if step.status == 0 {
+                // Drop the connection after checking the complete request.
+                continue;
+            }
             let reply = format!(
                 "HTTP/1.1 {} Synthetic\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
                 step.status,
