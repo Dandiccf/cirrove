@@ -780,3 +780,40 @@ async fn native_trash_numbered_copy_verifies_original_archive_root_without_repla
     ));
     assert_eq!(server.state.lock().unwrap().trash_calls, 1);
 }
+
+#[tokio::test]
+async fn replacement_capture_requires_the_exact_root_even_for_numbered_copies() {
+    let dir = private_directory();
+    let server = Server::start(false, false).await;
+    let vault = Arc::new(Vault::default());
+    let cancel = CancellationToken::new();
+    let mut r = request();
+    let exact = adapter(&r, &server, dir.path(), vault.clone());
+    let expected = exact
+        .capture_active_semantic_strict_root(&cancel)
+        .await
+        .unwrap();
+    assert_eq!(expected.version, 2);
+    server.state.lock().unwrap().visible_name = Some("Target 2".into());
+    let MutationIntent::TrashNativeDocument { before } = &mut r.intent else {
+        unreachable!()
+    };
+    before.name = "Target 2.pages".into();
+    let numbered = adapter(&r, &server, dir.path(), vault.clone());
+    assert_eq!(
+        numbered.capture_active_semantic(&cancel).await.unwrap(),
+        expected
+    );
+    let result = numbered.capture_active_semantic_strict_root(&cancel).await;
+    assert!(
+        matches!(
+            result,
+            Err(MutationError::Provider(ProviderError::Protocol(
+                "package entry lies outside expected root"
+            )))
+        ),
+        "replacement admission accepted the Trash-only numbered-copy alias"
+    );
+    assert_eq!(server.state.lock().unwrap().trash_calls, 0);
+    assert!(vault.0.lock().unwrap().is_empty());
+}

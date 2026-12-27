@@ -24,7 +24,7 @@ pub(crate) fn ordinary_replacement_suffix(name: &str) -> String {
         .map_or_else(|| ".tmp".into(), |extension| format!(".{extension}"))
 }
 
-fn valid_etag(etag: &str) -> bool {
+pub(super) fn valid_etag(etag: &str) -> bool {
     !etag.is_empty() && etag.len() <= 4096 && !etag.contains(['\0', '\r', '\n'])
 }
 fn check_trash_identity_ids(

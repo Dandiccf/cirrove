@@ -10,6 +10,7 @@ pub struct PackageDownload {
 }
 
 fn check_source(expected: &DriveEntry, observed: &DriveEntry) -> Result<()> {
+    check_file_etag(observed, &expected.drivewsid, &expected.etag)?;
     if expected.kind != "FILE"
         || expected.etag.is_empty()
         || observed.kind != "FILE"

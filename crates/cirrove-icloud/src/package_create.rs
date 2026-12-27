@@ -51,6 +51,11 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wire: Option<crate::package_wire::WireReceipt>,
 }
+pub(crate) struct LiveAllocation {
+    saved: Checkpoint,
+    wire_size: u64,
+    pub(crate) file: Arc<WriteStagingFile>,
+}
 #[derive(Default)]
 struct VerificationProgress {
     fence: &'static str,
@@ -429,6 +434,88 @@ impl ICloudPackageCreate {
         }
         Ok(())
     }
+    async fn arm_allocation(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        wire: Option<crate::package_wire::WireReceipt>,
+        cancel: &CancellationToken,
+    ) -> Result<UploadStep> {
+        let file = self.staging_budget.create(&self.staging).await?;
+        let mut state = self.session.lock().await;
+        let session = Self::active(&mut state).await?;
+        self.vacant(session, self.request(request)?).await?;
+        if cancel.is_cancelled() {
+            return Err(UploadError::Uncertain);
+        }
+        let checkpoint = Self::encode(&Checkpoint {
+            version: if wire.is_some() { 2 } else { 1 },
+            operation: operation.into(),
+            request: request.clone(),
+            parent: self.parent.clone(),
+            account_hash: session.account_hash.clone().ok_or(UploadError::Invalid)?,
+            phase: Phase::AllocationArmed,
+            slot: None,
+            registration: None,
+            wire,
+        })?;
+        let key = Sha256::digest(checkpoint.expose_secret().as_bytes()).into();
+        self.staging_budget.hold_allocation(key, file, cancel)?;
+        Ok(UploadStep::Allocate(checkpoint))
+    }
+
+    pub(crate) fn claim_allocation(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+    ) -> Result<LiveAllocation> {
+        let saved = self.decode(operation, request, checkpoint)?;
+        if saved.phase != Phase::AllocationArmed {
+            return Err(UploadError::CheckpointInvalid);
+        }
+        let wire_size = self.wire_size(&saved)?;
+        // Native replacement nests this checkpoint as JSON, which may reorder
+        // fields. Bind the live file to the canonical, fully validated envelope.
+        let key = Sha256::digest(Self::encode(&saved)?.expose_secret().as_bytes()).into();
+        let file = self
+            .staging_budget
+            .take_allocation(key)
+            .ok_or(UploadError::Uncertain)?;
+        Ok(LiveAllocation {
+            saved,
+            wire_size,
+            file,
+        })
+    }
+
+    pub(crate) async fn allocate_reserved(
+        &self,
+        allocation: LiveAllocation,
+        cancel: &CancellationToken,
+    ) -> Result<UploadStep> {
+        let LiveAllocation {
+            mut saved,
+            wire_size,
+            file: _reservation,
+        } = allocation;
+        let mut state = self.session.lock().await;
+        let session = Self::active(&mut state).await?;
+        Self::binding(session, &saved)?;
+        let name = self.request(&saved.request)?;
+        self.vacant(session, name).await?;
+        if cancel.is_cancelled() {
+            return Err(UploadError::Uncertain);
+        }
+        saved.slot = Some(
+            wire::allocate(session, name, wire_size)
+                .await
+                .map_err(map_session_error)?,
+        );
+        saved.phase = Phase::BodyArmed;
+        Ok(UploadStep::Stream(Self::encode(&saved)?))
+    }
+
     async fn payload(
         &self,
         mut source: File,
@@ -762,12 +849,10 @@ impl UploadProvider for ICloudPackageCreate {
         if Uuid::parse_str(operation).is_err() {
             return Err(UploadError::Invalid);
         }
-        tokio::select! {biased; _ = cancel.cancelled() => Err(UploadError::Uncertain), result = async {
-            let mut state = self.session.lock().await; let session = Self::active(&mut state).await?;
-            self.vacant(session, self.request(request)?).await?;
-            let saved = Checkpoint {version:1, operation:operation.into(), request:request.clone(), parent:self.parent.clone(), account_hash:session.account_hash.clone().ok_or(UploadError::Invalid)?, phase:Phase::AllocationArmed, slot:None, registration:None, wire:None};
-            Ok(UploadStep::Allocate(Self::encode(&saved)?))
-        } => result}
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(UploadError::Uncertain),
+            result = self.arm_allocation(operation, request, None, cancel) => result,
+        }
     }
     async fn begin_upload_from_payload_for_operation(
         &self,
@@ -786,13 +871,10 @@ impl UploadProvider for ICloudPackageCreate {
             return Err(UploadError::Invalid);
         }
         let (_, wire) = self.flat_wire(payload, request, cancel).await?;
-        tokio::select! {biased; _ = cancel.cancelled() => Err(UploadError::Uncertain), result = async {
-            let mut state = self.session.lock().await; let session = Self::active(&mut state).await?;
-            self.vacant(session, self.request(request)?).await?;
-            if cancel.is_cancelled() { return Err(UploadError::Uncertain); }
-            let saved = Checkpoint { version:2, operation:operation.into(), request:request.clone(), parent:self.parent.clone(), account_hash:session.account_hash.clone().ok_or(UploadError::Invalid)?, phase:Phase::AllocationArmed, slot:None, registration:None, wire:Some(wire) };
-            Ok(UploadStep::Allocate(Self::encode(&saved)?))
-        } => result}
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(UploadError::Uncertain),
+            result = self.arm_allocation(operation, request, Some(wire), cancel) => result,
+        }
     }
     async fn allocate_upload_for_operation(
         &self,
@@ -801,20 +883,11 @@ impl UploadProvider for ICloudPackageCreate {
         checkpoint: &SecretString,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
-        let mut saved = self.decode(operation, request, checkpoint)?;
-        if saved.phase != Phase::AllocationArmed {
-            return Err(UploadError::CheckpointInvalid);
+        let allocation = self.claim_allocation(operation, request, checkpoint)?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(UploadError::Uncertain),
+            result = self.allocate_reserved(allocation, cancel) => result,
         }
-        let wire_size = self.wire_size(&saved)?;
-        tokio::select! {biased; _ = cancel.cancelled() => Err(UploadError::Uncertain), result = async {
-            let _reservation = self.staging_budget.create(&self.staging).await.map_err(|_| UploadError::Uncertain)?;
-            let mut state = self.session.lock().await; let session = Self::active(&mut state).await?; Self::binding(session, &saved)?;
-            self.vacant(session, self.request(request)?).await?;
-            if cancel.is_cancelled() {return Err(UploadError::Uncertain);}
-            saved.slot = Some(wire::allocate(session, self.request(request)?, wire_size).await.map_err(map_session_error)?);
-            saved.phase = Phase::BodyArmed;
-            Ok(UploadStep::Stream(Self::encode(&saved)?))
-        } => result}
     }
     async fn inspect_upload(
         &self,

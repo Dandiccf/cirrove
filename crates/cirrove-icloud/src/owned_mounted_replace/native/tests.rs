@@ -171,6 +171,7 @@ struct State {
     requests: usize,
     archive_calls: usize,
     change_after_stage_lookup: bool,
+    change_after_original_download: bool,
     wrong_stage_identity: bool,
 }
 struct Server {
@@ -257,7 +258,7 @@ impl Server {
                     "/retrieveItemDetails"=>{let request:serde_json::Value=serde_json::from_slice(&body).unwrap();let old=request["items"][0]["drivewsid"]==OLD;assert!(old||request["items"][0]["drivewsid"]==NEW);let mut observed_entry=entry(&plan,&s,old);if !old&&s.wrong_stage_identity {observed_entry["drivewsid"]=json!("FILE::com.apple.CloudDocs::foreign");}
                     if !old&&s.change_after_stage_lookup{s.changed=true;}Some(json!({"items":if old&&s.deleted{vec![]}else{vec![observed_entry]}}).to_string().into_bytes())},
                     "/ws/com.apple.CloudDocs/download/by_id"=>{let id=url.query_pairs().find(|(key,_)|key=="document_id").unwrap().1;assert!(id=="old"||id=="new");Some(json!({"package_token":{"url":format!("{ORIGIN}/archive/{id}")}}).to_string().into_bytes())},
-                    "/archive/old"|"/archive/new"=>{s.archive_calls+=1;let old=url.path().ends_with("old");let name=if old||s.installed{&plan.target_name}else{&plan.staged_name};Some(archive(name,old,s.corrupt))},
+                    "/archive/old"|"/archive/new"=>{s.archive_calls+=1;let old=url.path().ends_with("old");if old && s.change_after_original_download {s.changed=true;}let name=if old||s.installed{&plan.target_name}else{&plan.staged_name};Some(archive(name,old,s.corrupt))},
                     "/moveItemsToTrash"=>{let request:serde_json::Value=serde_json::from_slice(&body).unwrap();assert_eq!(request["items"][0]["drivewsid"],OLD);assert_eq!(request["items"][0]["etag"],"old-v1");s.trash_calls+=1;assert_eq!(s.trash_calls,1);assert!(!s.changed&&!s.moved&&!s.deleted);s.trashed=true;if lost_trash{None}else{Some(json!({"items":[{"status":"OK"}]}).to_string().into_bytes())}},
                     "/renameItems"=>{let request:serde_json::Value=serde_json::from_slice(&body).unwrap();assert_eq!(request["items"][0]["drivewsid"],NEW);assert_eq!(request["items"][0]["etag"],"new-v1");assert_eq!(request["items"][0]["name"],plan.target_name);s.rename_calls+=1;assert_eq!(s.rename_calls,1);assert!(s.trashed);s.installed=true;if lost_rename{None}else{Some(json!({"items":[{"status":"OK"}]}).to_string().into_bytes())}},
                     _=>panic!("unexpected synthetic native handoff route"),
@@ -565,14 +566,25 @@ async fn complete_arm_format(
             ));
         }
     }
-    // Restart with an armed allocation, no returned slot: strictly read-only.
-    owner = restart_coordinator(&server, &fixture_root, r.clone(), operation, &armed, flat);
+    // A restart may inspect but cannot inherit the fresh worker's allocation.
+    let restarted = restart_coordinator(&server, &fixture_root, r.clone(), operation, &armed, flat);
+    let before = server.state.lock().unwrap().requests;
     assert!(matches!(
-        owner
+        restarted
             .inspect_upload_for_operation(&op, &r, &armed, &cancel)
             .await,
         Err(UploadError::Uncertain)
     ));
+    assert!(
+        matches!(
+            restarted
+                .allocate_upload_for_operation(&op, &r, &armed, &cancel)
+                .await,
+            Err(UploadError::Uncertain)
+        ),
+        "a restart reused an armed allocation without the live reservation"
+    );
+    assert_eq!(server.state.lock().unwrap().requests, before);
     assert_eq!(counts(&server), (0, 0, 0, 0, 0));
     let UploadStep::Stream(body) = owner
         .allocate_upload_for_operation(&op, &r, &armed, &cancel)
@@ -834,7 +846,8 @@ fn structural_checkpoint_bounds_do_not_double_escape_registration() {
 }
 #[tokio::test]
 async fn changed_original_before_stage_never_allocates_or_mutates() {
-    for change in ["etag", "move", "delete", "content"] {
+    let mut misclassified = Vec::new();
+    for change in ["move", "delete", "content", "etag", "etag-after-download"] {
         let operation = Uuid::new_v4();
         let source = archive("Source.pages", false, false);
         let dir = directory();
@@ -843,6 +856,7 @@ async fn changed_original_before_stage_never_allocates_or_mutates() {
             let mut state = server.state.lock().unwrap();
             match change {
                 "etag" => state.changed = true,
+                "etag-after-download" => state.change_after_original_download = true,
                 "move" => state.moved = true,
                 "delete" => state.deleted = true,
                 _ => state.corrupt = true,
@@ -857,15 +871,25 @@ async fn changed_original_before_stage_never_allocates_or_mutates() {
             &source,
         );
         let owner = coordinator(&server, dir.path(), r.clone(), operation);
-        assert!(
-            owner
-                .begin_upload_for_operation(&operation.to_string(), &r, &CancellationToken::new())
-                .await
-                .is_err(),
-            "accepted {change}"
-        );
+        let error = owner
+            .begin_upload_for_operation(&operation.to_string(), &r, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        if change.starts_with("etag") {
+            if !matches!(error, UploadError::Conflict) {
+                misclassified.push((change, error));
+            }
+            assert_eq!(
+                server.state.lock().unwrap().archive_calls,
+                usize::from(change == "etag-after-download")
+            );
+        }
         assert_eq!(counts(&server), (0, 0, 0, 0, 0));
     }
+    assert!(
+        misclassified.is_empty(),
+        "expected Conflict for changed original revisions, got {misclassified:?}"
+    );
 }
 #[tokio::test]
 async fn complete_envelope_and_header_limits_fail_without_dispatch() {
@@ -1719,4 +1743,54 @@ async fn flat_pages_typed_handoff_and_checkpoint_restore_keep_source_layout() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn native_allocation_rechecks_original_with_the_last_reserved_slot() {
+    let operation = Uuid::new_v4();
+    let mut p = plan();
+    p.staged_name = format!("staged-by-cirrove-{operation}.pages");
+    let source = archive("Source.pages", false, false);
+    let dir = directory();
+    let r = request(
+        Scope {
+            account: Uuid::new_v4().to_string(),
+            provider: "icloud".into(),
+            collection: "drive".into(),
+        },
+        &source,
+    );
+    let server = Server::start(p, source, false, false, false, false).await;
+    let owner = coordinator(&server, dir.path(), r.clone(), operation);
+    let budget = &owner.native.as_ref().unwrap().provider.staging_budget;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(budget.create(dir.path()).await.unwrap());
+    }
+    let op = operation.to_string();
+    let cancel = CancellationToken::new();
+    let UploadStep::Allocate(armed) = owner
+        .begin_upload_for_operation(&op, &r, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("expected allocation")
+    };
+    assert!(
+        matches!(
+            budget.create(dir.path()).await,
+            Err(cirrove_core::ProviderError::Unavailable)
+        ),
+        "native Stage did not hold the last slot for its second original check"
+    );
+    assert!(matches!(
+        owner
+            .allocate_upload_for_operation(&op, &r, &armed, &cancel)
+            .await
+            .unwrap(),
+        UploadStep::Stream(_)
+    ));
+    assert_eq!(server.state.lock().unwrap().archive_calls, 2);
+    assert_eq!(counts(&server), (1, 0, 0, 0, 0));
+    assert!(budget.create(dir.path()).await.is_ok());
 }
