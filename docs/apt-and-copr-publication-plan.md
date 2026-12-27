@@ -707,7 +707,7 @@ set -euo pipefail
 OWNER="<copr-username>"
 
 copr-cli create cirrove \
-  --chroot fedora-42-x86_64 \
+  --chroot fedora-43-x86_64 \
   --chroot fedora-44-x86_64 \
   --enable-net off \
   --appstream on \
@@ -716,9 +716,10 @@ copr-cli create cirrove \
   --homepage "https://github.com/Dandiccf/cirrove" \
   --contact "https://github.com/Dandiccf/cirrove/issues"
 
-# Attach external Rust >= 1.98 toolchain repo to any chroot whose base Fedora
-# updates have not yet reached rust/cargo 1.98 (Section 3.1 Option A):
-# copr-cli edit-chroot "${OWNER}/cirrove/fedora-42-x86_64" \
+# Note: Fedora 43 and Fedora 44 already ship rust/cargo >= 1.98 natively.
+# Attach an external Rust >= 1.98 toolchain repo only if adding an older chroot
+# whose base Fedora updates have not yet reached rust/cargo 1.98 (Section 3.1):
+# copr-cli edit-chroot "${OWNER}/cirrove/<chroot>" \
 #   --repos "copr://@${OWNER}/cirrove-rust-toolchain"
 ```
 

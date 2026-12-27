@@ -332,8 +332,9 @@ pub struct UploadRecord {
     /// checkpoint. Older and interrupted attempts require verification.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) create_not_sent: bool,
-    /// Set before disposing an unsent checkpoint and cleared only once vault
-    /// removal succeeds, surviving intermediate retries and crash recovery.
+    /// Set before publishing or disposing an unsent checkpoint and cleared only
+    /// once vault removal succeeds or session publication commits before polling,
+    /// surviving intermediate retries and crash recovery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unsent_checkpoint_cleanup: Option<UnsentCheckpointCleanup>,
     /// Contiguous prefix acknowledged by the remote session, not a committed file.
