@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Widgets)
 find_package(KF6CoreAddons REQUIRED)
 find_package(KF6I18n REQUIRED)
 find_package(KF6KIO REQUIRED)
@@ -29,6 +29,7 @@ target_link_libraries(cirrovefileitemaction PRIVATE
     KF6::CoreAddons
     KF6::I18n
     KF6::KIOWidgets
+    Qt6::Gui
 )
 target_compile_options(cirrovefileitemaction PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
@@ -54,7 +55,7 @@ if(BUILD_TESTING)
 
     add_executable(cirrove-dolphin-plugin-tests plugintests.cpp)
     target_link_libraries(cirrove-dolphin-plugin-tests PRIVATE
-        Qt6::Network KF6::CoreAddons KF6::KIOWidgets)
+        Qt6::Gui Qt6::Network KF6::CoreAddons KF6::KIOWidgets)
     target_compile_options(cirrove-dolphin-plugin-tests PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME cirrove-dolphin-plugin-tests COMMAND cirrove-dolphin-plugin-tests

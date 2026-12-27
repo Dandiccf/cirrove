@@ -195,6 +195,30 @@ impl WriteControl {
             .await
     }
 
+    /// Resolve the visible path to an item the provider knows. None means the
+    /// item exists only in this mount because its first upload is outstanding.
+    pub(crate) async fn resolve_remote_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        let (scope, mut node) = self.resolve_visible_path(engine, path).await?;
+        // Resolution already follows a confirmed binding. Ask once more: an
+        // upload can finish in between, and its local ID must not be sent out.
+        match self.writer.provider_identity(&scope, &node.id) {
+            Ok(None) => {}
+            Ok(Some(None)) => return Ok(None),
+            Ok(Some(Some(id))) => node.id = id,
+            Err(error) => return Err(std::io::Error::from_raw_os_error(error.code())),
+        }
+        if let Some(parent) = &mut node.parent_id
+            && let Ok(Some(Some(id))) = self.writer.provider_identity(&scope, parent)
+        {
+            *parent = id;
+        }
+        Ok(Some((scope, node)))
+    }
+
     pub(crate) async fn resolve_unpin_path(
         &self,
         engine: &Arc<Engine>,

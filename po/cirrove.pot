@@ -2543,6 +2543,18 @@ msgstr ""
 msgid "Whether the file is kept offline"
 msgstr ""
 
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "Open in Browser"
+msgstr ""
+
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "This item has not been uploaded to the cloud yet. Try again after the upload."
+msgstr ""
+
+#: packaging/nautilus/cirrove.py packaging/dolphin/actionplugin.cpp
+msgid "Cirrove could not open this item in the browser."
+msgstr ""
+
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1461
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:116
 msgid "Keep current version offline"

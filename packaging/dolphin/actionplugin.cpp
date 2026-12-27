@@ -6,6 +6,7 @@
 #include <KLocalizedString>
 #include <KPluginFactory>
 #include <QAction>
+#include <QDesktopServices>
 #include <QIcon>
 #include <QJsonArray>
 #include <QWidget>
@@ -27,10 +28,6 @@ public:
       return {};
     }
     const auto mounts = mountsFromStatus(*status);
-    struct Selection {
-      QString relative;
-      bool directory;
-    };
     QList<Selection> selection;
     QJsonObject identity;
     for (const auto &item : properties.items()) {
@@ -49,6 +46,76 @@ public:
       return {};
     }
 
+    auto result = offlineActions(identity, selection, parentWidget);
+    if (selection.size() == 1 &&
+        opensInBrowser(identity.value(QStringLiteral("provider")).toString())) {
+      const auto reply = requestSync(QStringLiteral("capabilities"));
+      if (reply && reply->value(QStringLiteral("capabilities"))
+                           .toObject()
+                           .value(QStringLiteral("item-web-url"))
+                           .toInt() == 1) {
+        result.append(
+            browserAction(identity, selection.first().relative, parentWidget));
+      }
+    }
+    return result;
+  }
+
+private:
+  struct Selection {
+    QString relative;
+    bool directory;
+  };
+
+  static QIcon icon() {
+    return QIcon::fromTheme(
+        QStringLiteral("io.github.Dandiccf.Cirrove-symbolic"));
+  }
+
+  // The provider is only asked after the click, and never while Dolphin waits.
+  QAction *browserAction(const QJsonObject &identity, const QString &relative,
+                         QWidget *parentWidget) {
+    auto *action = new QAction(icon(), i18n("Open in Browser"), parentWidget);
+    connect(action, &QAction::triggered, this, [this, identity, relative] {
+      // The daemon answers within seven seconds. Wait a little longer, so its
+      // reason arrives instead of a timeout.
+      requestAsync(
+          this, QStringLiteral("item-web-url"),
+          {{QStringLiteral("selection"), identity},
+           {QStringLiteral("path"), relative}},
+          [this,
+           provider = identity.value(QStringLiteral("provider")).toString()](
+              std::optional<QJsonObject> response) {
+            if (!response) {
+              Q_EMIT error(i18n("Cirrove service is not reachable"));
+              return;
+            }
+            if (response->value(QStringLiteral("code")).toString() ==
+                QLatin1String("pending_upload")) {
+              Q_EMIT error(i18n("This item has not been uploaded to the cloud "
+                                "yet. Try again after the upload."));
+              return;
+            }
+            const auto url =
+                response->contains(QStringLiteral("refusal"))
+                    ? std::nullopt
+                    : trustedBrowserUrl(
+                          response->value(QStringLiteral("url")).toString(),
+                          provider,
+                          response->value(QStringLiteral("server")).toString());
+            if (!url || !QDesktopServices::openUrl(*url)) {
+              Q_EMIT error(
+                  i18n("Cirrove could not open this item in the browser."));
+            }
+          },
+          9000);
+    });
+    return action;
+  }
+
+  QList<QAction *> offlineActions(const QJsonObject &identity,
+                                  const QList<Selection> &selection,
+                                  QWidget *parentWidget) {
     QJsonArray paths;
     for (const auto &item : selection) {
       paths.append(item.relative);
@@ -83,9 +150,7 @@ public:
     }
 
     auto makeAction = [&](const QString &caption, bool stop) {
-      auto *action = new QAction(QIcon::fromTheme(QStringLiteral(
-                                     "io.github.Dandiccf.Cirrove-symbolic")),
-                                 caption, parentWidget);
+      auto *action = new QAction(icon(), caption, parentWidget);
       connect(
           action, &QAction::triggered, this, [this, identity, selection, stop] {
             for (const auto &item : selection) {

@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, bail};
 
+#[path = "cirrove/open_in_browser.rs"]
+mod open_in_browser;
 #[path = "cirrove/update.rs"]
 mod update;
 
@@ -1044,6 +1046,18 @@ enum Command {
         label: String,
         #[arg(required = true)]
         paths: Vec<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Open one mounted cloud file or folder on its provider's website.
+    ///
+    /// Takes an ordinary path inside a mounted drive. Sharing permissions stay
+    /// as they are: the page opens for whoever could already see the item.
+    OpenInBrowser {
+        path: PathBuf,
+        /// Print the verified address without starting a browser.
+        #[arg(long, visible_alias = "no-open")]
+        print_only: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -3171,6 +3185,17 @@ async fn main() -> Result<()> {
                     ),
                 }
             }
+        }
+        Command::OpenInBrowser {
+            path,
+            print_only,
+            socket,
+        } => {
+            let socket = match socket {
+                Some(p) => p,
+                None => socket_path()?,
+            };
+            open_in_browser::run(&socket, &path, print_only).await?;
         }
         Command::RetryStuck { label, socket } => {
             let socket = match socket {

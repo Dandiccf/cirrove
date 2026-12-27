@@ -37,6 +37,8 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"states": [{"path": path, **self.server.state} for path in body["paths"]]}
             if self.server.fail_batch and body["paths"][0].startswith("second"):
                 reply = self.server.fail_batch
+        elif verb == "item-web-url":
+            reply = self.server.page
         elif verb in MUTATIONS:
             reply = self.server.response
         else:
@@ -57,6 +59,7 @@ class SyntheticSocket(unittest.TestCase):
         self.server.line_sizes = []
         self.server.fail_batch = None
         self.server.response = {"accepted": True}
+        self.server.page = {"url": "https://contoso.sharepoint.com/a%20b"}
         self.server.state = {"kind": "file", "item": "fictional-id", "can_pin": True,
                              "pinned": "inherited", "resident": 1, "size": 2}
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -151,6 +154,46 @@ class FolioCommands(SyntheticSocket):
         self.assertEqual(self.folio.run(self.client, "poll"), {"actions": []})
         self.assertTrue(self.folio.run(self.client, "details", ACCOUNT["mount_path"] + "/child"))
 
+    def test_browser_action_needs_the_capability_and_a_supported_mount(self):
+        def poll():
+            self.client.invalidate()  # Folio starts a new process for each poll.
+            return self.folio.run(self.client, "poll")["actions"]
+        self.assertEqual(poll(), ["pin", "unpin"])
+        self.server.capabilities["item-web-url"] = 1
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
+            self.server.accounts = [{**ACCOUNT, "provider": name}]
+            self.assertEqual(poll(), ["pin", "unpin", "open-in-browser"], name)
+        for account in ({**ACCOUNT, "provider": "icloud"}, {**ACCOUNT, "recovery_only": True}, {**ACCOUNT, "mounted": False}):
+            self.server.accounts = [account]
+            self.assertNotIn("open-in-browser", poll())
+
+    def test_open_in_browser_opens_only_a_verified_page(self):
+        opened = []
+        def open_item(path=ACCOUNT["mount_path"] + "/Q1 ü%20.docx", launch=lambda url: opened.append(url) or True):
+            return self.folio.run(self.client, "open-in-browser", path, launch=launch)
+        self.assertIn("error", open_item())
+        self.server.capabilities["item-web-url"] = 1
+        self.assertEqual(open_item(), {"notice": "Opened in the browser."})
+        self.assertEqual(opened, ["https://contoso.sharepoint.com/a%20b"])
+        self.assertEqual(self.server.requests[-1], ("item-web-url", {"selection": IDENTITY, "path": "Q1 ü%20.docx"}))
+        # A file only this computer knows has no cached cloud state to consult.
+        self.assertNotIn("paths-cached-selected", [verb for verb, _ in self.server.requests])
+        self.assertIn("error", open_item(launch=lambda _: False))
+        for page, words in (({"refusal": "private detail", "code": "pending_upload"}, "not been uploaded"),
+                            ({"refusal": "private detail", "code": "sign_in_required"}, "could not open"),
+                            ({"url": "https://attacker.example.test/a"}, "could not open"),
+                            ({"url": "https://u@contoso.sharepoint.com/a"}, "could not open"), ([], "could not open")):
+            self.server.page = page
+            result = open_item()
+            self.assertEqual(list(result), ["error"])
+            self.assertIn(words, result["error"])
+        self.assertEqual(len(opened), 1)
+        self.server.requests.clear()
+        self.assertIn("error", open_item("/elsewhere/file"))
+        self.server.accounts = [{**ACCOUNT, "provider": "icloud"}]
+        self.assertIn("error", open_item())
+        self.assertNotIn("item-web-url", [verb for verb, _ in self.server.requests])
+
 
 class FolioPlugin(SyntheticSocket):
     def setUp(self):
@@ -207,6 +250,38 @@ class FolioPlugin(SyntheticSocket):
         self.assertEqual(self.server.requests[-1], ("unpin-selected", {**IDENTITY, "path": "child", "recursive": True}))
         self.server.accounts = [{**ACCOUNT, "mounted": False}]
         self.assertIn("error", self.action("pin", path))
+
+    def test_installed_browser_action_is_translated_and_scoped(self):
+        seen = self.directory / "seen"
+        for name in ("gio", "xdg-open"):
+            tool = self.directory / name
+            tool.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{seen}"\n')
+            tool.chmod(0o755)
+        self.server.capabilities["item-web-url"] = 1
+        entry, = [item for item in self.manifest["actions"] if item["id"] == "open-in-browser"]
+        self.assertEqual((entry["label"], entry["single"]), ("Open in Browser", True))
+        # Folio translates labels and replies through the plugin's own table.
+        german = json.loads((ROOT / "packaging/folio/de.json").read_text())
+        self.assertEqual(german["Open in Browser"], "Im Browser öffnen")
+        with patch.dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}"):
+            self.assertEqual(self.action("open-in-browser", ACCOUNT["mount_path"] + "/a b"), {"notice": "Opened in the browser."})
+            self.server.page = {"refusal": "private detail", "code": "pending_upload"}
+            result = self.action("open-in-browser", ACCOUNT["mount_path"] + "/new")
+        self.assertIn("noch nicht in die Cloud hochgeladen", german[result["error"]])
+        for message in ("Opened in the browser.", "Cirrove could not open this item in the browser.",
+                        "Cirrove cannot open items from this drive in the browser."):
+            self.assertIn("Browser", german[message])
+        self.assertEqual(seen.read_text().split(), ["open", "https://contoso.sharepoint.com/a%20b"])
+        self.server.accounts = [ACCOUNT, {**ACCOUNT, "account_id": "photos", "label": "Photos", "provider": "icloud",
+                                          "mount_path": "/fixtures/photos"}]
+        self.install()
+        scopes = {item["id"]: item["under"] for item in json.loads((self.plugin / "manifest.json").read_text())["actions"]}
+        self.assertEqual(scopes["open-in-browser"], [ACCOUNT["mount_path"] + "/"])
+        self.assertEqual(len(scopes["pin"]), 2)
+        self.server.accounts = self.server.accounts[1:]
+        self.install()
+        self.assertNotIn("open-in-browser", [item["id"] for item in
+                                             json.loads((self.plugin / "manifest.json").read_text())["actions"]])
 
     def test_update_and_remove_preserve_user_edits(self):
         self.server.accounts = [{**ACCOUNT, "mount_path": "/fixtures/renamed"}]

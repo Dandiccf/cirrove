@@ -55,6 +55,14 @@ impl Writeback {
             .and_then(|o| o.remote.as_ref())
             .map(|r| r.id.clone()))
     }
+    /// Outer None: no local object, so the ID is already the provider's.
+    /// Inner None: the object still waits for its first upload.
+    pub fn provider_identity(&self, scope: &Scope, item: &str) -> Result<Option<Option<String>>> {
+        let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
+        Ok(projection
+            .local_object(scope, item)
+            .map(|object| object.remote.as_ref().map(|remote| remote.id.clone())))
+    }
     pub fn remote_binding(&self, scope: &Scope, item: &str) -> Result<Option<Node>> {
         let projection = self.projection.lock().map_err(|_| Errno::EIO)?;
         Ok(projection

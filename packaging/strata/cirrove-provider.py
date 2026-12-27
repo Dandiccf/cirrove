@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -12,6 +13,10 @@ LIMIT = 200
 FRAME = 1024 * 1024
 TIMEOUT = 1.0
 STATUS_LINE_LIMIT = 7680
+# The daemon asks the provider for an item's page and gives up after seven
+# seconds. Wait a little longer, so its reason arrives instead of a timeout.
+BROWSER_TIMEOUT = 9.0
+BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 
 
 def request_line(verb, body):
@@ -19,11 +24,11 @@ def request_line(verb, body):
     return (line + "\n").encode("utf-8")
 
 
-def exchange(address, verb, body=None):
+def answer(address, verb, body=None, timeout=TIMEOUT):
     line = request_line(verb, body)
-    deadline = time.monotonic() + TIMEOUT
+    deadline = time.monotonic() + timeout
     with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(TIMEOUT)
+        stream.settimeout(timeout)
         stream.connect(address)
         stream.sendall(line)
         data = bytearray()
@@ -36,9 +41,80 @@ def exchange(address, verb, body=None):
             if len(data) > FRAME or time.monotonic() >= deadline:
                 raise ValueError("response limit")
     reply = json.loads(data)
-    if not isinstance(reply, dict) or reply.get("refusal"):
+    if not isinstance(reply, dict):
+        raise ValueError("malformed response")
+    return reply
+
+
+def exchange(address, verb, body=None):
+    reply = answer(address, verb, body)
+    if reply.get("refusal"):
         raise ValueError("service refusal")
     return reply
+
+
+def trusted_browser_url(url, provider, server=None):
+    """Repeat the daemon's origin check before anything reaches a browser.
+
+    Compared as text on purpose: the daemon sends a normalized address, so
+    anything a URL parser would have to repair is refused instead. ``server`` is
+    the configured Nextcloud instance from the same reply.
+    """
+    def plain(value):
+        return (isinstance(value, str) and len(value) <= 2048 and value.startswith("https://")
+                and value.isascii() and value.isprintable() and not set(value) & set(' \\"<>'))
+
+    if not plain(url):
+        return False
+    host, slash, path = url[len("https://"):].partition("/")
+    if not host or not slash or any(char in host for char in "@?#"):
+        return False
+    if provider == "nextcloud":
+        steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
+        return (plain(server) and server.endswith("/") and url.startswith(server)
+                and not {".", ".."} & set(steps))
+    if provider == "onedrive":
+        return (host in ("onedrive.live.com", "1drv.ms")
+                or any(host.endswith(domain) and host[0] != "."
+                       for domain in (".onedrive.live.com", ".sharepoint.com", ".sharepoint-df.com")))
+    return host in {"googledrive": ("drive.google.com", "docs.google.com"),
+                    "dropbox": ("www.dropbox.com",)}.get(provider, ())
+
+
+def launch_browser(url):
+    """The verified address starts with https://, so it cannot be an option."""
+    for command in (["gio", "open", url], ["xdg-open", url]):
+        try:
+            opener = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+            if opener.wait(timeout=2) == 0:
+                return True
+        except subprocess.TimeoutExpired:
+            # Some openers stay as long as the browser they started.
+            return True
+        except OSError:
+            continue
+    return False
+
+
+PENDING_UPLOAD = "This item has not been uploaded to the cloud yet. Try again after the upload."
+NOT_OPENED = "Cirrove could not open this item in the browser."
+
+
+def open_in_browser(address, account, relative, launch=launch_browser, timeout=BROWSER_TIMEOUT):
+    """Open one item's page. None on success, otherwise a sentence for a person."""
+    identity = browser_identity(account)
+    if not identity:
+        return NOT_OPENED
+    try:
+        reply = answer(address, "item-web-url", dict(selection=identity, path=relative), timeout)
+    except (OSError, ValueError):
+        return NOT_OPENED
+    if reply.get("refusal"):
+        return PENDING_UPLOAD if reply.get("code") == "pending_upload" else NOT_OPENED
+    if not trusted_browser_url(reply.get("url"), identity["provider"], reply.get("server")):
+        return NOT_OPENED
+    return None if launch(reply["url"]) else NOT_OPENED
 
 
 def cached_states(address, identity, paths):
@@ -120,6 +196,10 @@ def pin_identity(account):
     return mount_identity(account) if account.get("recovery_only") is False else None
 
 
+def browser_identity(account):
+    return pin_identity(account) if account.get("provider") in BROWSER_PROVIDERS else None
+
+
 def pin_request(account, relative, state):
     identity = pin_identity(account)
     if not identity or not all(relative.split("/")):
@@ -145,7 +225,7 @@ def badge(state):
     return "kept" if state.get("kind") == "folder" or state.get("resident", 0) >= state.get("size", 0) else "fetching"
 
 
-def menu(entries, total):
+def menu(entries, total, browser=False):
     if len(entries) != total or not entries or len({e[1]["account_id"] for e in entries}) != 1:
         return []
     actions = []
@@ -156,6 +236,8 @@ def menu(entries, total):
         folders = all(e[3]["kind"] == "folder" for e in entries)
         label = ("Keep folder offline" if total == 1 else "Keep folders offline") if folders else "Keep offline"
         actions.append({"id": "pin", "label": label, "icon": "mark"})
+    if browser and total == 1 and browser_identity(entries[0][1]):
+        actions.append({"id": "open_in_browser", "label": "Open in browser", "icon": "mark"})
     actions.append({"id": "availability", "label": "Show availability", "icon": "mark"})
     return actions
 
@@ -164,10 +246,13 @@ class Provider:
     def __init__(self, address, emit=None):
         self.address = address
         self.emit = emit or (lambda _: None)
+        self.launch = launch_browser
         self.lock = threading.Lock()
         self.generation = 0
         self.cached = None
         self.cached_at = 0
+        # Whether the daemon behind `cached` can look up an item's page.
+        self.browser = False
         self.stop = threading.Event()
 
     def invalidate(self):
@@ -193,6 +278,7 @@ class Provider:
             if generation != self.generation:
                 return [], self.generation
             self.cached = accounts
+            self.browser = caps.get("item-web-url") == 1
             self.cached_at = time.monotonic()
         return accounts, generation
 
@@ -238,13 +324,18 @@ class Provider:
             if method == "query":
                 reply["decorations"] = [{"path": p, "badge": badge(s), "description": describe(s)} for p, _, _, s in entries]
             elif method == "menu":
-                reply["actions"] = menu(entries, len(paths))
+                reply["actions"] = menu(entries, len(paths), self.browser)
             elif method == "activate":
                 action = request.get("action")
-                if action not in {a["id"] for a in menu(entries, len(paths))}:
+                if action not in {a["id"] for a in menu(entries, len(paths), self.browser)}:
                     reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
                 elif action == "availability":
                     reply["message"] = "\n".join("{}: {}".format(os.path.basename(p) or p, describe(s)) for p, _, _, s in entries)[:16000]
+                elif action == "open_in_browser":
+                    _, account, relative, _ = entries[0]
+                    # Other requests wait behind this one, as they do for a pin batch.
+                    failure = open_in_browser(self.address, account, relative, self.launch, timeout=4)
+                    reply["message"] = failure or "Opened in the browser."
                 else:
                     # At most 200 explicit operations. No retry of an uncertain pin.
                     # A batch is not a transaction; report partial acceptance.
