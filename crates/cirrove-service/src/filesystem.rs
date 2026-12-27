@@ -1747,9 +1747,8 @@ impl Filesystem for CloudFs {
                 {
                     return Err(Errno::EOPNOTSUPP);
                 }
-                // A native document is displayed as a file, but relocation still
-                // needs a typed package operation rather than a folder mutation.
-                if source.package && parent.scope.provider == "icloud" {
+                // Package roots cannot be relocated as ordinary files or folders.
+                if source.package {
                     return Err(Errno::EOPNOTSUPP);
                 }
                 if source.kind == NodeKind::Folder {

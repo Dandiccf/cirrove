@@ -34,13 +34,10 @@ pub struct PreparedFolder {
     name: String,
 }
 
-/// Namespace mutations used only by the isolated write validator.
+/// Conditional namespace mutations shared by writable mounts and the validator.
 ///
-/// Google Drive permits duplicate sibling names and offers no atomic
-/// fail-on-collision relocate operation. This adapter performs a bounded
-/// destination check for the validator's private folder and can trash an exact
-/// file or an observed-empty folder conditionally, but ordinary account
-/// construction deliberately never exposes it as a writable mount provider.
+/// Drive allows duplicate sibling names. Checking the destination before a
+/// conditional rename or move cannot reserve it against a concurrent client.
 #[derive(Clone)]
 pub struct GoogleValidationMutations {
     drive: GoogleDrive,

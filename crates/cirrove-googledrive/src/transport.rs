@@ -10,11 +10,22 @@ impl GoogleDrive {
         range: Option<(u64, u64)>,
     ) -> Result<Response, ProviderError> {
         self.response_inner(url, Method::GET, range, &self.client, true, false)
-            .await
+            .await?
+            .ok_or(ProviderError::Permission)
     }
 
     pub(super) async fn post(&self, url: Url) -> Result<Response, ProviderError> {
         self.response_inner(url, Method::POST, None, &self.client, true, false)
+            .await?
+            .ok_or(ProviderError::Permission)
+    }
+
+    /// Only files.export may recover from an explicit export size limit.
+    pub(super) async fn export_response(
+        &self,
+        url: Url,
+    ) -> Result<Option<Response>, ProviderError> {
+        self.response_inner(url, Method::GET, None, &self.download_client, true, false)
             .await
     }
 
@@ -51,15 +62,9 @@ impl GoogleDrive {
                     send_auth,
                     true,
                 )
-                .await?;
+                .await?
+                .ok_or(ProviderError::Permission)?;
             if !response.status().is_redirection() {
-                if response.status() != StatusCode::OK
-                    || response
-                        .headers()
-                        .contains_key(reqwest::header::CONTENT_RANGE)
-                {
-                    return Err(ProviderError::Protocol("partial Google export"));
-                }
                 return Ok(response);
             }
             let location = response
@@ -87,7 +92,7 @@ impl GoogleDrive {
         client: &Client,
         send_auth: bool,
         allow_redirect: bool,
-    ) -> Result<Response, ProviderError> {
+    ) -> Result<Option<Response>, ProviderError> {
         if let Some(until) = *self.cooldown.lock().await
             && until > Instant::now()
         {
@@ -128,8 +133,8 @@ impl GoogleDrive {
         }
         let response = response.ok_or(ProviderError::Authentication)?;
         match response.status() {
-            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
-            status if allow_redirect && status.is_redirection() => Ok(response),
+            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(Some(response)),
+            status if allow_redirect && status.is_redirection() => Ok(Some(response)),
             StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication),
             StatusCode::NOT_FOUND => Err(ProviderError::NotFound),
             StatusCode::GONE => Err(ProviderError::CursorExpired),
@@ -156,7 +161,7 @@ impl GoogleDrive {
                     })
                     .unwrap_or(Duration::from_secs(30))
                     .clamp(Duration::from_secs(1), Duration::from_secs(86400));
-                self.throttle(delay).await
+                self.throttle(delay).await.map(Some)
             }
             // Drive also reports quota exhaustion as 403. Inspect only the bounded
             // structured reason, never return or log the body or its message.
@@ -175,21 +180,22 @@ impl GoogleDrive {
                     error: Detail,
                 }
                 let limited = body(response, 64 * 1024).await?;
-                let quota = serde_json::from_slice::<ErrorBody>(&limited)
-                    .ok()
-                    .is_some_and(|e| {
-                        e.error.errors.iter().any(|e| {
-                            matches!(
-                                e.reason.as_str(),
-                                "rateLimitExceeded"
-                                    | "userRateLimitExceeded"
-                                    | "sharingRateLimitExceeded"
-                                    | "downloadQuotaExceeded"
-                            )
-                        })
-                    });
-                if quota {
-                    self.throttle(Duration::from_secs(60)).await
+                let reasons = serde_json::from_slice::<ErrorBody>(&limited)
+                    .map(|body| body.error.errors)
+                    .unwrap_or_default();
+                if reasons.iter().any(|e| {
+                    matches!(
+                        e.reason.as_str(),
+                        "rateLimitExceeded"
+                            | "userRateLimitExceeded"
+                            | "sharingRateLimitExceeded"
+                            | "downloadQuotaExceeded"
+                    )
+                }) {
+                    self.throttle(Duration::from_secs(60)).await.map(Some)
+                } else if matches!(reasons.as_slice(), [reason] if reason.reason == "exportSizeLimitExceeded")
+                {
+                    Ok(None)
                 } else {
                     Err(ProviderError::Permission)
                 }

@@ -1340,3 +1340,214 @@ async fn cached_native_export_cannot_republish_after_a_source_change() {
     );
     task.await.unwrap();
 }
+
+const SLIDES: &str = "application/vnd.google-apps.presentation";
+const PPTX_MIME: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+#[tokio::test]
+async fn slides_bind_each_lazy_export_to_its_format_source_version_and_bytes() {
+    use sha2::{Digest, Sha256};
+    let source = native_source(SLIDES, "7");
+    let package = native_node(source.clone());
+    assert_eq!(package.name, "report.txt [same-id].gslides");
+    assert!(package.package && package.kind == cirrove_core::NodeKind::Folder);
+    assert_eq!(
+        package.content_version.as_deref(),
+        Some("google-native-presentation:7")
+    );
+    let formats = [
+        ("PPTX", PPTX_MIME, "pptx", "pptx"),
+        (
+            "PDF",
+            "application/pdf",
+            "presentation_pdf",
+            "presentation-pdf",
+        ),
+        (
+            "ODP",
+            "application/vnd.oasis.opendocument.presentation",
+            "odp",
+            "odp",
+        ),
+    ];
+    let mut steps = Vec::new();
+    for (name, mime, _, _) in formats {
+        steps.push(json_step("/drive/v3/files/same-id", source.clone()));
+        let mut export = Step {
+            path: "/drive/v3/files/same-id/export",
+            query: vec![("mimeType", mime)],
+            status: 200,
+            body: name.as_bytes().to_vec(),
+            headers: "",
+        };
+        if name == "PPTX" {
+            export.status = 403;
+            export.body =
+                br#"{"error":{"errors":[{"reason":"exportSizeLimitExceeded"}]}}"#.to_vec();
+            steps.push(export);
+            steps.extend(completed_download(mime, name.as_bytes()));
+        } else {
+            steps.push(export);
+        }
+        steps.push(json_step("/drive/v3/files/same-id", source.clone()));
+    }
+    let (drive, task) = server(steps).await;
+    let cancel = CancellationToken::new();
+    assert!(drive.refresh_cached_packages_on_first_open());
+    assert!(drive.retry_package_source_on_version_change(&package));
+    let page = drive
+        .children_for_node(&scope(), &package, None, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(page.nodes.len(), 4);
+    let identity = hex::encode(Sha256::digest(package.id.as_bytes()));
+    assert_eq!(page.nodes[3].id, format!("cirrove_native_link_{identity}"));
+    for (folder, (name, _, id, tag)) in page.nodes.iter().zip(formats) {
+        assert_eq!(folder.name, name);
+        assert!(drive.retry_package_source_on_version_change(folder));
+        let result = drive
+            .children_for_node(&scope(), folder, None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.nodes.len(), 1);
+        let item = &result.nodes[0];
+        assert_eq!(item.name, format!("Presentation.{}", name.to_lowercase()));
+        assert_eq!(item.id, format!("cirrove_export_{id}_{identity}"));
+        let digest = hex::encode(Sha256::digest(name.as_bytes()));
+        assert_eq!(
+            item.content_version,
+            Some(format!("google-export-{tag}:7:{digest}"))
+        );
+        assert!(
+            drive
+                .open_read_session(&scope(), item, &cancel)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            drive
+                .read_range(&scope(), item, 0, 100, &cancel)
+                .await
+                .unwrap(),
+            name.as_bytes()
+        );
+    }
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn slides_refuse_denied_partial_or_stale_exports_without_staging() {
+    let source = native_source(SLIDES, "7");
+    let package = native_node(source.clone());
+    assert!(package.package, "expected a Slides package");
+    enum Failure {
+        Denied,
+        Partial,
+        Stale,
+    }
+    for case in [Failure::Denied, Failure::Partial, Failure::Stale] {
+        let (status, headers, body) = match case {
+            Failure::Denied => (
+                403,
+                "",
+                br#"{"error":{"errors":[{"reason":"forbidden"}]}}"#.as_slice(),
+            ),
+            Failure::Partial => (200, "Content-Range: bytes 0-2/9\r\n", b"old".as_slice()),
+            Failure::Stale => (200, "", b"old".as_slice()),
+        };
+        let mut steps = vec![
+            json_step("/drive/v3/files/same-id", source.clone()),
+            Step {
+                path: "/drive/v3/files/same-id/export",
+                query: vec![("mimeType", PPTX_MIME)],
+                status,
+                headers,
+                body: body.to_vec(),
+            },
+        ];
+        if matches!(case, Failure::Stale) {
+            steps.push(json_step(
+                "/drive/v3/files/same-id",
+                native_source(SLIDES, "8"),
+            ));
+        }
+        let (drive, task) = server(steps).await;
+        let cancel = CancellationToken::new();
+        let top = drive
+            .children_for_node(&scope(), &package, None, &cancel)
+            .await
+            .unwrap();
+        let error = drive
+            .children_for_node(&scope(), &top.nodes[0], None, &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            (case, error),
+            (Failure::Denied, ProviderError::Permission)
+                | (
+                    Failure::Partial,
+                    ProviderError::Protocol("partial Google export")
+                )
+                | (Failure::Stale, ProviderError::VersionChanged)
+        ));
+        assert!(drive.native_exports.lock().await.is_empty());
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mounted_folder_moves_preserve_only_matching_aliases_and_refuse_collisions() {
+    use cirrove_core::mutation::{
+        MutationError, MutationIntent, MutationProvider, MutationRequest,
+    };
+    let folder = json!({"id":"same-id","name":"Folder","mimeType":files::FOLDER,"parents":["root-id"],"version":"7"});
+    let mut other = folder.clone();
+    other["name"] = json!("Remote");
+    let mut native = native_source(SLIDES, "7");
+    native["name"] = json!("Folder");
+    let mut v2 = json!({"id":"same-id","title":"Folder","mimeType":files::FOLDER,"parents":[{"id":"root-id"}],"version":"7","etag":"\"strong\""});
+    let mut steps = vec![
+        json_step("/drive/v2/files/same-id", v2.clone()),
+        json_step("/drive/v3/files/same-id", folder.clone()),
+        json_step(
+            "/drive/v3/files",
+            json!({"files":[{"id":"occupied","name":"TAKEN","mimeType":files::FOLDER,"parents":["dest"],"version":"2"}]}),
+        ),
+    ];
+    v2["mimeType"] = json!(SLIDES);
+    steps.push(json_step("/drive/v2/files/same-id", v2));
+    let (drive, task) = server(steps).await;
+    assert!(drive.supports_same_parent_folder_rename());
+    assert!(drive.supports_cross_parent_folder_move());
+    let mut acknowledged = native_node(folder.clone());
+    acknowledged.name = "Folder".into();
+    assert_eq!(
+        drive.present_observation(&acknowledged, native_node(folder)),
+        acknowledged
+    );
+    assert_eq!(
+        drive
+            .present_observation(&acknowledged, native_node(other))
+            .name,
+        "Remote [same-id]"
+    );
+    let relocate = |before| MutationRequest {
+        scope: scope(),
+        intent: MutationIntent::Relocate {
+            before,
+            parent: "dest".into(),
+            name: "taken".into(),
+        },
+    };
+    let cancel = CancellationToken::new();
+    assert!(matches!(
+        drive.mutate(&relocate(acknowledged), &cancel).await,
+        Err(MutationError::Conflict)
+    ));
+    assert!(matches!(
+        drive.mutate(&relocate(native_node(native)), &cancel).await,
+        Err(MutationError::Uncertain)
+    ));
+    task.await.unwrap();
+}

@@ -12,11 +12,14 @@ pub(super) const FOLDER: &str = "application/vnd.google-apps.folder";
 const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
 const NATIVE_DOCUMENT: &str = "application/vnd.google-apps.document";
 const NATIVE_SPREADSHEET: &str = "application/vnd.google-apps.spreadsheet";
+const NATIVE_PRESENTATION: &str = "application/vnd.google-apps.presentation";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 const PDF: &str = "application/pdf";
 const ODT: &str = "application/vnd.oasis.opendocument.text";
 const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
+const ODP: &str = "application/vnd.oasis.opendocument.presentation";
 const NATIVE_EXPORT_TIMEOUT: Duration = Duration::from_secs(360);
 const MAX_NATIVE_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NATIVE_EXPORT_CACHE_BYTES: usize = 96 * 1024 * 1024;
@@ -26,12 +29,16 @@ const EXPORT_DOCUMENT_PDF_PREFIX: &str = "cirrove_export_document_pdf_";
 const EXPORT_SPREADSHEET_PDF_PREFIX: &str = "cirrove_export_spreadsheet_pdf_";
 const EXPORT_ODT_PREFIX: &str = "cirrove_export_odt_";
 const EXPORT_ODS_PREFIX: &str = "cirrove_export_ods_";
+const EXPORT_PPTX_PREFIX: &str = "cirrove_export_pptx_";
+const EXPORT_PRESENTATION_PDF_PREFIX: &str = "cirrove_export_presentation_pdf_";
+const EXPORT_ODP_PREFIX: &str = "cirrove_export_odp_";
 const NATIVE_LINK_PREFIX: &str = "cirrove_native_link_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeKind {
     Document,
     Spreadsheet,
+    Presentation,
 }
 
 impl NativeKind {
@@ -39,6 +46,7 @@ impl NativeKind {
         match mime {
             NATIVE_DOCUMENT => Some(Self::Document),
             NATIVE_SPREADSHEET => Some(Self::Spreadsheet),
+            NATIVE_PRESENTATION => Some(Self::Presentation),
             _ => None,
         }
     }
@@ -47,6 +55,7 @@ impl NativeKind {
         match self {
             Self::Document => ".gdoc",
             Self::Spreadsheet => ".gsheet",
+            Self::Presentation => ".gslides",
         }
     }
 
@@ -54,6 +63,7 @@ impl NativeKind {
         match self {
             Self::Document => "google-native-document:",
             Self::Spreadsheet => "google-native-spreadsheet:",
+            Self::Presentation => "google-native-presentation:",
         }
     }
 
@@ -62,6 +72,7 @@ impl NativeKind {
         match self {
             Self::Document => NativeFormat::Docx,
             Self::Spreadsheet => NativeFormat::Xlsx,
+            Self::Presentation => NativeFormat::Pptx,
         }
     }
 
@@ -77,6 +88,11 @@ impl NativeKind {
                 NativeFormat::PdfSpreadsheet,
                 NativeFormat::Ods,
             ],
+            Self::Presentation => [
+                NativeFormat::Pptx,
+                NativeFormat::PdfPresentation,
+                NativeFormat::Odp,
+            ],
         }
     }
 }
@@ -89,16 +105,22 @@ enum NativeFormat {
     Xlsx,
     PdfSpreadsheet,
     Ods,
+    Pptx,
+    PdfPresentation,
+    Odp,
 }
 
 impl NativeFormat {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 9] = [
         Self::Docx,
         Self::PdfDocument,
         Self::Odt,
         Self::Xlsx,
         Self::PdfSpreadsheet,
         Self::Ods,
+        Self::Pptx,
+        Self::PdfPresentation,
+        Self::Odp,
     ];
 
     fn folder(self, source: &Node, version: &str) -> Node {
@@ -128,16 +150,19 @@ impl NativeFormat {
         match self {
             Self::Docx | Self::PdfDocument | Self::Odt => NativeKind::Document,
             Self::Xlsx | Self::PdfSpreadsheet | Self::Ods => NativeKind::Spreadsheet,
+            Self::Pptx | Self::PdfPresentation | Self::Odp => NativeKind::Presentation,
         }
     }
 
     fn export_mime(self) -> &'static str {
         match self {
             Self::Docx => DOCX,
-            Self::PdfDocument | Self::PdfSpreadsheet => PDF,
+            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation => PDF,
             Self::Odt => ODT,
             Self::Xlsx => XLSX,
             Self::Ods => ODS,
+            Self::Pptx => PPTX,
+            Self::Odp => ODP,
         }
     }
 
@@ -149,6 +174,9 @@ impl NativeFormat {
             Self::Xlsx => "Spreadsheet.xlsx",
             Self::PdfSpreadsheet => "Spreadsheet.pdf",
             Self::Ods => "Spreadsheet.ods",
+            Self::Pptx => "Presentation.pptx",
+            Self::PdfPresentation => "Presentation.pdf",
+            Self::Odp => "Presentation.odp",
         }
     }
 
@@ -160,6 +188,9 @@ impl NativeFormat {
             Self::Xlsx => "google-export-xlsx:",
             Self::PdfSpreadsheet => "google-export-spreadsheet-pdf:",
             Self::Ods => "google-export-ods:",
+            Self::Pptx => "google-export-pptx:",
+            Self::PdfPresentation => "google-export-presentation-pdf:",
+            Self::Odp => "google-export-odp:",
         }
     }
 
@@ -171,16 +202,21 @@ impl NativeFormat {
             Self::Xlsx => EXPORT_XLSX_PREFIX,
             Self::PdfSpreadsheet => EXPORT_SPREADSHEET_PDF_PREFIX,
             Self::Ods => EXPORT_ODS_PREFIX,
+            Self::Pptx => EXPORT_PPTX_PREFIX,
+            Self::PdfPresentation => EXPORT_PRESENTATION_PDF_PREFIX,
+            Self::Odp => EXPORT_ODP_PREFIX,
         }
     }
 
     fn folder_name(self) -> &'static str {
         match self {
             Self::Docx => "DOCX",
-            Self::PdfDocument | Self::PdfSpreadsheet => "PDF",
+            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation => "PDF",
             Self::Odt => "ODT",
             Self::Xlsx => "XLSX",
             Self::Ods => "ODS",
+            Self::Pptx => "PPTX",
+            Self::Odp => "ODP",
         }
     }
 
@@ -192,6 +228,9 @@ impl NativeFormat {
             Self::Xlsx => "cirrove_format_xlsx_",
             Self::PdfSpreadsheet => "cirrove_format_spreadsheet_pdf_",
             Self::Ods => "cirrove_format_ods_",
+            Self::Pptx => "cirrove_format_pptx_",
+            Self::PdfPresentation => "cirrove_format_presentation_pdf_",
+            Self::Odp => "cirrove_format_odp_",
         }
     }
 
@@ -203,6 +242,9 @@ impl NativeFormat {
             Self::Xlsx => "google-format-xlsx:",
             Self::PdfSpreadsheet => "google-format-spreadsheet-pdf:",
             Self::Ods => "google-format-ods:",
+            Self::Pptx => "google-format-pptx:",
+            Self::PdfPresentation => "google-format-presentation-pdf:",
+            Self::Odp => "google-format-odp:",
         }
     }
 }
@@ -728,13 +770,13 @@ fn native_parent_version(parent: &Node, kind: NativeKind) -> Result<&str, Provid
 
 fn native_kind_from_parent(parent: &Node) -> Option<NativeKind> {
     let version = parent.content_version.as_deref()?;
-    if version.starts_with(NativeKind::Document.version_prefix()) {
-        Some(NativeKind::Document)
-    } else if version.starts_with(NativeKind::Spreadsheet.version_prefix()) {
-        Some(NativeKind::Spreadsheet)
-    } else {
-        None
-    }
+    [
+        NativeKind::Document,
+        NativeKind::Spreadsheet,
+        NativeKind::Presentation,
+    ]
+    .into_iter()
+    .find(|kind| version.starts_with(kind.version_prefix()))
 }
 
 fn native_format_from_parent(parent: &Node) -> Option<(NativeFormat, &str, &str)> {
@@ -783,6 +825,16 @@ impl GoogleDrive {
         source_id: &str,
         format: NativeFormat,
     ) -> Result<Arc<[u8]>, ProviderError> {
+        // Preserve the established Docs and Sheets download path. Only an
+        // explicit export size refusal warrants a second conversion request.
+        if format.kind() == NativeKind::Presentation {
+            let mut url = self.url(&["files", source_id, "export"])?;
+            url.query_pairs_mut()
+                .append_pair("mimeType", format.export_mime());
+            if let Some(response) = self.export_response(url).await? {
+                return Self::export_body(response).await;
+            }
+        }
         #[derive(Deserialize)]
         struct DownloadResponse {
             #[serde(rename = "downloadUri")]
@@ -831,9 +883,18 @@ impl GoogleDrive {
             .download_uri;
         let url =
             Url::parse(&uri).map_err(|_| ProviderError::Protocol("invalid Google download URI"))?;
-        let bytes =
-            super::transport::body(self.download_response(url).await?, MAX_NATIVE_EXPORT_BYTES)
-                .await?;
+        Self::export_body(self.download_response(url).await?).await
+    }
+
+    async fn export_body(response: reqwest::Response) -> Result<Arc<[u8]>, ProviderError> {
+        if response.status() != reqwest::StatusCode::OK
+            || response
+                .headers()
+                .contains_key(reqwest::header::CONTENT_RANGE)
+        {
+            return Err(ProviderError::Protocol("partial Google export"));
+        }
+        let bytes = super::transport::body(response, MAX_NATIVE_EXPORT_BYTES).await?;
         if bytes.is_empty() {
             return Err(ProviderError::Protocol("empty Google export"));
         }
@@ -1163,6 +1224,14 @@ impl ReadSession for GoogleReadSession {
 
 #[async_trait]
 impl ReadProvider for GoogleDrive {
+    fn supports_same_parent_folder_rename(&self) -> bool {
+        true
+    }
+
+    fn supports_cross_parent_folder_move(&self) -> bool {
+        true
+    }
+
     fn directory_fetch_timeout(&self, parent: Option<&Node>) -> Duration {
         if parent.is_some_and(|node| native_format_from_parent(node).is_some()) {
             NATIVE_EXPORT_TIMEOUT
@@ -1205,12 +1274,9 @@ impl ReadProvider for GoogleDrive {
         _cancel: &CancellationToken,
     ) -> Result<Option<Arc<dyn ReadSession>>, ProviderError> {
         self.check_scope(scope)?;
-        if node.id.starts_with(EXPORT_DOCX_PREFIX)
-            || node.id.starts_with(EXPORT_XLSX_PREFIX)
-            || node.id.starts_with(EXPORT_DOCUMENT_PDF_PREFIX)
-            || node.id.starts_with(EXPORT_SPREADSHEET_PDF_PREFIX)
-            || node.id.starts_with(EXPORT_ODT_PREFIX)
-            || node.id.starts_with(EXPORT_ODS_PREFIX)
+        if NativeFormat::ALL
+            .into_iter()
+            .any(|format| node.id.starts_with(format.export_id_prefix()))
             || node.id.starts_with(NATIVE_LINK_PREFIX)
         {
             return Ok(None);
