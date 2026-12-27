@@ -1134,6 +1134,27 @@ impl UploadJournal {
         record.state = UploadState::Uploading;
         self.save(&record)
     }
+    /// Durably record an orphaned deterministic checkpoint key recovered during
+    /// verification before any provider inspection that could mutate remotely.
+    pub fn repair_verifying_session_key(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        key: Uuid,
+    ) -> Result<()> {
+        let mut record = self.active_attempt(id, attempt)?;
+        if record.state != UploadState::Verifying {
+            return Err(JournalError::Stale);
+        }
+        if record.session_key == Some(key) {
+            return Ok(());
+        }
+        if record.session_key.is_some() {
+            return Err(JournalError::Stale);
+        }
+        record.session_key = Some(key);
+        self.save(&record)
+    }
     // Only the provider's explicit pre-dispatch proof permits discarding a
     // locally saved stream checkpoint. Recovery still requires is_fresh_create.
     pub(crate) fn unsent_create(&self, id: Uuid, attempt: Uuid) -> Result<UploadRecord> {
@@ -1156,9 +1177,9 @@ impl UploadJournal {
         attempt: Uuid,
         delay: Option<std::time::Duration>,
         failure: Option<CreationFailure>,
-    ) -> Result<UploadState> {
+    ) -> Result<(UploadState, bool)> {
         let mut record = self.unsent_create(id, attempt)?;
-        record.session_key = None;
+        let had_session = record.session_key.take().is_some();
         record.attempt = None;
         record.failed_attempts = record.failed_attempts.saturating_add(1);
         record.state = if let Some(delay) = delay {
@@ -1172,7 +1193,7 @@ impl UploadJournal {
             UploadState::Failed
         };
         self.save(&record)?;
-        Ok(record.state)
+        Ok((record.state, had_session))
     }
     /// Use VerifyRequired for an ambiguous network result. Conflict and Failed
     /// retain bytes and never silently retry or turn into upload success.

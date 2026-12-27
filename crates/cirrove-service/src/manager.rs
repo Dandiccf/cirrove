@@ -321,9 +321,53 @@ struct NativeReplaceCaptureFixture {
     semantic: cirrove_core::upload::PackageSemanticIdentity,
     calls: std::sync::atomic::AtomicUsize,
 }
+#[derive(Default)]
+struct RestartAdmissionState {
+    lease: Option<(String, std::time::Instant)>,
+    quiescing_in_progress: bool,
+    control_mutations: usize,
+    mount_transitions: usize,
+}
+impl RestartAdmissionState {
+    fn prune_expired(&mut self, now: std::time::Instant) {
+        if self.lease.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.lease = None;
+        }
+    }
+    fn has_active_lease(&mut self, now: std::time::Instant) -> bool {
+        self.prune_expired(now);
+        self.lease.is_some()
+    }
+}
+pub(crate) struct ControlMutationGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for ControlMutationGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.control_mutations = state.control_mutations.saturating_sub(1);
+        }
+    }
+}
+struct MountTransitionGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for MountTransitionGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.mount_transitions = state.mount_transitions.saturating_sub(1);
+        }
+    }
+}
+struct QuiesceProgressGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for QuiesceProgressGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.quiescing_in_progress = false;
+        }
+    }
+}
+
 pub struct Manager {
     // Run-wide: reloads, re-enables and healed sign-ins cannot start a writer.
     recovery_only: bool,
+    restart_admission: std::sync::Mutex<RestartAdmissionState>,
     pub status: RwLock<Vec<AccountStatus>>,
     /// Changes to `status`, as edges, for desktop clients that cannot poll.
     ///
@@ -358,6 +402,7 @@ impl Default for Manager {
     fn default() -> Self {
         Self {
             recovery_only: false,
+            restart_admission: std::sync::Mutex::new(RestartAdmissionState::default()),
             status: RwLock::default(),
             engines: RwLock::default(),
             writers: RwLock::default(),
@@ -629,11 +674,35 @@ impl Manager {
         self.discard_stuck_on(label, None).await
     }
 
+    pub(crate) fn begin_control_mutation(&self) -> Result<ControlMutationGuard<'_>> {
+        let mut state = self
+            .restart_admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("restart admission unavailable"))?;
+        let now = std::time::Instant::now();
+        if state.quiescing_in_progress || state.has_active_lease(now) {
+            bail!("Cirrove is busy preparing to restart");
+        }
+        state.control_mutations += 1;
+        Ok(ControlMutationGuard(&self.restart_admission))
+    }
+
+    fn try_begin_mount_transition(&self) -> Option<MountTransitionGuard<'_>> {
+        let mut state = self.restart_admission.lock().ok()?;
+        let now = std::time::Instant::now();
+        if state.quiescing_in_progress || state.has_active_lease(now) {
+            return None;
+        }
+        state.mount_transitions += 1;
+        Some(MountTransitionGuard(&self.restart_admission))
+    }
+
     pub(crate) async fn discard_stuck_on(
         &self,
         label: &str,
         selected: Option<&crate::SelectedMountRequest>,
     ) -> Result<(u64, u64)> {
+        let _mutation = self.begin_control_mutation()?;
         let (_, control) = self.recovery_writer(label, selected).await?;
         let discarded = control.discard_stuck().await?;
         Ok((discarded, control.stuck_changes().await.unwrap_or(0)))
@@ -649,6 +718,7 @@ impl Manager {
         label: &str,
         selected: Option<&crate::SelectedMountRequest>,
     ) -> Result<(u64, u64)> {
+        let _mutation = self.begin_control_mutation()?;
         let (_, control) = self.recovery_writer(label, selected).await?;
         Ok(control.retry_stuck().await?)
     }
@@ -679,6 +749,7 @@ impl Manager {
         if !confirmed {
             bail!("permanent deletion needs the person to have been asked; nothing was removed");
         }
+        let _mutation = self.begin_control_mutation()?;
         let id = self.account_id(label).await?;
         let engine = self
             .engines
@@ -769,6 +840,7 @@ impl Manager {
         selected: Option<&crate::SelectedMountRequest>,
         revision: Option<[u8; 32]>,
     ) -> Result<crate::KeepBothReply> {
+        let _mutation = self.begin_control_mutation()?;
         let (engine, control) = self.recovery_writer(label, selected).await?;
         let (report, ready, journal_revision) = self
             .keep_both_candidates(&engine, &control, revision.is_some())
@@ -1077,6 +1149,67 @@ impl Manager {
     }
 
     pub async fn quiesce_for_restart(&self, lease: Duration) -> crate::QuiesceRestartReply {
+        self.quiesce_for_restart_with_token(lease, None).await
+    }
+
+    pub async fn quiesce_for_restart_with_token(
+        &self,
+        lease: Duration,
+        token: Option<&str>,
+    ) -> crate::QuiesceRestartReply {
+        let (_progress, owner_token) = {
+            let Ok(mut state) = self.restart_admission.lock() else {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("restart admission unavailable".into()),
+                    ..Default::default()
+                };
+            };
+            let now = std::time::Instant::now();
+            state.prune_expired(now);
+            if state.quiescing_in_progress {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("another restart check is in progress".into()),
+                    ..Default::default()
+                };
+            }
+            let owner_token = match (&state.lease, token) {
+                (Some((active, _)), Some(provided)) if active == provided => active.clone(),
+                (Some(_), _) => {
+                    return crate::QuiesceRestartReply {
+                        quiesced: false,
+                        refusal: Some("another restart check holds the fence".into()),
+                        ..Default::default()
+                    };
+                }
+                (None, Some(_)) => {
+                    return crate::QuiesceRestartReply {
+                        quiesced: false,
+                        refusal: Some("restart fence expired".into()),
+                        ..Default::default()
+                    };
+                }
+                (None, None) => uuid::Uuid::new_v4().to_string(),
+            };
+            if state.control_mutations > 0 {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("active control request in progress".into()),
+                    ..Default::default()
+                };
+            }
+            if state.mount_transitions > 0 {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("account mount transition in progress".into()),
+                    ..Default::default()
+                };
+            }
+            state.quiescing_in_progress = true;
+            (QuiesceProgressGuard(&self.restart_admission), owner_token)
+        };
+
         let status = self.status.read().await.clone();
         let engines = self.engines.read().await.clone();
         let mut seen = std::collections::HashSet::new();
@@ -1085,6 +1218,9 @@ impl Manager {
         let mut mounts = Vec::new();
 
         let abort = |fenced: &[Fence], mounts: Vec<PathBuf>, reason: &str| {
+            if let Ok(mut state) = self.restart_admission.lock() {
+                state.lease = None;
+            }
             for (inner, jobs) in fenced {
                 inner.clear_restart_fence();
                 jobs.clear_restart_fence();
@@ -1092,6 +1228,7 @@ impl Manager {
             crate::QuiesceRestartReply {
                 quiesced: false,
                 lease_ms: None,
+                lease_token: None,
                 mounts,
                 refusal: Some(reason.to_owned()),
             }
@@ -1133,21 +1270,68 @@ impl Manager {
             return abort(&fenced, mounts, "account status refresh in progress");
         }
 
+        if let Ok(mut state) = self.restart_admission.lock() {
+            state.lease = Some((owner_token.clone(), std::time::Instant::now() + lease));
+        }
+
         crate::QuiesceRestartReply {
             quiesced: true,
             lease_ms: Some(lease.as_millis() as u64),
+            lease_token: Some(owner_token),
             mounts,
             refusal: None,
         }
     }
 
     pub async fn unquiesce_for_restart(&self) {
+        let _ = self.unquiesce_for_restart_with_token(None).await;
+    }
+
+    pub async fn unquiesce_for_restart_with_token(
+        &self,
+        token: Option<&str>,
+    ) -> crate::QuiesceRestartReply {
+        {
+            let Ok(mut state) = self.restart_admission.lock() else {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart admission unavailable".into()),
+                    ..Default::default()
+                };
+            };
+            let now = std::time::Instant::now();
+            state.prune_expired(now);
+            if state.quiescing_in_progress {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart check is in progress".into()),
+                    ..Default::default()
+                };
+            }
+            if let Some((ref active, _)) = state.lease
+                && token != Some(active.as_str())
+            {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart fence belongs to another client".into()),
+                    ..Default::default()
+                };
+            }
+            state.lease = None;
+        }
         let engines = self.engines.read().await.clone();
         for engine in engines.values() {
             engine.jobs.clear_restart_fence();
             if let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) {
                 mount.clear_restart_fence();
             }
+        }
+        crate::QuiesceRestartReply {
+            lease_ms: None,
+            lease_token: None,
+            quiesced: false,
+            mounts: Vec::new(),
+            refusal: None,
         }
     }
 
@@ -1286,6 +1470,7 @@ impl Manager {
         selected: crate::SelectedPinRequest,
         unpin: bool,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         anyhow::ensure!(
             selected
                 .path
@@ -1338,6 +1523,7 @@ impl Manager {
     /// assigned an ID-qualified projection, so their paths must pass through the
     /// same overlay used by FUSE.
     pub async fn apply_pin_request(&self, request: &crate::PinRequest) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         let engine = self.engine(&request.label).await?;
         if let Some(path) = request.path.as_deref() {
             let control = { self.writers.read().await.get(&engine.account.id).cloned() };
@@ -1359,6 +1545,7 @@ impl Manager {
         &self,
         request: &crate::RecordedPinRequest,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         self.engine(&request.label)
             .await?
             .unpin_recorded(request)
@@ -1369,6 +1556,7 @@ impl Manager {
         &self,
         request: &crate::PinRequest,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         let engine = self.engine(&request.label).await?;
         if request.item.is_none()
             && let Some(path) = request.path.as_deref()
@@ -1733,6 +1921,7 @@ impl Manager {
                         }
                     }
                     let mut launch_errors = HashMap::new();
+                    let mut tick_transitions = Vec::new();
                     for account in settings.accounts.iter().filter(|a| a.enabled) {
                         if cancel.is_cancelled() {
                             break;
@@ -1740,6 +1929,10 @@ impl Manager {
                         if running.contains_key(&account.id) {
                             continue;
                         }
+                        let Some(transition) = self.try_begin_mount_transition() else {
+                            continue;
+                        };
+                        tick_transitions.push(transition);
                         match Self::launch(
                             account.clone(),
                             state.clone(),
@@ -1862,6 +2055,13 @@ impl Manager {
                                         active.mount_error = None;
                                     }
                                     if !status.mounted && !cancel.is_cancelled() {
+                                        let Some(transition) = self.try_begin_mount_transition()
+                                        else {
+                                            active.mount_error =
+                                                Some("service is preparing to restart".into());
+                                            continue;
+                                        };
+                                        tick_transitions.push(transition);
                                         // A remount replaces the kernel session, so
                                         // workers bound to the old one are drained
                                         // before it is detached rather than left
@@ -2008,6 +2208,7 @@ impl Manager {
                     let changes =
                         crate::events::diff(self.status.read().await.as_slice(), &statuses);
                     *self.status.write().await = statuses;
+                    drop(tick_transitions);
                     for change in changes {
                         let _ = self.events.send(change);
                     }

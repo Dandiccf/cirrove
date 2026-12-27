@@ -222,7 +222,7 @@ impl Settings {
         }
         Ok(())
     }
-    fn save(&self, state: &Path) -> Result<()> {
+    pub(crate) fn save(&self, state: &Path) -> Result<()> {
         self.validate_for_state(state)?;
         let tmp = state.join(format!(".accounts-{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -592,6 +592,23 @@ impl DesiredState {
         let _ = std::fs::remove_file(restore_marker(&self.state, &self.id));
         Ok(())
     }
+    fn rollback(&mut self) -> Result<()> {
+        if self.completed {
+            return Ok(());
+        }
+        let result = self.restore_with(self.access, self.credential_id.as_deref(), Settings::save);
+        if let Err(ref error) = result {
+            tracing::error!(
+                %error,
+                account = %self.id,
+                "could not restore this account's desired state after sign-in; \
+                 re-enable it with `cirrove enable <label>`"
+            );
+        }
+        // Prevent Drop from repeating an unverified rollback attempt.
+        self.completed = true;
+        result
+    }
 }
 
 /// Independent keyring entries let a settings rename switch the grant and
@@ -609,42 +626,40 @@ async fn complete_reauth(
         .await
         .and_then(|()| desired.restore_with(Some(requested), Some(&next), persist));
     let state = desired.state.clone();
-    desired.completed = result.is_ok();
-    // A directory sync can fail after rename. Roll back both fields before
-    // removing anything, and preserve both keys if publication is uncertain.
-    drop(desired);
-    let obsolete = if result.is_ok() {
-        &original.credential_id
+    // A directory sync can fail after rename. Require explicit durability of
+    // either forward publication or rollback before deleting any credential; if
+    // neither directory sync succeeded, retain both keys in the vault.
+    let durable_obsolete = if result.is_ok() {
+        desired.completed = true;
+        drop(desired);
+        (original.credential_id != next).then_some(original.credential_id.as_str())
     } else {
-        &next
+        let rollback_durable = desired.rollback().is_ok();
+        drop(desired);
+        rollback_durable.then_some(next.as_str())
     };
-    if Settings::load(&state).is_ok_and(|settings| {
-        !settings
-            .accounts
-            .iter()
-            .any(|a| a.credential_id == *obsolete)
-    }) {
-        let _ =
-            tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(obsolete)).await;
+    if let Some(obsolete) = durable_obsolete {
+        let unreferenced = (|| -> Result<bool> {
+            let _lock = config_lock(&state)?;
+            let settings = Settings::load(&state)?;
+            Ok(!settings
+                .accounts
+                .iter()
+                .any(|a| a.credential_id == obsolete))
+        })()
+        .unwrap_or(false);
+        if unreferenced {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(obsolete))
+                    .await;
+        }
     }
     result
 }
 
 impl Drop for DesiredState {
     fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        if let Err(error) =
-            self.restore_with(self.access, self.credential_id.as_deref(), Settings::save)
-        {
-            tracing::error!(
-                %error,
-                account = %self.id,
-                "could not restore this account's desired state after sign-in; \
-                 re-enable it with `cirrove enable <label>`"
-            );
-        }
+        let _ = self.rollback();
     }
 }
 
@@ -3923,6 +3938,63 @@ mod tests {
     #[tokio::test]
     async fn reauth_switch_downgrade_keeps_access_and_credential_together() {
         check_reauth_switch(AccessMode::ReadWrite, AccessMode::ReadOnly).await;
+    }
+
+    #[tokio::test]
+    async fn reauth_retains_both_credentials_when_both_forward_and_rollback_directory_syncs_fail() {
+        use secrecy::ExposeSecret;
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mut original = fixture_account(AccessMode::ReadOnly);
+        original.enabled = true;
+        Settings {
+            version: 2,
+            accounts: vec![original.clone()],
+        }
+        .save(&state)
+        .unwrap();
+        let vault = ReauthVault::default();
+        vault
+            .save(&original.credential_id, SecretString::from("old"))
+            .await
+            .unwrap();
+        let (_operation, desired) = suspend_validated_account(&state, &original).unwrap();
+        let result = complete_reauth(
+            desired,
+            &original,
+            AccessMode::ReadWrite,
+            &vault,
+            async |key| vault.save(key, SecretString::from("new")).await,
+            |candidate, location| {
+                // Rename succeeds, then make directory O_RDONLY open fail (0o300 = -wx------)
+                // so both this forward directory sync and rollback's File::open(state)?.sync_all()
+                // fail after renaming accounts.json.
+                candidate.save(location)?;
+                std::fs::set_permissions(location, std::fs::Permissions::from_mode(0o300))?;
+                bail!("injected forward directory sync failure after rename");
+            },
+        )
+        .await;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        let stored = vault.0.lock().unwrap();
+        assert_eq!(
+            stored.len(),
+            2,
+            "both credentials must be retained when neither forward nor rollback durability succeeded"
+        );
+        assert_eq!(
+            stored.get(&original.credential_id).unwrap().expose_secret(),
+            "old"
+        );
+        assert!(
+            stored
+                .values()
+                .any(|secret| secret.expose_secret() == "new")
+        );
     }
 
     #[derive(Default)]

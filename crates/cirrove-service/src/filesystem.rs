@@ -183,6 +183,12 @@ struct OpenFile {
 pub struct CloudFs {
     inner: Arc<Inner>,
 }
+impl CloudFs {
+    #[cfg(test)]
+    pub(crate) fn test_inner(&self) -> Arc<Inner> {
+        self.inner.clone()
+    }
+}
 struct OpenDirectory {
     snapshot: directories::Snapshot,
     _route: [View; 2],

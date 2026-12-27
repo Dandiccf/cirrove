@@ -756,33 +756,37 @@ impl Engine {
                 .stop_after_download
                 .swap(false, Ordering::SeqCst)
             {
-                assert!(outcome.as_ref().is_ok_and(|kept| !kept.stopped));
+                assert!(!outcome.as_ref().is_ok_and(|kept| kept.stopped));
                 assert_eq!(engine.jobs.stop(handle.id()), crate::jobs::Stopped::Asked);
             }
-            match outcome {
-                Ok(kept) if kept.stopped || !handle.try_finish() => {
-                    // Only a stop somebody asked for releases the pin. The same
-                    // token is cancelled when the account stops, and unpinning
-                    // there would quietly throw away what a user chose to keep
-                    // every time their machine shut down.
-                    if !handle.asked_to_stop() {
+            let cleanup_user_stop = match outcome {
+                Ok(kept) => kept.stopped || !handle.try_finish(),
+                Err(error) => {
+                    if engine.cancel.is_cancelled() && !handle.asked_to_stop() {
                         return;
                     }
-                    // A person who stopped a fetch did not ask to keep half a
-                    // folder, and a pin reserving the whole of it while holding
-                    // part of it misreports both.
-                    if let Err(error) = engine.unpin(scope, item).await {
-                        tracing::warn!("stopped keeping offline, but the pin remains: {error}");
-                    }
-                    let _ = engine.cache.reclaim().await;
-                    drop(fetch);
-                    handle.failed(crate::jobs::JobState::Stopped, None);
+                    !handle.try_fail(error.to_string())
                 }
-                Ok(_) => drop(fetch),
-                Err(error) => {
-                    drop(fetch);
-                    handle.failed(crate::jobs::JobState::Failed, Some(error.to_string()));
+            };
+            if cleanup_user_stop {
+                // Only a stop somebody asked for releases the pin. The same
+                // token is cancelled when the account stops, and unpinning
+                // there would quietly throw away what a user chose to keep
+                // every time their machine shut down.
+                if !handle.asked_to_stop() {
+                    return;
                 }
+                // A person who stopped a fetch did not ask to keep half a
+                // folder, and a pin reserving the whole of it while holding
+                // part of it misreports both.
+                if let Err(error) = engine.unpin(scope, item).await {
+                    tracing::warn!("stopped keeping offline, but the pin remains: {error}");
+                }
+                let _ = engine.cache.reclaim().await;
+                drop(fetch);
+                handle.failed(crate::jobs::JobState::Stopped, None);
+            } else {
+                drop(fetch);
             }
         });
         id

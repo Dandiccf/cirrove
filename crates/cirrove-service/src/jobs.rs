@@ -383,6 +383,26 @@ impl Jobs {
         true
     }
 
+    fn try_fail(&self, id: &str, issue: String) -> bool {
+        let mut inner = self.inner();
+        let Some(index) = inner.running.iter().position(|r| r.job.id == id) else {
+            return true;
+        };
+        if inner.running[index].job.state == JobState::Stopping {
+            return false;
+        }
+        let mut job = inner.running.remove(index).job;
+        job.state = JobState::Failed;
+        job.issue = Some(issue);
+        if inner.ended.len() == RETAINED {
+            inner.ended.pop_front();
+        }
+        inner.ended.push_back((Instant::now(), job));
+        drop(inner);
+        self.ended.notify_waiters();
+        true
+    }
+
     fn end(&self, id: &str, outcome: Option<Ended>) {
         {
             let mut inner = self.inner();
@@ -566,6 +586,10 @@ impl JobHandle {
     /// Return false when an accepted stop still needs cleanup.
     pub fn try_finish(&self) -> bool {
         self.jobs.try_finish(&self.id)
+    }
+    /// Atomically publish `Failed` unless a user stop was already accepted.
+    pub fn try_fail(&self, issue: String) -> bool {
+        self.jobs.try_fail(&self.id, issue)
     }
     /// Keep a verified export receipt so an asynchronous caller can confirm publication.
     pub fn exported(self, receipt: crate::journal::LocalExportReceipt) {

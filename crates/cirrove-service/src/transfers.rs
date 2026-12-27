@@ -111,16 +111,51 @@ impl TransferWorker {
             .await
     }
     async fn clean_checkpoint(&self, id: Uuid) {
-        if self.cancel.is_cancelled() {
-            return;
+        self.dispose_unsent_checkpoint(id).await;
+    }
+    async fn dispose_unsent_checkpoint(&self, id: Uuid) {
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.vault.remove(&Self::vault_key(id)),
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("upload session credential is awaiting cleanup");
         }
-        if self
+    }
+    async fn purge_unrecorded_checkpoint(&self, id: Uuid, fresh_create: bool) -> Result<()> {
+        let present = match self.load_checkpoint(id).await {
+            Ok(Some(_)) => true,
+            Ok(None) => return Ok(()),
+            Err(_) if fresh_create => {
+                let reason = if self.cancel.is_cancelled() {
+                    ProviderError::Cancelled
+                } else {
+                    ProviderError::Unavailable
+                };
+                return Err(UploadError::CreateNotSent(reason).into());
+            }
+            Err(error) => return Err(error),
+        };
+        if !present {
+            return Ok(());
+        }
+        match self
             .credential(self.vault.remove(&Self::vault_key(id)))
             .await
-            .is_err()
-            && !self.cancel.is_cancelled()
         {
-            tracing::warn!("upload session credential is awaiting cleanup");
+            Ok(()) => Ok(()),
+            Err(_) if fresh_create => {
+                let reason = if self.cancel.is_cancelled() {
+                    ProviderError::Cancelled
+                } else {
+                    ProviderError::Unavailable
+                };
+                Err(UploadError::CreateNotSent(reason).into())
+            }
+            Err(error) => Err(error),
         }
     }
     /// Performs one eligible operation. Retry deadlines are durable and per file,
@@ -164,17 +199,16 @@ impl TransferWorker {
                 if matches!(reason, ProviderError::Permission) {
                     creation_failure.get_or_insert(CreationFailure::PermissionBeforeDispatch);
                 }
-                // Clean only this attempt's local stream checkpoint, before
-                // another worker can claim the retry and publish a new one.
-                if self
-                    .local(move |j| Ok(j.unsent_create(id, attempt)?.session_key.is_some()))
-                    .await?
-                {
-                    self.clean_checkpoint(id).await;
-                }
-                let state = self
+                // Persist the unsent journal transition first so a crash before
+                // vault removal never leaves a recorded session_key pointing at
+                // a deleted checkpoint. Any leftover vault entry is purged on
+                // subsequent Pending execution before begin_upload.
+                let (state, had_checkpoint) = self
                     .local(move |j| j.defer_unsent_create(id, attempt, delay, creation_failure))
                     .await?;
+                if had_checkpoint {
+                    self.dispose_unsent_checkpoint(id).await;
+                }
                 Ok(Some(TransferResult {
                     id,
                     state,
@@ -306,15 +340,23 @@ impl TransferWorker {
         }
         let mut saved_checkpoint = None;
         let mut session_gone = false;
+        let mut recorded_session_key = record.session_key;
         // Track provenance, not journal state: only a direct fresh begin may
         // authorize the one-shot allocation callback in this execution.
         let mut allocation_allowed = false;
         let mut step = if record.state == UploadState::Verifying {
             let checkpoint = self
-                .load_checkpoint(record.session_key.unwrap_or(id))
+                .load_checkpoint(recorded_session_key.unwrap_or(id))
                 .await?;
             match checkpoint {
                 Some(checkpoint) => {
+                    if recorded_session_key.is_none() {
+                        // Repair the missing journal reference before inspection
+                        // can commit an empty create and lose its receipt/vault.
+                        self.local(move |j| j.repair_verifying_session_key(id, attempt, id))
+                            .await?;
+                        recorded_session_key = Some(id);
+                    }
                     saved_checkpoint = Some(checkpoint.clone());
                     match self
                         .remote(
@@ -345,7 +387,7 @@ impl TransferWorker {
                         Err(error) => return Err(error),
                     }
                 }
-                None if record.session_key.is_none()
+                None if recorded_session_key.is_none()
                     && self
                         .provider
                         .begin_is_mutation_free_until_checkpoint(&request) =>
@@ -355,7 +397,7 @@ impl TransferWorker {
                     // saved just before a failed journal update also precedes
                     // every remote mutation. A *recorded* key that later went
                     // missing must instead remain uncertain.
-                    self.clean_checkpoint(id).await;
+                    self.dispose_unsent_checkpoint(id).await;
                     self.local(move |j| {
                         j.stop_attempt(id, attempt, UploadState::VerifyRequired)?;
                         j.retry_verified_uncommitted(id)
@@ -366,6 +408,10 @@ impl TransferWorker {
                 None => None,
             }
         } else {
+            if recorded_session_key.is_none() {
+                self.purge_unrecorded_checkpoint(id, record.is_fresh_create())
+                    .await?;
+            }
             let next = if self.provider.requires_begin_payload(&request) {
                 let file = self.local(move |j| j.payload(id)).await?;
                 self.remote(
@@ -445,7 +491,7 @@ impl TransferWorker {
                 }
                 Reconciliation::Conflict => return Err(UploadError::Conflict.into()),
                 Reconciliation::Uncommitted => {
-                    if record.session_key.is_some()
+                    if recorded_session_key.is_some()
                         && saved_checkpoint.is_none()
                         && matches!(
                             request.intent,
@@ -454,7 +500,7 @@ impl TransferWorker {
                     {
                         return Err(UploadError::Uncertain.into());
                     }
-                    let restart = if record.session_key.is_some() || saved_checkpoint.is_some() {
+                    let restart = if recorded_session_key.is_some() || saved_checkpoint.is_some() {
                         self.remote(
                             Duration::from_secs(125),
                             self.provider.restart_verified_upload(
@@ -477,7 +523,7 @@ impl TransferWorker {
                         // remote session and independently enforce its preconditions.
                         // Clean while this attempt still owns the operation. Making
                         // it pending first could delete a new worker's checkpoint.
-                        self.clean_checkpoint(id).await;
+                        self.dispose_unsent_checkpoint(id).await;
                         self.local(move |j| {
                             j.stop_attempt(id, attempt, UploadState::VerifyRequired)?;
                             j.retry_verified_uncommitted(id)
@@ -651,18 +697,39 @@ impl TransferWorker {
                     prepared_allowed = false;
                     self.checkpoint(record, checkpoint.clone(), 0).await?;
                     let file = self.local(move |j| j.payload(id)).await?;
-                    let next = self
-                        .remote(
-                            Duration::from_secs(900),
-                            self.provider.upload_stream_for_operation(
-                                &operation,
-                                &request,
-                                &checkpoint,
-                                file,
-                                &self.cancel,
-                            ),
-                        )
-                        .await?;
+                    let mut dispatch = if record.is_fresh_create() {
+                        CreateDispatch::Checking
+                    } else {
+                        CreateDispatch::Unknown
+                    };
+                    let result = self
+                        .remote(Duration::from_secs(900), async {
+                            dispatch = CreateDispatch::Unknown;
+                            self.provider
+                                .upload_stream_tracking_create(
+                                    &operation,
+                                    &request,
+                                    &checkpoint,
+                                    file,
+                                    &self.cancel,
+                                    &mut dispatch,
+                                )
+                                .await
+                        })
+                        .await;
+                    let next = match result {
+                        Err(TransferError::Provider(UploadError::Uncertain))
+                            if dispatch == CreateDispatch::Checking =>
+                        {
+                            let reason = if self.cancel.is_cancelled() {
+                                ProviderError::Cancelled
+                            } else {
+                                ProviderError::Unavailable
+                            };
+                            return Err(UploadError::CreateNotSent(reason).into());
+                        }
+                        other => other?,
+                    };
                     if !matches!(
                         next,
                         UploadStep::Commit(_)

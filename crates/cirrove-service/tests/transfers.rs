@@ -35,6 +35,7 @@ mod unlinked_staged_successor;
 struct LockProbe {
     journal: Mutex<Weak<Mutex<UploadJournal>>>,
     checkpoint_saves: Mutex<Vec<String>>,
+    remove_journal_states: Mutex<Vec<(UploadState, Option<uuid::Uuid>)>>,
 }
 impl LockProbe {
     fn attach(&self, journal: &Arc<Mutex<UploadJournal>>) {
@@ -81,6 +82,18 @@ impl CredentialVault for Vault {
     }
     async fn remove(&self, key: &str) -> anyhow::Result<()> {
         self.probe.check();
+        if let Some(id) = key
+            .strip_prefix("upload/")
+            .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+            && let Some(journal) = self.probe.journal.lock().unwrap().upgrade()
+            && let Ok(record) = journal.lock().unwrap().get(id)
+        {
+            self.probe
+                .remove_journal_states
+                .lock()
+                .unwrap()
+                .push((record.state, record.session_key));
+        }
         if self.fail_remove.load(Ordering::SeqCst) {
             anyhow::bail!("PRIVATE-VAULT-ERROR");
         }
@@ -136,6 +149,7 @@ struct Provider {
     stream_error: Mutex<Option<UploadError>>,
     stream_staged: AtomicBool,
     streams: AtomicU64,
+    pause_stream_pre_dispatch: AtomicBool,
 }
 impl Provider {
     fn new(probe: Arc<LockProbe>) -> Self {
@@ -176,6 +190,7 @@ impl Provider {
             stream_error: Mutex::new(None),
             stream_staged: AtomicBool::new(false),
             streams: AtomicU64::new(0),
+            pause_stream_pre_dispatch: AtomicBool::new(false),
         }
     }
     fn more(&self, request: &UploadRequest) -> UploadStep {
@@ -249,6 +264,24 @@ impl UploadProvider for Provider {
     ) -> UploadResult<UploadStep> {
         self.operation_begins.lock().unwrap().push(operation.into());
         self.begin_upload(request, cancel).await
+    }
+
+    async fn upload_stream_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        file: std::fs::File,
+        cancel: &CancellationToken,
+        dispatch: &mut cirrove_core::upload::CreateDispatch,
+    ) -> UploadResult<UploadStep> {
+        if self.pause_stream_pre_dispatch.load(Ordering::SeqCst) {
+            *dispatch = cirrove_core::upload::CreateDispatch::Checking;
+        } else {
+            *dispatch = cirrove_core::upload::CreateDispatch::Unknown;
+        }
+        self.upload_stream_for_operation(operation, request, checkpoint, file, cancel)
+            .await
     }
 
     fn begin_is_mutation_free_until_checkpoint(&self, _request: &UploadRequest) -> bool {
@@ -439,6 +472,10 @@ impl UploadProvider for Provider {
             Some(checkpoint.expose_secret()),
             "stream started before its checkpoint was saved"
         );
+        if self.pause_stream_pre_dispatch.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+        }
         if let Some(error) = self.stream_error.lock().unwrap().take() {
             return Err(error);
         }
@@ -3301,4 +3338,152 @@ async fn stream_create_discards_checkpoint_only_with_explicit_unsent_proof() {
         assert_eq!(provider.streams.load(Ordering::SeqCst), 2);
         assert_eq!(provider.state.lock().unwrap().reconciliations, 0);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orphaned_create_checkpoint_repairs_journal_key_before_inspect_can_commit_and_lose_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, provider, vault) = fixture();
+    let journal = journal(&temp.path().join("orphaned-create-checkpoint"), &probe);
+    let id = enqueue(&journal, "Orphaned.txt");
+
+    // Step 1: Save prepared ID into vault and fail before recording session_key in journal.
+    provider.prepare_once.store(true, Ordering::SeqCst);
+    vault.save_then_fail.store(true, Ordering::SeqCst);
+    let worker = TransferWorker::new(
+        journal.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    assert_eq!(
+        worker.run_once().await.unwrap().unwrap().state,
+        UploadState::VerifyRequired
+    );
+    assert!(
+        journal
+            .lock()
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .session_key
+            .is_none()
+    );
+    assert_eq!(vault.values.lock().unwrap().len(), 1);
+    assert_eq!(provider.state.lock().unwrap().begins, 1);
+
+    // Step 2-4: Recover checkpoint by deterministic key; inspect commits remotely
+    // and loses acknowledgement while reconciliation is transiently uncertain.
+    provider
+        .complete_on_inspect_once
+        .store(true, Ordering::SeqCst);
+    provider
+        .reconciliation_uncertain
+        .store(true, Ordering::SeqCst);
+    journal.lock().unwrap().request_retry(id).unwrap();
+    assert_eq!(
+        worker.run_once().await.unwrap().unwrap().state,
+        UploadState::VerifyRequired
+    );
+    assert_eq!(
+        journal.lock().unwrap().get(id).unwrap().session_key,
+        Some(id),
+        "recovered orphaned checkpoint must repair session_key before inspect can mutate"
+    );
+
+    // Step 5-6: Vault entry disappears and without the prepared ID checkpoint,
+    // reconciliation reports Uncommitted. Worker must stay VerifyRequired and
+    // never fall back to Pending or allocate a second ID.
+    vault.values.lock().unwrap().clear();
+    provider
+        .reconciliation_uncertain
+        .store(false, Ordering::SeqCst);
+    provider.state.lock().unwrap().committed = None;
+    journal.lock().unwrap().request_retry(id).unwrap();
+    let third = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(third.state, UploadState::VerifyRequired);
+    assert_eq!(provider.state.lock().unwrap().begins, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_pre_dispatch_stream_preserves_unsent_proof_across_worker_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, provider, vault) = fixture();
+    provider.stream.store(true, Ordering::SeqCst);
+    provider
+        .pause_stream_pre_dispatch
+        .store(true, Ordering::SeqCst);
+    let j = journal(&temp.path().join("cancelled-stream"), &probe);
+    let id = enqueue(&j, "nextcloud-create.bin");
+    let cancel = CancellationToken::new();
+    let worker = Arc::new(TransferWorker::new(
+        j.clone(),
+        provider.clone(),
+        vault.clone(),
+        cancel.clone(),
+    ));
+    let w = worker.clone();
+    let run = tokio::spawn(async move { w.run_once().await });
+    tokio::time::timeout(Duration::from_secs(3), provider.entered.notified())
+        .await
+        .unwrap();
+    cancel.cancel();
+    let result = run.await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        result.state,
+        UploadState::Pending,
+        "pre-dispatch worker cancellation dropped stream future into VerifyRequired"
+    );
+    let record = j.lock().unwrap().get(id).unwrap();
+    assert_eq!(record.state, UploadState::Pending);
+    assert!(record.session_key.is_none());
+    assert!(
+        vault.values.lock().unwrap().is_empty(),
+        "unsent cancelled stream left checkpoint in vault"
+    );
+}
+
+#[tokio::test]
+async fn unsent_stream_disposal_persists_before_vault_and_purges_failed_remove_on_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let (probe, provider, vault) = fixture();
+    provider.stream.store(true, Ordering::SeqCst);
+    *provider.stream_error.lock().unwrap() = Some(UploadError::CreateNotSent(
+        ProviderError::Throttled(Duration::ZERO),
+    ));
+    vault.fail_remove.store(true, Ordering::SeqCst);
+    let j = journal(&temp.path().join("unsent-disposal"), &probe);
+    let id = enqueue(&j, "unsent-disposal.bin");
+    let worker = TransferWorker::new(
+        j.clone(),
+        provider.clone(),
+        vault.clone(),
+        CancellationToken::new(),
+    );
+    let first = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(first.state, UploadState::Pending);
+    assert_eq!(
+        probe.remove_journal_states.lock().unwrap().as_slice(),
+        &[(UploadState::Pending, None)],
+        "vault disposal ran before the durable unsent journal transition"
+    );
+    assert_eq!(vault.values.lock().unwrap().len(), 1);
+
+    // Vault recovers, then the next Pending attempt fails in begin_upload before
+    // issuing a new checkpoint. The leftover obsolete checkpoint must already be
+    // purged so subsequent verification never loads it.
+    vault.fail_remove.store(false, Ordering::SeqCst);
+    provider.fail_begin_once.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let second = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(second.state, UploadState::VerifyRequired);
+    assert!(vault.values.lock().unwrap().is_empty());
+
+    j.lock().unwrap().request_retry(id).unwrap();
+    let _ = worker.run_once().await.unwrap();
+    assert_eq!(
+        provider.state.lock().unwrap().inspections,
+        0,
+        "obsolete stream checkpoint leaked into subsequent verification"
+    );
 }

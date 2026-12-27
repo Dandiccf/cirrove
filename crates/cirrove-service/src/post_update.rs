@@ -387,7 +387,12 @@ async fn inspect_live_blockers_with(
     (blockers, supports_quiesce)
 }
 
-async fn fence_idle_mounts(socket: &Path, mountinfo: &Path, proc_root: &Path) -> Result<()> {
+async fn fence_idle_mounts(
+    socket: &Path,
+    mountinfo: &Path,
+    proc_root: &Path,
+    lease_token: &mut Option<String>,
+) -> Result<()> {
     // Charge both the RPC and the scan against the earliest possible start
     // of the daemon's lease, including when talking to an older daemon.
     let started = Instant::now();
@@ -402,6 +407,7 @@ async fn fence_idle_mounts(socket: &Path, mountinfo: &Path, proc_root: &Path) ->
             .as_deref()
             .unwrap_or("files or transfers became active")
     );
+    *lease_token = reply.lease_token.clone();
     let lease = Duration::from_millis(reply.lease_ms.unwrap_or(10_000));
     let mut mounts: BTreeSet<PathBuf> = reply.mounts.into_iter().collect();
     mounts.extend(fuse_cirrove_mounts_from_mountinfo(
@@ -425,13 +431,16 @@ async fn fence_idle_mounts(socket: &Path, mountinfo: &Path, proc_root: &Path) ->
         "restart fence expired during mount inspection"
     );
     let renewal = Instant::now();
-    let renewed = crate::quiesce_for_restart(socket)
+    let renewed = crate::quiesce_for_restart_with_token(socket, lease_token.as_deref())
         .await
         .context("failed to renew restart fence")?;
     ensure!(
         renewed.quiesced && renewed.mounts.iter().all(|path| mounts.contains(path)),
         "drives changed or became active during restart inspection"
     );
+    if renewed.lease_token.is_some() {
+        *lease_token = renewed.lease_token;
+    }
     ensure!(
         started.elapsed() < lease
             && renewal.elapsed() < Duration::from_millis(renewed.lease_ms.unwrap_or(10_000)),
@@ -505,6 +514,7 @@ async fn restart_with(
         return Ok(false);
     }
 
+    let mut restart_lease_token = None;
     let fenced_for_restart = if automatic {
         let (blockers, supports_quiesce) =
             inspect_live_blockers_with(socket, mountinfo_path, proc_root).await;
@@ -513,9 +523,11 @@ async fn restart_with(
             "cannot confirm idle drives, close files and restart Cirrove manually"
         );
         if supports_quiesce
-            && let Err(error) = fence_idle_mounts(socket, mountinfo_path, proc_root).await
+            && let Err(error) =
+                fence_idle_mounts(socket, mountinfo_path, proc_root, &mut restart_lease_token).await
         {
-            let _ = crate::unquiesce_for_restart(socket).await;
+            let _ = crate::unquiesce_for_restart_with_token(socket, restart_lease_token.as_deref())
+                .await;
             return Err(error);
         }
         supports_quiesce
@@ -530,14 +542,17 @@ async fn restart_with(
         Ok(output) => output,
         Err(error) => {
             if fenced_for_restart {
-                let _ = crate::unquiesce_for_restart(socket).await;
+                let _ =
+                    crate::unquiesce_for_restart_with_token(socket, restart_lease_token.as_deref())
+                        .await;
             }
             return Err(error).context("failed to restart cirroved.service");
         }
     };
     if !restart.status.success() {
         if fenced_for_restart {
-            let _ = crate::unquiesce_for_restart(socket).await;
+            let _ = crate::unquiesce_for_restart_with_token(socket, restart_lease_token.as_deref())
+                .await;
         }
         let detail = String::from_utf8_lossy(&restart.stderr).trim().to_owned();
         bail!(

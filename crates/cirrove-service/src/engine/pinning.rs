@@ -1793,3 +1793,40 @@ async fn accepted_stop_after_download_releases_pin_before_ending_job() {
     assert!(engine.pin_status().await.unwrap().is_empty());
     engine.stop().await;
 }
+
+#[tokio::test]
+async fn accepted_stop_after_failed_download_releases_pin_and_reports_stopped() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let provider = Arc::new(OneFile {
+        offline: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let engine = Engine::new(account, provider.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let node = OneFile::node(4096);
+    engine
+        .jobs
+        .stop_after_download
+        .store(true, Ordering::SeqCst);
+    let reply = engine
+        .apply_pin_resolved(&crate::PinRequest::default(), scope(), node)
+        .await
+        .unwrap();
+    let job = engine.jobs.wait(&reply.job.unwrap()).await;
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        job.map(|j| j.state),
+        Some(crate::jobs::JobState::Stopped),
+        "accepted stop must win over a retained range failure"
+    );
+    assert_eq!(
+        engine.pin_budget().await.unwrap().reserved_bytes,
+        0,
+        "accepted stop after failed download must release the pin reservation"
+    );
+    assert!(engine.pin_status().await.unwrap().is_empty());
+    engine.stop().await;
+}
