@@ -363,11 +363,6 @@ class Provider:
                     reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
                 elif action == "availability":
                     reply["message"] = "\n".join("{}: {}".format(os.path.basename(p) or p, describe(s)) for p, _, _, s in entries)[:16000]
-                elif action == "open_in_browser":
-                    account, relative = target
-                    # Other requests wait behind this one, as they do for a pin batch.
-                    failure = open_in_browser(self.address, account, relative, self.launch, timeout=4)
-                    reply["message"] = failure or "Opened in the browser."
                 else:
                     # At most 200 explicit operations. No retry of an uncertain pin.
                     # A batch is not a transaction; report partial acceptance.

@@ -680,6 +680,34 @@ impl UploadProvider for NextcloudProvider {
         checkpoint: &SecretString,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        let mut dispatch = CreateDispatch::Unknown;
+        self.commit_upload_tracking_create("", request, checkpoint, cancel, &mut dispatch)
+            .await
+    }
+
+    fn unpolled_commit_checkpoint(
+        &self,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+    ) -> Option<SecretString> {
+        let saved = Checkpoint::check(request, checkpoint, self.chunk_size()).ok()?;
+        let Phase::CommitSent(t) = saved.phase else {
+            return None;
+        };
+        let mut resumable = Checkpoint::new(request);
+        resumable.phase = Phase::CheckParent(t);
+        resumable.secret().ok()
+    }
+
+    async fn commit_upload_tracking_create(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
         self.check_upload(request)?;
         match Checkpoint::check(request, checkpoint, self.chunk_size())?.phase {
             Phase::CheckParent(t) => {
@@ -687,7 +715,8 @@ impl UploadProvider for NextcloudProvider {
                     .await
             }
             Phase::CommitSent(t) => {
-                self.upload_call(cancel, self.commit_chunks(request, t))
+                *dispatch = CreateDispatch::Checking;
+                self.upload_call(cancel, self.commit_chunks(request, t, dispatch))
                     .await
             }
             _ => Err(UploadError::CheckpointInvalid),

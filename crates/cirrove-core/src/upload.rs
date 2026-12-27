@@ -481,6 +481,29 @@ pub trait UploadProvider: Send + Sync {
     ) -> Result<UploadStep> {
         self.commit_upload(request, checkpoint, cancel).await
     }
+    /// Return a resumable pre-commit checkpoint to restore in the vault when
+    /// `commit_upload_tracking_create` proves that the final commit request was
+    /// never sent (`CreateDispatch::Checking`). Ambiguous responses and crashes
+    /// keep the persisted commit checkpoint.
+    fn unpolled_commit_checkpoint(
+        &self,
+        _request: &UploadRequest,
+        _checkpoint: &SecretString,
+    ) -> Option<SecretString> {
+        None
+    }
+    async fn commit_upload_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
+        self.commit_upload_for_operation(operation, request, checkpoint, cancel)
+            .await
+    }
     /// Committed requires actual content/identity evidence, not just matching size.
     async fn reconcile_upload(
         &self,

@@ -337,15 +337,21 @@ impl NextcloudProvider {
         &self,
         request: &UploadRequest,
         t: Transfer,
+        dispatch: &mut CreateDispatch,
     ) -> Result<UploadStep> {
-        let result = self.move_chunks(request, &t).await;
+        let result = self.move_chunks(request, &t, dispatch).await;
         if matches!(result, Err(UploadError::Conflict)) {
             self.abort_chunks(&t).await;
         }
         result
     }
 
-    async fn move_chunks(&self, request: &UploadRequest, t: &Transfer) -> Result<UploadStep> {
+    async fn move_chunks(
+        &self,
+        request: &UploadRequest,
+        t: &Transfer,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
         if !matches!(request.intent, UploadIntent::Create { .. }) {
             return Err(UploadError::Invalid);
         }
@@ -358,9 +364,7 @@ impl NextcloudProvider {
             .header("OC-Total-Length", request.size)
             .header("Overwrite", "F")
             .timeout(STREAM_TIMEOUT);
-        let response = self
-            .request_upload(assemble, &mut CreateDispatch::Unknown)
-            .await?;
+        let response = self.request_upload(assemble, dispatch).await?;
         upload_status(response.status(), &request.intent)?;
         self.upload_receipt(request, &t.path, response, true).await
     }

@@ -37,18 +37,38 @@ const DATA: &str = "0123456789";
 const WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
-struct Vault(Mutex<HashMap<String, SecretString>>);
+struct Vault {
+    entries: Mutex<HashMap<String, SecretString>>,
+    on_first_commit_sent: Mutex<Option<(Arc<NextcloudProvider>, String)>>,
+}
 #[async_trait]
 impl CredentialVault for Vault {
     async fn load(&self, k: &str) -> anyhow::Result<Option<SecretString>> {
-        Ok(self.0.lock().unwrap().get(k).cloned())
+        Ok(self.entries.lock().unwrap().get(k).cloned())
     }
     async fn save(&self, k: &str, v: SecretString) -> anyhow::Result<()> {
-        self.0.lock().unwrap().insert(k.into(), v);
+        use secrecy::ExposeSecret;
+        let trigger = if v.expose_secret().contains("CommitSent") {
+            self.on_first_commit_sent.lock().unwrap().take()
+        } else {
+            None
+        };
+        self.entries.lock().unwrap().insert(k.into(), v);
+        if let Some((provider, account)) = trigger {
+            use cirrove_core::MetadataProvider;
+            let scope = Scope {
+                account,
+                provider: "nextcloud".into(),
+                collection: "a b".into(),
+            };
+            let _ = provider
+                .changes(&scope, None, &CancellationToken::new())
+                .await;
+        }
         Ok(())
     }
     async fn remove(&self, k: &str) -> anyhow::Result<()> {
-        self.0.lock().unwrap().remove(k);
+        self.entries.lock().unwrap().remove(k);
         Ok(())
     }
 }
@@ -114,6 +134,7 @@ struct Dav {
     unpadded_and_target: bool,
     fail_staging_propfind: Option<u16>,
     fail_dest_propfind_after_chunks: Option<u16>,
+    throttle_next_root_propfind: bool,
 }
 impl Dav {
     fn respond(
@@ -265,6 +286,10 @@ impl Dav {
         };
         match method {
             "PROPFIND" => {
+                if path.is_empty() && self.throttle_next_root_propfind {
+                    self.throttle_next_root_propfind = false;
+                    return (503, "Retry-After: 1\r\n".into(), String::new());
+                }
                 if self.chunks.len() == 3
                     && let Some(code) = self.fail_dest_propfind_after_chunks.take()
                 {
@@ -1055,4 +1080,60 @@ async fn worker_preserves_staged_chunks_across_transient_staging_propfind_gatewa
         "transient 502 forced retransmission of already-verified chunk 1"
     );
     assert_eq!(dav.moves, 1);
+}
+
+#[tokio::test]
+async fn worker_recovers_chunked_create_when_shared_cooldown_throttles_final_move_before_dispatch()
+{
+    use cirrove_service::transfers::TransferWorker;
+    let f = Fixture::new().await;
+    let provider = f.provider();
+    f.dav.lock().unwrap().throttle_next_root_propfind = true;
+    *f.vault.on_first_commit_sent.lock().unwrap() = Some((provider.clone(), f.account.id.clone()));
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+    ));
+    let req = f.request(false);
+    let id = journal
+        .lock()
+        .unwrap()
+        .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+        .unwrap()
+        .id;
+    let worker = TransferWorker::new(
+        journal.clone(),
+        provider,
+        f.vault.clone(),
+        CancellationToken::new(),
+    );
+
+    let first = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        first.state,
+        UploadState::VerifyRequired,
+        "locally throttled final MOVE produced {:?} instead of VerifyRequired",
+        first.state
+    );
+    assert_eq!(
+        f.dav.lock().unwrap().moves,
+        0,
+        "locally throttled final MOVE unexpectedly reached the server"
+    );
+    let original_transfer = f.dav.lock().unwrap().transfers.clone();
+    assert_eq!(original_transfer.len(), 1);
+
+    sleep(Duration::from_millis(1050)).await;
+    journal.lock().unwrap().request_retry(id).unwrap();
+    let second = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        second.state,
+        UploadState::Uploaded,
+        "locally throttled final MOVE turned into {:?} instead of Uploaded",
+        second.state
+    );
+    let dav = f.dav.lock().unwrap();
+    assert_eq!(dav.transfers, original_transfer);
+    assert_eq!(dav.puts, [1, 2, 3]);
+    assert_eq!(dav.moves, 1);
+    assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
 }
