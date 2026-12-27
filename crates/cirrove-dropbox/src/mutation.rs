@@ -9,7 +9,8 @@ use cirrove_core::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use sha2::{Digest, Sha256};
+use std::{io::Read, time::Duration};
 
 const EMPTY_FOLDER_REMOVAL: &str = "Dropbox cannot delete a folder only if it is still empty";
 
@@ -41,6 +42,41 @@ fn child_path(parent: &str, name: &str) -> Result<String> {
         return Err(MutationError::Invalid);
     }
     Ok(format!("{parent}/{name}"))
+}
+
+// Journal operations get stable, account-bound names. Direct callers have
+// no operation ID, so draw a fresh nonce. Neither path authorizes reuse of
+// an existing temporary item: both writes refuse collisions.
+fn temporary_name(purpose: &str, account: &str, operation: &str) -> Result<String> {
+    let mut tag = [0; 16];
+    if operation.is_empty() {
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut tag))
+            .map_err(|_| ProviderError::Unavailable)?;
+    } else {
+        let digest = Sha256::new()
+            .chain_update("cirrove-dropbox-")
+            .chain_update(purpose)
+            .chain_update([0])
+            .chain_update(account)
+            .chain_update([0])
+            .chain_update(operation)
+            .finalize();
+        tag.copy_from_slice(&digest[..16]);
+    }
+    Ok(format!(".cirrove-{purpose}-{}", hex::encode(tag)))
+}
+
+fn definite_rejection(error: &MutationError) -> bool {
+    matches!(
+        error,
+        MutationError::Conflict
+            | MutationError::Invalid
+            | MutationError::Provider(ProviderError::Permission)
+            | MutationError::Locked
+            | MutationError::Quota
+            | MutationError::InsufficientStorage
+    )
 }
 
 fn preflight_error(error: ProviderError) -> MutationError {
@@ -127,23 +163,6 @@ impl DropboxProvider {
         self.require_home()?;
         self.check_scope(&request.scope)?;
         match &request.intent {
-            // create_folder_v2 accepts only absolute WritePath. No later
-            // verification can undo creation under a recycled parent path.
-            MutationIntent::CreateFolder { parent, .. } if parent != ROOT_ID => {
-                return Err(MutationError::Unsupported(
-                    "Dropbox folder creation outside the root",
-                ));
-            }
-            MutationIntent::Relocate {
-                before,
-                parent,
-                name,
-            } if before.parent_id.as_ref() == Some(parent)
-                && before.name != *name
-                && before.name.to_lowercase() == name.to_lowercase() =>
-            {
-                return Err(MutationError::Unsupported("case-only Dropbox rename"));
-            }
             MutationIntent::RemoveFolder { .. } => {
                 return Err(MutationError::Unsupported(EMPTY_FOLDER_REMOVAL));
             }
@@ -204,7 +223,7 @@ impl DropboxProvider {
         Ok(hash)
     }
 
-    async fn mkdir(&self, name: &str, dispatch: &mut CreateDispatch) -> Result<MutationReceipt> {
+    async fn create_at_root(&self, name: &str, dispatch: &mut CreateDispatch) -> Result<Node> {
         let path = child_path("", name)?;
         // CreateFolderResult carries concrete FolderMetadata without a tag.
         // Move and delete instead return a tagged Metadata union.
@@ -221,18 +240,106 @@ impl DropboxProvider {
             .map_err(|_| MutationError::Uncertain)?;
         let returned_parent =
             parent_path(item.path_lower.as_deref()).map_err(|_| MutationError::Uncertain)?;
-        if !returned_parent.is_empty() {
+        if !returned_parent.is_empty() || item.name != name {
             return Err(MutationError::Uncertain);
         }
         let created = Entry::Folder { item }
             .node(ROOT_ID)
             .map_err(|_| MutationError::Uncertain)?
             .ok_or(MutationError::Uncertain)?;
-        Ok(MutationReceipt::Upsert(created))
+        Ok(created)
+    }
+
+    async fn move_item(
+        &self,
+        id: &str,
+        to_path: &str,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Entry> {
+        let response: Response = self
+            .write_rpc(
+                "move_v2",
+                &json!({
+                    "from_path": id,
+                    "to_path": to_path,
+                    "autorename": false,
+                    "allow_ownership_transfer": false,
+                }),
+                dispatch,
+            )
+            .await
+            .map_err(|error| write_error(error, dispatch))?;
+        Ok(response.metadata)
+    }
+
+    async fn cleanup_stage(&self, stage: &Node, dispatch: &mut CreateDispatch) {
+        // Never delete a moved, shared, occupied or incompletely listed stage.
+        // Include non-downloadable children too. Dropbox cannot make this
+        // check atomic with delete_v2, so keep the two requests adjacent.
+        if let Ok(item) = self.home_folder(&stage.id).await
+            && item.name == stage.name
+            && item.path_lower == Some(format!("/{}", stage.name))
+            && let Ok(listing) = self.list_entries(&stage.id, None, false, true).await
+            && listing.entries.is_empty()
+            && !listing.has_more
+        {
+            let _ = self
+                .write_rpc::<Response>("delete_v2", &json!({"path": stage.id}), dispatch)
+                .await;
+        }
+    }
+
+    async fn mkdir(
+        &self,
+        operation: &str,
+        parent: &str,
+        name: &str,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        if parent == ROOT_ID {
+            return self
+                .create_at_root(name, dispatch)
+                .await
+                .map(MutationReceipt::Upsert);
+        }
+        let destination = child_path(parent, name)?;
+        self.home_folder(parent).await.map_err(preflight_error)?;
+        match self.lookup(&destination).await {
+            Ok(_) => return Err(MutationError::Conflict),
+            Err(ProviderError::NotFound) => {}
+            Err(error) => return Err(preflight_error(error)),
+        }
+        // create_folder_v2 only accepts an absolute WritePath. Never resolve
+        // a nested parent to a reusable pathname. move_v2 accepts an ID prefix.
+        let temporary = temporary_name("mkdir", &self.scope.account, operation)?;
+        let stage = self.create_at_root(&temporary, dispatch).await?;
+        if stage.id == parent {
+            return Err(MutationError::Uncertain);
+        }
+        let entry = match self.move_item(&stage.id, &destination, dispatch).await {
+            Ok(entry) => entry,
+            Err(error) => {
+                if definite_rejection(&error) {
+                    self.cleanup_stage(&stage, dispatch).await;
+                }
+                return Err(error);
+            }
+        };
+        let moved = self
+            .entry_with_parent(entry)
+            .await
+            .map_err(|_| MutationError::Uncertain)?;
+        // accepts() checks parent, name and kind, but a create request
+        // cannot know the server-assigned staging ID in advance.
+        if moved.id != stage.id {
+            return Err(MutationError::Uncertain);
+        }
+        Ok(MutationReceipt::Upsert(moved))
     }
 
     async fn relocate(
         &self,
+        operation: &str,
         before: &Node,
         parent: &str,
         name: &str,
@@ -242,27 +349,47 @@ impl DropboxProvider {
         if before.parent_id.as_deref() == Some(parent) && before.name == name {
             return Ok(MutationReceipt::Upsert(before.clone()));
         }
-        let to_path = child_path(if parent == ROOT_ID { "" } else { parent }, name)?;
-        // Stable IDs bind the source and destination parent, and Dropbox
-        // rejects collisions. The API does not atomically check the source's
-        // earlier revision or location. Verify the actual response metadata
-        // and its content before allowing the journal to rebase later edits.
-        let response: Response = self
-            .write_rpc(
-                "move_v2",
-                &json!({
-                    "from_path": before.id,
-                    "to_path": to_path,
-                    "autorename": false,
-                    "allow_ownership_transfer": false,
-                }),
-                dispatch,
-            )
-            .await
-            .map_err(|error| write_error(error, dispatch))?;
-        let result_hash = content_hash(&response.metadata).map(str::to_owned);
+        let parent_arg = if parent == ROOT_ID { "" } else { parent };
+        let to_path = child_path(parent_arg, name)?;
+        let case_only = before.parent_id.as_deref() == Some(parent)
+            && before.name.to_lowercase() == name.to_lowercase();
+        let restore = if case_only {
+            let original = child_path(parent_arg, &before.name)?;
+            let temporary = temporary_name("case", &self.scope.account, operation)?;
+            let hop = self
+                .move_item(&before.id, &child_path(parent_arg, &temporary)?, dispatch)
+                .await?;
+            let intermediate = self
+                .entry_with_parent(hop)
+                .await
+                .map_err(|_| MutationError::Uncertain)?;
+            if intermediate.id != before.id
+                || intermediate.parent_id != before.parent_id
+                || intermediate.kind != before.kind
+                || intermediate.name != temporary
+            {
+                return Err(MutationError::Uncertain);
+            }
+            Some(original)
+        } else {
+            None
+        };
+        // Dropbox binds both identities, but cannot atomically check the
+        // original revision. Compare the final bytes with the pre-hop source.
+        let entry = match self.move_item(&before.id, &to_path, dispatch).await {
+            Ok(entry) => entry,
+            Err(error) => {
+                if let Some(original) = restore
+                    && definite_rejection(&error)
+                {
+                    let _ = self.move_item(&before.id, &original, dispatch).await;
+                }
+                return Err(error);
+            }
+        };
+        let result_hash = content_hash(&entry).map(str::to_owned);
         let moved = self
-            .entry_with_parent(response.metadata)
+            .entry_with_parent(entry)
             .await
             .map_err(|_| MutationError::Uncertain)?;
         if before.kind == NodeKind::File {
@@ -394,9 +521,9 @@ impl MutationProvider for DropboxProvider {
                     None
                 };
                 let receipt = match &request.intent {
-                    MutationIntent::CreateFolder { name, .. } => self.mkdir(name, dispatch).await?,
+                    MutationIntent::CreateFolder { parent, name } => self.mkdir(operation, parent, name, dispatch).await?,
                     MutationIntent::Relocate { before, parent, name } => {
-                        self.relocate(before, parent, name, source_hash, dispatch).await?
+                        self.relocate(operation, before, parent, name, source_hash, dispatch).await?
                     }
                     MutationIntent::RemoveFile { before } => self.remove_file(before, dispatch).await?,
                     _ => return Err(MutationError::Invalid),
