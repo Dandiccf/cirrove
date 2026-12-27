@@ -528,8 +528,8 @@ impl MutationProvider for NextcloudProvider {
     ) -> Result<Option<String>> {
         self.check_mutation(request)?;
         if request.intent.before().is_some() {
-            // MOVE and DELETE checks must fail in the worker's retryable
-            // preparation phase. CreateNotSent is only valid for MKCOL.
+            // MOVE and DELETE preflight runs in the worker's retryable preparation
+            // phase; unsent failures before dispatch also report CreateNotSent.
             let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
             let action = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),

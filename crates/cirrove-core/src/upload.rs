@@ -273,6 +273,13 @@ pub trait UploadProvider: Send + Sync {
         false
     }
 
+    /// True only if `begin_upload` returned `UploadStep::Stream` directly without
+    /// any remote side effect or slot allocation, so cancellation before the
+    /// first poll of `upload_stream_tracking_create` is guaranteed unsent.
+    fn stream_is_mutation_free_before_poll(&self, _request: &UploadRequest) -> bool {
+        false
+    }
+
     fn staged_recovery_location(
         &self,
         operation: &str,

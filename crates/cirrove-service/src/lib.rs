@@ -3571,6 +3571,135 @@ mod tests {
         task.await.unwrap().unwrap();
         eng.stop().await;
     }
+
+    #[tokio::test]
+    async fn concurrent_unquiesce_cannot_clear_newer_owners_restart_fence() {
+        let temp = tempfile::tempdir().unwrap();
+        let provider = std::sync::Arc::new(BlockingDeleteProvider::default());
+        let (mgr, eng, _fs) = test_restart_manager(&temp, provider).await;
+
+        let first = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        assert!(first.quiesced);
+        let token_a = first.lease_token.clone().unwrap();
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *mgr.unquiesce_pause.lock().unwrap() = Some((entered_tx, release_rx));
+
+        let mgr_a = mgr.clone();
+        let unquiesce_a =
+            tokio::spawn(
+                async move { mgr_a.unquiesce_for_restart_with_token(Some(&token_a)).await },
+            );
+        entered_rx.await.unwrap();
+
+        // While A is still clearing subordinate fences, B attempts to acquire a lease.
+        // Either B is refused until A finishes, or if B ever acquired a lease, A must
+        // never clear B's subordinate fences upon resuming.
+        let during_release = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        release_tx.send(()).unwrap();
+        let _ = unquiesce_a.await.unwrap();
+
+        if during_release.quiesced {
+            assert!(
+                eng.jobs.is_restart_fenced(),
+                "previous release cleared the newer lease owner's job fence"
+            );
+        } else {
+            let after_release = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+            assert!(after_release.quiesced);
+            assert!(eng.jobs.is_restart_fenced());
+        }
+
+        eng.stop().await;
+    }
+
+    #[tokio::test]
+    async fn deferred_remount_during_active_restart_fence_preserves_account_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mount = temp.path().join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        // Keep mount non-empty so initial launch creates Engine with mounted = false.
+        std::fs::write(mount.join("occupant"), b"x").unwrap();
+
+        let acc = accounts::Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "work".into(),
+            registration: cirrove_auth::AppRegistration::Microsoft {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "sub".into(),
+                username: "user@example.invalid".into(),
+                graph_user_id: "sub".into(),
+                display_name: "User".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadOnly,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive-1".into(),
+                name: "OneDrive".into(),
+                drive_type: "business".into(),
+                web_url: "https://example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path: mount,
+            enabled: true,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        accounts::Settings {
+            version: 2,
+            accounts: vec![acc.clone()],
+        }
+        .save(&state)
+        .unwrap();
+
+        let run_cancel = CancellationToken::new();
+        let (mgr, run_task) = manager::Manager::start_with_providers(
+            state,
+            run_cancel.clone(),
+            std::sync::Arc::new(|_| Ok(std::sync::Arc::new(BlockingDeleteProvider::default()))),
+            None,
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while mgr.status.read().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Attach a test filesystem inner so quiesce_for_restart sees an idle engine.
+        let eng = mgr.engine(&acc.label).await.unwrap();
+        let fs = filesystem::CloudFs::new(eng.clone()).unwrap();
+        *eng.mounted.lock().unwrap() = std::sync::Arc::downgrade(&fs.test_inner());
+
+        let fenced = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        assert!(fenced.quiesced, "{:?}", fenced.refusal);
+
+        // Wait across one 5-second manager tick where !status.mounted defers remount.
+        tokio::time::sleep(Duration::from_millis(5300)).await;
+        assert_eq!(
+            mgr.status.read().await.len(),
+            1,
+            "deferred remount omitted the configured account from published status"
+        );
+        let renewed = mgr
+            .quiesce_for_restart_with_token(Duration::from_secs(30), fenced.lease_token.as_deref())
+            .await;
+        assert!(
+            renewed.quiesced,
+            "deferred remount broke subsequent lease renewal: {:?}",
+            renewed.refusal
+        );
+
+        run_cancel.cancel();
+        run_task.await.unwrap();
+    }
 }
 
 #[cfg(test)]

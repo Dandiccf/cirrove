@@ -1348,6 +1348,7 @@ mod tests {
             working_file: None,
             session_key: None,
             create_not_sent: false,
+            unsent_checkpoint_cleanup: None,
             transferred_bytes: bytes.len() as u64,
             retry_at: 0,
             failed_attempts: 0,

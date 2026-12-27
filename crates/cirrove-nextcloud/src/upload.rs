@@ -483,6 +483,10 @@ impl UploadProvider for NextcloudProvider {
         Err(UploadError::Unsupported("Nextcloud upload parts"))
     }
 
+    fn stream_is_mutation_free_before_poll(&self, request: &UploadRequest) -> bool {
+        matches!(request.intent, UploadIntent::Create { .. })
+    }
+
     async fn upload_stream(
         &self,
         request: &UploadRequest,

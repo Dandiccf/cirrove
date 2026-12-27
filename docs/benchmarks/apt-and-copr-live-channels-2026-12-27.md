@@ -92,8 +92,10 @@ the existing pinned file (`Channel-Pin-Seed.txt`) queued cleanly as
 `unconfirmed_changes = 1` across the `0.5.1-1 -> 0.6.0-1` upgrade and uploaded
 intact once the `iptables` block was removed. Subsequent pre-dispatch hardening
 in `crates/cirrove-nextcloud` and `crates/cirrove-service` preserves
-`CreateNotSent` (`Pending`) across pre-PUT budget, cancellation, cooldown,
-credential and parent-revalidation failures; a transport failure inside
+`CreateNotSent` across pre-PUT budget, cancellation, cooldown, credential and
+parent-revalidation failures (returning transient pre-dispatch failures to
+`Pending`, while authentication/permission refusals settle as `Failed` and
+recycled parent identities settle as `Conflict`); a transport failure inside
 `reqwest::RequestBuilder::send()` itself occurs after clearing `CreateDispatch`
 and still enters conservative `VerifyRequired -> Conflict` retention for
 unindexed Nextcloud creates because WebDAV `PUT` carries no pre-assigned item

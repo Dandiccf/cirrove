@@ -593,10 +593,16 @@ impl DesiredState {
         Ok(())
     }
     fn rollback(&mut self) -> Result<()> {
+        self.rollback_with(Settings::save)
+    }
+    fn rollback_with(
+        &mut self,
+        persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+    ) -> Result<()> {
         if self.completed {
             return Ok(());
         }
-        let result = self.restore_with(self.access, self.credential_id.as_deref(), Settings::save);
+        let result = self.restore_with(self.access, self.credential_id.as_deref(), persist);
         if let Err(ref error) = result {
             tracing::error!(
                 %error,
@@ -614,12 +620,33 @@ impl DesiredState {
 /// Independent keyring entries let a settings rename switch the grant and
 /// its mode together. The original stays usable until that rename is durable.
 async fn complete_reauth(
+    desired: DesiredState,
+    original: &Account,
+    requested: AccessMode,
+    vault: &dyn CredentialVault,
+    save: impl AsyncFnOnce(&str) -> Result<()>,
+    persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+) -> Result<()> {
+    complete_reauth_with_rollback(
+        desired,
+        original,
+        requested,
+        vault,
+        save,
+        persist,
+        Settings::save,
+    )
+    .await
+}
+
+async fn complete_reauth_with_rollback(
     mut desired: DesiredState,
     original: &Account,
     requested: AccessMode,
     vault: &dyn CredentialVault,
     save: impl AsyncFnOnce(&str) -> Result<()>,
     persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+    rollback_persist: impl FnOnce(&Settings, &Path) -> Result<()>,
 ) -> Result<()> {
     let next = uuid::Uuid::new_v4().to_string();
     let result = save(&next)
@@ -634,7 +661,7 @@ async fn complete_reauth(
         drop(desired);
         (original.credential_id != next).then_some(original.credential_id.as_str())
     } else {
-        let rollback_durable = desired.rollback().is_ok();
+        let rollback_durable = desired.rollback_with(rollback_persist).is_ok();
         drop(desired);
         rollback_durable.then_some(next.as_str())
     };
@@ -3943,7 +3970,6 @@ mod tests {
     #[tokio::test]
     async fn reauth_retains_both_credentials_when_both_forward_and_rollback_directory_syncs_fail() {
         use secrecy::ExposeSecret;
-        use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
@@ -3962,23 +3988,25 @@ mod tests {
             .await
             .unwrap();
         let (_operation, desired) = suspend_validated_account(&state, &original).unwrap();
-        let result = complete_reauth(
+        let result = complete_reauth_with_rollback(
             desired,
             &original,
             AccessMode::ReadWrite,
             &vault,
             async |key| vault.save(key, SecretString::from("new")).await,
             |candidate, location| {
-                // Rename succeeds, then make directory O_RDONLY open fail (0o300 = -wx------)
-                // so both this forward directory sync and rollback's File::open(state)?.sync_all()
-                // fail after renaming accounts.json.
+                // Forward rename succeeds, then its directory sync fails.
                 candidate.save(location)?;
-                std::fs::set_permissions(location, std::fs::Permissions::from_mode(0o300))?;
                 bail!("injected forward directory sync failure after rename");
+            },
+            |rolled_back, location| {
+                // Rollback rename also succeeds (writing original.credential_id),
+                // then its directory sync fails so neither publication is durable.
+                rolled_back.save(location)?;
+                bail!("injected rollback directory sync failure after rename");
             },
         )
         .await;
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_err());
         let stored = vault.0.lock().unwrap();
         assert_eq!(

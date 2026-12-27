@@ -81,6 +81,7 @@ impl UploadJournal {
             working_file: None,
             session_key: None,
             create_not_sent: false,
+            unsent_checkpoint_cleanup: None,
             transferred_bytes: 0,
             retry_at: 0,
             failed_attempts: 0,

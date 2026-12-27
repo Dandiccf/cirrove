@@ -321,6 +321,12 @@ struct NativeReplaceCaptureFixture {
     semantic: cirrove_core::upload::PackageSemanticIdentity,
     calls: std::sync::atomic::AtomicUsize,
 }
+#[cfg(test)]
+type UnquiescePause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Default)]
 struct RestartAdmissionState {
     lease: Option<(String, std::time::Instant)>,
@@ -397,6 +403,8 @@ pub struct Manager {
     native_replace_capture_fixture: std::sync::Mutex<Option<Arc<NativeReplaceCaptureFixture>>>,
     #[cfg(test)]
     native_replace_after_enqueue: std::sync::Mutex<Option<NativeReplaceEnqueuePause>>,
+    #[cfg(test)]
+    pub(crate) unquiesce_pause: std::sync::Mutex<Option<UnquiescePause>>,
 }
 impl Default for Manager {
     fn default() -> Self {
@@ -414,6 +422,8 @@ impl Default for Manager {
             native_replace_capture_fixture: std::sync::Mutex::new(None),
             #[cfg(test)]
             native_replace_after_enqueue: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            unquiesce_pause: std::sync::Mutex::new(None),
             events: tokio::sync::broadcast::channel(crate::events::EVENT_QUEUE_DEPTH).0,
         }
     }
@@ -1291,7 +1301,7 @@ impl Manager {
         &self,
         token: Option<&str>,
     ) -> crate::QuiesceRestartReply {
-        {
+        let _progress = {
             let Ok(mut state) = self.restart_admission.lock() else {
                 return crate::QuiesceRestartReply {
                     quiesced: true,
@@ -1318,6 +1328,19 @@ impl Manager {
                 };
             }
             state.lease = None;
+            state.quiescing_in_progress = true;
+            QuiesceProgressGuard(&self.restart_admission)
+        };
+        #[cfg(test)]
+        let pause = self
+            .unquiesce_pause
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        #[cfg(test)]
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
         }
         let engines = self.engines.read().await.clone();
         for engine in engines.values() {
@@ -2055,66 +2078,68 @@ impl Manager {
                                         active.mount_error = None;
                                     }
                                     if !status.mounted && !cancel.is_cancelled() {
-                                        let Some(transition) = self.try_begin_mount_transition()
-                                        else {
+                                        if let Some(transition) = self.try_begin_mount_transition()
+                                        {
+                                            tick_transitions.push(transition);
+                                            // A remount replaces the kernel session, so
+                                            // workers bound to the old one are drained
+                                            // before it is detached rather than left
+                                            // running against a mount nobody can reach.
+                                            // The engine is not cancelled: it survives.
+                                            // Drop the published control as well: it owns
+                                            // the old journal and must not pin its lock
+                                            // across the new account write context.
+                                            self.writers.write().await.remove(&account.id);
+                                            if let Some(writers) = active.writers.take()
+                                                && let Err(error) = writers.drain().await
+                                            {
+                                                tracing::warn!(
+                                                    %error,
+                                                    "local edits could not be sealed before remount"
+                                                );
+                                            }
+                                            if let Some(session) = active.session.take() {
+                                                let _ = tokio::task::spawn_blocking(move || {
+                                                    session.umount_and_join()
+                                                })
+                                                .await;
+                                            }
+                                            let remounted = async {
+                                                let writable = factory
+                                                    .prepare_mount_write(
+                                                        &active.engine,
+                                                        &state,
+                                                        active.write_factory.as_ref(),
+                                                    )
+                                                    .await?;
+                                                if writable.is_none() && !self.recovery_only {
+                                                    active
+                                                        .engine
+                                                        .start_ordinary_metadata_readonly();
+                                                }
+                                                mount_checked(active.engine.clone(), writable).await
+                                            }
+                                            .await;
+                                            match remounted {
+                                                Ok((session, workers)) => {
+                                                    if let Some(writers) = &workers {
+                                                        self.writers.write().await.insert(
+                                                            account.id.clone(),
+                                                            writers.control(),
+                                                        );
+                                                    }
+                                                    active.session = Some(session);
+                                                    active.writers = workers;
+                                                    active.mount_error = None;
+                                                    status.mounted = true;
+                                                }
+                                                Err(error) => {
+                                                    active.mount_error = Some(mount_error(&error));
+                                                }
+                                            }
+                                        } else {
                                             active.mount_error =
                                                 Some("service is preparing to restart".into());
-                                            continue;
-                                        };
-                                        tick_transitions.push(transition);
-                                        // A remount replaces the kernel session, so
-                                        // workers bound to the old one are drained
-                                        // before it is detached rather than left
-                                        // running against a mount nobody can reach.
-                                        // The engine is not cancelled: it survives.
-                                        // Drop the published control as well: it owns
-                                        // the old journal and must not pin its lock
-                                        // across the new account write context.
-                                        self.writers.write().await.remove(&account.id);
-                                        if let Some(writers) = active.writers.take()
-                                            && let Err(error) = writers.drain().await
-                                        {
-                                            tracing::warn!(
-                                                %error,
-                                                "local edits could not be sealed before remount"
-                                            );
-                                        }
-                                        if let Some(session) = active.session.take() {
-                                            let _ = tokio::task::spawn_blocking(move || {
-                                                session.umount_and_join()
-                                            })
-                                            .await;
-                                        }
-                                        let remounted = async {
-                                            let writable = factory
-                                                .prepare_mount_write(
-                                                    &active.engine,
-                                                    &state,
-                                                    active.write_factory.as_ref(),
-                                                )
-                                                .await?;
-                                            if writable.is_none() && !self.recovery_only {
-                                                active.engine.start_ordinary_metadata_readonly();
-                                            }
-                                            mount_checked(active.engine.clone(), writable).await
-                                        }
-                                        .await;
-                                        match remounted {
-                                            Ok((session, workers)) => {
-                                                if let Some(writers) = &workers {
-                                                    self.writers.write().await.insert(
-                                                        account.id.clone(),
-                                                        writers.control(),
-                                                    );
-                                                }
-                                                active.session = Some(session);
-                                                active.writers = workers;
-                                                active.mount_error = None;
-                                                status.mounted = true;
-                                            }
-                                            Err(error) => {
-                                                active.mount_error = Some(mount_error(&error));
-                                            }
                                         }
                                     }
                                 }

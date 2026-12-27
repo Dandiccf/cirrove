@@ -2776,7 +2776,8 @@ mod tests {
                 &f.engine.cancel,
             )
         };
-        assert!(manager.quiesce_for_restart(lease).await.quiesced);
+        let fenced = manager.quiesce_for_restart(lease).await;
+        assert!(fenced.quiesced);
         assert!(
             start().is_err_and(|e| e.to_string().contains("restart")),
             "fenced registry admitted a new job"
@@ -2797,7 +2798,13 @@ mod tests {
                 .is_some_and(|s| s.contains("restart"))
         );
         assert_eq!(f.engine.pin_budget().await.unwrap().reserved_bytes, 0);
+        // Tokenless unquiesce from a non-owner leaves the active lease intact.
         manager.unquiesce_for_restart().await;
+        assert!(start().is_err());
+        let released = manager
+            .unquiesce_for_restart_with_token(fenced.lease_token.as_deref())
+            .await;
+        assert!(!released.quiesced && released.refusal.is_none());
         let running = start().unwrap();
         assert!(!manager.quiesce_for_restart(lease).await.quiesced);
         assert!(!fs.inner.is_restart_fenced());
