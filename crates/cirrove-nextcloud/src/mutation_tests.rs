@@ -590,185 +590,42 @@ fn before_folder() -> Node {
     }
 }
 
-const DIR: &str = "/cloud/remote.php/dav/files/canonical/Folder/";
-
-fn directory(path: &str, id: &str) -> String {
-    mount(
-        row(path, id, "<d:collection/>", "rev1", 0),
-        Some(""),
-        Some(false),
-    )
-}
-
 #[tokio::test]
-async fn rmdir_refuses_children_and_recycled_or_incomplete_listings_before_delete() {
-    let dir = directory(DIR, "75");
-    for rows in [
-        vec![dir.clone(), file(&format!("{DIR}child"), "90")],
-        vec![directory(DIR, "91")],
-        vec![dir.clone(), dir.clone()],
-        vec![],
-        vec![dir.replace("rev1", "rev2")],
-    ] {
-        let stat = multistatus(std::slice::from_ref(&dir));
-        let (provider, scope, task) = fixture(vec![
-            dav("PROPFIND", TRASH, Some("0"), trash_status(None)),
-            dav("SEARCH", DAV_ROOT, None, stat.clone()),
-            dav("PROPFIND", DIR, Some("0"), stat),
-            dav("PROPFIND", DIR, Some("1"), multistatus(&rows)),
-        ])
-        .await;
-        let req = request(
-            scope,
-            MutationIntent::RemoveFolder {
-                before: before_folder(),
-            },
-        );
-        let mut dispatch = CreateDispatch::Unknown;
-        let result = provider
-            .mutate_tracking_create("op", &req, None, &CancellationToken::new(), &mut dispatch)
-            .await;
-        assert!(
-            matches!(result, Err(MutationError::Conflict)),
-            "unsafe listing must conflict"
-        );
-        assert!(dispatch == CreateDispatch::Checking);
-        task.await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn rmdir_requires_folder_trash_proof_and_ignores_aggregate_size() {
-    for folder in [true, false] {
-        let stat = multistatus(&[directory(DIR, "75")]);
-        let mut trash = trash_status(Some("75"))
-            .replace("Report.txt", "Folder")
-            .replace(">4<", ">999<");
-        if folder {
-            trash = trash.replace(
-                "<d:resourcetype/>",
-                "<d:resourcetype><d:collection/></d:resourcetype>",
-            );
-        }
-        let (provider, scope, task) = fixture(vec![
-            dav("PROPFIND", TRASH, Some("0"), trash_status(None)),
-            dav("SEARCH", DAV_ROOT, None, stat.clone()),
-            dav("PROPFIND", DIR, Some("0"), stat.clone()),
-            dav("PROPFIND", DIR, Some("1"), stat),
-            exchange("DELETE", DIR, 204, "", "").expect_request(
-                &[("If-Match", "\"rev1\""), ("X-NC-Skip-Trashbin", "false")],
-                None,
-            ),
-            dav("PROPFIND", TRASH, Some("1"), trash),
-        ])
-        .await;
-        let req = request(
-            scope,
-            MutationIntent::RemoveFolder {
-                before: before_folder(),
-            },
-        );
-        let cancel = CancellationToken::new();
-        let result = provider.mutate(&req, &cancel).await;
-        if folder {
-            assert!(
-                matches!(result, Ok(MutationReceipt::Removed{item}) if item=="75"),
-                "missing folder receipt"
-            );
-        } else {
-            assert!(matches!(result, Err(MutationError::Uncertain)));
-        }
-        assert!(matches!(
-            provider.reconcile_mutation(&req, &cancel).await,
-            Ok(MutationReconciliation::Indeterminate)
-        ));
-        task.await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn folder_move_rejects_a_descendant_by_resolved_path() {
-    let sub = "/cloud/remote.php/dav/files/canonical/Folder/Sub/";
-    let (provider, scope, task) = fixture(vec![
-        dav(
-            "PROPFIND",
-            HOME,
-            Some("1"),
-            multistatus(&[root(), directory(DIR, "75")]),
-        ),
-        dav(
-            "PROPFIND",
-            DIR,
-            Some("0"),
-            multistatus(&[directory(DIR, "75")]),
-        ),
-        dav(
-            "PROPFIND",
-            DIR,
-            Some("1"),
-            multistatus(&[directory(DIR, "75"), directory(sub, "76")]),
-        ),
-        dav(
-            "PROPFIND",
-            DIR,
-            Some("0"),
-            multistatus(&[directory(DIR, "75")]),
-        ),
-        dav(
-            "PROPFIND",
-            sub,
-            Some("0"),
-            multistatus(&[directory(sub, "76")]),
-        ),
-    ])
-    .await;
+async fn folder_move_and_rmdir_remain_gated_without_server_collection_preconditions() {
+    use cirrove_core::ReadProvider;
+    let (provider, scope, task) = fixture(vec![]).await;
     let cancel = CancellationToken::new();
-    for parent in [ROOT_ID, "75"] {
-        provider
-            .children(&scope, parent, None, &cancel)
-            .await
-            .unwrap();
-    }
-    let req = request(
-        scope,
-        MutationIntent::Relocate {
+    assert!(!provider.supports_empty_folder_removal());
+    assert!(!provider.supports_same_parent_folder_rename());
+    assert!(!provider.supports_cross_parent_folder_move());
+    for intent in [
+        MutationIntent::RemoveFolder {
             before: before_folder(),
-            parent: "76".into(),
-            name: "moved".into(),
         },
-    );
-    assert!(
-        matches!(
-            provider.mutate(&req, &cancel).await,
-            Err(MutationError::Invalid)
-        ),
-        "descendant MOVE must be invalid"
-    );
-    task.await.unwrap();
-}
-
-#[tokio::test]
-async fn lost_folder_move_requires_exact_identity_and_destination() {
-    let stat = multistatus(&[directory(MKCOL_COLLECTION, "75").replace("rev1", "rev2")]);
-    let (provider, scope, task) = fixture(vec![
-        dav("SEARCH", DAV_ROOT, None, stat.clone()),
-        dav("PROPFIND", MKCOL_COLLECTION, Some("0"), stat),
-    ])
-    .await;
-    let req = request(
-        scope,
         MutationIntent::Relocate {
             before: before_folder(),
             parent: ROOT_ID.into(),
-            name: "New folder".into(),
+            name: "Renamed".into(),
         },
-    );
-    let result = provider
-        .reconcile_mutation(&req, &CancellationToken::new())
-        .await;
-    assert!(
-        matches!(result,Ok(MutationReconciliation::Applied(MutationReceipt::Upsert(node))) if node.id=="75" && node.kind==NodeKind::Folder),
-        "lost folder MOVE was not reconciled"
-    );
+        MutationIntent::Relocate {
+            before: before_folder(),
+            parent: "76".into(),
+            name: "Moved".into(),
+        },
+    ] {
+        let req = request(scope.clone(), intent);
+        assert!(matches!(
+            provider.prepare_mutation(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+        assert!(matches!(
+            provider.mutate(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+        assert!(matches!(
+            provider.reconcile_mutation(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+    }
     task.await.unwrap();
 }

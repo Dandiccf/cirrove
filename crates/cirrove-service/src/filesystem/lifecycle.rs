@@ -51,6 +51,7 @@ pub(crate) struct WriteControl {
 enum VisiblePathLookup {
     Cached,
     Normal,
+    Browser,
     Pin,
     Unpin,
 }
@@ -202,7 +203,9 @@ impl WriteControl {
         engine: &Arc<Engine>,
         path: &str,
     ) -> std::io::Result<Option<(Scope, Node)>> {
-        let (scope, mut node) = self.resolve_visible_path(engine, path).await?;
+        let (scope, mut node) = self
+            .resolve_path(engine, path, VisiblePathLookup::Browser, None)
+            .await?;
         // Resolution already follows a confirmed binding. Ask once more: an
         // upload can finish in between, and its local ID must not be sent out.
         match self.writer.provider_identity(&scope, &node.id) {
@@ -262,6 +265,7 @@ impl WriteControl {
             .status_node(&scope, &engine.account.root_id, cached)
             .await
             .map_err(unavailable)?;
+        let mut in_package = node.package;
         let mut parents = Vec::new();
         for name in path.split('/').filter(|part| !part.is_empty()) {
             if let Some(target) = node.target.clone() {
@@ -275,6 +279,7 @@ impl WriteControl {
                     .await
                     .map_err(unavailable)?;
                 crate::engine::check_link_target(&node)?;
+                in_package = node.package;
             }
             if !parents.is_empty()
                 && let Some(route) = &mut links
@@ -288,10 +293,31 @@ impl WriteControl {
                 .directory_identity(&scope, &parent)
                 .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
             let children = match provider_parent {
-                Some(provider_parent) => engine
-                    .status_children(&scope, &provider_parent, cached)
-                    .await
-                    .map_err(unavailable)?,
+                Some(provider_parent) => {
+                    if lookup == VisiblePathLookup::Browser && in_package {
+                        engine
+                            .browser_children(&scope, &provider_parent, true)
+                            .await
+                            .map_err(|err| {
+                                if err
+                                    .downcast_ref::<std::io::Error>()
+                                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                                {
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::NotFound,
+                                        "generated export is not cached",
+                                    )
+                                } else {
+                                    unavailable(err)
+                                }
+                            })?
+                    } else {
+                        engine
+                            .status_children(&scope, &provider_parent, cached)
+                            .await
+                            .map_err(unavailable)?
+                    }
+                }
                 None => Vec::new(),
             };
             node = self
@@ -303,6 +329,7 @@ impl WriteControl {
                 .ok_or_else(|| {
                     std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
                 })?;
+            in_package |= node.package;
         }
         if let Some(target) = node.target.clone() {
             crate::engine::check_shortcut(&parents, &target)?;

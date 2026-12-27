@@ -39,16 +39,16 @@ fn confirmed(
     scope: &Scope,
     id: &str,
     own: Option<Uuid>,
-) -> Result<Option<Confirmed>> {
+) -> Result<(Option<Confirmed>, bool)> {
     let Some(object) = journal
         .namespace_by_remote(scope, id)
         .map_err(|_| UploadError::Uncertain)?
         .filter(|object| !object.unlinked && object.remote_owned && !object.follows_remote)
     else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let (Some(node), Some(mut operation)) = (object.remote, object.latest) else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let mut found = Confirmed {
         node,
@@ -62,7 +62,7 @@ fn confirmed(
             break;
         };
         if record.request.scope != *scope {
-            return Ok(None);
+            return Ok((None, false));
         }
         if !acknowledged && record.sequence > object.remote_sequence {
             found.moving |= Some(record.id) != own && dispatched(&record);
@@ -90,10 +90,9 @@ fn confirmed(
         let Some(base) = record.base else { break };
         operation = base.predecessor;
     }
-    Ok(
-        (acknowledged && found.node.id == id && found.node.kind == NodeKind::Folder)
-            .then_some(found),
-    )
+    let valid = found.node.id == id && found.node.kind == NodeKind::Folder;
+    let moving = valid && found.moving;
+    Ok(((acknowledged && valid).then_some(found), moving))
 }
 
 /// Nearest first, without the drive root.
@@ -122,11 +121,11 @@ pub(super) fn folder_chain(
         }
         // Read the receipt first: a handoff between these two reads can only
         // make the index newer, and a newer index wins below.
-        let receipt = {
+        let (receipt, folder_moving) = {
             let journal = journal.lock().map_err(|_| UploadError::Uncertain)?;
             confirmed(&journal, scope, &id, own)?
         };
-        moving |= chain.is_empty() && receipt.as_ref().is_some_and(|receipt| receipt.moving);
+        moving |= chain.is_empty() && folder_moving;
         let indexed = store.node(scope, &id).map_err(|_| UploadError::Uncertain)?;
         let node = match (indexed, receipt) {
             (Some(node), Some(receipt))
@@ -351,6 +350,41 @@ mod tests {
             Err(UploadError::Uncertain)
         ));
         // The operation itself still prepares from the confirmed place.
+        let own = p.parent_excluding(&parent.id, None, Some(operation)).await;
+        assert_eq!(own.unwrap(), parent);
+
+        let renamed = acknowledge(&p, &claimed, "renamed-version");
+        assert_eq!(p.parent(&parent.id).await.unwrap(), renamed);
+    }
+
+    #[tokio::test]
+    async fn initially_indexed_folder_reports_moving_during_its_first_dispatched_rename() {
+        let (_temp, p) = fixture();
+        let parent = folder(ROOT_ID);
+        Store::open(&p.metadata)
+            .unwrap()
+            .observe_node(&p.scope, &parent)
+            .unwrap();
+        let owner = p
+            .journal
+            .lock()
+            .unwrap()
+            .observe_namespace_file(p.scope.clone(), parent.clone())
+            .unwrap()
+            .id;
+        let operation = rename(&p, owner, "Renamed indexed parent");
+        assert_eq!(p.parent(&parent.id).await.unwrap(), parent);
+
+        let claimed = claim(&p, operation);
+        let (_, moving) = p.resolve_folder(&parent.id, None, None).await.unwrap();
+        assert!(
+            moving,
+            "initially indexed folder lost moving flag during first dispatched rename"
+        );
+        assert!(matches!(
+            p.parent_excluding(&parent.id, None, None).await,
+            Err(UploadError::Uncertain)
+        ));
         let own = p.parent_excluding(&parent.id, None, Some(operation)).await;
         assert_eq!(own.unwrap(), parent);
 

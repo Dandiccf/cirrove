@@ -71,6 +71,67 @@ impl Engine {
         .await??;
         self.path_states_resolved_mode(resolved, true).await
     }
+
+    /// Resolve children for `item-web-url` without materializing generated
+    /// format exports or running first-open package refreshes on cached items.
+    pub(crate) async fn browser_children(
+        self: &Arc<Self>,
+        scope: &Scope,
+        id: &str,
+        in_package: bool,
+    ) -> Result<Vec<Node>> {
+        if !in_package {
+            return self.status_children(scope, id, false).await;
+        }
+        if let Ok(nodes) = self.status_children(scope, id, true).await {
+            return Ok(nodes);
+        }
+        if id.starts_with("cirrove_format_") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "generated export is not cached",
+            )
+            .into());
+        }
+        Ok(self.children(scope, id).await?)
+    }
+
+    pub(crate) async fn resolve_browser_path(
+        self: &Arc<Self>,
+        path: &str,
+    ) -> Result<(Scope, Node)> {
+        let mut scope = self.scope(&self.account.drive.id);
+        let mut node = self.node(&scope, &self.account.root_id).await?;
+        let mut in_package = node.package;
+        let mut parents = Vec::new();
+        for name in path.split('/').filter(|s| !s.is_empty()) {
+            if let Some(target) = node.target.clone() {
+                crate::engine::check_shortcut(&parents, &target)?;
+                scope = self.scope(&target.collection);
+                node = self.node(&scope, &target.item).await?;
+                crate::engine::check_link_target(&node)?;
+                in_package = node.package;
+            }
+            crate::engine::remember_parent(&mut parents, &scope, &node);
+            node = if in_package {
+                self.browser_children(&scope, &node.id, true)
+                    .await?
+                    .into_iter()
+                    .find(|child| child.name == name)
+                    .ok_or(ProviderError::NotFound)?
+            } else {
+                self.child(&scope, &node.id, name).await?
+            };
+            in_package |= node.package;
+        }
+        if !in_package && let Some(target) = node.target.clone() {
+            crate::engine::check_shortcut(&parents, &target)?;
+            scope = self.scope(&target.collection);
+            node = self.node(&scope, &target.item).await?;
+            crate::engine::check_link_target(&node)?;
+        }
+        Ok((scope, node))
+    }
 }
 fn cached_resolve(
     store: &Store,

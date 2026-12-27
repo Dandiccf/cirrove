@@ -303,8 +303,8 @@ Folio and Strata need their Cirrove integration.
 - OneDrive needs a connection and a valid sign-in for each lookup.
 - Nextcloud uses the server's short `/f/` address. A server without rewritten
   addresses may answer that the page does not exist.
-- The Dropbox lookup is not available yet, and the action reports that it could
-  not open the item. iCloud Drive does not offer the action.
+- Dropbox opens the selected folder or file preview under `www.dropbox.com/home`,
+  including mounted shared folders. iCloud Drive does not offer the action.
 
 **OneNote notebooks are read-only.** A notebook is a folder in OneDrive, and
 what is inside it are section files that only OneNote knows how to write. You

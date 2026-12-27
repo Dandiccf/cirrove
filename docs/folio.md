@@ -25,8 +25,7 @@ for its first upload, and any other refusal, in its own notice.
 
 The action appears while the service reports the `item-web-url` capability. Run
 the installer once more after updating from a plugin without it. iCloud mounts
-do not get the entry. The Dropbox adapter does not supply addresses yet, so the
-service refuses the request there.
+do not get the entry.
 
 ## Install the plugin
 

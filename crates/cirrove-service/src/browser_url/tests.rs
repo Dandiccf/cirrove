@@ -26,6 +26,8 @@ struct Fake {
     nodes: Mutex<std::collections::HashMap<Key, Node>>,
     asked: Mutex<Vec<Key>>,
     looked_up: Mutex<Vec<Key>>,
+    children_calls: std::sync::atomic::AtomicUsize,
+    refresh_packages: std::sync::atomic::AtomicBool,
     hang: std::sync::atomic::AtomicBool,
     failure: Mutex<Option<ProviderError>>,
     entered: tokio::sync::Notify,
@@ -48,6 +50,10 @@ impl MetadataProvider for Fake {
 }
 #[async_trait::async_trait]
 impl ReadProvider for Fake {
+    fn refresh_cached_packages_on_first_open(&self) -> bool {
+        self.refresh_packages
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
     async fn item_web_url(
         &self,
         scope: &Scope,
@@ -91,7 +97,9 @@ impl ReadProvider for Fake {
         _: Option<&Cursor>,
         _: &CancellationToken,
     ) -> Result<DirectoryPage, ProviderError> {
-        Err(ProviderError::Unavailable)
+        self.children_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(ProviderError::Permission)
     }
     async fn read_range(
         &self,
@@ -900,4 +908,45 @@ async fn the_socket_advertises_and_answers_the_verb() {
     );
     stop.cancel();
     server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn restarted_mounts_resolve_cached_google_exports_without_refreshing_or_exporting_packages() {
+    use sha2::{Digest, Sha256};
+    for writable in [false, true] {
+        let digest = hex::encode(Sha256::digest(b"doc_1-A"));
+        let export = format!("cirrove_export_docx_{digest}");
+        let format = "cirrove_format_docx_doc_1-A";
+
+        let f = Fixture::new("googledrive").await;
+        f.provider
+            .refresh_packages
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut doc = folder("doc_1-A", "root", "Plan.gdoc");
+        doc.package = true;
+        let mut docx = folder(format, "doc_1-A", "DOCX");
+        docx.package = true;
+        f.list("drive", "root", std::slice::from_ref(&doc));
+        f.list("drive", "doc_1-A", std::slice::from_ref(&docx));
+        f.list("drive", format, &[file(&export, format, "Document.docx")]);
+        f.remote("drive", doc);
+        f.remote("drive", node("root", None, "My Drive", NodeKind::Folder));
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        assert_eq!(
+            f.url("Plan.gdoc/DOCX/Document.docx").await,
+            "https://drive.google.com/open?id=doc_1-A",
+            "writable={writable}"
+        );
+        assert_eq!(
+            f.provider
+                .children_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "browser resolution triggered package directory fetch/export (writable={writable})"
+        );
+    }
 }

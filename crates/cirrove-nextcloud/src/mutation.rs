@@ -117,10 +117,26 @@ pub async fn validate_replacement(
 impl NextcloudProvider {
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
         self.check_scope(&request.scope)?;
-        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
-            return Err(MutationError::Unsupported(
-                "Nextcloud native document Trash",
-            ));
+        match &request.intent {
+            MutationIntent::TrashNativeDocument { .. } => {
+                return Err(MutationError::Unsupported(
+                    "Nextcloud native document Trash",
+                ));
+            }
+            // SabreDAV reads ETags only for IFile, so collection MOVE and DELETE
+            // reject If-Match with HTTP 412 and cannot bind a WebDAV path to a
+            // verified folder identity or revision at execution time.
+            MutationIntent::RemoveFolder { .. } => {
+                return Err(MutationError::Unsupported(
+                    "Nextcloud WebDAV rejects If-Match preconditions on folders",
+                ));
+            }
+            MutationIntent::Relocate { before, .. } if before.kind == NodeKind::Folder => {
+                return Err(MutationError::Unsupported(
+                    "Nextcloud WebDAV rejects If-Match preconditions on folders",
+                ));
+            }
+            _ => {}
         }
         request.validate()?;
         if let Some(before) = request.intent.before() {
@@ -499,7 +515,7 @@ impl MutationProvider for NextcloudProvider {
     }
 
     fn supports_empty_folder_removal(&self) -> bool {
-        true
+        false
     }
 
     // Read-only admission through the service's dyn MutationProvider.

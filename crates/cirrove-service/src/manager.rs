@@ -1635,12 +1635,8 @@ impl Manager {
                 .map_err(|error| resolution_refusal(&error.into()))?
                 .ok_or(Refusal::PendingUpload);
         }
-        let request = crate::PinRequest {
-            path: Some(path.to_owned()),
-            ..Default::default()
-        };
         engine
-            .resolve_request(&request)
+            .resolve_browser_path(path)
             .await
             .map_err(|error| resolution_refusal(&error))
     }

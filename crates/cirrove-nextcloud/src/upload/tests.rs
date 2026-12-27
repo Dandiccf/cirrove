@@ -693,8 +693,13 @@ async fn chunk_preflight_tracks_unsent_create_and_refuses_stale_replace() {
         item: "75".into(),
         expected_etag: "\"rev1\"".into(),
     };
+    let UploadStep::Stream(cp) = provider.begin_upload(&req, &cancel).await.unwrap() else {
+        panic!("large Nextcloud replacement must select conditional PUT stream");
+    };
     assert!(matches!(
-        provider.begin_upload(&req, &cancel).await,
+        provider
+            .upload_stream(&req, &cp, payload(b"data"), &cancel)
+            .await,
         Err(UploadError::Conflict)
     ));
     task.await.unwrap();

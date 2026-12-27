@@ -310,14 +310,6 @@ impl MetadataProvider for NextcloudProvider {
 
 #[async_trait]
 impl ReadProvider for NextcloudProvider {
-    fn supports_same_parent_folder_rename(&self) -> bool {
-        true
-    }
-
-    fn supports_cross_parent_folder_move(&self) -> bool {
-        true
-    }
-
     fn unknown_directories_require_fetch(&self) -> bool {
         true
     }

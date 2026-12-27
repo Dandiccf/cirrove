@@ -483,3 +483,115 @@ async fn real_google_folder_relocation_keeps_children_and_reconciles_a_lost_move
     )
     .await;
 }
+
+#[tokio::test]
+async fn pure_cross_parent_move_of_projected_folder_preserves_raw_remote_title_and_reconciles() {
+    use cirrove_core::{
+        CancellationToken, Node, NodeKind, Scope,
+        mutation::{MutationIntent, MutationProvider, MutationReconciliation, MutationRequest},
+    };
+    let remote = Arc::new(Mutex::new(Remote {
+        files: vec![
+            json!({"id":"src","name":"Reports / Q4","mimeType":FOLDER,"parents":["root-id"],"version":"1"}),
+            json!({"id":"dest","name":"Archive","mimeType":FOLDER,"parents":["root-id"],"version":"1"}),
+        ],
+        exports: 0,
+        patches: 0,
+        publish_changes: false,
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/drive/v3/", listener.local_addr().unwrap());
+    let server = {
+        let remote = remote.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0; 16384];
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    continue;
+                }
+                let req = std::str::from_utf8(&buf[..n]).unwrap();
+                let mut words = req.split_ascii_whitespace();
+                let method = words.next().unwrap();
+                let url = reqwest::Url::parse(&format!("http://fixture{}", words.next().unwrap()))
+                    .unwrap();
+                let reply = {
+                    let mut r = remote.lock().unwrap();
+                    match (method, url.path()) {
+                        ("GET", "/drive/v2/files/src") => Some(r.v2_source().to_string()),
+                        ("GET", "/drive/v3/files/src") => Some(r.item("src").to_string()),
+                        ("GET", "/drive/v3/files/dest") => Some(r.item("dest").to_string()),
+                        ("GET", "/drive/v3/files") => Some(json!({"files":[]}).to_string()),
+                        ("PATCH", "/drive/v2/files/src") => {
+                            r.patches += 1;
+                            let body: Value =
+                                serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1)
+                                    .unwrap();
+                            assert_eq!(
+                                body,
+                                json!({"title": "Reports / Q4"}),
+                                "pure move overwrote remote title with projected ID suffix"
+                            );
+                            r.item("src")["parents"] = json!(["dest"]);
+                            r.item("src")["version"] = json!("2");
+                            if r.patches == 1 {
+                                None
+                            } else {
+                                Some(r.v2_source().to_string())
+                            }
+                        }
+                        other => panic!("unexpected request {other:?}"),
+                    }
+                };
+                if let Some(data) = reply {
+                    let msg = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                        data.len()
+                    );
+                    let _ = socket.write_all(msg.as_bytes()).await;
+                }
+            }
+        })
+    };
+    let drive =
+        GoogleDrive::synthetic_loopback(ACCOUNT.into(), "root-id".into(), &endpoint).unwrap();
+    let scope = Scope {
+        account: ACCOUNT.into(),
+        provider: "googledrive".into(),
+        collection: "root-id".into(),
+    };
+    let before = Node {
+        id: "src".into(),
+        parent_id: Some("root-id".into()),
+        name: "Reports %2F Q4 [src]".into(),
+        size: 0,
+        kind: NodeKind::Folder,
+        modified_unix: 0,
+        etag: Some("google-version:1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let request = MutationRequest {
+        scope,
+        intent: MutationIntent::Relocate {
+            before,
+            parent: "dest".into(),
+            name: "Reports %2F Q4 [src]".into(),
+        },
+    };
+    let cancel = CancellationToken::new();
+    // Patch 1 commits on the server and drops the reply, then reconciliation inspects it.
+    assert!(drive.mutate(&request, &cancel).await.is_err());
+    let reconciled = drive.reconcile_mutation(&request, &cancel).await.unwrap();
+    assert!(
+        matches!(
+            reconciled,
+            MutationReconciliation::Applied(cirrove_core::mutation::MutationReceipt::Upsert(ref node))
+                if node.name == "Reports %2F Q4 [src]" && node.parent_id.as_deref() == Some("dest")
+        ),
+        "lost-response pure move did not reconcile to Applied"
+    );
+    assert_eq!(remote.lock().unwrap().item("src")["name"], "Reports / Q4");
+    server.abort();
+}

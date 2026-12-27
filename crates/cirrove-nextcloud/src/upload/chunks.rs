@@ -36,7 +36,7 @@ impl Transfer {
                 UploadIntent::Create { parent, name } => {
                     leaf == name && (parent == ROOT_ID) == dir.is_empty()
                 }
-                UploadIntent::Replace { .. } => true,
+                UploadIntent::Replace { .. } => false,
             }
             && size > 0
             && self.chunk_size == chunk_size
@@ -127,10 +127,7 @@ impl NextcloudProvider {
                 path.push(name.clone());
                 path
             }
-            UploadIntent::Replace { .. } => {
-                self.upload_call(cancel, self.upload_destination(Checkpoint::new(request)))
-                    .await?
-            }
+            UploadIntent::Replace { .. } => return Err(UploadError::Invalid),
         };
         let mut random = [0u8; 16];
         File::open("/dev/urandom")
@@ -252,6 +249,7 @@ impl NextcloudProvider {
         let mut seen = vec![false; request.size.div_ceil(size) as usize];
         let mut roots = 0;
         let mut virtual_files = 0;
+        let mut target_files = 0;
         for row in listing.children().filter(|n| n.is_element()) {
             if !row.has_tag_name((DAV, "response")) || child(row, (DAV, "status")).is_some() {
                 return Err(UploadError::Uncertain);
@@ -265,8 +263,12 @@ impl NextcloudProvider {
             match path.as_slice() {
                 [] if folder => roots += 1,
                 [name] if !folder && name == ".file" => virtual_files += 1,
+                [name] if !folder && name == ".target" => target_files += 1,
                 [name]
-                    if !folder && name.len() == 16 && name.bytes().all(|c| c.is_ascii_digit()) =>
+                    if !folder
+                        && !name.is_empty()
+                        && name.len() <= 16
+                        && name.bytes().all(|c| c.is_ascii_digit()) =>
                 {
                     let index = name
                         .parse::<usize>()
@@ -290,6 +292,7 @@ impl NextcloudProvider {
         // checkpoint. Never commit a foreign suffix, gap or duplicate.
         if roots != 1
             || virtual_files > 1
+            || target_files > 1
             || seen[count..].contains(&true)
             || (allocating && count != 0)
             || count as u64 > t.next_chunk_index
@@ -318,21 +321,19 @@ impl NextcloudProvider {
     }
 
     async fn move_chunks(&self, request: &UploadRequest, t: &Transfer) -> Result<UploadStep> {
+        if !matches!(request.intent, UploadIntent::Create { .. }) {
+            return Err(UploadError::Invalid);
+        }
         self.recheck_target(request, t).await?;
+        // SabreDAV checks If-Match and If-None-Match against the staging `.file`
+        // source rather than Destination, while Overwrite: F checks Destination.
         let assemble = self
             .client
             .request(method(b"MOVE")?, t.url(self, ".file")?)
             .header("Destination", self.file_url(&t.path, false)?.as_str())
             .header("OC-Total-Length", request.size)
+            .header("Overwrite", "F")
             .timeout(STREAM_TIMEOUT);
-        let assemble = match &request.intent {
-            UploadIntent::Create { .. } => assemble
-                .header("Overwrite", "F")
-                .header(header::IF_NONE_MATCH, "*"),
-            UploadIntent::Replace { expected_etag, .. } => assemble
-                .header("Overwrite", "T")
-                .header(header::IF_MATCH, expected_etag),
-        };
         let response = self
             .request_upload(assemble, &mut CreateDispatch::Unknown)
             .await?;

@@ -101,6 +101,7 @@ struct Dav {
     target: String,
     chunks: BTreeMap<String, String>,
     puts: Vec<usize>,
+    direct_puts: usize,
     inspections: usize,
     moves: usize,
     aborts: usize,
@@ -109,6 +110,7 @@ struct Dav {
     hold_first: bool,
     stale: bool,
     lose_move: bool,
+    unpadded_and_target: bool,
 }
 impl Dav {
     fn respond(
@@ -158,9 +160,17 @@ impl Dav {
                     self.inspections += 1;
                     let root = format!("{UPLOADS}{id}/");
                     let mut rows = row(&root, true, "") + &row(&format!("{root}.file"), false, "");
+                    if self.unpadded_and_target {
+                        rows += &row(&format!("{root}.target"), false, "");
+                    }
                     for (n, data) in self.chunks.iter().rev() {
+                        let presented = if self.unpadded_and_target {
+                            n.trim_start_matches('0').to_owned()
+                        } else {
+                            n.clone()
+                        };
                         rows += &row(
-                            &format!("{root}{n}"),
+                            &format!("{root}{presented}"),
                             false,
                             &format!("<d:getcontentlength>{}</d:getcontentlength>", data.len()),
                         );
@@ -194,34 +204,26 @@ impl Dav {
                 return status(201);
             }
             assert_eq!(chunk, ".file");
+            // SabreDAV evaluates If-Match and If-None-Match against the request
+            // source (.file), whose node already exists and has no file ETag.
+            if !header("if-none-match").is_empty() || !header("if-match").is_empty() {
+                return status(412);
+            }
+            assert_eq!(header("overwrite"), "F");
             self.moves += 1;
             let data = self.chunks.values().cloned().collect::<String>();
             assert_eq!(data.len(), 10);
-            let code = if let Some(item) = self.items.get_mut(&self.target) {
-                assert_eq!(header("if-match"), item.etag());
-                assert_eq!(header("overwrite"), "T");
-                if self.stale {
-                    return status(412);
-                }
-                item.rev += 1;
-                item.data = Some(data);
-                204
-            } else {
-                assert_eq!(header("if-none-match"), "*");
-                assert_eq!(header("overwrite"), "F");
-                if self.stale {
-                    return status(409);
-                }
-                self.items.insert(
-                    self.target.clone(),
-                    Item {
-                        id: 20,
-                        rev: 1,
-                        data: Some(data),
-                    },
-                );
-                201
-            };
+            if self.stale || self.items.contains_key(&self.target) {
+                return status(412);
+            }
+            self.items.insert(
+                self.target.clone(),
+                Item {
+                    id: 20,
+                    rev: 1,
+                    data: Some(data),
+                },
+            );
             self.transfer = None;
             self.chunks.clear();
             if self.lose_move {
@@ -229,12 +231,27 @@ impl Dav {
             }
             let item = &self.items[&self.target];
             return (
-                code,
+                201,
                 format!("OC-FileId: {}nc\r\nETag: {}\r\n", item.id, item.etag()),
                 String::new(),
             );
         }
         let path = url.strip_prefix(HOME).unwrap().trim_end_matches('/');
+        if method == "MKCOL" {
+            if !header("if-none-match").is_empty() && self.items.contains_key(path) {
+                return status(412);
+            }
+            let id = self.items.values().map(|i| i.id).max().unwrap_or(1) + 1;
+            self.items.insert(
+                path.into(),
+                Item {
+                    id,
+                    rev: 1,
+                    data: None,
+                },
+            );
+            return (201, format!("OC-FileId: {id}nc\r\n"), String::new());
+        }
         let Some(item) = self.items.get(path) else {
             return status(404);
         };
@@ -250,6 +267,20 @@ impl Dav {
                 }
                 xml(rows)
             }
+            "PUT" => {
+                if item.data.is_none() || header("if-match") != item.etag() || self.stale {
+                    return status(412);
+                }
+                self.direct_puts += 1;
+                let item = self.items.get_mut(path).unwrap();
+                item.rev += 1;
+                item.data = Some(body);
+                (
+                    204,
+                    format!("OC-FileId: {}nc\r\nETag: {}\r\n", item.id, item.etag()),
+                    String::new(),
+                )
+            }
             "GET" => {
                 self.reads += 1;
                 assert_eq!(header("if-match"), item.etag());
@@ -260,7 +291,14 @@ impl Dav {
                 )
             }
             "MOVE" => {
-                assert_eq!(header("if-match"), item.etag());
+                // SabreDAV rejects If-Match on collections (ICollection).
+                if item.data.is_none() {
+                    if !header("if-match").is_empty() {
+                        return status(412);
+                    }
+                } else {
+                    assert_eq!(header("if-match"), item.etag());
+                }
                 assert_eq!(header("overwrite"), "F");
                 let dest = dest.unwrap().trim_end_matches('/');
                 assert!(!self.items.contains_key(dest));
@@ -273,7 +311,7 @@ impl Dav {
                     .collect();
                 for p in paths {
                     let mut moved = self.items.remove(&p).unwrap();
-                    if p == path {
+                    if moved.data.is_none() && p == path {
                         moved.rev += 1;
                     }
                     self.items
@@ -282,16 +320,20 @@ impl Dav {
                 (201, format!("OC-FileId: {id}nc\r\n"), String::new())
             }
             "DELETE" => {
+                if item.data.is_none() && !header("if-match").is_empty() {
+                    return status(412);
+                }
                 self.deletes += 1;
-                assert_eq!(path, "Empty");
                 assert_eq!(header("if-match"), item.etag());
                 assert_eq!(header("x-nc-skip-trashbin"), "false");
+                let leaf = path.rsplit('/').next().unwrap();
                 self.trash = row(
-                    &format!("{TRASH}Empty.d123/"),
-                    true,
+                    &format!("{TRASH}{leaf}.d123"),
+                    false,
                     &format!(
-                        "<oc:fileid>{}</oc:fileid><nc:trashbin-original-location>Empty</nc:trashbin-original-location>",
-                        item.id
+                        "<oc:fileid>{}</oc:fileid><oc:size>{}</oc:size><nc:trashbin-original-location>{path}</nc:trashbin-original-location>",
+                        item.id,
+                        item.data.as_ref().map_or(0, String::len)
                     ),
                 );
                 self.items.remove(path);
@@ -550,25 +592,18 @@ async fn inspection_rejects_wrong_ranges_gaps_and_bad_sizes_and_recovers_expiry(
 
 #[tokio::test]
 async fn commit_refuses_recycled_paths_and_cleans_up_occupied_create() {
-    for replace in [false, true] {
-        let f = Fixture::new().await;
-        let req = f.request(replace);
-        let cp = f.staged(&req).await;
-        f.dav
-            .lock()
-            .unwrap()
-            .items
-            .get_mut(if replace { "old" } else { "Dest" })
-            .unwrap()
-            .id = 100;
-        assert!(matches!(
-            f.provider()
-                .commit_upload(&req, &cp, &CancellationToken::new())
-                .await,
-            Err(UploadError::Conflict)
-        ));
-        assert_eq!(f.dav.lock().unwrap().moves, 0);
-    }
+    let f = Fixture::new().await;
+    let req = f.request(false);
+    let cp = f.staged(&req).await;
+    f.dav.lock().unwrap().items.get_mut("Dest").unwrap().id = 100;
+    assert!(matches!(
+        f.provider()
+            .commit_upload(&req, &cp, &CancellationToken::new())
+            .await,
+        Err(UploadError::Conflict)
+    ));
+    assert_eq!(f.dav.lock().unwrap().moves, 0);
+
     let f = Fixture::new().await;
     let req = f.request(false);
     let cp = f.staged(&req).await;
@@ -583,19 +618,21 @@ async fn commit_refuses_recycled_paths_and_cleans_up_occupied_create() {
 }
 
 #[tokio::test]
-async fn lost_move_reconciles_exact_replacement_bytes_without_replay() {
+async fn large_replace_uses_conditional_put_and_reconciles_exact_bytes() {
     let f = Fixture::new().await;
     let req = f.request(true);
-    let cp = f.staged(&req).await;
-    f.dav.lock().unwrap().lose_move = true;
     let cancel = CancellationToken::new();
-    assert!(matches!(
-        f.provider().commit_upload(&req, &cp, &cancel).await,
-        Err(UploadError::Uncertain)
-    ));
-    assert!(
-        matches!(f.provider().inspect_upload(&req,&cp,&cancel).await,Ok(UploadStep::Complete(node)) if node.id=="7")
-    );
+    let UploadStep::Stream(cp) = f.provider().begin_upload(&req, &cancel).await.unwrap() else {
+        panic!("expected conditional PUT stream for large replacement");
+    };
+    let tmp = f.dir.join("payload");
+    std::fs::write(&tmp, DATA).unwrap();
+    let completed = f
+        .provider()
+        .upload_stream(&req, &cp, std::fs::File::open(&tmp).unwrap(), &cancel)
+        .await
+        .unwrap();
+    assert!(matches!(completed, UploadStep::Complete(ref node) if node.id == "7"));
     f.dav.lock().unwrap().items.get_mut("old").unwrap().data = Some("abcdefghij".into());
     assert!(matches!(
         f.provider()
@@ -604,8 +641,8 @@ async fn lost_move_reconciles_exact_replacement_bytes_without_replay() {
         Ok(Reconciliation::Conflict)
     ));
     let dav = f.dav.lock().unwrap();
-    assert_eq!(dav.moves, 1);
-    assert_eq!(dav.reads, 2);
+    assert_eq!(dav.direct_puts, 1);
+    assert_eq!(dav.moves, 0);
 }
 
 async fn uploads(session: &WritableSession, expected: &[UploadState]) {
@@ -657,10 +694,11 @@ async fn mutations(session: &WritableSession, expected: &[MutationState]) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires kernel FUSE"]
-async fn real_chunked_create_resumes_after_remount_and_replace_cleans_stale_session() {
+async fn real_chunked_create_resumes_after_remount_and_replace_uses_conditional_put() {
     use UploadState::{Conflict, Uploaded};
     let f = Fixture::new().await;
     f.dav.lock().unwrap().hold_first = true;
+    f.dav.lock().unwrap().unpadded_and_target = true;
     let session = f.mount().await;
     let file = f.account.mount_path.join("Dest/file name");
     tokio::fs::write(&file, DATA).await.unwrap();
@@ -678,6 +716,7 @@ async fn real_chunked_create_resumes_after_remount_and_replace_cleans_stale_sess
         let dav = f.dav.lock().unwrap();
         assert_eq!(dav.inspections, 1);
         assert_eq!(dav.puts, [1, 2, 3]);
+        assert_eq!(dav.moves, 1);
         assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
     }
     tokio::fs::write(&file, "abcdefghij").await.unwrap();
@@ -691,53 +730,157 @@ async fn real_chunked_create_resumes_after_remount_and_replace_cleans_stale_sess
         dav.items["Dest/file%20name"].data.as_deref(),
         Some("abcdefghij")
     );
-    assert_eq!(dav.puts, [1, 2, 3, 1, 2, 3, 1, 2, 3]);
-    assert_eq!(dav.aborts, 1);
+    assert_eq!(dav.puts, [1, 2, 3]);
+    assert_eq!(dav.direct_puts, 1);
+    assert_eq!(dav.moves, 1);
     assert!(dav.transfer.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires kernel FUSE"]
-async fn real_folder_rename_cross_parent_move_and_empty_only_personal_trash() {
-    use MutationState::{Applied, Failed};
+async fn real_folder_create_file_move_and_gated_collection_relocate_and_rmdir() {
+    use MutationState::Applied;
     let f = Fixture::new().await;
     let session = f.mount().await;
     let root = &f.account.mount_path;
-    let result = tokio::fs::rename(root.join("Dir"), root.join("Renamed")).await;
-    if let Err(e) = result {
-        session.shutdown().await.unwrap();
-        panic!("folder rename refused: {e}");
-    }
+    assert_eq!(
+        tokio::fs::rename(root.join("Dir"), root.join("Renamed"))
+            .await
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EOPNOTSUPP)
+    );
+    assert_eq!(
+        tokio::fs::remove_dir(root.join("Empty"))
+            .await
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EOPNOTSUPP)
+    );
+    tokio::fs::create_dir(root.join("Dest/Created"))
+        .await
+        .unwrap();
     mutations(&session, &[Applied]).await;
-    tokio::fs::rename(root.join("Renamed"), root.join("Dest/Moved"))
+    tokio::fs::rename(root.join("Dir/child"), root.join("Dest/Created/moved"))
         .await
         .unwrap();
     mutations(&session, &[Applied, Applied]).await;
     assert_eq!(
-        tokio::fs::read(root.join("Dest/Moved/child"))
+        tokio::fs::read(root.join("Dest/Created/moved"))
             .await
             .unwrap(),
         b"test"
     );
-    assert_eq!(
-        tokio::fs::remove_dir(root.join("Dest/Moved"))
-            .await
-            .unwrap_err()
-            .raw_os_error(),
-        Some(libc::ENOTEMPTY)
-    );
-    tokio::fs::remove_dir(root.join("Empty")).await.unwrap();
+    tokio::fs::remove_file(root.join("Dest/Created/moved"))
+        .await
+        .unwrap();
     mutations(&session, &[Applied, Applied, Applied]).await;
-    // The local journal can admit rmdir before the worker checks the storage class.
-    if tokio::fs::remove_dir(root.join("Shared")).await.is_ok() {
-        mutations(&session, &[Applied, Applied, Applied, Failed]).await;
-    }
     session.shutdown().await.unwrap();
     let dav = f.dav.lock().unwrap();
     assert_eq!(dav.deletes, 1);
-    assert!(!dav.items.contains_key("Empty"));
-    assert!(dav.items.contains_key("Shared"));
-    assert_eq!(dav.items["Dest/Moved/child"].id, 3);
+    assert!(dav.items.contains_key("Dir"));
+    assert!(dav.items.contains_key("Empty"));
+    assert!(dav.items.contains_key("Dest/Created"));
+}
+
+#[tokio::test]
+async fn sabredav_chunked_create_omits_source_if_none_match_and_accepts_target_and_unpadded_parts()
+{
+    use cirrove_core::{
+        Node, NodeKind, ReadProvider,
+        mutation::{MutationError, MutationIntent, MutationProvider, MutationRequest},
+    };
+    let f = Fixture::new().await;
+    f.dav.lock().unwrap().unpadded_and_target = true;
+    let create_req = f.request(false);
+    let cancel = CancellationToken::new();
+    let UploadStep::Continue(first) = f.start(&create_req).await else {
+        panic!("expected first chunk")
+    };
+    let UploadStep::Continue(second) = f
+        .provider()
+        .upload_part(
+            &create_req,
+            &first.checkpoint,
+            0,
+            DATA.as_bytes()[0..4].to_vec(),
+            &cancel,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected second chunk")
+    };
+    // Simulate resume inspection when Nextcloud lists `.target` and unpadded `"1"`.
+    let resumed = f
+        .provider()
+        .inspect_upload(&create_req, &second.checkpoint, &cancel)
+        .await
+        .expect("unpadded chunk and .target listing must resume cleanly");
+    let mut step = resumed;
+    while let UploadStep::Continue(p) = step {
+        let range = p.offset as usize..(p.offset + p.length as u64) as usize;
+        step = f
+            .provider()
+            .upload_part(
+                &create_req,
+                &p.checkpoint,
+                p.offset,
+                DATA.as_bytes()[range].to_vec(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+    }
+    let UploadStep::Commit(cp) = step else {
+        panic!("expected Commit")
+    };
+    let committed = f
+        .provider()
+        .commit_upload(&create_req, &cp, &cancel)
+        .await
+        .expect("SabreDAV chunked create MOVE must omit If-None-Match");
+    assert!(matches!(committed, UploadStep::Complete(node) if node.id == "20"));
+
+    // Large Replace must stay on conditional single-request PUT (UploadStep::Stream),
+    // and unconditioned collection MOVE / rmdir must remain gated.
+    let replace_req = f.request(true);
+    let replace_step = f
+        .provider()
+        .begin_upload(&replace_req, &cancel)
+        .await
+        .unwrap();
+    assert!(
+        matches!(replace_step, UploadStep::Stream(_)),
+        "large Nextcloud Replace must use conditional PUT Stream, got {replace_step:?}"
+    );
+    let provider = f.provider();
+    assert!(!provider.supports_same_parent_folder_rename());
+    assert!(!provider.supports_cross_parent_folder_move());
+    assert!(!provider.supports_empty_folder_removal());
+    let folder_move = MutationRequest {
+        scope: create_req.scope.clone(),
+        intent: MutationIntent::Relocate {
+            before: Node {
+                id: "2".into(),
+                parent_id: Some(ROOT_ID.into()),
+                name: "Dir".into(),
+                size: 0,
+                kind: NodeKind::Folder,
+                modified_unix: 0,
+                etag: Some("\"r1\"".into()),
+                content_version: None,
+                target: None,
+                package: false,
+            },
+            parent: ROOT_ID.into(),
+            name: "Renamed".into(),
+        },
+    };
+    assert!(matches!(
+        provider.prepare_mutation(&folder_move, &cancel).await,
+        Err(MutationError::Unsupported(_))
+    ));
 }
 
 #[tokio::test]

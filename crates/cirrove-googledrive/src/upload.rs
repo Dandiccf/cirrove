@@ -328,6 +328,30 @@ fn mounted_name_matches(current: &Node, acknowledged: &Node) -> bool {
         || files::projected_name(&current.name, &current.id, false) == acknowledged.name
 }
 
+/// Preserve the raw Drive title when moving an item whose mounted ID-projected
+/// name was left unchanged; otherwise write the caller's chosen name.
+fn relocation_target_name<'a>(
+    current: &'a Node,
+    before: &Node,
+    requested_name: &'a str,
+) -> (&'a str, bool) {
+    let preserved_projection = requested_name == before.name
+        && current.name != requested_name
+        && files::projected_name(&current.name, &before.id, false) == requested_name;
+    if preserved_projection {
+        (&current.name, true)
+    } else {
+        (requested_name, false)
+    }
+}
+
+fn present_relocated_node(mut node: Node, remote_name: &str, preserved_projection: bool) -> Node {
+    if preserved_projection && node.name == remote_name {
+        node.name = files::projected_name(&node.name, &node.id, false);
+    }
+    node
+}
+
 fn present_google_observation(acknowledged: &Node, mut observed: Node) -> Node {
     if acknowledged.id == observed.id
         && acknowledged.kind == observed.kind
@@ -2632,7 +2656,9 @@ impl GoogleDrive {
             {
                 return Err(UploadError::Conflict);
             }
-            self.validation_destination_free(parent, name, &before.id)
+            let (remote_name, preserved_projection) =
+                relocation_target_name(&current, before, name);
+            self.validation_destination_free(parent, remote_name, &before.id)
                 .await?;
             let mut url = self.v2_file_url(&before.id)?;
             if current.parent_id.as_deref() != Some(parent) {
@@ -2647,7 +2673,7 @@ impl GoogleDrive {
                 .authorized_json_upload(
                     Method::PATCH,
                     url,
-                    &json!({"title": name}),
+                    &json!({"title": remote_name}),
                     None,
                     Some(self.v2_etag(&current_file)?),
                     Some(parent),
@@ -2658,7 +2684,12 @@ impl GoogleDrive {
                 .map_err(|_| UploadError::Uncertain)?;
             let file: V2File =
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-            let receipt = MutationReceipt::Upsert(self.v2_mutation_node(&file).await?);
+            let receipt_node = present_relocated_node(
+                self.v2_mutation_node(&file).await?,
+                remote_name,
+                preserved_projection,
+            );
+            let receipt = MutationReceipt::Upsert(receipt_node);
             if request.accepts(&receipt) {
                 Ok(receipt)
             } else {
@@ -2771,7 +2802,9 @@ impl GoogleDrive {
             {
                 return Err(UploadError::Conflict);
             }
-            self.validation_destination_free(parent, name, &before.id)
+            let (remote_name, preserved_projection) =
+                relocation_target_name(&current, before, name);
+            self.validation_destination_free(parent, remote_name, &before.id)
                 .await?;
 
             let mut url = self.url(&["files", &before.id])?;
@@ -2788,7 +2821,7 @@ impl GoogleDrive {
                 .authorized_json_upload(
                     Method::PATCH,
                     url,
-                    &json!({"name": name}),
+                    &json!({"name": remote_name}),
                     None,
                     before.etag.as_deref(),
                     Some(parent),
@@ -2799,8 +2832,12 @@ impl GoogleDrive {
                 .await
                 .map_err(|_| UploadError::Uncertain)?;
             let file: File = serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-            let receipt =
-                MutationReceipt::Upsert(self.validation_mutation_node(file, response_etag)?);
+            let receipt_node = present_relocated_node(
+                self.validation_mutation_node(file, response_etag)?,
+                remote_name,
+                preserved_projection,
+            );
+            let receipt = MutationReceipt::Upsert(receipt_node);
             if request.accepts(&receipt) {
                 Ok(receipt)
             } else {
@@ -3086,8 +3123,12 @@ impl MutationProvider for GoogleValidationMutations {
                 .await
                 .map_err(mutation_error)?;
             if let MutationIntent::Relocate { parent, name, .. } = &request.intent {
-                let receipt = MutationReceipt::Upsert(current.clone());
-                if current.name == *name && current.parent_id.as_ref() == Some(parent) {
+                let (remote_name, preserved_projection) =
+                    relocation_target_name(&current, before, name);
+                if current.name == remote_name && current.parent_id.as_ref() == Some(parent) {
+                    let presented =
+                        present_relocated_node(current.clone(), remote_name, preserved_projection);
+                    let receipt = MutationReceipt::Upsert(presented);
                     return if request.accepts(&receipt) {
                         Ok(MutationReconciliation::Applied(receipt))
                     } else {
@@ -3145,8 +3186,12 @@ impl MutationProvider for GoogleValidationMutations {
             .validation_mutation_node(file, etag)
             .map_err(mutation_error)?;
         if let MutationIntent::Relocate { parent, name, .. } = &request.intent {
-            let receipt = MutationReceipt::Upsert(current.clone());
-            if current.name == *name && current.parent_id.as_ref() == Some(parent) {
+            let (remote_name, preserved_projection) =
+                relocation_target_name(&current, before, name);
+            if current.name == remote_name && current.parent_id.as_ref() == Some(parent) {
+                let presented =
+                    present_relocated_node(current.clone(), remote_name, preserved_projection);
+                let receipt = MutationReceipt::Upsert(presented);
                 return if request.accepts(&receipt) {
                     Ok(MutationReconciliation::Applied(receipt))
                 } else {

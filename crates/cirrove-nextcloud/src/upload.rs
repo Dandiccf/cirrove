@@ -78,10 +78,13 @@ impl Checkpoint {
             .map_err(|_| UploadError::CheckpointInvalid)?;
         let nested =
             matches!(&request.intent, UploadIntent::Create {parent, ..} if parent != ROOT_ID);
-        // Legacy streams may be larger than the current threshold. Never
-        // change transport for one that could already have sent its PUT.
+        let chunked_create = matches!(&request.intent, UploadIntent::Create { .. })
+            && request.size > u64::from(chunk_size);
+        // Legacy streams may be larger than the current threshold, and replacements
+        // always use single-request conditional PUT so SabreDAV checks If-Match on
+        // the target file rather than the virtual chunked staging source.
         let stream = checkpoint.version == 2
-            || (checkpoint.version == CHECKPOINT_VERSION && request.size <= u64::from(chunk_size));
+            || (checkpoint.version == CHECKPOINT_VERSION && !chunked_create);
         let valid = match (checkpoint.version, &checkpoint.phase) {
             (1, Phase::Stream) => true,
             (_, Phase::Stream) => stream && !nested,
@@ -476,7 +479,9 @@ impl UploadProvider for NextcloudProvider {
     ) -> Result<UploadStep> {
         *dispatch = CreateDispatch::Unknown;
         self.check_upload(request)?;
-        if request.size > u64::from(self.chunk_size()) {
+        if matches!(request.intent, UploadIntent::Create { .. })
+            && request.size > u64::from(self.chunk_size())
+        {
             return self.begin_chunks(request, cancel, dispatch).await;
         }
         if cancel.is_cancelled() {

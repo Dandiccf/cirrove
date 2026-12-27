@@ -37,52 +37,52 @@ stored file version, byte range and size to keep cached revisions consistent.
 
 ## Supported write operations
 
-With **Allow changes** enabled, Cirrove journals ordinary file saves, folder
-creation, renames, moves and removals. Check the transfer status after a
-local change. A server can refuse an operation after the mount has accepted it.
-Cirrove keeps local file bytes on conflict or when it cannot verify a save.
+With **Allow changes** enabled, Cirrove journals ordinary file creation and
+replacement, folder creation, regular-file renames and moves, and regular-file
+removals to Deleted files. Check the transfer status after a local change. A
+server can refuse an operation after the mount has accepted it. Cirrove keeps
+local file bytes on conflict or when it cannot verify a save.
 
 ### Uploads
 
-Files up to and including 10 MiB use a single conditional WebDAV PUT. Larger
-files use [Nextcloud chunked upload v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/chunking.html)
-with 10 MiB chunks and a maximum of 10,000 chunks. Server and proxy limits
-still apply to each request. After interruption Cirrove checks the names
-and sizes of the staged chunks and resumes from a verified contiguous prefix.
-If staging expired before the final MOVE, the worker can start a fresh upload.
+New files up to and including 10 MiB and all file replacements use a single
+conditional WebDAV PUT (`If-None-Match: *` for a new file, `If-Match` with the
+expected ETag for a replacement). New files larger than 10 MiB use
+[Nextcloud chunked upload v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/chunking.html)
+with 10 MiB chunks and a maximum of 10,000 chunks, committing the assembled
+`.file` with `Overwrite: F`. Replacements stay on single-request conditional
+PUT because Nextcloud's SabreDAV server evaluates `If-Match` on a chunked
+assembly `MOVE` against the staging source rather than the destination file.
+Server and proxy limits still apply to each request. After interruption Cirrove
+checks the names and sizes of the staged chunks (including padded or unpadded
+part numbers and `.target`) and resumes from a verified contiguous prefix. If
+staging expired before the final MOVE, the worker can start a fresh upload.
 
-Before assembly, Cirrove rechecks the parent identity for a new file or the
-file ID and original ETag for a replacement. It verifies the assembled file
-by reading back the saved revision and comparing its SHA-256 digest. If a
-replacement response is lost, the original file ID and the saved bytes can
-establish success. A lost create response leaves a conflict because a matching
-name and contents cannot identify who created the file.
+Before assembly, Cirrove rechecks the parent identity for a new file and
+verifies the assembled file by reading back the saved revision and comparing its
+SHA-256 digest. A lost create response leaves a conflict because a matching name
+and contents cannot identify who created the file.
 
-### Folder operations and Deleted files
+### File moves, Deleted files and folder boundaries
 
-Cirrove requests renames and moves to unoccupied names in personal home
-storage. It refuses to move a folder into its own subtree. Moves and removals
-require verified personal storage and exclude received shares, group folders
-and external mounts. Removal also requires [Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html).
-Cirrove checks the trashed item's ID, kind and original location, plus size
-for a file. A missing original alone cannot confirm deletion.
+Cirrove requests regular-file renames and moves to unoccupied names in personal
+home storage, sending `If-Match` and `Overwrite: F`. Moves and removals require
+verified personal storage and exclude received shares, group folders and
+external mounts. Regular-file removal also requires
+[Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html).
+Cirrove checks the trashed file's ID, size and original location; a missing
+original alone cannot confirm deletion.
 
-Only empty folders qualify for removal. Cirrove lists the folder immediately
-before a conditional DELETE. These are separate requests. WebDAV DELETE can
-remove an entire tree, so a concurrent addition between the two requests can
-also be removed if the server accepts the condition. Avoid removing folders
-while other clients are changing them.
+Folder rename, folder move and folder removal remain refused on Nextcloud
+mounts. Nextcloud's bundled SabreDAV server reads ETags only for `IFile`
+resources and rejects `If-Match` on collections with `HTTP 412`, so path-based
+WebDAV collection `MOVE` and `DELETE` cannot bind a folder's identity or
+revision at execution time. Rename, move or delete folders in Nextcloud itself.
 
 ### Validation limits
 
-Chunked saves, mounted folder moves and empty-folder removal have synthetic
-loopback coverage only. Server support for the requested preconditions varies.
-For example, the [DAV implementation bundled with Nextcloud 34](https://github.com/nextcloud/3rdparty/blob/stable34/sabre/dav/lib/DAV/Server.php#L1201-L1279)
-checks HTTP preconditions against the request source and reads ETags only
-for files. A server may reject a folder operation or evaluate a chunked MOVE
-against the staging file instead of the destination. Cirrove keeps the
-conditions in place and reports conflicts on HTTP 412. A preflight lookup
-cannot make the destination check atomic.
+Chunked new-file uploads have synthetic loopback and kernel-FUSE coverage and
+still require live Nextcloud validation.
 
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
 the switch from read-only to writable, and the switch back. A FUSE mount created

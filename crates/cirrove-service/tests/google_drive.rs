@@ -3,8 +3,6 @@
 #![allow(clippy::unwrap_used)]
 #[path = "google_drive/fixture.rs"]
 mod fixture;
-// Keep the standalone scenarios in the Google kernel target run by CI.
-mod google_slides_and_folders;
 use cirrove_auth::{AccessMode, AppRegistration, Identity};
 use cirrove_core::{
     CancellationToken, Change, ChangePage, Checkpoint, CollectionInfo, Cursor, MetadataProvider,
