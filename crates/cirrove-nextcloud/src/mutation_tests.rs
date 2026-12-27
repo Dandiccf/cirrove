@@ -541,3 +541,63 @@ async fn prepared_move_and_delete_do_not_repeat_checks_or_retry_a_lost_write() {
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn unsent_move_and_delete_return_create_not_sent_before_dispatch() {
+    use cirrove_core::upload::CreateDispatch;
+    for remove in [false, true] {
+        let local = mount(file(OLD, "75"), Some(""), Some(false));
+        let mut steps = Vec::new();
+        if remove {
+            steps.push(dav("PROPFIND", TRASH, Some("0"), trash_status(None)));
+        }
+        steps.push(dav(
+            "SEARCH",
+            DAV_ROOT,
+            None,
+            multistatus(&[file(OLD, "75")]),
+        ));
+        steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[local])));
+        let intent = if remove {
+            MutationIntent::RemoveFile {
+                before: before_file(),
+            }
+        } else {
+            steps.push(dav(
+                "PROPFIND",
+                HOME,
+                Some("0"),
+                multistatus(&[mount(root(), Some(""), Some(true))]),
+            ));
+            MutationIntent::Relocate {
+                before: before_file(),
+                parent: ROOT_ID.into(),
+                name: "New Report.txt".into(),
+            }
+        };
+        let (provider, scope, task) = fixture(steps).await;
+        let request = request(scope, intent);
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        *provider.cooldown.lock().await =
+            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30));
+        let mut dispatch = CreateDispatch::Unknown;
+        let result = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(MutationError::CreateNotSent(
+                    cirrove_core::ProviderError::Throttled(_)
+                ))
+            ),
+            "unsent Nextcloud MOVE/DELETE under cooldown did not return CreateNotSent"
+        );
+        assert!(dispatch == CreateDispatch::Checking);
+        task.await.unwrap();
+    }
+}

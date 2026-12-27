@@ -490,24 +490,37 @@ impl UploadProvider for NextcloudProvider {
         payload: File,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        let mut dispatch = CreateDispatch::Unknown;
+        self.upload_stream_tracking_create("", request, checkpoint, payload, cancel, &mut dispatch)
+            .await
+    }
+
+    async fn upload_stream_tracking_create(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        payload: File,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
         self.check_upload(request)?;
         let checkpoint = Checkpoint::check(request, checkpoint)?;
-        let mut dispatch = if matches!(request.intent, UploadIntent::Create { .. }) {
-            CreateDispatch::Checking
-        } else {
-            CreateDispatch::Unknown
-        };
+        if matches!(request.intent, UploadIntent::Create { .. }) {
+            *dispatch = CreateDispatch::Checking;
+        }
         let result = self
             .upload_call(
                 cancel,
-                self.put_upload(request, checkpoint, payload, &mut dispatch),
+                self.put_upload(request, checkpoint, payload, dispatch),
             )
             .await;
         match result {
-            Err(UploadError::Uncertain) if dispatch == CreateDispatch::Checking => {
+            Err(UploadError::Uncertain) if *dispatch == CreateDispatch::Checking => {
                 Err(UploadError::CreateNotSent(ProviderError::Cancelled))
             }
-            Err(UploadError::Provider(reason)) if dispatch == CreateDispatch::Checking => {
+            Err(UploadError::Provider(reason)) if *dispatch == CreateDispatch::Checking => {
                 Err(UploadError::CreateNotSent(reason))
             }
             other => other,

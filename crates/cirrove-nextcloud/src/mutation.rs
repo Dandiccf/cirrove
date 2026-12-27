@@ -314,6 +314,7 @@ impl NextcloudProvider {
         parent: &str,
         source: Entry,
         path: Vec<String>,
+        dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
         if source.path == path {
             return Ok(MutationReceipt::Upsert(before.clone()));
@@ -327,7 +328,7 @@ impl NextcloudProvider {
                     .header("Destination", self.file_url(&path, false)?.as_str())
                     .header("Overwrite", "F"),
                 StatusCode::CREATED,
-                &mut CreateDispatch::Unknown,
+                dispatch,
             )
             .await?;
         let observed = self.receipt_target(&path, parent, false, response).await?;
@@ -383,6 +384,7 @@ impl NextcloudProvider {
         before: &Node,
         source: Entry,
         trash: Url,
+        dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
         let etag = before.etag.as_deref().ok_or(MutationError::Invalid)?;
         self.namespace_request(
@@ -391,7 +393,7 @@ impl NextcloudProvider {
                 .header(header::IF_MATCH, etag)
                 .header("X-NC-Skip-Trashbin", "false"),
             StatusCode::NO_CONTENT,
-            &mut CreateDispatch::Unknown,
+            dispatch,
         )
         .await?;
         // A backend can bypass Trash even when the user's Trash endpoint is
@@ -565,9 +567,7 @@ impl MutationProvider for NextcloudProvider {
             return Err(MutationError::Invalid);
         }
         self.check_mutation(request)?;
-        if matches!(request.intent, MutationIntent::CreateFolder { .. }) {
-            *dispatch = CreateDispatch::Checking;
-        }
+        *dispatch = CreateDispatch::Checking;
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(MutationError::Uncertain),
             result = async {
@@ -583,9 +583,9 @@ impl MutationProvider for NextcloudProvider {
                     };
                     match (&request.intent, action) {
                         (MutationIntent::Relocate { before, parent, .. }, Action::Move { source, path }) =>
-                            self.relocate(before, parent, source, path).await?,
+                            self.relocate(before, parent, source, path, dispatch).await?,
                         (MutationIntent::RemoveFile { before }, Action::Remove { source, trash }) =>
-                            self.remove_file(before, source, trash).await?,
+                            self.remove_file(before, source, trash, dispatch).await?,
                         _ => return Err(MutationError::Invalid),
                     }
                 };
@@ -599,7 +599,17 @@ impl MutationProvider for NextcloudProvider {
             Err(MutationError::Uncertain) if *dispatch == CreateDispatch::Checking => {
                 Err(MutationError::CreateNotSent(ProviderError::Cancelled))
             }
-            Err(MutationError::Provider(reason)) if *dispatch == CreateDispatch::Checking => {
+            Err(MutationError::Provider(
+                reason @ (ProviderError::Throttled(_)
+                | ProviderError::Unavailable
+                | ProviderError::Cancelled),
+            )) if *dispatch == CreateDispatch::Checking => {
+                Err(MutationError::CreateNotSent(reason))
+            }
+            Err(MutationError::Provider(reason))
+                if *dispatch == CreateDispatch::Checking
+                    && matches!(request.intent, MutationIntent::CreateFolder { .. }) =>
+            {
                 Err(MutationError::CreateNotSent(reason))
             }
             other => other,

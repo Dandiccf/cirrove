@@ -87,14 +87,17 @@ Milestone 6 repository checkboxes in
 **Correction / collateral defect observation recorded during Ubuntu 24.04 trial:**
 While `10.0.2.2:18443` was `REJECT`-blocked on `0.5.1-1`, creating a brand-new
 unindexed file on Nextcloud (`Offline-Pending-Upgrade.txt`) transitioned that
-fresh create to `conflict` (`0 bytes`) before `0.6.0-1` was installed — empirically
-reproducing the pre-existing Nextcloud fresh-create transport-error bug (`M1` in
-the Nextcloud adapter review, where `CreateDispatch` was not cleared before
-polling `PUT` and `reconcile_upload` mapped `NotFound` without a checkpoint to
-`Conflict`). Editing the existing pinned file (`Channel-Pin-Seed.txt`) queued
-cleanly as `unconfirmed_changes = 1` across the `0.5.1-1 -> 0.6.0-1` upgrade and
-uploaded intact, and the Nextcloud adapter's fresh-create `CreateNotSent` handling
-was subsequently fixed with regression coverage in `crates/cirrove-nextcloud`.
+fresh create to `conflict` (`0 bytes`) before `0.6.0-1` was installed. Editing
+the existing pinned file (`Channel-Pin-Seed.txt`) queued cleanly as
+`unconfirmed_changes = 1` across the `0.5.1-1 -> 0.6.0-1` upgrade and uploaded
+intact once the `iptables` block was removed. Subsequent pre-dispatch hardening
+in `crates/cirrove-nextcloud` and `crates/cirrove-service` preserves
+`CreateNotSent` (`Pending`) across pre-PUT budget, cancellation, cooldown,
+credential and parent-revalidation failures; a transport failure inside
+`reqwest::RequestBuilder::send()` itself occurs after clearing `CreateDispatch`
+and still enters conservative `VerifyRequired -> Conflict` retention for
+unindexed Nextcloud creates because WebDAV `PUT` carries no pre-assigned item
+ID before receipt.
 
 ---
 

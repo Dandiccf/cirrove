@@ -720,7 +720,12 @@ impl Store {
                 Change::Upsert(node) => (node.id.as_str(), Some(serde_json::to_string(node)?)),
                 Change::Delete { id } => (id.as_str(), None),
             };
-            tx.execute("INSERT INTO staged(scope,id,body) VALUES(?1,?2,?3) ON CONFLICT(scope,id) DO UPDATE SET body=excluded.body", params![key,id,body])?;
+            // Replace rather than update in place so a repeated identity gets a
+            // fresh `rowid` at the tail of `ORDER BY rowid DESC`.
+            tx.execute(
+                "INSERT OR REPLACE INTO staged(scope,id,body) VALUES(?1,?2,?3)",
+                params![key, id, body],
+            )?;
         }
         if page.checkpoint.complete() {
             if !reset && limit > 0 {
@@ -2990,5 +2995,101 @@ mod tests {
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    #[test]
+    fn recent_changes_reflect_latest_event_for_repeated_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("meta.db")).unwrap();
+        let scope = Scope {
+            account: "acc".into(),
+            provider: "onedrive".into(),
+            collection: "drive".into(),
+        };
+        let node_a = Node {
+            package: false,
+            id: "item-a".into(),
+            parent_id: Some("root".into()),
+            name: "a.txt".into(),
+            kind: NodeKind::File,
+            size: 10,
+            modified_unix: 1,
+            etag: Some("v1".into()),
+            content_version: Some("v1".into()),
+            target: None,
+        };
+        assert_eq!(store.begin(&scope, false).unwrap(), None);
+        store
+            .stage(
+                &scope,
+                None,
+                &ChangePage {
+                    changes: vec![Change::Upsert(node_a.clone())],
+                    checkpoint: Checkpoint::Complete(Cursor("c0".into())),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.begin(&scope, false).unwrap(),
+            Some(Cursor("c0".into()))
+        );
+        let mut updated_a = node_a.clone();
+        updated_a.etag = Some("v2".into());
+        store
+            .stage(
+                &scope,
+                Some(&Cursor("c0".into())),
+                &ChangePage {
+                    changes: vec![Change::Upsert(updated_a)],
+                    checkpoint: Checkpoint::Continue(Cursor("p1".into())),
+                },
+            )
+            .unwrap();
+
+        let middle: Vec<Change> = (0..200)
+            .map(|idx| {
+                Change::Upsert(Node {
+                    id: format!("other-{idx:03}"),
+                    name: format!("other-{idx:03}.txt"),
+                    ..node_a.clone()
+                })
+            })
+            .collect();
+        store
+            .stage(
+                &scope,
+                Some(&Cursor("p1".into())),
+                &ChangePage {
+                    changes: middle,
+                    checkpoint: Checkpoint::Continue(Cursor("p2".into())),
+                },
+            )
+            .unwrap();
+
+        let recent = store
+            .stage_with_recent(
+                &scope,
+                Some(&Cursor("p2".into())),
+                &ChangePage {
+                    changes: vec![Change::Delete {
+                        id: "item-a".into(),
+                    }],
+                    checkpoint: Checkpoint::Complete(Cursor("c1".into())),
+                },
+                200,
+            )
+            .unwrap();
+        assert_eq!(recent.len(), 200);
+        assert_eq!(
+            recent.last(),
+            Some(&(
+                Change::Delete {
+                    id: "item-a".into()
+                },
+                Some(node_a)
+            )),
+            "latest deletion of repeated identity was evicted by its earlier staged rowid"
+        );
     }
 }

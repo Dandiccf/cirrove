@@ -502,3 +502,57 @@ async fn put_create_requires_both_matching_dav_ids_even_with_matching_hash_and_e
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn upload_stream_tracking_create_leaves_checking_when_outer_future_dropped_before_put() {
+    use cirrove_core::upload::CreateDispatch;
+    let (provider, scope, task) = fixture(vec![]).await;
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "New Report.txt".into(),
+        },
+        b"data",
+    );
+    let checkpoint = prepared(&provider, &request).await;
+    let cancel = CancellationToken::new();
+    let permits = [
+        provider
+            .budget
+            .acquire(Priority::Upload, &cancel)
+            .await
+            .unwrap(),
+        provider
+            .budget
+            .acquire(Priority::Upload, &cancel)
+            .await
+            .unwrap(),
+    ];
+    let outer_cancel = CancellationToken::new();
+    let killer = outer_cancel.clone();
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        killer.cancel();
+    });
+    let mut dispatch = CreateDispatch::Unknown;
+    let outcome = tokio::select! {
+        biased;
+        _ = outer_cancel.cancelled() => Err(UploadError::Uncertain),
+        result = provider.upload_stream_tracking_create(
+            "op",
+            &request,
+            &checkpoint,
+            payload(b"data"),
+            &cancel,
+            &mut dispatch,
+        ) => result,
+    };
+    drop(permits);
+    task.await.unwrap();
+    assert!(matches!(outcome, Err(UploadError::Uncertain)));
+    assert!(
+        dispatch == CreateDispatch::Checking,
+        "dropped pre-PUT stream future lost CreateDispatch::Checking provenance"
+    );
+}

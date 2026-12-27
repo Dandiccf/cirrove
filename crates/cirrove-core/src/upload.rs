@@ -419,6 +419,21 @@ pub trait UploadProvider: Send + Sync {
         self.upload_stream(request, checkpoint, payload, cancel)
             .await
     }
+    /// Stream a payload while reporting whether a fresh create remained in its
+    /// non-mutating preflight phase if the caller drops or cancels the future.
+    async fn upload_stream_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        payload: File,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
+        self.upload_stream_for_operation(operation, request, checkpoint, payload, cancel)
+            .await
+    }
     async fn commit_upload(
         &self,
         request: &UploadRequest,
