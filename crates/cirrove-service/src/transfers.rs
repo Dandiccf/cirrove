@@ -716,19 +716,8 @@ impl TransferWorker {
                                 .await
                         })
                         .await;
-                    let definite_pre_assembly_refusal = matches!(
-                        &result,
-                        Err(TransferError::Provider(
-                            UploadError::Locked
-                                | UploadError::InsufficientStorage
-                                | UploadError::Provider(
-                                    ProviderError::Authentication | ProviderError::Permission
-                                )
-                        ))
-                    );
                     if result.is_err()
-                        && (commit_dispatch == CreateDispatch::Checking
-                            || definite_pre_assembly_refusal)
+                        && commit_dispatch == CreateDispatch::Checking
                         && let Some(resumable) = fallback
                     {
                         let _ = tokio::time::timeout(

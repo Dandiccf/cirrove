@@ -229,7 +229,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.opened, [self.daemon.page["url"]])
     def test_long_unicode_browser_requests_use_compact_utf8_within_daemon_limit(self):
         self.daemon.browser = True
-        unicode_rel = "/".join(["äöüßÄÖÜ"] * 220) + "/Präsentation.gslides"
+        unicode_rel = "/".join(["äöüßÄÖÜ" * 4] * 56) + "/Präsentation.gslides"
+        self.assertLessEqual(len(unicode_rel.split("/")), 128)
         self.assertGreater(len(unicode_rel.encode("utf-8")), 3200)
         self.assertLess(len(unicode_rel.encode("utf-8")), 3600)
         selection = provider.browser_identity(self.daemon.accounts[0])

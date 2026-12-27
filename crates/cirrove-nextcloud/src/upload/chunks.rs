@@ -364,7 +364,23 @@ impl NextcloudProvider {
             .header("OC-Total-Length", request.size)
             .header("Overwrite", "F")
             .timeout(STREAM_TIMEOUT);
-        let response = self.request_upload(assemble, dispatch).await?;
+        let response = match self.request_upload(assemble, dispatch).await {
+            Ok(response) => response,
+            Err(error @ UploadError::Provider(ProviderError::Authentication)) => {
+                // HTTP 401 came from the MOVE response itself before assembly.
+                *dispatch = CreateDispatch::Checking;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        if matches!(
+            response.status(),
+            StatusCode::LOCKED | StatusCode::INSUFFICIENT_STORAGE | StatusCode::FORBIDDEN
+        ) {
+            // Explicit pre-assembly MOVE refusals leave staging intact; any
+            // error during post-201 receipt readback keeps Unknown.
+            *dispatch = CreateDispatch::Checking;
+        }
         upload_status(response.status(), &request.intent)?;
         self.upload_receipt(request, &t.path, response, true).await
     }

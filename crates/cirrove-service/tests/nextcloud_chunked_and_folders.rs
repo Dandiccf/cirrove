@@ -150,6 +150,7 @@ struct Dav {
     fail_dest_propfind_after_chunks: Option<u16>,
     throttle_next_root_propfind: bool,
     fail_move_status: Option<u16>,
+    fail_target_propfind_after_move: Option<u16>,
 }
 impl Dav {
     fn respond(
@@ -304,6 +305,12 @@ impl Dav {
         };
         match method {
             "PROPFIND" => {
+                if path == self.target
+                    && self.moves > 0
+                    && let Some(code) = self.fail_target_propfind_after_move.take()
+                {
+                    return status(code);
+                }
                 if path.is_empty() && self.throttle_next_root_propfind {
                     self.throttle_next_root_propfind = false;
                     return (503, "Retry-After: 1\r\n".into(), String::new());
@@ -1204,7 +1211,7 @@ async fn worker_recovers_chunked_create_when_commit_sent_readback_fails_after_va
 #[tokio::test]
 async fn worker_recovers_chunked_create_after_temporary_lock_and_storage_refusal_on_move() {
     use cirrove_service::transfers::TransferWorker;
-    for move_refusal in [423u16, 507u16] {
+    for move_refusal in [401u16, 403u16, 423u16, 507u16] {
         let f = Fixture::new().await;
         f.dav.lock().unwrap().fail_move_status = Some(move_refusal);
         let journal = Arc::new(Mutex::new(
@@ -1247,5 +1254,66 @@ async fn worker_recovers_chunked_create_after_temporary_lock_and_storage_refusal
         assert_eq!(dav.puts, [1, 2, 3], "HTTP {move_refusal}");
         assert_eq!(dav.moves, 1, "HTTP {move_refusal}");
         assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
+    }
+}
+
+#[tokio::test]
+async fn worker_never_replays_chunked_create_when_post_move_receipt_readback_returns_401_or_403() {
+    use cirrove_service::transfers::TransferWorker;
+    for readback_status in [401u16, 403u16] {
+        let f = Fixture::new().await;
+        f.dav.lock().unwrap().fail_target_propfind_after_move = Some(readback_status);
+        let journal = Arc::new(Mutex::new(
+            UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+        ));
+        let req = f.request(false);
+        let id = journal
+            .lock()
+            .unwrap()
+            .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+            .unwrap()
+            .id;
+        let worker = TransferWorker::new(
+            journal.clone(),
+            f.provider(),
+            f.vault.clone(),
+            CancellationToken::new(),
+        );
+
+        let first = worker.run_once().await.unwrap().unwrap();
+        assert_ne!(first.state, UploadState::Uploaded);
+        assert_eq!(f.dav.lock().unwrap().moves, 1, "HTTP {readback_status}");
+        assert_eq!(f.dav.lock().unwrap().transfers.len(), 1);
+        // Simulate external relocation of the created file before retry so a
+        // replay would create a duplicate instead of hitting Overwrite: F.
+        let created = f
+            .dav
+            .lock()
+            .unwrap()
+            .items
+            .remove("Dest/file%20name")
+            .unwrap();
+        f.dav
+            .lock()
+            .unwrap()
+            .items
+            .insert("Dir/moved".into(), created);
+
+        journal.lock().unwrap().request_retry(id).unwrap();
+        let second = worker.run_once().await.unwrap().unwrap();
+        assert_eq!(
+            second.state,
+            UploadState::Conflict,
+            "post-MOVE {readback_status} readback failure replayed create instead of reconciling to Conflict"
+        );
+        let dav = f.dav.lock().unwrap();
+        assert_eq!(
+            dav.transfers.len(),
+            1,
+            "post-MOVE {readback_status} started a second upload session"
+        );
+        assert_eq!(dav.puts, [1, 2, 3], "HTTP {readback_status}");
+        assert_eq!(dav.moves, 1, "HTTP {readback_status}");
+        assert!(!dav.items.contains_key("Dest/file%20name"));
     }
 }
