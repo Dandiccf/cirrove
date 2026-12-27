@@ -269,19 +269,26 @@ pub(super) async fn reauthenticate(
     })
     .await
     .context("account did not stop; close files in this mount and try again")?;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        if let Some(stored) = DesktopVault.load(&original.credential_id).await? {
-            decode(&stored, &binding)?;
-        }
-        DesktopVault
-            .save(&original.credential_id, encode(binding, &password)?)
+    // The app password is bound to the same account. The mount access
+    // mode is local and never widens the server's permissions.
+    complete_reauth(
+        desired,
+        original,
+        access,
+        &DesktopVault,
+        async |key| {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                if let Some(stored) = DesktopVault.load(&original.credential_id).await? {
+                    decode(&stored, &binding)?;
+                }
+                DesktopVault.save(key, encode(binding, &password)?).await
+            })
             .await
-    })
-    .await
-    .context("desktop keyring operation timed out")??;
-    // Nextcloud issues an app password bound to the same account. The mount
-    // access mode is enforced by Cirrove and never widens server permissions.
-    desired.complete(Some(access))?;
+            .context("desktop keyring operation timed out")?
+        },
+        Settings::save,
+    )
+    .await?;
     println!(
         "{} is signed in to Nextcloud again; access is now {access:?}.",
         original.label

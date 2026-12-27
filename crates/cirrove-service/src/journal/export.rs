@@ -347,6 +347,8 @@ impl RecoveryJournal {
         }
         Ok(Self {
             journal: UploadJournal {
+                #[cfg(test)]
+                replacement_copy_hook: None,
                 db,
                 objects: anchored.join("objects"),
                 working: anchored.join("working"),

@@ -133,6 +133,7 @@ struct Provider {
     commit_timeout_ms: AtomicU64,
     commit_delay_ms: AtomicU64,
     stream: AtomicBool,
+    stream_error: Mutex<Option<UploadError>>,
     stream_staged: AtomicBool,
     streams: AtomicU64,
 }
@@ -172,6 +173,7 @@ impl Provider {
             commit_timeout_ms: AtomicU64::new(125_000),
             commit_delay_ms: AtomicU64::new(0),
             stream: AtomicBool::new(false),
+            stream_error: Mutex::new(None),
             stream_staged: AtomicBool::new(false),
             streams: AtomicU64::new(0),
         }
@@ -437,6 +439,9 @@ impl UploadProvider for Provider {
             Some(checkpoint.expose_secret()),
             "stream started before its checkpoint was saved"
         );
+        if let Some(error) = self.stream_error.lock().unwrap().take() {
+            return Err(error);
+        }
         let mut data = Vec::new();
         file.read_to_end(&mut data).unwrap();
         assert_eq!(data.len() as u64, request.size);
@@ -3240,4 +3245,60 @@ async fn recorded_create_with_missing_checkpoint_never_restarts_into_a_second_be
         recorded_key
     );
     assert_eq!(provider.state.lock().unwrap().begins, 1);
+}
+
+#[tokio::test]
+async fn stream_create_discards_checkpoint_only_with_explicit_unsent_proof() {
+    for (error, expected) in [
+        (UploadError::Uncertain, UploadState::VerifyRequired),
+        (
+            UploadError::CreateNotSent(ProviderError::Throttled(Duration::ZERO)),
+            UploadState::Pending,
+        ),
+        (
+            UploadError::CreateNotSent(ProviderError::Permission),
+            UploadState::Failed,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (probe, provider, vault) = fixture();
+        provider.stream.store(true, Ordering::SeqCst);
+        *provider.stream_error.lock().unwrap() = Some(error);
+        let j = journal(&temp.path().join("journal"), &probe);
+        let id = enqueue(&j, "stream.bin");
+        let worker = TransferWorker::new(
+            j.clone(),
+            provider.clone(),
+            vault.clone(),
+            CancellationToken::new(),
+        );
+        let result = worker
+            .run_once()
+            .await
+            .expect("stream checkpoint must settle")
+            .unwrap();
+        assert_eq!(result.state, expected);
+        let record = j.lock().unwrap().get(id).unwrap();
+        assert_eq!(record.state, expected);
+        assert_eq!(record.transferred_bytes, 0);
+        if expected == UploadState::VerifyRequired {
+            assert_eq!(record.session_key, Some(id));
+            assert_eq!(vault.values.lock().unwrap().len(), 1);
+            continue;
+        }
+        assert!(record.session_key.is_none());
+        assert!(vault.values.lock().unwrap().is_empty());
+        if expected == UploadState::Pending {
+            assert!(record.retry_at > 0);
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        } else {
+            j.lock().unwrap().request_retry(id).unwrap();
+        }
+        assert_eq!(
+            worker.run_once().await.unwrap().unwrap().state,
+            UploadState::Uploaded
+        );
+        assert_eq!(provider.streams.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.state.lock().unwrap().reconciliations, 0);
+    }
 }

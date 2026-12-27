@@ -553,6 +553,7 @@ struct DesiredState {
     // The original mode used by rollback if a failed durable commit renamed
     // settings before its final directory sync failed.
     access: Option<AccessMode>,
+    credential_id: Option<String>,
     completed: bool,
 }
 impl DesiredState {
@@ -565,13 +566,14 @@ impl DesiredState {
         requested: Option<AccessMode>,
         persist: impl FnOnce(&Settings, &Path) -> Result<()>,
     ) -> Result<()> {
-        self.restore_with(requested, persist)?;
+        self.restore_with(requested, None, persist)?;
         self.completed = true;
         Ok(())
     }
     fn restore_with(
         &self,
         access: Option<AccessMode>,
+        credential_id: Option<&str>,
         persist: impl FnOnce(&Settings, &Path) -> Result<()>,
     ) -> Result<()> {
         let _lock = config_lock(&self.state)?;
@@ -582,18 +584,60 @@ impl DesiredState {
             .find(|a| a.id == self.id)
             .context("account removed during sign-in")?;
         settle(account, self.enabled, access);
+        if let Some(key) = credential_id {
+            account.credential_id = key.to_owned();
+        }
         persist(&settings, &self.state)?;
         // Only after settings are durable; otherwise restart still needs this wish.
         let _ = std::fs::remove_file(restore_marker(&self.state, &self.id));
         Ok(())
     }
 }
+
+/// Independent keyring entries let a settings rename switch the grant and
+/// its mode together. The original stays usable until that rename is durable.
+async fn complete_reauth(
+    mut desired: DesiredState,
+    original: &Account,
+    requested: AccessMode,
+    vault: &dyn CredentialVault,
+    save: impl AsyncFnOnce(&str) -> Result<()>,
+    persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+) -> Result<()> {
+    let next = uuid::Uuid::new_v4().to_string();
+    let result = save(&next)
+        .await
+        .and_then(|()| desired.restore_with(Some(requested), Some(&next), persist));
+    let state = desired.state.clone();
+    desired.completed = result.is_ok();
+    // A directory sync can fail after rename. Roll back both fields before
+    // removing anything, and preserve both keys if publication is uncertain.
+    drop(desired);
+    let obsolete = if result.is_ok() {
+        &original.credential_id
+    } else {
+        &next
+    };
+    if Settings::load(&state).is_ok_and(|settings| {
+        !settings
+            .accounts
+            .iter()
+            .any(|a| a.credential_id == *obsolete)
+    }) {
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(obsolete)).await;
+    }
+    result
+}
+
 impl Drop for DesiredState {
     fn drop(&mut self) {
         if self.completed {
             return;
         }
-        if let Err(error) = self.restore_with(self.access, Settings::save) {
+        if let Err(error) =
+            self.restore_with(self.access, self.credential_id.as_deref(), Settings::save)
+        {
             tracing::error!(
                 %error,
                 account = %self.id,
@@ -739,17 +783,20 @@ pub async fn reauthenticate(
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
         }
-        save_credentials(&DesktopVault, &original.credential_id, &credentials).await?;
-        Ok(())
+        complete_reauth(
+            desired,
+            &original,
+            requested,
+            &DesktopVault,
+            async |key| save_credentials(&DesktopVault, key, &credentials).await,
+            Settings::save,
+        )
+        .await
     }
     .await;
-    if result.is_ok() {
-        desired.complete(Some(requested))?;
-        println!("{label} is signed in again; permission is now {requested:?}.");
-    } else {
-        drop(desired);
-    }
-    result
+    result?;
+    println!("{label} is signed in again; permission is now {requested:?}.");
+    Ok(())
 }
 
 /// Native reauthentication intent captured before password/2FA entry.
@@ -840,6 +887,9 @@ impl PendingICloudReauthentication {
             })
             .await
             .context("account did not stop; close files in this mount and try again")?;
+            // The account has one sealed session file whose authenticated
+            // binding includes this key ID. Rotating only the keyring entry
+            // would invalidate the file, and removing it would delete the session.
             SealedSessionVault::new(&state, &original.id)?
                 .save(&original.credential_id, snapshot)
                 .await
@@ -902,6 +952,7 @@ fn suspend_validated_account(state: &Path, original: &Account) -> Result<(File, 
         id: original.id.clone(),
         enabled,
         access: Some(original.access),
+        credential_id: Some(original.credential_id.clone()),
         completed: false,
     };
     account.enabled = false;
@@ -3454,6 +3505,7 @@ mod tests {
             id,
             enabled: true,
             access: None,
+            credential_id: None,
             completed: false,
         });
 
@@ -3489,6 +3541,7 @@ mod tests {
                 id: original.id.clone(),
                 enabled: true,
                 access: Some(original.access),
+                credential_id: None,
                 completed: false,
             };
             let result =
@@ -3538,6 +3591,7 @@ mod tests {
                     id: original.id.clone(),
                     enabled,
                     access: Some(mode),
+                    credential_id: None,
                     completed: false,
                 }
                 .complete_with(None, |candidate, location| {
@@ -3784,6 +3838,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[derive(Default)]
+    struct ReauthVault(std::sync::Mutex<std::collections::HashMap<String, SecretString>>);
+    #[async_trait::async_trait]
+    impl CredentialVault for ReauthVault {
+        async fn load(&self, key: &str) -> Result<Option<SecretString>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        async fn save(&self, key: &str, value: SecretString) -> Result<()> {
+            self.0.lock().unwrap().insert(key.into(), value);
+            Ok(())
+        }
+        async fn remove(&self, key: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    async fn check_reauth_switch(had: AccessMode, requested: AccessMode) {
+        use secrecy::ExposeSecret;
+        for fail in [Some(false), Some(true), None] {
+            let temp = tempfile::tempdir().unwrap();
+            let state = temp.path().join("state");
+            private_dir(&state).unwrap();
+            let mut original = fixture_account(had);
+            original.enabled = true;
+            Settings {
+                version: 2,
+                accounts: vec![original.clone()],
+            }
+            .save(&state)
+            .unwrap();
+            let vault = ReauthVault::default();
+            vault
+                .save(&original.credential_id, SecretString::from("old"))
+                .await
+                .unwrap();
+            let (_operation, desired) = suspend_validated_account(&state, &original).unwrap();
+            let result = complete_reauth(
+                desired,
+                &original,
+                requested,
+                &vault,
+                async |key| vault.save(key, SecretString::from("new")).await,
+                |candidate, location| {
+                    assert_eq!(candidate.accounts[0].access, requested);
+                    if fail != Some(false) {
+                        candidate.save(location)?;
+                    }
+                    if fail.is_some() {
+                        bail!("injected settings persistence failure");
+                    }
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(result.is_err(), fail.is_some());
+            let account = Settings::load(&state).unwrap().accounts.remove(0);
+            assert!(account.enabled);
+            let restored = vault.load(&account.credential_id).await.unwrap().unwrap();
+            if fail.is_some() {
+                assert_eq!(account.access, had);
+                assert_eq!(account.credential_id, original.credential_id);
+                assert!(
+                    restored.expose_secret() == "old",
+                    "settings rollback left the original credential overwritten"
+                );
+            } else {
+                assert_eq!(account.access, requested);
+                assert_ne!(account.credential_id, original.credential_id);
+                assert!(restored.expose_secret() == "new");
+            }
+            assert_eq!(vault.0.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn reauth_switch_upgrade_keeps_access_and_credential_together() {
+        check_reauth_switch(AccessMode::ReadOnly, AccessMode::ReadWrite).await;
+    }
+
+    #[tokio::test]
+    async fn reauth_switch_downgrade_keeps_access_and_credential_together() {
+        check_reauth_switch(AccessMode::ReadWrite, AccessMode::ReadOnly).await;
     }
 
     #[derive(Default)]

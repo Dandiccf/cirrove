@@ -1410,19 +1410,12 @@ async fn partial_pin_denied_mid_file_keeps_only_the_completed_block() {
     let engine = Engine::new(account.clone(), provider.clone(), state.clone())
         .await
         .unwrap();
-    engine
-        .pin(
-            drive.clone(),
-            node.id.clone(),
-            false,
-            stored_bytes(node.size),
-        )
+    let id = engine
+        .apply_pin_resolved(&crate::PinRequest::default(), drive.clone(), node.clone())
         .await
         .unwrap()
-        .expect("fits");
-    let id = engine
-        .keep_offline_job(&drive, &node, vec![node.clone()], Arc::new(()), node.size)
-        .await;
+        .job
+        .unwrap();
     let job = engine.jobs.wait(&id).await.unwrap();
     assert_eq!(job.state, crate::jobs::JobState::Failed);
     assert_eq!((job.files_done, job.bytes_done), (0, first));
@@ -1772,5 +1765,31 @@ async fn pin_job_identity_includes_drive_and_allows_overlapping_children() {
         pins.iter()
             .all(|p| p.resident == p.reserved && p.reserved > 0)
     );
+    engine.stop().await;
+}
+
+#[tokio::test]
+async fn accepted_stop_after_download_releases_pin_before_ending_job() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let provider = Arc::new(OneFile::default());
+    let engine = Engine::new(account, provider.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let node = OneFile::node(4096);
+    engine
+        .jobs
+        .stop_after_download
+        .store(true, Ordering::SeqCst);
+    let reply = engine
+        .apply_pin_resolved(&crate::PinRequest::default(), scope(), node)
+        .await
+        .unwrap();
+    let job = engine.jobs.wait(&reply.job.unwrap()).await;
+    assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(job.map(|j| j.state), Some(crate::jobs::JobState::Stopped));
+    assert_eq!(engine.pin_budget().await.unwrap().reserved_bytes, 0);
+    assert!(engine.pin_status().await.unwrap().is_empty());
     engine.stop().await;
 }

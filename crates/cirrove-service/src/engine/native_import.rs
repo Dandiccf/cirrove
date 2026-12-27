@@ -11,13 +11,13 @@ impl Engine {
         manager: Arc<crate::manager::Manager>,
         input: crate::native_import::NativeImportInput,
     ) -> Result<Job> {
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::ImportNativePackage,
             input.name.clone(),
             1,
             0,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())
@@ -45,13 +45,13 @@ impl Engine {
         let cirrove_core::upload::UploadIntent::Create { name, .. } = &queued.intent else {
             anyhow::bail!("native import watch requires a saved create operation");
         };
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::ImportNativePackage,
             name.clone(),
             1,
             queued.size,
             &self.cancel,
-        );
+        )?;
         handle.native_import_queued(queued.id, queued.size);
         let initial = self
             .jobs

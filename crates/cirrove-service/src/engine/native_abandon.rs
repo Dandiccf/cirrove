@@ -11,13 +11,13 @@ impl Engine {
         control: WriteControl,
         input: NativeAbandonRequest,
     ) -> Result<Job> {
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::AbandonNativeStage,
             "Retain staged document and saved recovery".into(),
             1,
             0,
             &self.cancel,
-        );
+        )?;
         handle.native_abandon_started(&input.expected_account_id, input.operation);
         let initial = self
             .jobs

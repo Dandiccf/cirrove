@@ -80,13 +80,15 @@ mod tests {
     #[test]
     fn native_trash_job_retains_queued_identity_on_failure_and_refuses_rebinding() {
         let jobs = Arc::new(Jobs::default());
-        let handle = jobs.start(
-            JobKind::TrashNativeDocument,
-            "Own.pages".into(),
-            1,
-            0,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::TrashNativeDocument,
+                "Own.pages".into(),
+                1,
+                0,
+                &CancellationToken::new(),
+            )
+            .expect("register unfenced job");
         let id = handle.id().to_owned();
         let op = uuid::Uuid::new_v4();
         handle.native_trash_queued("account", op);
@@ -106,13 +108,15 @@ mod tests {
     fn native_trash_job_requires_matched_account_operation_and_honors_accepted_stop() {
         for arm in 0..4 {
             let jobs = Arc::new(Jobs::default());
-            let handle = jobs.start(
-                JobKind::TrashNativeDocument,
-                "Own.pages".into(),
-                1,
-                0,
-                &CancellationToken::new(),
-            );
+            let handle = jobs
+                .try_start(
+                    JobKind::TrashNativeDocument,
+                    "Own.pages".into(),
+                    1,
+                    0,
+                    &CancellationToken::new(),
+                )
+                .expect("register unfenced job");
             let id = handle.id().to_owned();
             let op = uuid::Uuid::new_v4();
             handle.native_trash_queued("account", op);

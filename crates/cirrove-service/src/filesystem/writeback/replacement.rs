@@ -68,20 +68,26 @@ impl Writeback {
             src = j.namespace_object(src.id).map_err(error)?;
             dst = j.namespace_object(dst.id).map_err(error)?;
             Self::publish_locked(&j, &writer.projection)?;
-            let mut p = writer.projection.lock().map_err(|_| Errno::EIO)?;
-            let needs_readers = src.working_file.is_none()
-                || [&src, &dst].into_iter().any(|object| {
-                    let users = p
-                        .streams
-                        .get(&key(&object.scope, &object.node.id))
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Weak::upgrade);
-                    users
-                        .into_iter()
-                        .any(|user| object.working_file.is_none() || !user.remote_reads.is_empty())
-                });
-            j.replace_namespace_file(src.id, src.revision, dst.id, dst.revision, needs_readers)
+            let (_, mut p) = j
+                .replace_namespace_file_with(src.id, src.revision, dst.id, dst.revision, || {
+                    let p = writer
+                        .projection
+                        .lock()
+                        .map_err(|_| JournalError::Storage)?;
+                    let needs_readers = src.working_file.is_none()
+                        || [&src, &dst].into_iter().any(|object| {
+                            let users = p
+                                .streams
+                                .get(&key(&object.scope, &object.node.id))
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Weak::upgrade);
+                            users.into_iter().any(|user| {
+                                object.working_file.is_none() || !user.remote_reads.is_empty()
+                            })
+                        });
+                    Ok((needs_readers, p))
+                })
                 .map_err(error)?;
             p.catch_up(&j)?;
             let node = p.objects.get(&src.id).ok_or(Errno::EIO)?.node.clone();

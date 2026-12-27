@@ -2737,6 +2737,178 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restart_fence_counts_admitted_opens_before_handle_publication() {
+        let f = Fixture::new(false).await;
+        let fs = crate::filesystem::CloudFs::new(f.engine.clone()).unwrap();
+        let lease = Duration::from_secs(30);
+        let file = fs.inner.admit_open().unwrap();
+        let directory = fs.inner.admit_open().unwrap();
+        assert_eq!(
+            fs.inner.try_quiesce_for_restart(lease),
+            Some(false),
+            "in-flight open was missed"
+        );
+        drop(file);
+        assert_eq!(fs.inner.try_quiesce_for_restart(lease), Some(false));
+        drop(directory);
+        let pending = fs.inner.pending.try_acquire().unwrap();
+        assert_eq!(fs.inner.try_quiesce_for_restart(lease), Some(false));
+        drop(pending);
+        assert_eq!(fs.inner.try_quiesce_for_restart(lease), Some(true));
+        assert_eq!(fs.inner.admit_open().err(), Some(Errno::EBUSY));
+        fs.inner.clear_restart_fence();
+        assert!(fs.inner.admit_open().is_ok());
+    }
+
+    #[tokio::test]
+    async fn restart_fence_refuses_pin_admission_until_cleared_or_expired() {
+        let f = Fixture::new(false).await;
+        let fs = crate::filesystem::CloudFs::new(f.engine.clone()).unwrap();
+        *f.engine.mounted.lock().unwrap() = Arc::downgrade(&fs.inner);
+        let manager = crate::manager::Manager::with_test_mount(f.engine.clone(), None).await;
+        let lease = Duration::from_secs(30);
+        let start = || {
+            f.engine.jobs.try_start(
+                crate::jobs::JobKind::KeepOffline,
+                "file.txt".into(),
+                1,
+                3,
+                &f.engine.cancel,
+            )
+        };
+        assert!(manager.quiesce_for_restart(lease).await.quiesced);
+        assert!(
+            start().is_err_and(|e| e.to_string().contains("restart")),
+            "fenced registry admitted a new job"
+        );
+        let reply = f
+            .engine
+            .apply_pin_resolved(
+                &crate::PinRequest::default(),
+                f.working.scope.clone(),
+                f.working.node.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            reply
+                .refusal
+                .as_deref()
+                .is_some_and(|s| s.contains("restart"))
+        );
+        assert_eq!(f.engine.pin_budget().await.unwrap().reserved_bytes, 0);
+        manager.unquiesce_for_restart().await;
+        let running = start().unwrap();
+        assert!(!manager.quiesce_for_restart(lease).await.quiesced);
+        assert!(!fs.inner.is_restart_fenced());
+        drop(running);
+        assert!(manager.quiesce_for_restart(Duration::ZERO).await.quiesced);
+        drop(start().unwrap());
+        manager
+            .status
+            .write()
+            .await
+            .push(crate::manager::AccountStatus {
+                enabled: true,
+                account_id: "missing".into(),
+                ..Default::default()
+            });
+        assert!(!manager.quiesce_for_restart(lease).await.quiesced);
+        assert!(!fs.inner.is_restart_fenced());
+        drop(start().unwrap());
+    }
+
+    #[tokio::test]
+    async fn preserve_unlinked_reaches_ready_replacement_after_two_blocked_batches() {
+        let f = Fixture::new(false).await;
+        let ready = {
+            let mut j = f.journal.lock().unwrap();
+            let scope = f.working.scope.clone();
+            let node = |name: String| Node {
+                id: name.clone(),
+                name,
+                size: 0,
+                ..f.provider.node.clone()
+            };
+            for i in 0..32 {
+                let src = j
+                    .observe_namespace_file(scope.clone(), node(format!("source{i}")))
+                    .unwrap();
+                let dst = j
+                    .observe_namespace_file(scope.clone(), node(format!("victim{i}")))
+                    .unwrap();
+                j.replace_namespace_file(src.id, src.revision, dst.id, dst.revision, true)
+                    .unwrap();
+            }
+            let src = j
+                .namespace_by_local(&scope, &f.working.node.id)
+                .unwrap()
+                .unwrap();
+            let dst = j
+                .observe_namespace_file(scope, node("last".into()))
+                .unwrap();
+            j.replace_namespace_file(src.id, src.revision, dst.id, dst.revision, true)
+                .unwrap()
+        };
+        assert!(!ready.local_ready);
+        for _ in 0..3 {
+            if f.writer.preserve_unlinked(&f.engine).await.unwrap() {
+                break;
+            }
+        }
+        assert!(
+            f.journal
+                .lock()
+                .unwrap()
+                .replacement(ready.id)
+                .unwrap()
+                .local_ready,
+            "ready replacement 33 was starved by two blocked batches"
+        );
+    }
+
+    #[tokio::test]
+    async fn replacement_copy_leaves_projection_available_and_cleans_failed_staging() {
+        for fail in [false, true] {
+            let f = Fixture::new(false).await;
+            let fs = crate::filesystem::CloudFs::new(f.engine.clone()).unwrap();
+            let observed = Arc::new(AtomicBool::new(false));
+            let probe = observed.clone();
+            let writer = Arc::downgrade(&f.writer);
+            let source = f.working.node.clone();
+            let scope = f.working.scope.clone();
+            let victim = Node {
+                id: "target".into(),
+                name: "target.txt".into(),
+                ..source.clone()
+            };
+            let before = {
+                let mut j = f.journal.lock().unwrap();
+                j.observe_namespace_file(scope.clone(), victim.clone())
+                    .unwrap();
+                j.replacement_copy_hook = Some(Box::new(move || {
+                    let writer = writer.upgrade().unwrap();
+                    probe.store(writer.projection.try_lock().is_ok(), Ordering::SeqCst);
+                }));
+                j.retained_bytes().unwrap()
+            };
+            if fail {
+                rusqlite::Connection::open(f._temp.path().join("journal/uploads.db")).unwrap()
+                    .execute_batch("CREATE TRIGGER reject_replace BEFORE INSERT ON file_replacements BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+            }
+            let result = f.writer.replace(&fs.inner, scope, source, victim).await;
+            assert_eq!(result.is_err(), fail);
+            assert!(
+                observed.load(Ordering::SeqCst),
+                "projection was locked during replacement snapshot copy"
+            );
+            if fail {
+                assert_eq!(f.journal.lock().unwrap().retained_bytes().unwrap(), before);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn preserve_unlinked_wraps_around_same_pass_after_replacement_source_prepares() {
         let f = Fixture::new(false).await;
         let scope = f.engine.scope("drive");

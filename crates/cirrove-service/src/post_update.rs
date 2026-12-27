@@ -299,13 +299,14 @@ pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
         Path::new("/proc"),
     )
     .await
+    .0
 }
 
 async fn inspect_live_blockers_with(
     socket: &Path,
     mountinfo_path: &Path,
     proc_root: &Path,
-) -> RestartBlockers {
+) -> (RestartBlockers, bool) {
     let mut blockers = RestartBlockers::default();
     let mut mounts = BTreeSet::new();
     match tokio::fs::read(mountinfo_path)
@@ -316,13 +317,20 @@ async fn inspect_live_blockers_with(
         Ok(paths) => mounts.extend(paths),
         Err(_) => blockers.inspection_incomplete = true,
     }
-    let supports_quiesce = crate::capabilities(socket).await.is_ok_and(|c| {
-        c.capabilities
-            .get("quiesce-for-restart")
-            .copied()
-            .unwrap_or(0)
-            >= 1
-    });
+    let supports_quiesce = match crate::capabilities(socket).await {
+        Ok(reply) => {
+            reply
+                .capabilities
+                .get("quiesce-for-restart")
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        }
+        Err(_) => {
+            blockers.inspection_incomplete = true;
+            false
+        }
+    };
     match crate::status(socket).await {
         Ok(status) if status.protocol_version == crate::STATUS_PROTOCOL_VERSION => {
             if !supports_quiesce {
@@ -376,7 +384,60 @@ async fn inspect_live_blockers_with(
             _ => blockers.inspection_incomplete = true,
         }
     }
-    blockers
+    (blockers, supports_quiesce)
+}
+
+async fn fence_idle_mounts(socket: &Path, mountinfo: &Path, proc_root: &Path) -> Result<()> {
+    // Charge both the RPC and the scan against the earliest possible start
+    // of the daemon's lease, including when talking to an older daemon.
+    let started = Instant::now();
+    let reply = crate::quiesce_for_restart(socket)
+        .await
+        .context("failed to fence idle Cirrove mounts before restart")?;
+    ensure!(
+        reply.quiesced,
+        "cannot confirm idle drives ({})",
+        reply
+            .refusal
+            .as_deref()
+            .unwrap_or("files or transfers became active")
+    );
+    let lease = Duration::from_millis(reply.lease_ms.unwrap_or(10_000));
+    let mut mounts: BTreeSet<PathBuf> = reply.mounts.into_iter().collect();
+    mounts.extend(fuse_cirrove_mounts_from_mountinfo(
+        &tokio::fs::read(mountinfo).await?,
+    )?);
+    if !mounts.is_empty() {
+        let paths = mounts.iter().cloned().collect::<Vec<_>>();
+        let proc_dir = proc_root.to_path_buf();
+        let users = tokio::task::spawn_blocking(move || {
+            inspect_proc_mount_users(&proc_dir, &paths, &HashSet::from([std::process::id()]))
+        })
+        .await??;
+        ensure!(
+            users.is_empty(),
+            "open files or folders on Cirrove drives ({}), close them before restarting",
+            users.join(", ")
+        );
+    }
+    ensure!(
+        started.elapsed() < lease,
+        "restart fence expired during mount inspection"
+    );
+    let renewal = Instant::now();
+    let renewed = crate::quiesce_for_restart(socket)
+        .await
+        .context("failed to renew restart fence")?;
+    ensure!(
+        renewed.quiesced && renewed.mounts.iter().all(|path| mounts.contains(path)),
+        "drives changed or became active during restart inspection"
+    );
+    ensure!(
+        started.elapsed() < lease
+            && renewal.elapsed() < Duration::from_millis(renewed.lease_ms.unwrap_or(10_000)),
+        "restart fence expired during renewal"
+    );
+    Ok(())
 }
 
 /// Recheck after daemon-reload and is-active, immediately before restarting.
@@ -444,73 +505,23 @@ async fn restart_with(
         return Ok(false);
     }
 
-    let mut fenced_for_restart = false;
-    if automatic {
+    let fenced_for_restart = if automatic {
+        let (blockers, supports_quiesce) =
+            inspect_live_blockers_with(socket, mountinfo_path, proc_root).await;
         ensure!(
-            inspect_live_blockers_with(socket, mountinfo_path, proc_root)
-                .await
-                .is_idle(),
+            blockers.is_idle(),
             "cannot confirm idle drives, close files and restart Cirrove manually"
         );
-        let supports_quiesce = crate::capabilities(socket).await.is_ok_and(|c| {
-            c.capabilities
-                .get("quiesce-for-restart")
-                .copied()
-                .unwrap_or(0)
-                >= 1
-        });
-        if supports_quiesce {
-            let reply = crate::quiesce_for_restart(socket)
-                .await
-                .context("failed to fence idle Cirrove mounts before restart")?;
-            if !reply.quiesced {
-                let reason = reply
-                    .refusal
-                    .unwrap_or_else(|| "files or transfers became active".into());
-                bail!(
-                    "cannot confirm idle drives ({reason}), close files and restart Cirrove manually"
-                );
-            }
-            fenced_for_restart = true;
-            let mut mounts: BTreeSet<PathBuf> = reply.mounts.into_iter().collect();
-            match tokio::fs::read(mountinfo_path)
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|bytes| fuse_cirrove_mounts_from_mountinfo(&bytes))
-            {
-                Ok(paths) => mounts.extend(paths),
-                Err(error) => {
-                    let _ = crate::unquiesce_for_restart(socket).await;
-                    return Err(
-                        error.context("failed to verify mounted filesystems before restart")
-                    );
-                }
-            }
-            if !mounts.is_empty() {
-                let mounts_vec: Vec<PathBuf> = mounts.into_iter().collect();
-                let ignore = HashSet::from([std::process::id()]);
-                let proc_dir = proc_root.to_path_buf();
-                let users = tokio::task::spawn_blocking(move || {
-                    inspect_proc_mount_users(&proc_dir, &mounts_vec, &ignore)
-                })
-                .await;
-                match users {
-                    Ok(Ok(users)) if users.is_empty() => {}
-                    Ok(Ok(users)) => {
-                        let _ = crate::unquiesce_for_restart(socket).await;
-                        bail!(
-                            "open files or folders on Cirrove drives ({}), close them before restarting",
-                            users.join(", ")
-                        );
-                    }
-                    _ => {
-                        let _ = crate::unquiesce_for_restart(socket).await;
-                        bail!("cannot verify open mount handles before restart");
-                    }
-                }
-            }
+        if supports_quiesce
+            && let Err(error) = fence_idle_mounts(socket, mountinfo_path, proc_root).await
+        {
+            let _ = crate::unquiesce_for_restart(socket).await;
+            return Err(error);
         }
-    }
+        supports_quiesce
+    } else {
+        false
+    };
     let restart = Command::new(systemctl)
         .args(["--user", "restart", "cirroved.service"])
         .output()
@@ -868,7 +879,7 @@ mod tests {
                 }
             });
 
-            let blockers = inspect_live_blockers_with(&socket, &mountinfo, &proc_root).await;
+            let (blockers, _) = inspect_live_blockers_with(&socket, &mountinfo, &proc_root).await;
             if !supports_quiesce {
                 assert!(
                     !blockers.is_idle() && blockers.mounted,
@@ -913,5 +924,104 @@ mod tests {
             }
             server.abort();
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum FenceFault {
+        LostExchange,
+        BusyRenewal,
+        Expired,
+    }
+
+    async fn assert_restart_refused(fault: FenceFault) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("control.sock");
+        let script = temp.path().join("fake-systemctl");
+        let log = temp.path().join("calls");
+        let mountinfo = temp.path().join("mountinfo");
+        let mount = temp.path().join("idle");
+        std::fs::write(
+            &mountinfo,
+            format!(
+                "1 0 0:1 / {} rw - fuse.cirrove cirrove rw\n",
+                mount.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let released = temp.path().join("released");
+        let marker = released.clone();
+        let server = tokio::spawn(async move {
+            let mut inspected = false;
+            let mut fenced = false;
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let reply = match line.trim() {
+                    "capabilities" | "quiesce-for-restart"
+                        if inspected && fault == FenceFault::LostExchange =>
+                    {
+                        continue;
+                    }
+                    "capabilities" => serde_json::json!({"capabilities":{"quiesce-for-restart":1}}),
+                    "quiesce-for-restart" => {
+                        let busy = fenced && fault == FenceFault::BusyRenewal;
+                        fenced = true;
+                        serde_json::json!({"quiesced":!busy,"mounts":[mount],"lease_ms":if fault == FenceFault::Expired {0} else {30_000}})
+                    }
+                    "unquiesce-for-restart" => {
+                        std::fs::write(&marker, b"").unwrap();
+                        serde_json::json!({"quiesced":false})
+                    }
+                    _ => {
+                        inspected = true;
+                        serde_json::json!({
+                            "protocol_version":crate::STATUS_PROTOCOL_VERSION, "version":"fixture", "milestone":"fixture",
+                            "indexed_feeds":0, "indexed_items":0, "active_mounts":1, "restart_required":false,
+                            "accounts":[crate::manager::AccountStatus { enabled:true, mounted:true,
+                                mount_path:mount.clone(),activity:Some(Default::default()), ..Default::default() }]
+                        })
+                    }
+                };
+                reader
+                    .get_mut()
+                    .write_all(&serde_json::to_vec(&reply).unwrap())
+                    .await
+                    .unwrap();
+            }
+        });
+        let result = restart_with(&script, &socket, true, &mountinfo, temp.path()).await;
+        server.abort();
+        let calls = std::fs::read_to_string(log).unwrap();
+        assert!(
+            !calls.contains("--user restart cirroved.service"),
+            "automatic restart bypassed the quiescence fence"
+        );
+        assert!(result.is_err());
+        assert!(released.exists(), "failed fence must be released");
+    }
+
+    #[tokio::test]
+    async fn restart_fence_lost_exchange_after_mounted_inspection() {
+        assert_restart_refused(FenceFault::LostExchange).await;
+    }
+
+    #[tokio::test]
+    async fn restart_fence_busy_after_proc_scan() {
+        assert_restart_refused(FenceFault::BusyRenewal).await;
+    }
+
+    #[tokio::test]
+    async fn restart_fence_expired_during_inspection() {
+        assert_restart_refused(FenceFault::Expired).await;
     }
 }

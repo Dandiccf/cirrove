@@ -231,6 +231,9 @@ pub struct StopJobReply {
 /// fence new FUSE opens/mutations for a short restart lease window.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct QuiesceRestartReply {
+    /// Older daemons grant a fixed ten-second lease.
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
     #[serde(default)]
     pub quiesced: bool,
     #[serde(default)]
@@ -2021,8 +2024,9 @@ pub async fn serve_managed(
                         }
                         if verb=="quiesce-for-restart" {
                             let reply = match &manager {
-                                Some(m) => m.quiesce_for_restart(Duration::from_secs(10)).await,
+                                Some(m) => m.quiesce_for_restart(Duration::from_secs(30)).await,
                                 None => QuiesceRestartReply {
+                                    lease_ms: Some(30_000),
                                     quiesced: true,
                                     mounts: Vec::new(),
                                     refusal: None,
@@ -2037,6 +2041,7 @@ pub async fn serve_managed(
                             return write_reply(
                                 &mut stream,
                                 &QuiesceRestartReply {
+                                    lease_ms: None,
                                     quiesced: false,
                                     mounts: Vec::new(),
                                     refusal: None,
