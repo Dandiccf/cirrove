@@ -6490,6 +6490,7 @@ fn post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_ope
         mount_users: vec!["nvim".into()],
         active_uploads: 0,
         active_jobs: 0,
+        ..Default::default()
     }));
     let restart_calls = Arc::new(AtomicUsize::new(0));
 

@@ -308,10 +308,6 @@ impl Writeback {
                 .await?;
             return self.publish(record).await;
         }
-        let permit = tokio::select! { biased;
-            _=token.cancelled()=>return Err(Errno::ENODEV),
-            p=tokio::time::timeout_at(deadline,self.sealing.permit())=>p.map_err(|_|Errno::ETIMEDOUT)??,
-        };
         let binding = provider_call(
             deadline,
             &token,
@@ -347,6 +343,10 @@ impl Writeback {
         )
         .await
         .map_err(|_| Errno::ETIMEDOUT)??;
+        let permit = tokio::select! { biased;
+            _=token.cancelled()=>return Err(Errno::ENODEV),
+            p=tokio::time::timeout_at(deadline,self.sealing.permit())=>p.map_err(|_|Errno::ETIMEDOUT)??,
+        };
         let check = selected.clone();
         let reserve_token = token.clone();
         let (mut hydration, mut permit) = self

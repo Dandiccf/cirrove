@@ -127,6 +127,7 @@ impl WriteWorkers {
             .keep_both_plans(limit)
             .await
             .unwrap_or_default()
+            .0
             .into_iter()
             .map(|(_, row)| row)
             .collect()
@@ -135,7 +136,7 @@ impl WriteWorkers {
         &self,
         plans: Vec<(uuid::Uuid, String, String)>,
     ) -> std::io::Result<u64> {
-        self.control.keep_both(plans).await
+        self.control.keep_both(plans, None).await
     }
     pub(crate) async fn recent_local(&self, limit: usize) -> Vec<crate::recent::LocalChange> {
         self.control

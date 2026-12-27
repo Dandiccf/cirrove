@@ -187,7 +187,7 @@ struct OpenDirectory {
     snapshot: directories::Snapshot,
     _route: [View; 2],
 }
-struct Inner {
+pub(crate) struct Inner {
     engine: Arc<Engine>,
     writeback: Option<Arc<writeback::Writeback>>,
     edits: lifecycle::EditAdmission,
@@ -594,6 +594,12 @@ impl CloudFs {
             &format!("cirrove:{}", inner.engine.account.id),
             inner.cancel.clone(),
         )?;
+        *inner
+            .engine
+            .mounted
+            .lock()
+            .map_err(|_| std::io::Error::other("mount tracking unavailable"))? =
+            Arc::downgrade(&inner);
         let fs = CloudFs { inner };
         fs.start_invalidations(notifier);
         fs.start_view_reclamation();
@@ -601,6 +607,18 @@ impl CloudFs {
     }
 }
 impl Inner {
+    pub(crate) fn activity(&self) -> Option<crate::manager::MountActivity> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let mut activity = match &self.writeback {
+            Some(writer) => writer.activity()?,
+            None => crate::manager::MountActivity::default(),
+        };
+        activity.open_file_handles = self.files.lock().ok()?.len() as u64;
+        Some(activity)
+    }
+
     /// Take the kernel's reference on a view, and wake the ceiling if this is
     /// the reference that put the mount over it.
     ///
@@ -1350,6 +1368,11 @@ impl Filesystem for CloudFs {
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }
+                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
+                    && parent.id.as_ref() != cirrove_dropbox::ROOT_ID
+                {
+                    return Err(Errno::EOPNOTSUPP);
+                }
                 if inner
                     .children(&parent)
                     .await
@@ -1464,10 +1487,14 @@ impl Filesystem for CloudFs {
                     inner.refuse_within_package(&parent)?;
                     inner.capture_ancestors(&parent).await?;
                     let check = writer.admit_creation(&inner, &parent).await?;
-                    writer
+                    let record = writer
                         .create(parent.scope.as_ref().clone(), node, check)
                         .await
-                        .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?
+                        .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?;
+                    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+                        writer.seal(record.id).await?;
+                    }
+                    record
                 };
                 let lease = writer
                     .lease(&parent.scope, &record.node.id, &inner.cancel)
@@ -1587,6 +1614,13 @@ impl Filesystem for CloudFs {
                     .ok_or(Errno::ENOENT)?;
                 if !matches!(source.kind, NodeKind::File | NodeKind::Folder)
                     || source.target.is_some()
+                {
+                    return Err(Errno::EOPNOTSUPP);
+                }
+                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
+                    && parent.id == destination.id
+                    && source.name != newname
+                    && source.name.to_lowercase() == newname.to_lowercase()
                 {
                     return Err(Errno::EOPNOTSUPP);
                 }
@@ -2027,6 +2061,11 @@ impl Filesystem for CloudFs {
                 let record = inner
                     .prepare_path_edit(&view, pathname.as_ref(), Some(size))
                     .await?;
+                // A standalone truncate of ordinary bytes is already a save.
+                // A native archive is incomplete until the editor rewrites it.
+                if !record.native {
+                    writer.seal(record.id).await?;
+                }
                 Ok::<_, Errno>(inner.attr(&presented, &record.node))
             }
             .await;

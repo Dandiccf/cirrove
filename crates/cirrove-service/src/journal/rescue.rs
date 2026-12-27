@@ -4,6 +4,44 @@ use super::*;
 mod atomic;
 mod chain;
 
+impl UploadJournal {
+    /// Bind the whole preview to the effective save, including autosaves and
+    /// replacements that switched the working stream. No bytes are sealed here.
+    pub(crate) fn rescue_revision(&self, records: &[UploadRecord]) -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        let mut successor = self.db.prepare(
+            "SELECT u.body FROM write_successors s JOIN uploads u ON u.id=s.successor
+             WHERE s.predecessor=?1",
+        )?;
+        for original in records {
+            let mut latest = original.clone();
+            while let Some(body) = successor
+                .query_row([latest.id.to_string()], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                let next: UploadRecord = serde_json::from_str(&body)?;
+                if next.sequence <= latest.sequence || next.scope != original.scope {
+                    return Err(JournalError::Corrupt);
+                }
+                latest = next;
+            }
+            let working = latest
+                .working_file
+                .map(|id| self.working_file(id))
+                .transpose()?
+                .map(|w| (w.id, w.generation, w.dirty));
+            hash.update(serde_json::to_vec(&(
+                original.id,
+                original.state,
+                working,
+                latest.id,
+                &latest.sha256,
+            ))?);
+        }
+        Ok(hash.finalize().into())
+    }
+}
+
 pub(super) struct RescueCommit {
     atomic: Option<atomic::AtomicRescue>,
     chain: Option<chain::Chain>,

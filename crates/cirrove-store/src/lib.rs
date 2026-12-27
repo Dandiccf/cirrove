@@ -594,6 +594,10 @@ impl Store {
     /// Resume an interrupted refresh, or start from the completed cursor.
     /// Explicit reset stages a new baseline without clearing the visible index.
     pub fn begin(&mut self, scope: &Scope, reset: bool) -> Result<Option<Cursor>> {
+        Ok(self.begin_round(scope, reset)?.0)
+    }
+    /// The persisted reset flag distinguishes a resumed baseline from a delta.
+    pub fn begin_round(&mut self, scope: &Scope, reset: bool) -> Result<(Option<Cursor>, bool)> {
         let key = Self::key(scope)?;
         let gate = self.gate.clone();
         let _write = hold(&gate);
@@ -615,13 +619,13 @@ impl Store {
         } else {
             tx.execute("UPDATE feeds SET pending=1,next_cursor=cursor,reset=(cursor IS NULL) WHERE scope=?1 AND pending=0", [&key])?;
         }
-        let cursor = tx.query_row(
-            "SELECT next_cursor FROM feeds WHERE scope=?1",
+        let (cursor, baseline) = tx.query_row(
+            "SELECT next_cursor,reset FROM feeds WHERE scope=?1",
             [&key],
-            |r| r.get::<_, Option<String>>(0),
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
         )?;
         tx.commit()?;
-        Ok(cursor.map(Cursor))
+        Ok((cursor.map(Cursor), baseline))
     }
     /// Start a replacement baseline only when no round is pending. Retrying an
     /// interrupted scan keeps its staged rows and continuation; a completed
@@ -658,6 +662,18 @@ impl Store {
         expected: Option<&Cursor>,
         page: &ChangePage,
     ) -> Result<()> {
+        self.stage_with_recent(scope, expected, page, 0).map(|_| ())
+    }
+    /// Return the tail of a committed delta, including earlier staged pages.
+    /// For removals capture the old visible node before replacing the index.
+    pub fn stage_with_recent(
+        &mut self,
+        scope: &Scope,
+        expected: Option<&Cursor>,
+        page: &ChangePage,
+        limit: usize,
+    ) -> Result<Vec<(Change, Option<Node>)>> {
+        let mut recent = Vec::new();
         let key = Self::key(scope)?;
         // The cursor check and its following writes share a reserved writer;
         // concurrent foreground observations must not invalidate this snapshot.
@@ -693,6 +709,26 @@ impl Store {
             tx.execute("INSERT INTO staged(scope,id,body) VALUES(?1,?2,?3) ON CONFLICT(scope,id) DO UPDATE SET body=excluded.body", params![key,id,body])?;
         }
         if page.checkpoint.complete() {
+            if !reset && limit > 0 {
+                let mut query = tx.prepare(
+                    "SELECT id,body FROM staged WHERE scope=?1 ORDER BY rowid DESC LIMIT ?2",
+                )?;
+                let rows = query.query_map(
+                    params![key, i64::try_from(limit).unwrap_or(i64::MAX)],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )?;
+                for row in rows {
+                    let (id, body) = row?;
+                    recent.push(match body {
+                        Some(body) => (Change::Upsert(serde_json::from_str(&body)?), None),
+                        None => {
+                            let old = Self::node_on(&tx, scope, &id)?;
+                            (Change::Delete { id }, old)
+                        }
+                    });
+                }
+                recent.reverse();
+            }
             observations::publish_delta(&tx, &key, reset)?;
             // A delta with no relevant changes must not discard a fresher
             // foreground directory snapshot. Invalidate only touched identities
@@ -731,7 +767,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(recent)
     }
     pub fn cursor(&self, scope: &Scope) -> Result<Option<Cursor>> {
         Ok(self

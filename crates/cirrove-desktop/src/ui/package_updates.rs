@@ -55,6 +55,7 @@ pub(super) struct PostUpdateConfig {
     pub(super) auto_enabled: bool,
     pub(super) inspect_blockers: InspectBlockersHook,
     pub(super) restart_service: RestartServiceHook,
+    pub(super) restart_if_idle: RestartServiceHook,
 }
 
 impl PostUpdateConfig {
@@ -69,6 +70,12 @@ impl PostUpdateConfig {
             auto_enabled,
             inspect_blockers: Arc::new(|socket| {
                 Box::pin(async move { post_update::inspect_live_blockers(&socket).await })
+            }),
+            restart_if_idle: Arc::new(|socket| {
+                Box::pin(async move {
+                    post_update::restart_if_idle_with(Path::new("/usr/bin/systemctl"), &socket)
+                        .await
+                })
             }),
             restart_service: Arc::new(|socket| {
                 Box::pin(async move {
@@ -255,6 +262,7 @@ impl Window {
         *self.post_update.borrow_mut() = PostUpdateConfig {
             auto_enabled,
             inspect_blockers,
+            restart_if_idle: restart_service.clone(),
             restart_service,
         };
         self.auto_restart_attempted.set(false);
@@ -361,7 +369,10 @@ impl Window {
         let check = runtime.spawn(async move { (inspect)(sock).await });
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let blockers = check.await.unwrap_or_default();
+            let blockers = check.await.unwrap_or_else(|_| RestartBlockers {
+                inspection_incomplete: true,
+                ..Default::default()
+            });
             let Some(ui) = weak.upgrade().filter(|u| !u.closed.get()) else {
                 return;
             };
@@ -379,13 +390,23 @@ impl Window {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let heading = gettext("Files or transfers are currently active");
+        let heading = if blockers.inspection_incomplete || blockers.mounted {
+            gettext("Restart now")
+        } else {
+            gettext("Files or transfers are currently active")
+        };
         let body = if !blockers.mount_users.is_empty() {
             fill(
                 &gettext(
                     "Close open files or folders on your Cirrove drives before restarting ({}). Restarting now can interrupt unsaved work.",
                 ),
                 &[&blockers.app_list()],
+            )
+        } else if blockers.inspection_incomplete
+            || (blockers.mounted && blockers.active_uploads == 0 && blockers.active_jobs == 0)
+        {
+            gettext(
+                "A newer version of Cirrove is installed. Restart Cirrove when no files on your drives are open.",
             )
         } else {
             gettext(
@@ -431,7 +452,11 @@ impl Window {
         }
         self.restart_in_flight.set(true);
         self.restart_notice.set_sensitive(false);
-        let runner = self.post_update.borrow().restart_service.clone();
+        let runner = if from_auto {
+            self.post_update.borrow().restart_if_idle.clone()
+        } else {
+            self.post_update.borrow().restart_service.clone()
+        };
         let sock = socket.clone();
         let task = runtime.spawn(async move { (runner)(sock).await });
         let weak = Rc::downgrade(self);

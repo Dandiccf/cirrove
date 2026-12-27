@@ -3429,7 +3429,7 @@ impl Window {
     /// changes the cloud has not received: those are the user's, and removing
     /// the connection is the one way to lose them.
     pub fn remove(self: &Rc<Self>, id: &str) {
-        let Some(card) = self.card(id).filter(|c| !c.enabled && !c.mounted) else {
+        let Some(_) = self.card(id).filter(|c| !c.enabled && !c.mounted) else {
             return;
         };
         let Backend::Live { runtime, state, .. } = &self.backend else {
@@ -3439,11 +3439,11 @@ impl Window {
             return;
         }
         let state = state.clone();
-        let label = card.label.clone();
+        let selected = id.to_owned();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn_blocking(move || {
-            let result =
-                accounts::unsent_changes(&state, &label).map_err(|error| format!("{error:#}"));
+            let result = accounts::unsent_changes_by_id(&state, &selected)
+                .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });
         let weak = Rc::downgrade(self);
@@ -3516,11 +3516,11 @@ impl Window {
             return;
         }
         let state = state.clone();
-        let label = card.label.clone();
+        let selected = id.to_owned();
         let title = card.title.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
         runtime.spawn_blocking(move || {
-            let result = accounts::forget(&state, &label, discard_unsent)
+            let result = accounts::forget_by_id(&state, &selected, discard_unsent)
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });

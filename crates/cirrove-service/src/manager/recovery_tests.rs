@@ -1660,3 +1660,73 @@ async fn folder_access_reports_only_matching_creation_permission_failures() -> R
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn copy_preview_detects_later_working_edits_and_successors() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (engine, server) = crate::engine::onedrive_scope::engine_with_access(
+        temp.path(),
+        "recovery",
+        vec![(COPY_PARENT, 200, ADD_ONLY); 4],
+        cirrove_auth::AccessMode::ReadWrite,
+    )
+    .await;
+    let account = &engine.account;
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: engine.provider.provider_id().into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+    let mut j = UploadJournal::open(&temp.path().join("journal"), &account.id, 4096)?;
+    let file = j.create_working(
+        engine.scope("shared"),
+        cirrove_core::Node {
+            id: String::new(),
+            parent_id: Some("team-folder".into()),
+            name: "First.txt".into(),
+            kind: cirrove_core::NodeKind::File,
+            size: 0,
+            modified_unix: 0,
+            etag: None,
+            content_version: None,
+            target: None,
+            package: false,
+        },
+        true,
+        &b""[..],
+    )?;
+    j.write_working(file.id, 0, b"before")?;
+    j.seal_working(file.id)?;
+    let row = j.claim_next()?.expect("queued");
+    j.stop_attempt(
+        row.id,
+        row.attempt.expect("attempt"),
+        crate::journal::UploadState::Failed,
+    )?;
+    let journal = Arc::new(std::sync::Mutex::new(j));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    let preview = || manager.check_keep_both(&account.label, Some(&selected));
+    let before = preview().await?.revision.expect("preview");
+    journal
+        .lock()
+        .expect("journal")
+        .write_working(file.id, 0, b"edited")?;
+    let dirty = preview().await?.revision.expect("dirty preview");
+    journal.lock().expect("journal").seal_working(file.id)?;
+    let successor = preview().await?.revision.expect("successor preview");
+    assert!(
+        before != dirty && dirty != successor && before != successor,
+        "working edit reused the confirmation revision"
+    );
+    assert!(manager.confirm_keep_both(&selected, before).await.is_err());
+    journal
+        .lock()
+        .expect("journal")
+        .local_export_source(row.id)?;
+    server.await?;
+    Ok(())
+}

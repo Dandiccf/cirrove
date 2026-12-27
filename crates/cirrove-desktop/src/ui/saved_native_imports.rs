@@ -51,7 +51,7 @@ fn watch_reply_valid(
         })
 }
 fn historical_detail(row: &cirrove_service::journal::NativeImportSelection) -> String {
-    if row.completion_receipt_recorded {
+    let detail = if row.completion_receipt_recorded {
         gettext("Upload completion recorded. Check to confirm current availability.")
     } else {
         match row.state {
@@ -66,7 +66,10 @@ fn historical_detail(row: &cirrove_service::journal::NativeImportSelection) -> S
                 "This import remains saved. Checking observes its progress without submitting another copy.",
             ),
         }
-    }
+    };
+    // Parent is a provider ID, not a display path. Sequence is stable and
+    // unique within the selected account even for duplicate names.
+    format!("#{} · {detail}", row.sequence)
 }
 impl Window {
     pub fn load_saved_native_imports(self: &Rc<Self>, id: &str, after: Option<u64>) {
@@ -345,6 +348,13 @@ mod tests {
             remote_item: Some("FILE::com.apple.CloudDocs::owned".into()),
             completion_receipt_recorded: true,
         }
+    }
+    #[test]
+    fn same_name_imports_show_distinct_sequences() {
+        let first = selection();
+        let mut second = selection();
+        second.sequence += 1;
+        assert_ne!(historical_detail(&first), historical_detail(&second));
     }
     #[test]
     fn saved_import_pages_require_bounded_advancing_historical_contract() {

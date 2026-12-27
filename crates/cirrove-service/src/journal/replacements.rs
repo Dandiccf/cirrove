@@ -232,6 +232,25 @@ impl UploadJournal {
         };
         self.replacement(upload.id)
     }
+    /// Until the receipt transfers the remote binding, a visible editor
+    /// replacement may still point at an unrelated temporary cloud item.
+    pub(crate) fn pin_binding_pending(&self, scope: &Scope, item: &str) -> Result<bool> {
+        let object = match self.namespace_by_local(scope, item)? {
+            Some(local) => Some(local),
+            None => self.namespace_by_remote(scope, item)?,
+        };
+        let Some(object) = object else {
+            return Ok(false);
+        };
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM file_replacements WHERE source=?1
+                AND json_extract(body,'$.remote_applied')=0
+                AND json_extract(body,'$.rescued_as') IS NULL)",
+            [object.id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn replacement(&self, id: Uuid) -> Result<ReplacementRecord> {
         load(&self.db, id)
     }
@@ -305,7 +324,9 @@ pub(super) fn locally_ready(db: &Connection, id: Uuid) -> Result<bool> {
 
 pub(super) fn receipt_name(db: &Connection, operation: Uuid) -> Result<Option<String>> {
     match load(db, operation) {
-        Ok(record) => Ok(Some(namespace::by_id(db, record.source)?.node.name)),
+        // The victim was detached at staging and keeps the original slot.
+        // The source may already have moved again.
+        Ok(record) => Ok(Some(namespace::by_id(db, record.victim)?.node.name)),
         Err(JournalError::Missing) => Ok(None),
         Err(error) => Err(error),
     }

@@ -157,6 +157,33 @@ pub(crate) struct ShortcutRoute {
     pub selected: bool,
 }
 
+impl ShortcutRoute {
+    /// Keep projected names for location checks, but compare directory
+    /// identities in the provider's scope, including each shortcut's parent.
+    pub(crate) fn canonicalize_directories(
+        &mut self,
+        scope: &Scope,
+        selected: &mut Node,
+        resolve: impl Fn(&Scope, &str) -> std::io::Result<String>,
+    ) -> std::io::Result<()> {
+        for (drive, node) in self
+            .folders
+            .iter_mut()
+            .chain(self.hops.iter_mut())
+            .map(|(drive, node)| (&*drive, node))
+            .chain(std::iter::once((scope, selected)))
+        {
+            if node.kind == NodeKind::Folder {
+                node.id = resolve(drive, &node.id)?;
+            }
+            if let Some(parent) = &mut node.parent_id {
+                *parent = resolve(drive, parent)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct GroupInquiry<'a> {
     pub deadline: tokio::time::Instant,
     pub expected_item: Option<&'a str>,

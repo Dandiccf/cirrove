@@ -281,25 +281,33 @@ pub async fn refresh(
     cancel: &CancellationToken,
     recent: Option<&recent::RecentChanges>,
 ) -> Result<u64> {
+    let mut reset = reset;
+    refresh_round(provider, scope, db_path, &mut reset, cancel, recent).await
+}
+
+async fn refresh_round(
+    provider: &dyn MetadataProvider,
+    scope: &Scope,
+    db_path: &Path,
+    reset: &mut bool,
+    cancel: &CancellationToken,
+    recent: Option<&recent::RecentChanges>,
+) -> Result<u64> {
     let path = db_path.to_owned();
     let s = scope.clone();
     let mode = provider.feed_mode();
-    let mut cursor = tokio::task::spawn_blocking(move || {
+    let restart = *reset;
+    let (mut cursor, baseline) = tokio::task::spawn_blocking(move || {
         let mut store = Store::open(path)?;
-        if reset {
-            store.begin(&s, true)
-        } else if mode == FeedMode::FullSnapshot {
-            store.begin_snapshot(&s)
+        if mode == FeedMode::FullSnapshot && !restart {
+            Ok((store.begin_snapshot(&s)?, true))
         } else {
-            store.begin(&s, false)
+            store.begin_round(&s, restart)
         }
     })
     .await??;
-    // Whether this refresh continues from a saved cursor, decided once: a
-    // baseline can run to several pages, and every page after the first
-    // carries a cursor too. The first version looked at the page and recorded
-    // a whole drive's second page as activity.
-    let continuation = mode == FeedMode::Incremental && cursor.is_some() && !reset;
+    // The durable round now owns its continuation, even on a later page error.
+    *reset = false;
     let mut pages = 0u64;
     loop {
         let page = provider.changes(scope, cursor.as_ref(), cancel).await?;
@@ -311,65 +319,38 @@ pub async fn refresh(
         let path = db_path.to_owned();
         let s = scope.clone();
         let expected = cursor.clone();
-        // Activity, not baseline: a page continuing from a saved cursor is
-        // what changed since; the first delta and a re-baseline list the
-        // whole drive and would swamp a list meant to answer "what happened
-        // while I was looking away".
-        let record = recent.is_some() && continuation;
+        let limit = if recent.is_some() && !baseline {
+            recent::CAPACITY
+        } else {
+            0
+        };
         let recorded = tokio::task::spawn_blocking(move || {
-            let mut store = Store::open(path)?;
-            let mut out = Vec::new();
-            if record {
-                for change in &page.changes {
-                    out.push(match change {
-                        cirrove_core::Change::Upsert(node) => recent::RemoteChange {
-                            at_unix: recent::now_unix(),
-                            id: node.id.clone(),
-                            parent_id: node.parent_id.clone(),
-                            name: node.name.clone(),
-                            kind: if node.kind == cirrove_core::NodeKind::Folder {
-                                "folder"
-                            } else {
-                                "file"
-                            }
-                            .into(),
-                            size: node.size,
-                            removed: false,
-                        },
-                        cirrove_core::Change::Delete { id } => {
-                            // The store still holds the item until this page
-                            // publishes, which is the last chance at its name.
-                            let known = store.node(&s, id).ok().flatten();
-                            recent::RemoteChange {
-                                at_unix: recent::now_unix(),
-                                id: id.clone(),
-                                parent_id: known.as_ref().and_then(|n| n.parent_id.clone()),
-                                name: known
-                                    .as_ref()
-                                    .map_or_else(|| id.clone(), |n| n.name.clone()),
-                                kind: if matches!(
-                                    known.as_ref().map(|n| &n.kind),
-                                    Some(cirrove_core::NodeKind::Folder)
-                                ) {
-                                    "folder"
-                                } else {
-                                    "file"
-                                }
-                                .into(),
-                                size: known.as_ref().map_or(0, |n| n.size),
-                                removed: true,
-                            }
-                        }
-                    });
-                }
-            }
-            store.stage(&s, expected.as_ref(), &page)?;
-            Ok::<_, anyhow::Error>(out)
+            Store::open(path)?.stage_with_recent(&s, expected.as_ref(), &page, limit)
         })
         .await??;
         if let Some(recent) = recent {
-            for change in recorded {
-                recent.record(change);
+            for (change, previous) in recorded {
+                let (id, node, removed) = match change {
+                    cirrove_core::Change::Upsert(node) => (node.id.clone(), Some(node), false),
+                    cirrove_core::Change::Delete { id } => (id, previous, true),
+                };
+                recent.record(recent::RemoteChange {
+                    at_unix: recent::now_unix(),
+                    parent_id: node.as_ref().and_then(|n| n.parent_id.clone()),
+                    name: node.as_ref().map_or_else(|| id.clone(), |n| n.name.clone()),
+                    kind: if node
+                        .as_ref()
+                        .is_some_and(|n| n.kind == cirrove_core::NodeKind::Folder)
+                    {
+                        "folder"
+                    } else {
+                        "file"
+                    }
+                    .into(),
+                    size: node.as_ref().map_or(0, |n| n.size),
+                    id,
+                    removed,
+                });
             }
         }
         pages += 1;
@@ -2025,6 +2006,7 @@ pub async fn serve_managed(
                         if let Some(m)=&manager {
                             let mut running=m.jobs().await;
                             for account in &mut accounts {
+                                account.activity = m.mount_activity(account).await;
                                 if let Some(jobs)=running.remove(&account.account_id) {account.jobs=jobs;}
                             }
                         }
@@ -2740,6 +2722,69 @@ mod tests {
         assert_eq!(
             store.begin(&scope, false).unwrap(),
             Some(cirrove_core::Cursor("resume-here".into()))
+        );
+    }
+
+    struct ResumingFeed;
+    #[async_trait::async_trait]
+    impl MetadataProvider for ResumingFeed {
+        fn provider_id(&self) -> &'static str {
+            "fixture"
+        }
+        async fn changes(
+            &self,
+            _: &Scope,
+            cursor: Option<&cirrove_core::Cursor>,
+            _: &CancellationToken,
+        ) -> std::result::Result<cirrove_core::ChangePage, ProviderError> {
+            use cirrove_core::{Change, ChangePage, Checkpoint, Cursor};
+            let (id, checkpoint) = match cursor.map(|c| c.0.as_str()) {
+                Some("resume-here") => ("baseline", Checkpoint::Complete(Cursor("delta".into()))),
+                Some("delta") => ("first", Checkpoint::Continue(Cursor("interrupted".into()))),
+                _ => return Err(ProviderError::Unavailable),
+            };
+            Ok(ChangePage {
+                changes: vec![Change::Delete { id: id.into() }],
+                checkpoint,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resumed_baseline_and_unpublished_delta_stay_out_of_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.db");
+        let scope = Scope {
+            account: "a".into(),
+            provider: "fixture".into(),
+            collection: "d".into(),
+        };
+        let recent = recent::RecentChanges::default();
+        let cancel = CancellationToken::new();
+        assert!(
+            refresh(
+                &InterruptedProvider,
+                &scope,
+                &path,
+                true,
+                &cancel,
+                Some(&recent)
+            )
+            .await
+            .is_err()
+        );
+        refresh(&ResumingFeed, &scope, &path, false, &cancel, Some(&recent))
+            .await
+            .unwrap();
+        assert!(
+            refresh(&ResumingFeed, &scope, &path, false, &cancel, Some(&recent))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            recent.len(),
+            0,
+            "resumed baseline or uncommitted delta leaked into recent"
         );
     }
 

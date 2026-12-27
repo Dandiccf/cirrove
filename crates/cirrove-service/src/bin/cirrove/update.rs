@@ -154,10 +154,10 @@ impl Locale {
     fn active_blockers_before_install(self, summary: &str) -> String {
         match self {
             Self::En => format!(
-                "Note: Active {summary} detected. Packages will be updated now; the service restart will wait until open files and transfers finish."
+                "Cirrove detected the following before installation ({summary}). Close files and restart the service manually after updating."
             ),
             Self::De => format!(
-                "Hinweis: Aktuell erkannt: {summary}. Die Pakete werden jetzt aktualisiert; der Dienstneustart wartet danach, bis geöffnete Dateien und Übertragungen abgeschlossen sind."
+                "Hinweis vor der Installation ({summary}). Schließen Sie Dateien und starten Sie den Dienst nach der Aktualisierung manuell neu."
             ),
         }
     }
@@ -487,16 +487,18 @@ async fn check_and_install(expected_tag: Option<&str>, locale: Locale) -> Result
         paths.push(path);
     }
 
-    if let Ok(socket) = cirrove_service::socket_path() {
-        let blockers = cirrove_service::post_update::inspect_live_blockers(&socket).await;
-        if !blockers.is_idle() {
-            println!(
-                "{}",
-                locale.active_blockers_before_install(
-                    &blockers.summary_localized(locale.is_german())
-                )
-            );
-        }
+    let blockers = match cirrove_service::socket_path() {
+        Ok(socket) => cirrove_service::post_update::inspect_live_blockers(&socket).await,
+        Err(_) => cirrove_service::post_update::RestartBlockers {
+            inspection_incomplete: true,
+            ..Default::default()
+        },
+    };
+    if !blockers.is_idle() {
+        println!(
+            "{}",
+            locale.active_blockers_before_install(&blockers.summary_localized(locale.is_german()))
+        );
     }
 
     // A concurrent package transaction can replace the CLI while this
@@ -548,7 +550,7 @@ async fn finish_post_install_restart(tag: &str, locale: Locale) {
         );
         return;
     }
-    match cirrove_service::post_update::restart_service_with(systemctl, &socket).await {
+    match cirrove_service::post_update::restart_if_idle_with(systemctl, &socket).await {
         Ok(true) => {
             println!("{}", locale.installed_and_restarted(tag));
         }

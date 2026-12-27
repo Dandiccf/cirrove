@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeSet, HashSet},
     ffi::OsStr,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -48,6 +48,9 @@ pub fn replaced_executable_path() -> Option<PathBuf> {
 /// Reasons an automatic service restart must wait rather than unmount live drives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RestartBlockers {
+    pub inspection_incomplete: bool,
+    /// An external observer cannot fence FUSE opens across a systemd restart.
+    pub mounted: bool,
     /// Sanitized process names (`comm`) holding an open file descriptor, memory map,
     /// or working/root directory inside a mounted Cirrove drive.
     pub mount_users: Vec<String>,
@@ -59,7 +62,11 @@ pub struct RestartBlockers {
 
 impl RestartBlockers {
     pub fn is_idle(&self) -> bool {
-        self.mount_users.is_empty() && self.active_uploads == 0 && self.active_jobs == 0
+        !self.inspection_incomplete
+            && !self.mounted
+            && self.mount_users.is_empty()
+            && self.active_uploads == 0
+            && self.active_jobs == 0
     }
 
     pub fn app_list(&self) -> String {
@@ -77,6 +84,26 @@ impl RestartBlockers {
 
     pub fn summary_localized(&self, german: bool) -> String {
         let mut parts = Vec::new();
+        if self.inspection_incomplete {
+            parts.push(
+                if german {
+                    "Aktivität konnte nicht geprüft werden"
+                } else {
+                    "activity could not be verified"
+                }
+                .to_owned(),
+            );
+        }
+        if self.mounted {
+            parts.push(
+                if german {
+                    "eingehängte Laufwerke"
+                } else {
+                    "mounted drives"
+                }
+                .to_owned(),
+            );
+        }
         if !self.mount_users.is_empty() {
             if german {
                 parts.push(format!("offene Dateien oder Ordner in {}", self.app_list()));
@@ -117,71 +144,60 @@ fn sanitize_comm(raw: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn link_hits_mounts(link_path: &Path, mounts: &[PathBuf]) -> bool {
-    let Ok(target) = std::fs::read_link(link_path) else {
-        return false;
-    };
+fn link_hits_mounts(link_path: &Path, mounts: &[PathBuf]) -> std::io::Result<bool> {
+    let target = std::fs::read_link(link_path)?;
     let cleaned = strip_deleted_path(&target);
-    mounts
-        .iter()
-        .any(|mount| !mount.as_os_str().is_empty() && cleaned.starts_with(mount))
+    Ok(mounts.iter().any(|mount| cleaned.starts_with(mount)))
 }
 
-fn dir_links_hit_mounts(dir_path: &Path, mounts: &[PathBuf]) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir_path) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if link_hits_mounts(&entry.path(), mounts) {
-            return true;
+fn dir_links_hit_mounts(dir_path: &Path, mounts: &[PathBuf]) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(dir_path)? {
+        if link_hits_mounts(&entry?.path(), mounts)? {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
-/// Scan a `/proc`-shaped directory for non-Cirrove processes referencing any path in `mounts`.
-///
-/// Uses `read_link` exclusively so inspecting open descriptors never triggers FUSE `getattr`
-/// or network hydration on a mounted cloud drive.
+/// Only read links inside procfs. Following targets could issue FUSE requests.
+/// An unreadable same-user process cannot be treated as an idle process.
 pub fn inspect_proc_mount_users(
     proc_root: &Path,
     mounts: &[PathBuf],
     ignore_pids: &HashSet<u32>,
-) -> Vec<String> {
-    let active_mounts: Vec<PathBuf> = mounts.iter().filter(|m| m.is_absolute()).cloned().collect();
-    if active_mounts.is_empty() {
-        return Vec::new();
+) -> Result<Vec<String>> {
+    if mounts.is_empty() {
+        return Ok(Vec::new());
     }
-    let Ok(entries) = std::fs::read_dir(proc_root) else {
-        return Vec::new();
-    };
+    ensure!(mounts.iter().all(|m| m.is_absolute()), "invalid mount path");
+    let uid = std::fs::metadata("/proc/self")?.uid();
     let mut users = BTreeSet::new();
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    for entry in std::fs::read_dir(proc_root)? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if ignore_pids.contains(&pid) {
+        if ignore_pids.contains(&pid) || entry.metadata()?.uid() != uid {
             continue;
         }
-        let pid_dir = entry.path();
-        let Ok(raw_comm) = std::fs::read_to_string(pid_dir.join("comm")) else {
+        let dir = entry.path();
+        let raw = std::fs::read_to_string(dir.join("comm"))?;
+        let Some(comm) = sanitize_comm(&raw) else {
             continue;
         };
-        let Some(comm) = sanitize_comm(&raw_comm) else {
-            continue;
-        };
-        let uses_mount = link_hits_mounts(&pid_dir.join("cwd"), &active_mounts)
-            || link_hits_mounts(&pid_dir.join("root"), &active_mounts)
-            || dir_links_hit_mounts(&pid_dir.join("fd"), &active_mounts)
-            || dir_links_hit_mounts(&pid_dir.join("map_files"), &active_mounts);
-        if uses_mount {
+        if link_hits_mounts(&dir.join("cwd"), mounts)?
+            || link_hits_mounts(&dir.join("root"), mounts)?
+            || dir_links_hit_mounts(&dir.join("fd"), mounts)?
+            || dir_links_hit_mounts(&dir.join("map_files"), mounts)?
+        {
             users.insert(comm);
         }
     }
-    users.into_iter().collect()
+    Ok(users.into_iter().collect())
 }
 
 fn unescape_mountinfo_field(raw: &[u8]) -> PathBuf {
@@ -210,7 +226,7 @@ fn unescape_mountinfo_field(raw: &[u8]) -> PathBuf {
 }
 
 /// Extract all `fuse.cirrove` mount target paths from `/proc/self/mountinfo` bytes.
-pub fn fuse_cirrove_mounts_from_mountinfo(mountinfo: &[u8]) -> Vec<PathBuf> {
+pub fn fuse_cirrove_mounts_from_mountinfo(mountinfo: &[u8]) -> Result<Vec<PathBuf>> {
     let mut mounts = BTreeSet::new();
     for line in mountinfo.split(|&b| b == b'\n') {
         if line.is_empty() {
@@ -224,80 +240,84 @@ pub fn fuse_cirrove_mounts_from_mountinfo(mountinfo: &[u8]) -> Vec<PathBuf> {
                 break;
             }
         }
-        let Some(sep_idx) = sep else {
-            continue;
-        };
-        if fields.len() <= sep_idx + 2 {
-            continue;
-        }
+        let sep_idx = sep.context("malformed mountinfo")?;
+        ensure!(fields.len() > sep_idx + 3, "incomplete mountinfo");
         let mount_point = fields[4];
         let fstype = fields[sep_idx + 1];
         if fstype == b"fuse.cirrove" {
             let decoded = unescape_mountinfo_field(mount_point);
-            if decoded.is_absolute() {
-                mounts.insert(decoded);
-            }
+            ensure!(decoded.is_absolute(), "invalid mount path");
+            mounts.insert(decoded);
         }
     }
-    mounts.into_iter().collect()
+    ensure!(!mountinfo.is_empty(), "empty mountinfo");
+    Ok(mounts.into_iter().collect())
 }
 
 /// Inspect live mount users and active transfers for the daemon behind `socket`.
 pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
-    let mut mount_set = BTreeSet::new();
-    if let Ok(bytes) = tokio::fs::read("/proc/self/mountinfo").await {
-        for path in fuse_cirrove_mounts_from_mountinfo(&bytes) {
-            mount_set.insert(path);
-        }
+    let mut blockers = RestartBlockers::default();
+    let mut mounts = BTreeSet::new();
+    match tokio::fs::read("/proc/self/mountinfo")
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| fuse_cirrove_mounts_from_mountinfo(&bytes))
+    {
+        Ok(paths) => mounts.extend(paths),
+        Err(_) => blockers.inspection_incomplete = true,
     }
-    let mut active_uploads = 0u64;
-    let mut active_jobs = 0u64;
-    if let Ok(status) = crate::status(socket).await {
-        let mut mounted_labels = Vec::new();
-        for account in &status.accounts {
-            if account.mounted && account.mount_path.is_absolute() {
-                mount_set.insert(account.mount_path.clone());
-                mounted_labels.push(account.label.clone());
-            }
-            active_uploads = active_uploads.saturating_add(account.unconfirmed_changes);
-            let running = account
-                .jobs
-                .iter()
-                .filter(|job| matches!(job.state, JobState::Running | JobState::Stopping))
-                .count() as u64;
-            active_jobs = active_jobs.saturating_add(running);
-        }
-        for label in mounted_labels {
-            if let Ok(recent) =
-                crate::recent(socket, &crate::RecentRequest { label, limit: 50 }).await
-            {
-                let in_flight = recent
-                    .local
+    match crate::status(socket).await {
+        Ok(status) if status.protocol_version == crate::STATUS_PROTOCOL_VERSION => {
+            blockers.mounted = status.active_mounts != 0;
+            for account in status.accounts {
+                if account.mounted {
+                    blockers.mounted = true;
+                    mounts.insert(account.mount_path);
+                }
+                let jobs = account
+                    .jobs
                     .iter()
-                    .filter(|entry| {
-                        matches!(
-                            entry.state.as_str(),
-                            "preparing" | "pending" | "uploading" | "verifying"
-                        )
-                    })
+                    .filter(|job| matches!(job.state, JobState::Running | JobState::Stopping))
                     .count() as u64;
-                active_uploads = active_uploads.saturating_add(in_flight);
+                let Some(activity) = account.activity else {
+                    blockers.inspection_incomplete = true;
+                    continue;
+                };
+                for count in [
+                    activity.pending_uploads,
+                    activity.pending_mutations,
+                    activity.dirty_working_files,
+                    activity.open_file_handles,
+                    activity.verifying.max(account.unconfirmed_changes),
+                ] {
+                    blockers.active_uploads = blockers.active_uploads.saturating_add(count);
+                }
+                blockers.active_jobs = blockers
+                    .active_jobs
+                    .saturating_add(jobs.max(activity.active_jobs));
             }
         }
+        _ => blockers.inspection_incomplete = true,
     }
-    let mounts: Vec<PathBuf> = mount_set.into_iter().collect();
-    let self_pid = std::process::id();
-    let mount_users = tokio::task::spawn_blocking(move || {
-        let ignore = HashSet::from([self_pid]);
-        inspect_proc_mount_users(Path::new("/proc"), &mounts, &ignore)
-    })
-    .await
-    .unwrap_or_default();
-    RestartBlockers {
-        mount_users,
-        active_uploads,
-        active_jobs,
+    blockers.mounted |= !mounts.is_empty();
+    if !mounts.is_empty() {
+        let mounts = mounts.into_iter().collect::<Vec<_>>();
+        let ignore = HashSet::from([std::process::id()]);
+        match tokio::task::spawn_blocking(move || {
+            inspect_proc_mount_users(Path::new("/proc"), &mounts, &ignore)
+        })
+        .await
+        {
+            Ok(Ok(users)) => blockers.mount_users = users,
+            _ => blockers.inspection_incomplete = true,
+        }
     }
+    blockers
+}
+
+/// Recheck after daemon-reload and is-active, immediately before restarting.
+pub async fn restart_if_idle_with(systemctl: &Path, socket: &Path) -> Result<bool> {
+    restart(systemctl, socket, true).await
 }
 
 /// Reload user units, restart `cirroved.service` when active, and wait for its control socket.
@@ -305,6 +325,10 @@ pub async fn inspect_live_blockers(socket: &Path) -> RestartBlockers {
 /// Returns `Ok(true)` when `cirroved.service` was active and restarted onto the on-disk binary,
 /// or `Ok(false)` when `cirroved.service` was not active.
 pub async fn restart_service_with(systemctl: &Path, socket: &Path) -> Result<bool> {
+    restart(systemctl, socket, false).await
+}
+
+async fn restart(systemctl: &Path, socket: &Path, automatic: bool) -> Result<bool> {
     ensure!(
         systemctl.is_file(),
         "systemctl is not available at {}",
@@ -336,6 +360,12 @@ pub async fn restart_service_with(systemctl: &Path, socket: &Path) -> Result<boo
         return Ok(false);
     }
 
+    if automatic {
+        ensure!(
+            inspect_live_blockers(socket).await.is_idle(),
+            "cannot confirm idle drives, close files and restart Cirrove manually"
+        );
+    }
     let restart = Command::new(systemctl)
         .args(["--user", "restart", "cirroved.service"])
         .output()
@@ -384,6 +414,13 @@ pub async fn restart_service_with(systemctl: &Path, socket: &Path) -> Result<boo
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    async fn failed_daemon_inspection_is_never_idle() {
+        let temp = tempfile::tempdir().unwrap();
+        let blockers = inspect_live_blockers(&temp.path().join("missing.sock")).await;
+        assert!(!blockers.is_idle(), "unreachable daemon classified as idle");
+    }
 
     #[test]
     fn exe_link_replaced_path_extracts_only_absolute_deleted_targets() {
@@ -474,7 +511,7 @@ mod tests {
             &[],
         );
 
-        let users = inspect_proc_mount_users(&proc_root, &[mount], &HashSet::from([107]));
+        let users = inspect_proc_mount_users(&proc_root, &[mount], &HashSet::from([107])).unwrap();
         assert_eq!(users, vec!["evince", "nvim", "soffice.bin", "zsh"]);
     }
 
@@ -482,7 +519,7 @@ mod tests {
     fn mountinfo_extracts_escaped_fuse_cirrove_mount_paths() {
         let sample = b"412 29 0:58 / /home/alice/Cloud/My\\040OneDrive rw,nosuid,nodev,relatime shared:245 - fuse.cirrove cirrove:123 rw,user_id=1000,group_id=1000\n\
                        413 29 0:59 / /tmp/other rw - tmpfs tmpfs rw\n";
-        let mounts = fuse_cirrove_mounts_from_mountinfo(sample);
+        let mounts = fuse_cirrove_mounts_from_mountinfo(sample).unwrap();
         assert_eq!(mounts, vec![PathBuf::from("/home/alice/Cloud/My OneDrive")]);
     }
 

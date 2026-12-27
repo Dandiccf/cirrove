@@ -10,6 +10,7 @@ pub fn snapshot() -> anyhow::Result<Snapshot> {
         .accounts
         .iter()
         .map(|a| AccountStatus {
+            activity: None,
             writable_mount: None,
             local_recovery: a.enabled,
             recovery_only: false,

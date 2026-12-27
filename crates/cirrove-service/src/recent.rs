@@ -200,6 +200,8 @@ mod tests {
     }
 }
 
+pub(crate) type SavePlans = (Vec<(cirrove_core::Scope, SavePlan)>, [u8; 32]);
+
 /// One save that could be kept beside the remote version.
 ///
 /// A create carries its own parent and name; a replace carries only the item it

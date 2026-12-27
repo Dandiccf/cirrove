@@ -92,6 +92,8 @@ def pin_request(account, relative, state):
 
 
 def describe(state):
+    if state.get("cached_only"):
+        return "Current version cached temporarily"
     inherited = state.get("pinned") == "inherited"
     if not state.get("pinned"):
         return "On demand"
@@ -102,7 +104,7 @@ def describe(state):
 
 
 def badge(state):
-    if state.get("refusal") or state.get("pinned") not in ("direct", "inherited"):
+    if state.get("refusal") or state.get("cached_only") or state.get("pinned") not in ("direct", "inherited"):
         return None
     return "kept" if state.get("kind") == "folder" or state.get("resident", 0) >= state.get("size", 0) else "fetching"
 
