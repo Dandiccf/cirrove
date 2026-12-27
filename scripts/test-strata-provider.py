@@ -216,6 +216,15 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.daemon.requests[-1], ("item-web-url", {"path": "big/Report.txt", "selection": {
             "label": "Cloud", "account": "one", "provider": "onedrive", "drive": "drive",
             "root": "root", "mount": "/cloud"}}))
+    def test_browser_menu_and_activation_survive_badge_timeout(self):
+        self.daemon.browser = True
+        def stalled_badges(*_args, **_kwargs):
+            raise socket.timeout("badge lookup timed out")
+        with patch.object(provider, "cached_states", stalled_badges):
+            self.assertEqual(self.ids(paths=["/cloud/file"]), ["open_in_browser"])
+            reply = self.ask("activate", paths=["/cloud/file"], action="open_in_browser")
+        self.assertEqual(reply["message"], "Opened in the browser.")
+        self.assertEqual(self.opened, [self.daemon.page["url"]])
     def test_only_the_providers_own_pages_are_trusted(self):
         nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
         cloud = "https://cloud.example.test/base/"

@@ -98,6 +98,7 @@ struct Dav {
     items: HashMap<String, Item>,
     trash: String,
     transfer: Option<String>,
+    transfers: Vec<String>,
     target: String,
     chunks: BTreeMap<String, String>,
     puts: Vec<usize>,
@@ -111,6 +112,8 @@ struct Dav {
     stale: bool,
     lose_move: bool,
     unpadded_and_target: bool,
+    fail_staging_propfind: Option<u16>,
+    fail_dest_propfind_after_chunks: Option<u16>,
 }
 impl Dav {
     fn respond(
@@ -146,8 +149,10 @@ impl Dav {
             let (id, chunk) = part.split_once('/').unwrap_or((part, ""));
             assert!(!id.is_empty());
             if method == "MKCOL" {
-                assert!(self.transfer.is_none() && chunk.is_empty());
+                assert!(chunk.is_empty());
                 self.transfer = Some(id.into());
+                self.transfers.push(id.into());
+                self.chunks.clear();
                 self.target = dest.unwrap().into();
                 return status(201);
             }
@@ -158,6 +163,9 @@ impl Dav {
                 "PROPFIND" => {
                     assert!(depth);
                     self.inspections += 1;
+                    if let Some(code) = self.fail_staging_propfind.take() {
+                        return status(code);
+                    }
                     let root = format!("{UPLOADS}{id}/");
                     let mut rows = row(&root, true, "") + &row(&format!("{root}.file"), false, "");
                     if self.unpadded_and_target {
@@ -257,6 +265,11 @@ impl Dav {
         };
         match method {
             "PROPFIND" => {
+                if self.chunks.len() == 3
+                    && let Some(code) = self.fail_dest_propfind_after_chunks.take()
+                {
+                    return status(code);
+                }
                 let mut rows = item.row(path);
                 if depth {
                     for (p, i) in &self.items {
@@ -608,9 +621,17 @@ async fn commit_refuses_recycled_paths_and_cleans_up_occupied_create() {
     let req = f.request(false);
     let cp = f.staged(&req).await;
     f.dav.lock().unwrap().stale = true;
+    let UploadStep::Commit(commit_sent) = f
+        .provider()
+        .commit_upload(&req, &cp, &CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("expected CheckParent -> CommitSent transition");
+    };
     assert!(matches!(
         f.provider()
-            .commit_upload(&req, &cp, &CancellationToken::new())
+            .commit_upload(&req, &commit_sent, &CancellationToken::new())
             .await,
         Err(UploadError::Conflict)
     ));
@@ -832,15 +853,14 @@ async fn sabredav_chunked_create_omits_source_if_none_match_and_accepts_target_a
             .await
             .unwrap();
     }
-    let UploadStep::Commit(cp) = step else {
-        panic!("expected Commit")
-    };
-    let committed = f
-        .provider()
-        .commit_upload(&create_req, &cp, &cancel)
-        .await
-        .expect("SabreDAV chunked create MOVE must omit If-None-Match");
-    assert!(matches!(committed, UploadStep::Complete(node) if node.id == "20"));
+    while let UploadStep::Commit(cp) = step {
+        step = f
+            .provider()
+            .commit_upload(&create_req, &cp, &cancel)
+            .await
+            .expect("SabreDAV chunked create MOVE must omit If-None-Match");
+    }
+    assert!(matches!(step, UploadStep::Complete(node) if node.id == "20"));
 
     // Large Replace must stay on conditional single-request PUT (UploadStep::Stream),
     // and unconditioned collection MOVE / rmdir must remain gated.
@@ -888,15 +908,151 @@ async fn lost_create_move_never_replays_or_adopts_a_name_only_match() {
     let f = Fixture::new().await;
     let req = f.request(false);
     let cp = f.staged(&req).await;
-    f.dav.lock().unwrap().lose_move = true;
     let cancel = CancellationToken::new();
+    let UploadStep::Commit(commit_sent) = f
+        .provider()
+        .commit_upload(&req, &cp, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("expected CheckParent -> CommitSent transition");
+    };
+    f.dav.lock().unwrap().lose_move = true;
     assert!(matches!(
-        f.provider().commit_upload(&req, &cp, &cancel).await,
+        f.provider()
+            .commit_upload(&req, &commit_sent, &cancel)
+            .await,
         Err(UploadError::Uncertain)
     ));
     assert!(matches!(
-        f.provider().inspect_upload(&req, &cp, &cancel).await,
+        f.provider()
+            .inspect_upload(&req, &commit_sent, &cancel)
+            .await,
         Err(UploadError::Conflict)
     ));
     assert_eq!(f.dav.lock().unwrap().moves, 1);
+}
+
+#[tokio::test]
+async fn worker_recovers_chunked_create_after_transient_final_parent_lookup_failure() {
+    use cirrove_service::transfers::TransferWorker;
+    let f = Fixture::new().await;
+    f.dav.lock().unwrap().fail_dest_propfind_after_chunks = Some(503);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+    ));
+    let req = f.request(false);
+    let id = journal
+        .lock()
+        .unwrap()
+        .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+        .unwrap()
+        .id;
+    let worker = TransferWorker::new(
+        journal.clone(),
+        f.provider(),
+        f.vault.clone(),
+        CancellationToken::new(),
+    );
+
+    let first = worker.run_once().await.unwrap().unwrap();
+    assert_ne!(
+        first.state,
+        UploadState::Conflict,
+        "transient 503 during final parent lookup caused an immediate conflict"
+    );
+    assert_eq!(f.dav.lock().unwrap().moves, 0);
+    let original_transfer = f.dav.lock().unwrap().transfers.clone();
+    assert_eq!(original_transfer.len(), 1);
+
+    let _ = journal.lock().unwrap().request_retry(id);
+    let second = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        second.state,
+        UploadState::Uploaded,
+        "recovery after transient final parent lookup produced {:?} instead of Uploaded",
+        second.state
+    );
+    let dav = f.dav.lock().unwrap();
+    assert_eq!(dav.transfers, original_transfer);
+    assert_eq!(dav.puts, [1, 2, 3]);
+    assert_eq!(dav.moves, 1);
+    assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
+}
+
+#[tokio::test]
+async fn worker_preserves_staged_chunks_across_transient_staging_propfind_gateway_failure() {
+    use cirrove_service::transfers::TransferWorker;
+    let f = Fixture::new().await;
+    f.dav.lock().unwrap().hold_first = true;
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+    ));
+    let req = f.request(false);
+    let id = journal
+        .lock()
+        .unwrap()
+        .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+        .unwrap()
+        .id;
+    let cancel = CancellationToken::new();
+    let first_worker = TransferWorker::new(
+        journal.clone(),
+        f.provider(),
+        f.vault.clone(),
+        cancel.clone(),
+    );
+    let running = tokio::spawn(async move { first_worker.run_once().await });
+    timeout(WAIT, async {
+        while f.dav.lock().unwrap().puts.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.cancel();
+    let interrupted = running.await.unwrap().unwrap().unwrap();
+    assert_eq!(interrupted.state, UploadState::VerifyRequired);
+    let original_transfer = f.dav.lock().unwrap().transfers.clone();
+    assert_eq!(original_transfer.len(), 1);
+    journal.lock().unwrap().request_retry(id).unwrap();
+
+    // Next staging PROPFIND hits a temporary 502 Bad Gateway before returning 207.
+    f.dav.lock().unwrap().fail_staging_propfind = Some(502);
+    let worker = TransferWorker::new(
+        journal.clone(),
+        f.provider(),
+        f.vault.clone(),
+        CancellationToken::new(),
+    );
+    let transient = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(
+        transient.state,
+        UploadState::VerifyRequired,
+        "transient 502 staging PROPFIND disposed the resumable session instead of preserving verification"
+    );
+    assert!(
+        journal
+            .lock()
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .session_key
+            .is_some(),
+        "transient 502 cleared the recorded chunk session key"
+    );
+    journal.lock().unwrap().request_retry(id).unwrap();
+    let resumed = worker.run_once().await.unwrap().unwrap();
+    assert_eq!(resumed.state, UploadState::Uploaded);
+    let dav = f.dav.lock().unwrap();
+    assert_eq!(
+        dav.transfers, original_transfer,
+        "transient 502 discarded the original staging transfer session"
+    );
+    assert_eq!(
+        dav.puts,
+        [1, 2, 3],
+        "transient 502 forced retransmission of already-verified chunk 1"
+    );
+    assert_eq!(dav.moves, 1);
 }

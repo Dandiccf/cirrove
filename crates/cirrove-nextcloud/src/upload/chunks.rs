@@ -62,7 +62,7 @@ impl Transfer {
         let offset = self.offset;
         let length = self.length(request.size);
         if length == 0 {
-            saved.phase = Phase::CommitSent(self);
+            saved.phase = Phase::CheckParent(self);
             Ok(UploadStep::Commit(saved.secret()?))
         } else {
             saved.phase = Phase::Parts(self);
@@ -235,7 +235,11 @@ impl NextcloudProvider {
         let response = self.write_request(listing).await?;
         match response.status() {
             StatusCode::NOT_FOUND => return Err(UploadError::SessionGone),
+            StatusCode::FORBIDDEN => return Err(ProviderError::Permission.into()),
             StatusCode::MULTI_STATUS => {}
+            status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
+                return Err(ProviderError::Unavailable.into());
+            }
             _ => return Err(UploadError::Uncertain),
         }
         let body = bounded_body(response, 8 * 1024 * 1024).await?;
@@ -304,6 +308,31 @@ impl NextcloudProvider {
         t.next(request)
     }
 
+    async fn abort_chunks(&self, t: &Transfer) {
+        if let Ok(url) = t.url(self, "") {
+            let delete = self.client.delete(url).timeout(Duration::from_secs(5));
+            let _ = self.write_request(delete).await;
+        }
+    }
+
+    pub(super) async fn prepare_commit_chunks(
+        &self,
+        request: &UploadRequest,
+        t: Transfer,
+    ) -> Result<UploadStep> {
+        if !matches!(request.intent, UploadIntent::Create { .. }) {
+            return Err(UploadError::Invalid);
+        }
+        let check = self.recheck_target(request, &t).await;
+        if matches!(check, Err(UploadError::Conflict)) {
+            self.abort_chunks(&t).await;
+        }
+        check?;
+        let mut saved = Checkpoint::new(request);
+        saved.phase = Phase::CommitSent(t);
+        Ok(UploadStep::Commit(saved.secret()?))
+    }
+
     pub(super) async fn commit_chunks(
         &self,
         request: &UploadRequest,
@@ -311,11 +340,7 @@ impl NextcloudProvider {
     ) -> Result<UploadStep> {
         let result = self.move_chunks(request, &t).await;
         if matches!(result, Err(UploadError::Conflict)) {
-            let delete = self
-                .client
-                .delete(t.url(self, "")?)
-                .timeout(Duration::from_secs(5));
-            let _ = self.write_request(delete).await;
+            self.abort_chunks(&t).await;
         }
         result
     }
@@ -324,7 +349,6 @@ impl NextcloudProvider {
         if !matches!(request.intent, UploadIntent::Create { .. }) {
             return Err(UploadError::Invalid);
         }
-        self.recheck_target(request, t).await?;
         // SabreDAV checks If-Match and If-None-Match against the staging `.file`
         // source rather than Destination, while Overwrite: F checks Destination.
         let assemble = self

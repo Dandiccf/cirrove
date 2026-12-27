@@ -47,8 +47,11 @@ enum Phase {
     NestedStream(Vec<String>),
     Allocate(Transfer),
     Parts(Transfer),
-    // The worker persists this before calling commit. After a crash we must
-    // assume MOVE may have reached the server, even if staging is gone.
+    // Persisted once all chunks are staged, before rechecking the destination
+    // parent. No final MOVE has been dispatched yet.
+    CheckParent(Transfer),
+    // The worker persists this immediately before calling final MOVE. After a
+    // crash we must assume MOVE may have reached the server, even if staging is gone.
     CommitSent(Transfer),
 }
 
@@ -95,7 +98,7 @@ impl Checkpoint {
             (CHECKPOINT_VERSION, Phase::Parts(t)) => {
                 t.valid(request, chunk_size) && t.offset < request.size
             }
-            (CHECKPOINT_VERSION, Phase::CommitSent(t)) => {
+            (CHECKPOINT_VERSION, Phase::CheckParent(t) | Phase::CommitSent(t)) => {
                 t.valid(request, chunk_size) && t.offset == request.size
             }
             _ => false,
@@ -187,6 +190,21 @@ impl NextcloudProvider {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(UploadError::Uncertain),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Upload, cancel).await?;
+                action.await
+            } => result,
+        }
+    }
+
+    async fn inspect_call<T>(
+        &self,
+        cancel: &CancellationToken,
+        action: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
             result = async {
                 let _permit = self.budget.acquire(Priority::Upload, cancel).await?;
                 action.await
@@ -539,9 +557,9 @@ impl UploadProvider for NextcloudProvider {
         self.check_upload(request)?;
         let mut saved = Checkpoint::check(request, checkpoint, self.chunk_size())?;
         let allocating = matches!(saved.phase, Phase::Allocate(_));
-        if let Phase::Allocate(t) | Phase::Parts(t) = saved.phase {
+        if let Phase::Allocate(t) | Phase::Parts(t) | Phase::CheckParent(t) = saved.phase {
             return self
-                .upload_call(cancel, self.inspect_chunks(request, t, allocating))
+                .inspect_call(cancel, self.inspect_chunks(request, t, allocating))
                 .await;
         }
         if matches!(saved.phase, Phase::ResolveParent) {
@@ -663,12 +681,17 @@ impl UploadProvider for NextcloudProvider {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         self.check_upload(request)?;
-        let Phase::CommitSent(t) = Checkpoint::check(request, checkpoint, self.chunk_size())?.phase
-        else {
-            return Err(UploadError::CheckpointInvalid);
-        };
-        self.upload_call(cancel, self.commit_chunks(request, t))
-            .await
+        match Checkpoint::check(request, checkpoint, self.chunk_size())?.phase {
+            Phase::CheckParent(t) => {
+                self.inspect_call(cancel, self.prepare_commit_chunks(request, t))
+                    .await
+            }
+            Phase::CommitSent(t) => {
+                self.upload_call(cancel, self.commit_chunks(request, t))
+                    .await
+            }
+            _ => Err(UploadError::CheckpointInvalid),
+        }
     }
 
     async fn reconcile_upload(
@@ -682,7 +705,10 @@ impl UploadProvider for NextcloudProvider {
             Checkpoint::check(request, secret, self.chunk_size()).is_ok_and(|saved| {
                 matches!(
                     saved.phase,
-                    Phase::ResolveParent | Phase::Allocate(_) | Phase::Parts(_)
+                    Phase::ResolveParent
+                        | Phase::Allocate(_)
+                        | Phase::Parts(_)
+                        | Phase::CheckParent(_)
                 )
             })
         }) {

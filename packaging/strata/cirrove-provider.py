@@ -313,8 +313,8 @@ class Provider:
                 continue
             try:
                 states = cached_states(self.address, identity, [e[2] for e in group])
-            except ValueError:
-                # A refusal or malformed reply invalidates this entire account.
+            except (OSError, ValueError):
+                # A refusal, timeout or malformed reply invalidates badges for this account.
                 continue
             for (path, account, relative), state in zip(group, states):
                 if state and not state.get("refusal") and state.get("kind") in ("file", "folder") and state.get("item"):
@@ -339,6 +339,17 @@ class Provider:
                 or (request.get("background") and len(paths) != 1)):
             return reply
         try:
+            if method == "activate" and request.get("action") == "open_in_browser":
+                accounts, generation = self.mounts(fresh=True)
+                with self.lock:
+                    enabled = self.browser if generation == self.generation else False
+                target = browser_target(accounts if enabled else [], paths, enabled)
+                if not target:
+                    reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
+                else:
+                    failure = open_in_browser(self.address, *target, self.launch, timeout=4)
+                    reply["message"] = failure or "Opened in the browser."
+                return reply
             accounts, entries = self.states_with_accounts(paths, fresh=method in ("menu", "activate"))
             target = browser_target(accounts, paths, self.browser)
             actions = menu(entries, len(paths), bool(target))
