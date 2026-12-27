@@ -72,14 +72,26 @@ impl RestartBlockers {
     }
 
     pub fn summary(&self) -> String {
+        self.summary_localized(false)
+    }
+
+    pub fn summary_localized(&self, german: bool) -> String {
         let mut parts = Vec::new();
         if !self.mount_users.is_empty() {
-            parts.push(format!("open files or folders in {}", self.app_list()));
+            if german {
+                parts.push(format!("offene Dateien oder Ordner in {}", self.app_list()));
+            } else {
+                parts.push(format!("open files or folders in {}", self.app_list()));
+            }
         }
         if self.active_uploads > 0 || self.active_jobs > 0 {
-            parts.push("active transfers".to_owned());
+            parts.push(if german {
+                "aktive Übertragungen".to_owned()
+            } else {
+                "active transfers".to_owned()
+            });
         }
-        parts.join(" and ")
+        parts.join(if german { " sowie " } else { " and " })
     }
 }
 
@@ -341,10 +353,17 @@ pub async fn restart_service_with(systemctl: &Path, socket: &Path) -> Result<boo
         );
     }
 
-    let _ = Command::new(systemctl)
-        .args(["--user", "try-restart", "cirrove-tray.service"])
-        .status()
-        .await;
+    if let Ok(tray_active) = Command::new(systemctl)
+        .args(["--user", "is-active", "--quiet", "cirrove-tray.service"])
+        .output()
+        .await
+        && tray_active.status.success()
+    {
+        let _ = Command::new(systemctl)
+            .args(["--user", "try-restart", "cirrove-tray.service"])
+            .output()
+            .await;
+    }
 
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -478,7 +497,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}\"\nif [ \"$2\" = \"restart\" ]; then touch \"{}\"; fi\nexit 0\n",
+                "#!/bin/sh\necho \"$*\" >> \"{}\"\nif [ \"$2\" = \"is-active\" ] && [ \"$4\" = \"cirrove-tray.service\" ]; then exit 4; fi\nif [ \"$2\" = \"restart\" ]; then touch \"{}\"; fi\nexit 0\n",
                 log_file.display(),
                 flag_file.display()
             ),
@@ -527,5 +546,9 @@ mod tests {
             "{calls}"
         );
         assert!(calls.contains("--user restart cirroved.service"), "{calls}");
+        assert!(
+            !calls.contains("try-restart cirrove-tray.service"),
+            "inactive/absent optional cirrove-tray.service must not invoke try-restart: {calls}"
+        );
     }
 }

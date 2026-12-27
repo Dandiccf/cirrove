@@ -78,6 +78,10 @@ impl Update {
         format!("v{}", self.version)
     }
 
+    pub fn version_string(&self) -> String {
+        self.version.to_string()
+    }
+
     pub fn release_url(&self) -> String {
         format!("{RELEASES}/tag/{}", self.tag())
     }
@@ -187,6 +191,17 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Accept only canonical stable release tags (`vMAJOR.MINOR.PATCH` with ASCII digits).
+pub fn is_strict_release_tag(tag: &str) -> bool {
+    let Some(rest) = tag.strip_prefix('v') else {
+        return false;
+    };
+    let Ok(parsed) = rest.parse::<Version>() else {
+        return false;
+    };
+    parsed.pre.is_empty() && parsed.build.is_empty() && tag == format!("v{parsed}")
+}
+
 pub async fn available(installed: &str) -> Result<Option<Update>> {
     let client = reqwest::Client::builder()
         .user_agent("Cirrove release check")
@@ -282,6 +297,25 @@ mod tests {
             ("http://github.com/file", false),
         ] {
             assert_eq!(release_host(&host.parse().expect("URL")), allowed);
+        }
+    }
+
+    #[test]
+    fn strict_release_tag_rejects_prereleases_and_shell_metacharacters() {
+        assert!(is_strict_release_tag("v0.6.0"));
+        assert!(is_strict_release_tag("v1.0.0"));
+        for rejected in [
+            "",
+            "0.6.0",
+            "v0.6",
+            "v01.6.0",
+            "v0.6.0-rc.1",
+            "v0.6.0+build1",
+            "v0.6.0;id",
+            "v0.6.0 $(whoami)",
+            "v0.6.0\n",
+        ] {
+            assert!(!is_strict_release_tag(rejected), "must reject {rejected:?}");
         }
     }
 }

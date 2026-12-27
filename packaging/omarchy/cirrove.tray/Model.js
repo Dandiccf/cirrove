@@ -174,6 +174,110 @@ function extractRecentMap(menuChildren) {
   return byLabel
 }
 
+var RELEASE_TAG_PATTERN = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/
+var RELEASE_URL_PREFIX = "https://github.com/Dandiccf/cirrove/releases/tag/"
+var LEGACY_UP_TO_DATE_PATTERN = /^Cirrove\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)\s+is up to date\.\s*$/m
+var LEGACY_AVAILABLE_PATTERN = /^Cirrove\s+(v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})\s+is available\.\s+See\s+(https:\/\/github\.com\/Dandiccf\/cirrove\/releases\/tag\/v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})\s*$/m
+
+function isStrictReleaseTag(tag) {
+  var raw = String(tag === undefined || tag === null ? "" : tag)
+  return RELEASE_TAG_PATTERN.test(raw)
+}
+
+function parseUpdateInfo(rawInput) {
+  var empty = {
+    ok: false,
+    supportsNoClosePrompt: true,
+    installedVersion: "",
+    canInstall: false,
+    updateAvailable: false,
+    tag: "",
+    version: "",
+    releaseUrl: ""
+  }
+  var doc = null
+  if (rawInput && typeof rawInput === "object") {
+    doc = rawInput
+  } else {
+    var text = String(rawInput || "")
+    if (!text || text.length > MAX_RAW_BYTES) return empty
+    try {
+      doc = JSON.parse(text)
+    } catch (e) {
+      var upMatch = text.match(LEGACY_UP_TO_DATE_PATTERN)
+      if (upMatch) {
+        return {
+          ok: true,
+          supportsNoClosePrompt: false,
+          installedVersion: clampText(upMatch[1], 48),
+          canInstall: true,
+          updateAvailable: false,
+          tag: "",
+          version: "",
+          releaseUrl: ""
+        }
+      }
+      var availMatch = text.match(LEGACY_AVAILABLE_PATTERN)
+      if (availMatch && isStrictReleaseTag(availMatch[1]) && availMatch[2] === RELEASE_URL_PREFIX + availMatch[1]) {
+        return {
+          ok: true,
+          supportsNoClosePrompt: false,
+          installedVersion: "",
+          canInstall: true,
+          updateAvailable: true,
+          tag: availMatch[1],
+          version: availMatch[1].slice(1),
+          releaseUrl: availMatch[2]
+        }
+      }
+      return empty
+    }
+  }
+  if (!doc || typeof doc !== "object") return empty
+
+  var installed = clampText(doc.installed_version || "", 48)
+  var canInstall = doc.can_install === true
+  var supportsNoClosePrompt = doc.supports_no_close_prompt !== false
+  if (doc.update_available !== true) {
+    return {
+      ok: true,
+      supportsNoClosePrompt: supportsNoClosePrompt,
+      installedVersion: installed,
+      canInstall: canInstall,
+      updateAvailable: false,
+      tag: "",
+      version: "",
+      releaseUrl: ""
+    }
+  }
+
+  var tag = String(doc.tag || "").trim()
+  var url = String(doc.release_url || "").trim()
+  if (!isStrictReleaseTag(tag) || url !== RELEASE_URL_PREFIX + tag) {
+    return {
+      ok: true,
+      supportsNoClosePrompt: supportsNoClosePrompt,
+      installedVersion: installed,
+      canInstall: false,
+      updateAvailable: false,
+      tag: "",
+      version: "",
+      releaseUrl: ""
+    }
+  }
+
+  return {
+    ok: true,
+    supportsNoClosePrompt: supportsNoClosePrompt,
+    installedVersion: installed,
+    canInstall: canInstall,
+    updateAvailable: true,
+    tag: tag,
+    version: tag.slice(1),
+    releaseUrl: url
+  }
+}
+
 function parseRecentLines(rawText) {
   var lines = String(rawText || "").split("\n")
   var result = []
@@ -192,6 +296,8 @@ if (typeof module !== "undefined") {
     providerTitle: providerTitle,
     classifyAccount: classifyAccount,
     parseStatus: parseStatus,
+    isStrictReleaseTag: isStrictReleaseTag,
+    parseUpdateInfo: parseUpdateInfo,
     extractRecentMap: extractRecentMap,
     parseRecentLines: parseRecentLines
   }

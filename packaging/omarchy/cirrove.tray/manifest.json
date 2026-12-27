@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "cirrove.tray",
   "name": "Cirrove",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Cirrove",
   "license": "Apache-2.0",
-  "description": "Native Cirrove cloud drives panel for Omarchy",
+  "description": "Native Cirrove cloud drives panel and release updater for Omarchy",
   "kinds": [
     "bar-widget"
   ],
@@ -14,9 +14,31 @@
   },
   "barWidget": {
     "displayName": "Cirrove",
-    "description": "Cloud drives, transfers and recent activity",
+    "description": "Cloud drives, transfers, recent activity and verified Cirrove updates",
     "category": "Files",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "defaults": {
+      "checkUpdates": true,
+      "updateCheckHours": 6
+    },
+    "schema": [
+      {
+        "key": "checkUpdates",
+        "type": "boolean",
+        "label": "Check GitHub for Cirrove updates",
+        "defaultValue": true,
+        "description": "Periodically query GitHub's latest regular Cirrove release over HTTPS and show an update badge and install button in the panel."
+      },
+      {
+        "key": "updateCheckHours",
+        "type": "integer",
+        "label": "Update check interval (hours)",
+        "min": 1,
+        "max": 24,
+        "step": 1,
+        "defaultValue": 6
+      }
+    ]
   }
 }

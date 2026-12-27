@@ -20,6 +20,37 @@ pub type RestartServiceHook = Arc<
     dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send>> + Send + Sync,
 >;
 
+fn launch_update_terminal(tag: &str) -> bool {
+    if !package_update::is_strict_release_tag(tag) {
+        return false;
+    }
+    // On Omarchy desktops, launch inside Omarchy's floating presentation terminal
+    // rather than splitting the workspace with a tiled terminal window.
+    if let Some(omarchy_launcher) =
+        glib::find_program_in_path("omarchy-launch-floating-terminal-with-presentation")
+        && std::process::Command::new(omarchy_launcher)
+            .args([
+                "/usr/bin/cirrove",
+                "update",
+                "--tag",
+                tag,
+                "--no-close-prompt",
+            ])
+            .spawn()
+            .is_ok()
+    {
+        return true;
+    }
+    let command = format!("/usr/bin/cirrove update --tag {tag}");
+    gio::AppInfo::create_from_commandline(
+        command,
+        Some("Cirrove"),
+        gio::AppInfoCreateFlags::NEEDS_TERMINAL,
+    )
+    .and_then(|app| app.launch(&[], gio::AppLaunchContext::NONE))
+    .is_ok()
+}
+
 pub(super) struct PostUpdateConfig {
     pub(super) auto_enabled: bool,
     pub(super) inspect_blockers: InspectBlockersHook,
@@ -202,17 +233,11 @@ impl Window {
                     ui.notify(&gettext("Could not open the release page."));
                 }
             } else if answer == "install" {
-                // The tag is constructed from a stable semantic version. The
-                // CLI rechecks it, verifies the packages and confirms in the
-                // terminal before invoking the package manager.
-                let command = format!("/usr/bin/cirrove update --tag {tag}");
-                let launched = gio::AppInfo::create_from_commandline(
-                    command,
-                    Some("Cirrove"),
-                    gio::AppInfoCreateFlags::NEEDS_TERMINAL,
-                )
-                .and_then(|app| app.launch(&[], gio::AppLaunchContext::NONE));
-                if launched.is_err() {
+                if !package_update::is_strict_release_tag(&tag) {
+                    ui.notify(&gettext("Could not check for updates. Try again later."));
+                    return;
+                }
+                if !launch_update_terminal(&tag) {
                     ui.notify(&gettext(
                         "Could not open a terminal. Use the release page to install the update.",
                     ));

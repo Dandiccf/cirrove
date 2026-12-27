@@ -18,11 +18,21 @@ Panel {
   // Optional overrides for `omarchy agent look plugin --set ...` visual previews.
   property var previewData: null
   property string previewHealth: ""
+  property var previewUpdate: null
 
   property var daemonStatus: Model.parseStatus("")
+  property var updateInfo: Model.parseUpdateInfo("")
   property bool statusLoadedOnce: false
   property bool refreshQueued: false
+  property bool manualUpdateCheck: false
+  property bool legacyUpdateFallback: false
+  property string updateCheckFeedback: ""
+  property double lastUpdateCheckMs: 0
   property string _stdoutBuffer: ""
+  property string _updateStdoutBuffer: ""
+
+  readonly property bool autoCheckUpdates: setting("checkUpdates", true) !== false
+  readonly property int updateCheckIntervalMs: Math.max(1, Math.min(24, Number(setting("updateCheckHours", 6)) || 6)) * 3600000
 
   // Keyboard cursor state matching Omarchy's built-in panels (`omarchy.dropbox`, `omarchy.tailscale`).
   property bool cursorActive: false
@@ -56,7 +66,9 @@ Panel {
   readonly property int sniStatusVal: sniItem ? Number(sniItem.status) : -1
 
   readonly property bool hasPreviewData: previewData !== null && previewData !== undefined && previewData !== ""
+  readonly property bool hasPreviewUpdate: previewUpdate !== null && previewUpdate !== undefined && previewUpdate !== ""
   readonly property var effectiveStatus: hasPreviewData ? Model.parseStatus(previewData) : daemonStatus
+  readonly property var effectiveUpdate: hasPreviewUpdate ? Model.parseUpdateInfo(previewUpdate) : updateInfo
   readonly property string effectiveHealth: {
     if (previewHealth !== "") return previewHealth
     if (effectiveStatus.daemonReachable) return effectiveStatus.health
@@ -78,6 +90,7 @@ Panel {
     : (stripActive ? foreground : dim)
   readonly property real panelIconOpacity: effectiveHealth === "attention" || stripActive ? 1.0 : 0.5
 
+  readonly property bool showUpdateSection: effectiveUpdate.updateAvailable
   readonly property bool showRestartSection: effectiveStatus.restartRequired
   readonly property bool showEmptySection: !effectiveStatus.daemonReachable || effectiveStatus.totalCount === 0
   readonly property bool showDrivesSection: effectiveStatus.accounts.length > 0
@@ -93,10 +106,16 @@ Panel {
     } else {
       text = strings.t("tooltip.idle")
     }
-    return Model.tooltipSafe(text, 160)
+    if (showUpdateSection) {
+      text = text + " · " + strings.t("tooltip.updateAvailable").arg(effectiveUpdate.tag)
+    }
+    return Model.tooltipSafe(text, 180)
   }
 
   readonly property string summaryLine: {
+    if (updateCheckFeedback === "checking") return strings.t("panel.checkingUpdates")
+    if (updateCheckFeedback === "up_to_date") return strings.t("panel.upToDate")
+    if (updateCheckFeedback === "failed") return strings.t("panel.updateCheckFailed")
     var st = effectiveStatus
     if (!st.daemonReachable) return strings.t("panel.serviceStopped")
     if (st.totalCount === 0) return strings.t("panel.empty")
@@ -131,6 +150,7 @@ Panel {
 
   function availableSections() {
     var list = ["header"]
+    if (showUpdateSection) list.push("update")
     if (showRestartSection) list.push("restart")
     if (showEmptySection) list.push("empty")
     if (showDrivesSection) list.push("drives")
@@ -138,12 +158,12 @@ Panel {
   }
 
   function ensureCursor() {
-    headerActionIndex = Math.max(0, Math.min(1, headerActionIndex))
+    headerActionIndex = Math.max(0, Math.min(2, headerActionIndex))
     var count = effectiveStatus.accounts.length
     driveIndex = count > 0 ? Math.max(0, Math.min(count - 1, driveIndex)) : 0
     var sections = availableSections()
     if (sections.indexOf(focusSection) === -1) {
-      focusSection = showDrivesSection ? "drives" : sections[sections.length - 1]
+      focusSection = showUpdateSection ? "update" : (showDrivesSection ? "drives" : sections[sections.length - 1])
     }
   }
 
@@ -151,7 +171,7 @@ Panel {
     cursorActive = true
     ensureCursor()
     if (dx !== 0 && focusSection === "header") {
-      headerActionIndex = Math.max(0, Math.min(1, headerActionIndex + (dx > 0 ? 1 : -1)))
+      headerActionIndex = Math.max(0, Math.min(2, headerActionIndex + (dx > 0 ? 1 : -1)))
       return
     }
     if (dy === 0) return
@@ -179,7 +199,7 @@ Panel {
   function setHeaderCursor(idx) {
     cursorActive = true
     focusSection = "header"
-    headerActionIndex = Math.max(0, Math.min(1, idx))
+    headerActionIndex = Math.max(0, Math.min(2, idx))
     if (panelFlick) panelFlick.contentY = 0
   }
 
@@ -217,8 +237,11 @@ Panel {
   function activateCursor() {
     ensureCursor()
     if (focusSection === "header") {
-      if (headerActionIndex === 0) requestStatus()
+      if (headerActionIndex === 0) requestUpdateCheck(true)
+      else if (headerActionIndex === 1) requestStatus()
       else launchDesktop()
+    } else if (focusSection === "update") {
+      activateUpdate()
     } else if (focusSection === "restart") {
       restartDaemon()
     } else if (focusSection === "empty") {
@@ -263,6 +286,78 @@ Panel {
     _stdoutBuffer = ""
     statusProcess.command = ["cirrove", "status"]
     statusProcess.running = true
+  }
+
+  function requestUpdateCheck(manual) {
+    if (hasPreviewUpdate || updateCheckProcess.running) return
+    manualUpdateCheck = manual === true
+    legacyUpdateFallback = false
+    if (manualUpdateCheck) {
+      updateCheckFeedback = "checking"
+      updateFeedbackTimer.stop()
+    }
+    _updateStdoutBuffer = ""
+    updateCheckProcess.command = ["cirrove", "update", "--check-json"]
+    updateCheckProcess.running = true
+  }
+
+  function maybeAutoCheckUpdates() {
+    if (!autoCheckUpdates || hasPreviewUpdate || updateCheckProcess.running) return
+    if (lastUpdateCheckMs > 0) {
+      var elapsed = Date.now() - lastUpdateCheckMs
+      if (elapsed >= 0 && elapsed < updateCheckIntervalMs) return
+    }
+    requestUpdateCheck(false)
+  }
+
+  function clearUpdateState() {
+    updateInfo = Model.parseUpdateInfo("")
+    updateCheckFeedback = ""
+    lastUpdateCheckMs = Date.now()
+  }
+
+  function openReleasePage() {
+    var url = String(effectiveUpdate.releaseUrl || "")
+    var tag = String(effectiveUpdate.tag || "")
+    if (!Model.isStrictReleaseTag(tag) || url !== "https://github.com/Dandiccf/cirrove/releases/tag/" + tag) return
+    close()
+    Quickshell.execDetached(["xdg-open", url])
+  }
+
+  function launchPackageUpdate() {
+    var tag = String(effectiveUpdate.tag || "")
+    if (!Model.isStrictReleaseTag(tag)) return
+    if (!effectiveUpdate.canInstall) {
+      openReleasePage()
+      return
+    }
+    close()
+    if (effectiveUpdate.supportsNoClosePrompt === false) {
+      Quickshell.execDetached([
+        "xdg-terminal-exec",
+        "--app-id=org.omarchy.terminal",
+        "--title=Cirrove",
+        "-e",
+        "/usr/bin/cirrove",
+        "update",
+        "--tag",
+        tag
+      ])
+    } else {
+      Quickshell.execDetached([
+        "omarchy-launch-floating-terminal-with-presentation",
+        "/usr/bin/cirrove",
+        "update",
+        "--tag",
+        tag,
+        "--no-close-prompt"
+      ])
+    }
+  }
+
+  function activateUpdate() {
+    if (!showUpdateSection) return
+    launchPackageUpdate()
   }
 
   function launchDesktop() {
@@ -354,16 +449,21 @@ Panel {
     return out
   }
 
-  Component.onCompleted: requestStatus()
+  Component.onCompleted: {
+    requestStatus()
+    if (autoCheckUpdates && !hasPreviewUpdate) startupUpdateDelay.restart()
+  }
   onSniItemChanged: requestStatus()
   onSniTooltipDescChanged: requestStatus()
   onSniStatusValChanged: requestStatus()
   onEffectiveStatusChanged: ensureCursor()
+  onEffectiveUpdateChanged: ensureCursor()
 
   onOpenedChanged: if (opened) {
     cursorActive = false
     if (panelFlick) panelFlick.contentY = 0
     requestStatus()
+    maybeAutoCheckUpdates()
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
 
@@ -373,13 +473,35 @@ Panel {
   }
 
   // Runs only while the panel is open AND a transfer/index job is actively moving;
-  // an idle widget keeps zero timers running.
+  // an idle widget keeps zero rapid timers running.
   Timer {
     id: activeTransferTimer
     interval: 2500
     repeat: true
     running: root.opened && !root.hasPreviewData && root.effectiveHealth === "working"
     onTriggered: root.requestStatus()
+  }
+
+  Timer {
+    id: startupUpdateDelay
+    interval: 3500
+    repeat: false
+    onTriggered: root.maybeAutoCheckUpdates()
+  }
+
+  Timer {
+    id: periodicUpdateTimer
+    interval: root.updateCheckIntervalMs
+    repeat: true
+    running: root.autoCheckUpdates && !root.hasPreviewUpdate
+    onTriggered: root.maybeAutoCheckUpdates()
+  }
+
+  Timer {
+    id: updateFeedbackTimer
+    interval: 4000
+    repeat: false
+    onTriggered: root.updateCheckFeedback = ""
   }
 
   Timer {
@@ -417,6 +539,48 @@ Panel {
     }
   }
 
+  Process {
+    id: updateCheckProcess
+    running: false
+    command: []
+    stdout: StdioCollector {
+      id: updateOut
+      waitForEnd: true
+      onStreamFinished: root._updateStdoutBuffer = text
+    }
+    onExited: function(exitCode) {
+      var raw = String(updateOut.text || root._updateStdoutBuffer || "")
+      if (exitCode === 2 && !root.legacyUpdateFallback) {
+        root.legacyUpdateFallback = true
+        root._updateStdoutBuffer = ""
+        updateCheckProcess.command = ["cirrove", "update"]
+        updateCheckProcess.running = true
+        return
+      }
+      var wasManual = root.manualUpdateCheck
+      root.manualUpdateCheck = false
+      root.legacyUpdateFallback = false
+      if (exitCode === 0) {
+        var parsed = Model.parseUpdateInfo(raw)
+        if (parsed.ok) {
+          root.updateInfo = parsed
+          root.lastUpdateCheckMs = Date.now()
+          if (wasManual) {
+            root.updateCheckFeedback = parsed.updateAvailable ? "" : "up_to_date"
+            if (!parsed.updateAvailable) updateFeedbackTimer.restart()
+          } else {
+            root.updateCheckFeedback = ""
+          }
+          return
+        }
+      }
+      if (wasManual) {
+        root.updateCheckFeedback = "failed"
+        updateFeedbackTimer.restart()
+      }
+    }
+  }
+
   ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
@@ -425,6 +589,8 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): string { root.requestStatus(); return "ok" }
+    function checkUpdates(): string { root.requestUpdateCheck(true); return "ok" }
+    function clearUpdate(): string { root.clearUpdateState(); return "ok" }
     function probe(): string {
       return JSON.stringify({
         running: root.effectiveStatus.daemonReachable,
@@ -433,6 +599,8 @@ Panel {
         health: root.effectiveHealth,
         accounts: root.effectiveStatus.totalCount,
         mounted: root.effectiveStatus.mountedCount,
+        updateAvailable: root.effectiveUpdate.updateAvailable,
+        updateTag: root.effectiveUpdate.tag,
         indicatorColor: root.barIconColor.toString()
       })
     }
@@ -446,11 +614,31 @@ Panel {
     iconComponent: Component {
       Item {
         CirroveIcon {
+          id: stripIcon
           x: (parent.width - width) / 2
           y: (parent.height - height) / 2
           iconSize: button.iconSize
           color: root.barIconColor
           opacity: root.barIconOpacity
+        }
+
+        Rectangle {
+          width: Math.max(6, Math.round(button.iconSize * 0.34))
+          height: width
+          radius: width / 2
+          x: stripIcon.x + stripIcon.width - width * 0.72
+          y: stripIcon.y - height * 0.18
+          color: root.accent
+          border.width: 1.5
+          border.color: Commons.Color.background
+          opacity: root.showUpdateSection ? 1.0 : 0.0
+          scale: root.showUpdateSection ? 1.0 : 0.95
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+          }
+          Behavior on scale {
+            NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+          }
         }
       }
     }
@@ -490,7 +678,10 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.requestStatus()
-        else if (t === "o" || t === "O") root.launchDesktop()
+        else if (t === "u" || t === "U") {
+          if (root.showUpdateSection) root.activateUpdate()
+          else root.requestUpdateCheck(true)
+        } else if (t === "o" || t === "O") root.launchDesktop()
         else if (t === "f" || t === "F") {
           var selected = root.selectedDrive()
           if (selected && selected.mounted && selected.mountPath !== "") {
@@ -522,16 +713,26 @@ Panel {
             id: header
             width: parent.width
             implicitHeight: hero.implicitHeight
-            readonly property bool refreshHasCursor: root.cursorActive
+            readonly property bool checkUpdatesHasCursor: root.cursorActive
               && root.focusSection === "header"
               && root.headerActionIndex === 0
-            readonly property bool settingsHasCursor: root.cursorActive
+            readonly property bool refreshHasCursor: root.cursorActive
               && root.focusSection === "header"
               && root.headerActionIndex === 1
+            readonly property bool settingsHasCursor: root.cursorActive
+              && root.focusSection === "header"
+              && root.headerActionIndex === 2
+            readonly property bool checkUpdatesBusy: updateCheckProcess.running
             readonly property bool refreshBusy: statusProcess.running
+            readonly property string checkUpdatesTip: Model.tooltipSafe(strings.t("panel.checkUpdates"), 80)
             readonly property string refreshTip: Model.tooltipSafe(strings.t("panel.refresh"), 80)
             readonly property string settingsTip: Model.tooltipSafe(strings.t("panel.settings"), 80)
+            readonly property string versionLabel: Model.clampText(root.effectiveStatus.version, 32)
+            readonly property color dimColor: root.dim
+            readonly property color accentColor: root.accent
+            readonly property bool hasUpdate: root.showUpdateSection
             function focusHeader(idx) { root.setHeaderCursor(idx) }
+            function triggerCheckUpdates() { root.requestUpdateCheck(true) }
             function triggerRefresh() { root.requestStatus() }
             function triggerSettings() { root.launchDesktop() }
 
@@ -539,7 +740,6 @@ Panel {
               id: hero
               width: parent.width
               title: "Cirrove"
-              detail: Model.tooltipSafe(root.effectiveStatus.version, 32)
               meta: Model.tooltipSafe(root.summaryLine, 160)
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -554,7 +754,42 @@ Panel {
                 Row {
                   spacing: Style.spacing.xs
 
+                  BorderSurface {
+                    id: versionPill
+                    visible: header.versionLabel !== ""
+                    implicitWidth: versionText.implicitWidth + Style.space(10)
+                    implicitHeight: checkBtn.implicitHeight
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "transparent"
+                    borderSpec: Border.controlSpec("normal", hero.foreground, header.accentColor)
+                    radius: Style.cornerRadius
+
+                    PlainText {
+                      id: versionText
+                      anchors.centerIn: parent
+                      text: header.versionLabel
+                      color: header.dimColor
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+                  }
+
                   PanelActionButton {
+                    id: checkBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "󰚰"
+                    bordered: true
+                    foreground: header.hasUpdate ? header.accentColor : hero.foreground
+                    fontFamily: hero.fontFamily
+                    enabled: !header.checkUpdatesBusy
+                    hasCursor: header.checkUpdatesHasCursor
+                    tooltipText: header.checkUpdatesTip
+                    onHovered: function(on) { if (on) header.focusHeader(0) }
+                    onClicked: header.triggerCheckUpdates()
+                  }
+
+                  PanelActionButton {
+                    anchors.verticalCenter: parent.verticalCenter
                     iconText: "󰑐"
                     bordered: true
                     foreground: hero.foreground
@@ -562,21 +797,102 @@ Panel {
                     enabled: !header.refreshBusy
                     hasCursor: header.refreshHasCursor
                     tooltipText: header.refreshTip
-                    onHovered: function(on) { if (on) header.focusHeader(0) }
+                    onHovered: function(on) { if (on) header.focusHeader(1) }
                     onClicked: header.triggerRefresh()
                   }
 
                   PanelActionButton {
+                    anchors.verticalCenter: parent.verticalCenter
                     iconText: "󰒓"
                     bordered: true
                     foreground: hero.foreground
                     fontFamily: hero.fontFamily
                     hasCursor: header.settingsHasCursor
                     tooltipText: header.settingsTip
-                    onHovered: function(on) { if (on) header.focusHeader(1) }
+                    onHovered: function(on) { if (on) header.focusHeader(2) }
                     onClicked: header.triggerSettings()
                   }
                 }
+              }
+            }
+          }
+
+          // Available GitHub release announcement and one-click floating terminal installer.
+          CursorSurface {
+            id: updateCard
+            visible: root.showUpdateSection
+            width: parent.width
+            bordered: true
+            hasCursor: root.cursorActive && root.focusSection === "update"
+            foreground: root.accent
+            implicitHeight: updateRow.implicitHeight + Style.spacing.rowPaddingX
+
+            MouseArea {
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onEntered: root.setSectionCursor("update")
+              onClicked: root.activateUpdate()
+            }
+
+            RowLayout {
+              id: updateRow
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(10)
+              spacing: Style.space(8)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: strings.t("panel.updateTitle").arg(root.effectiveUpdate.tag)
+                  color: root.foreground
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  wrapMode: Text.WordWrap
+                }
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: strings.t(
+                    root.effectiveUpdate.canInstall
+                      ? "panel.updateInstallHint"
+                      : "panel.updateReleaseHint"
+                  )
+                  color: root.dim
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+              }
+
+              PanelActionButton {
+                iconText: "󰏌"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: Model.tooltipSafe(strings.t("panel.openRelease"), 80)
+                onClicked: root.openReleasePage()
+              }
+
+              Button {
+                text: Model.tooltipSafe(
+                  strings.t(
+                    root.effectiveUpdate.canInstall
+                      ? "panel.installUpdate"
+                      : "panel.openRelease"
+                  ),
+                  60
+                )
+                bordered: true
+                foreground: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: root.activateUpdate()
               }
             }
           }
