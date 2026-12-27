@@ -52,7 +52,7 @@ function classifyAccount(acct) {
   var activeJobs = 0
   for (var i = 0; i < Math.min(jobs.length, 64); i++) {
     var jst = String(jobs[i] && jobs[i].state || "")
-    if (jst && jst !== "succeeded") activeJobs += 1
+    if (jst === "running" || jst === "stopping") activeJobs += 1
   }
 
   var health = "idle"

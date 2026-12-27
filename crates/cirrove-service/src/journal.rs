@@ -104,6 +104,8 @@ pub enum JournalError {
          but nothing can be saved until space is freed on that filesystem"
     )]
     DeviceFull,
+    #[error("cannot discard this removal while an unlinked file stream is retained")]
+    RetainedStream,
     #[error("upload operation not found")]
     Missing,
     #[error("upload attempt is stale or out of order")]
@@ -825,6 +827,21 @@ impl UploadJournal {
             .ok_or(JournalError::Missing)?;
         Ok(serde_json::from_str(&body)?)
     }
+    pub(crate) fn activity(&self) -> Result<crate::manager::MountActivity> {
+        let mut activity = self.db.query_row(
+            "SELECT (SELECT count(*) FROM uploads WHERE state IN ('preparing','pending','uploading')),
+                    (SELECT count(*) FROM mutations WHERE state IN ('pending','applying')),
+                    (SELECT count(*) FROM working_files WHERE json_extract(body,'$.dirty')=1)",
+            [], |row| Ok(crate::manager::MountActivity {
+                pending_uploads: row.get::<_, i64>(0)? as u64,
+                pending_mutations: row.get::<_, i64>(1)? as u64,
+                dirty_working_files: row.get::<_, i64>(2)? as u64,
+                ..Default::default()
+            }),
+        )?;
+        activity.verifying = self.unconfirmed_changes()?;
+        Ok(activity)
+    }
     /// Upload and namespace outcomes waiting for or undergoing inspection.
     pub fn unconfirmed_changes(&self) -> Result<u64> {
         let count: i64 = self.db.query_row(
@@ -1246,8 +1263,8 @@ impl UploadJournal {
             };
             if let Some(name) = name {
                 // A content replacement cannot rename an item. Atomic editor
-                // replacement is owned by the source object, whose local name
-                // is already the destination; an ordinary save keeps its prior
+                // replacement takes its name from the detached destination
+                // captured at staging. An ordinary save keeps its prior
                 // remote presentation.
                 remote.name = name;
             }

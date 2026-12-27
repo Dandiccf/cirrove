@@ -8342,3 +8342,49 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
 
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE"]
+async fn real_standalone_edits_seal_without_a_writable_close() {
+    use cirrove_service::filesystem::CloudFs;
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    namespace_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud, temp.path().join("state"))
+        .await
+        .unwrap();
+    // Mount without transfer workers so the pending snapshots cannot retire.
+    let session = CloudFs::new_experimental_writable(engine, journal.clone())
+        .await
+        .unwrap()
+        .mount(&mount)
+        .unwrap();
+    let observed = tokio::task::spawn_blocking(move || {
+        let path = mount.join("occupied.bin");
+        std::process::Command::new("python3").arg("-c")
+            .arg("import os,sys; p=sys.argv[1]; os.truncate(p,3); os.truncate(p,0); os.close(os.open(p+'.empty',os.O_CREAT|os.O_RDONLY,0o600))")
+            .arg(&path).status().unwrap().success().then_some(()).unwrap();
+        let _writer = std::fs::OpenOptions::new().write(true).truncate(true).open(path).unwrap();
+        let j = journal.lock().unwrap();
+        j.list(0, 10).unwrap().into_iter().map(|row| {
+            let mut bytes=Vec::new();
+            std::io::Read::read_to_end(&mut j.payload(row.id).unwrap(), &mut bytes).unwrap();
+            (row.state, bytes)
+        }).collect::<Vec<_>>()
+    }).await.unwrap();
+    session.umount_and_join().unwrap();
+    assert_eq!(
+        observed,
+        vec![
+            (UploadState::Pending, b"for".to_vec()),
+            (UploadState::Pending, vec![]),
+            (UploadState::Pending, vec![])
+        ]
+    );
+}

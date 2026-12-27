@@ -369,6 +369,7 @@ fn a_later_local_rename_is_not_rolled_back_by_the_replacement_receipt() {
     .unwrap();
     let next = j.claim_mutation().unwrap().unwrap();
     assert_eq!(next.id, rename.id);
+    assert_eq!(next.request.intent.before().unwrap().name, "document");
     assert_eq!(next.request.intent.before().unwrap().id, "target-id");
     assert_eq!(
         next.request.intent.before().unwrap().etag.as_deref(),

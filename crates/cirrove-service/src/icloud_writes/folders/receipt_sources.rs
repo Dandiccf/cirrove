@@ -1383,3 +1383,71 @@ mod atomic_cleanup_sources {
         }
     }
 }
+
+#[tokio::test]
+async fn unindexed_upload_supplies_exact_relocation_source() {
+    for cross_parent in [false, true] {
+        let (_temp, provider) = fixture();
+        let parent = Node {
+            id: format!("FOLDER::com.apple.CloudDocs::{}", Uuid::new_v4()),
+            ..folder(ROOT_ID)
+        };
+        let current = Node {
+            id: format!("FILE::com.apple.CloudDocs::{}", Uuid::new_v4()),
+            parent_id: Some(parent.id.clone()),
+            name: "editor.tmp".into(),
+            kind: NodeKind::File,
+            size: CONTENT.len() as u64,
+            modified_unix: 0,
+            etag: Some("revision".into()),
+            content_version: Some("content".into()),
+            target: None,
+            package: false,
+        };
+        let claimed = {
+            let mut j = provider.journal.lock().unwrap();
+            let file = j
+                .create_working(
+                    provider.scope.clone(),
+                    Node {
+                        size: 0,
+                        ..current.clone()
+                    },
+                    true,
+                    &b""[..],
+                )
+                .unwrap();
+            j.write_working(file.id, 0, CONTENT).unwrap();
+            j.seal_working(file.id).unwrap();
+            let upload = j.claim_next().unwrap().unwrap();
+            let (destination, name) = if cross_parent {
+                (ROOT_ID.to_owned(), current.name.clone())
+            } else {
+                (parent.id.clone(), "saved.txt".to_owned())
+            };
+            j.relocate_working(file.id, destination, name).unwrap();
+            j.acknowledge(upload.id, upload.attempt.unwrap(), current.clone())
+                .unwrap();
+            j.claim_mutation().unwrap().unwrap()
+        };
+        let mut store = Store::open(&provider.metadata).unwrap();
+        store.observe_node(&provider.scope, &parent).unwrap();
+        assert_eq!(claimed.request.intent.before(), Some(&current));
+        let plan = provider
+            .folder_plan_for_operation(claimed.id, &claimed.request)
+            .await
+            .expect("exact upload receipt must authorize relocation before indexing");
+        assert_eq!(plan.destination.is_some(), cross_parent);
+        assert!(plan.original_sha256.is_none() && provider.folder_adapter(&plan).is_err());
+        let ticket = store
+            .node_observation(&provider.scope, &current.id)
+            .unwrap();
+        store.publish_absence(&ticket).unwrap();
+        assert!(
+            provider
+                .folder_plan_for_operation(claimed.id, &claimed.request)
+                .await
+                .is_err()
+        );
+    }
+}

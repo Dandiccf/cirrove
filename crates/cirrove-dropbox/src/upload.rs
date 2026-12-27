@@ -112,7 +112,7 @@ fn valid_session(value: &str) -> bool {
 fn destination(intent: &UploadIntent) -> Result<String> {
     match intent {
         UploadIntent::Create { parent, name } => {
-            if name.trim_end() != name || name.chars().any(char::is_control) {
+            if super::name_problem(name).is_some() {
                 return Err(UploadError::Invalid);
             }
             let prefix = if parent == ROOT_ID {
@@ -149,6 +149,13 @@ fn write_mode(intent: &UploadIntent) -> Value {
 
 fn tag(error: &Value) -> &str {
     error[".tag"].as_str().unwrap_or("")
+}
+
+fn correct_offset(error: &Value) -> Option<u64> {
+    error
+        .get("correct_offset")
+        .or_else(|| error.get("incorrect_offset")?.get("correct_offset"))
+        .and_then(Value::as_u64)
 }
 
 fn upload_error(error: WriteError) -> UploadError {
@@ -269,9 +276,7 @@ impl DropboxProvider {
             Ok(_) => Ok(()),
             Err(WriteError::Rejected(error)) if tag(&error) == "incorrect_offset" => {
                 let expected_next = session.offset + u64::from(session.length());
-                if session.length() != 0
-                    && error["incorrect_offset"]["correct_offset"].as_u64() == Some(expected_next)
-                {
+                if session.length() != 0 && correct_offset(&error) == Some(expected_next) {
                     Ok(())
                 } else {
                     Err(UploadError::Uncertain)
@@ -474,7 +479,7 @@ impl UploadProvider for DropboxProvider {
             Err(WriteError::Rejected(error)) if tag(&error) == "incorrect_offset" => {
                 // A reply may be lost after Dropbox accepted this exact
                 // offset and chunk. Only the next expected byte is proof.
-                if error["incorrect_offset"]["correct_offset"].as_u64() != Some(next_offset) {
+                if correct_offset(&error) != Some(next_offset) {
                     return Err(UploadError::Uncertain);
                 }
             }

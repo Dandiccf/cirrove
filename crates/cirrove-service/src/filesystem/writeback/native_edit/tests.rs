@@ -405,6 +405,14 @@ async fn native_path_paused_resolution_rechecks_journal_and_cancellation_before_
         tokio::time::timeout(std::time::Duration::from_secs(5), ready.notified())
             .await
             .unwrap();
+        {
+            let sealing = &f.fs.inner.writeback.as_ref().unwrap().sealing;
+            let _slot = sealing.permit().await.unwrap();
+            let _other = tokio::time::timeout(std::time::Duration::from_secs(1), sealing.permit())
+                .await
+                .expect("remote resolution occupied a sealing slot")
+                .unwrap();
+        }
         if cancelled {
             f.fs.inner.cancel.cancel();
         } else {
@@ -491,4 +499,70 @@ async fn native_path_existing_remote_read_token_fences_pin_before_hydration() {
             .unwrap(),
         f.provider.session.bytes
     );
+}
+
+#[tokio::test]
+async fn stuck_removal_preserves_unlinked_stream_across_writable_remount() {
+    use crate::journal::MutationState;
+    let f = Fixture::new(cirrove_auth::AccessMode::ReadWrite).await;
+    let engine = f.fs.inner.engine.clone();
+    let scope = f.provider.binding.scope.clone();
+    let path = f._temp.path().join("unlinked");
+    let mut journal = UploadJournal::open(&path, &scope.account, 4096).unwrap();
+    let node = Node {
+        id: "document-id".into(),
+        name: "document.txt".into(),
+        parent_id: Some("root".into()),
+        kind: NodeKind::File,
+        size: 3,
+        modified_unix: 1,
+        etag: Some("revision".into()),
+        content_version: Some("version".into()),
+        target: None,
+        package: false,
+    };
+    let file = journal
+        .create_working(scope.clone(), node, false, &b"old"[..])
+        .unwrap();
+    let owner = journal
+        .namespace_by_local(&scope, &file.node.id)
+        .unwrap()
+        .unwrap();
+    journal
+        .unlink_namespace_file(owner.id, owner.revision, false)
+        .unwrap();
+    journal.write_working(file.id, 0, b"recovery").unwrap();
+    let claim = journal.claim_mutation().unwrap().unwrap();
+    journal
+        .defer_mutation(
+            claim.id,
+            claim.attempt.unwrap(),
+            MutationState::Conflict,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+    let journal = Arc::new(Mutex::new(journal));
+    let writer = Writeback::new(&engine, journal.clone()).await.unwrap();
+    assert_eq!(
+        writer.discard_stuck().await.unwrap(),
+        0,
+        "bulk discard counted a retained stream"
+    );
+    assert!(
+        journal
+            .lock()
+            .unwrap()
+            .discard_stuck_removal(claim.id)
+            .is_err()
+    );
+    writer.refresh_projection().await.unwrap();
+    drop(writer);
+    drop(journal);
+    let j = UploadJournal::open(&path, &scope.account, 4096).unwrap();
+    assert_eq!(j.mutation(claim.id).unwrap().state, MutationState::Conflict);
+    let writer = Writeback::new(&engine, Arc::new(Mutex::new(j)))
+        .await
+        .unwrap();
+    assert!(writer.is_unlinked(&scope, &file.node.id).unwrap());
+    assert_eq!(writer.read(file.id, 0, 100).await.unwrap(), b"recovery");
 }

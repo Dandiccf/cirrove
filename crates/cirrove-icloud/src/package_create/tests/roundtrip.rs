@@ -531,13 +531,11 @@ async fn arm_format(
 }
 
 #[tokio::test]
-async fn exhausted_staging_budget_refuses_package_allocation_before_any_http() {
-    let (dir, provider, mut request, mut saved) = fixture();
+async fn exhausted_staging_budget_defers_begin_and_holds_released_slot_across_checkpoint() {
+    let (dir, provider, mut request, saved) = fixture();
     let source = archive("Source.pages", false, false);
     request.size = source.len() as u64;
     request.sha256 = hex::encode(Sha256::digest(&source));
-    saved.request = request.clone();
-    let checkpoint = ICloudPackageCreate::encode(&saved).unwrap();
     let server = Server::start(
         source,
         archive("Target.pages", false, false),
@@ -545,48 +543,109 @@ async fn exhausted_staging_budget_refuses_package_allocation_before_any_http() {
         "Target.pages",
     )
     .await;
-    {
-        let mut state = provider.session.lock().await;
-        let Session::Ready(session) = &mut *state else {
-            panic!("ready")
-        };
+    let session = || {
+        let mut session = ICloudReadSession::new().unwrap();
+        session.account_hash = Some("test-account".into());
         session.http = server.client.clone();
         session.drive_endpoint = Some(format!("{ORIGIN}/").parse().unwrap());
         session.docs_endpoint = session.drive_endpoint.clone();
-    }
+        session
+    };
+    *provider.session.lock().await = Session::Ready(Box::new(session()));
+    let budget = provider.staging_budget.clone();
     let mut held = Vec::new();
     for _ in 0..4 {
-        held.push(provider.staging_budget.create(dir.path()).await.unwrap());
+        held.push(budget.create(dir.path()).await.unwrap());
     }
+    let cancel = CancellationToken::new();
+    let op = &saved.operation;
+    let begin = provider
+        .begin_upload_for_operation(op, &request, &cancel)
+        .await;
     assert!(
         matches!(
-            provider
-                .allocate_upload_for_operation(
-                    &saved.operation,
-                    &request,
-                    &checkpoint,
-                    &CancellationToken::new()
-                )
-                .await,
-            Err(UploadError::Uncertain)
+            begin,
+            Err(UploadError::Provider(ProviderError::Unavailable))
         ),
-        "allocation must refuse exhausted staging before provider dispatch"
+        "full staging must defer before any allocation checkpoint, got {begin:?}"
     );
     assert!(server.state.lock().unwrap().calls.is_empty());
-    drop(held);
+
+    drop(held.pop());
+    let UploadStep::Allocate(checkpoint) = provider
+        .begin_upload_for_operation(op, &request, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("one free staging slot should admit a fresh begin")
+    };
+    // A dropped waiter can leave begin without any allocation callback.
     assert!(matches!(
-        provider
-            .allocate_upload_for_operation(
-                &saved.operation,
-                &request,
-                &checkpoint,
-                &CancellationToken::new()
-            )
+        budget.create(dir.path()).await,
+        Err(ProviderError::Unavailable)
+    ));
+    drop(checkpoint);
+    cancel.cancel();
+    assert!(
+        budget.create(dir.path()).await.is_ok(),
+        "cancelled begin stranded its staging slot"
+    );
+    let cancel = CancellationToken::new();
+    let UploadStep::Allocate(checkpoint) = provider
+        .begin_upload_for_operation(op, &request, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("cancelled begin should release its slot")
+    };
+    let persisted = checkpoint.clone();
+    // The account router constructs a different adapter for every callback.
+    drop(provider);
+    let restored = ICloudPackageCreate::native_handoff_test_provider(
+        request.scope.clone(),
+        saved.parent,
+        dir.path(),
+        session(),
+    )
+    .with_write_staging_budget(budget.clone());
+    assert!(
+        matches!(
+            budget.create(dir.path()).await,
+            Err(ProviderError::Unavailable)
+        ),
+        "the live allocation must own the last slot across checkpoint persistence"
+    );
+    assert!(matches!(
+        restored
+            .allocate_upload_for_operation(op, &request, &checkpoint, &cancel)
             .await
             .unwrap(),
         UploadStep::Stream(_)
     ));
+    // Simulate losing the returned slot before the next checkpoint. Neither
+    // entry point can prove the already-dispatched allocation was unsent.
+    let before = server.state.lock().unwrap().calls.len();
+    assert!(matches!(
+        restored
+            .allocate_upload_for_operation(op, &request, &persisted, &cancel)
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    assert!(matches!(
+        restored
+            .inspect_upload_for_operation(op, &request, &persisted, &cancel)
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    assert!(matches!(
+        restored
+            .reconcile_upload_for_operation(op, &request, Some(&persisted), &cancel)
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    assert!(budget.create(dir.path()).await.is_ok());
     let calls = server.finish().await;
+    assert_eq!(calls.len(), before);
     assert_eq!(
         calls
             .iter()
@@ -595,6 +654,7 @@ async fn exhausted_staging_budget_refuses_package_allocation_before_any_http() {
         1
     );
 }
+
 #[tokio::test]
 async fn package_create_real_https_roundtrip_verifies_repacked_archive_and_logical_size() {
     tokio::time::timeout(Duration::from_secs(15), arm(false, false, 1, false, false))

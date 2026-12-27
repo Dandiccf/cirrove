@@ -162,10 +162,9 @@ impl ICloudReadSession {
         parent: &Node,
         original: &Node,
         semantic: &PackageSemanticIdentity,
-        directory: &Path,
+        file: Arc<WriteStagingFile>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        drop(staging(self, directory).await?);
         let folder = self.active_folder_metadata(&parent.id).await?;
         if folder.drivewsid != parent.id
             || folder.kind != "FOLDER"
@@ -184,6 +183,11 @@ impl ICloudReadSession {
             return Err(StaleRead.into());
         }
         let entry = matches[0];
+        check_file_etag(
+            entry,
+            &original.id,
+            original.etag.as_deref().unwrap_or_default(),
+        )?;
         if entry.drivewsid != original.id
             || entry.docwsid != original.id.rsplit("::").next().unwrap_or_default()
             || entry.kind != "FILE"
@@ -195,24 +199,24 @@ impl ICloudReadSession {
         {
             return Err(StaleRead.into());
         }
-        self.verify_active_handoff_package(entry, semantic, directory, cancel)
+        self.verify_active_handoff_package(entry, semantic, file, cancel)
             .await
     }
     async fn verify_active_handoff_package(
         &mut self,
         entry: &DriveEntry,
         expected: &PackageSemanticIdentity,
-        directory: &Path,
+        file: Arc<WriteStagingFile>,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let before = self.item_details(&entry.drivewsid).await?;
         let observed: DriveEntry = serde_json::from_value(before.clone())
             .map_err(|_| anyhow!("native handoff metadata invalid"))?;
+        check_file_etag(&observed, &entry.drivewsid, &entry.etag)?;
         if !same_entry(entry, &observed) || before.get("restorePath").is_some_and(|v| !v.is_null())
         {
             return Err(StaleRead.into());
         }
-        let file = staging(self, directory).await?;
         let mut sink = Sink {
             file: file.clone(),
             offset: 0,
@@ -224,6 +228,7 @@ impl ICloudReadSession {
         let after = self.item_details(&entry.drivewsid).await?;
         let observed: DriveEntry = serde_json::from_value(after.clone())
             .map_err(|_| anyhow!("native handoff metadata invalid"))?;
+        check_file_etag(&observed, &entry.drivewsid, &entry.etag)?;
         if !same_entry(entry, &observed) || after.get("restorePath").is_some_and(|v| !v.is_null()) {
             return Err(StaleRead.into());
         }
@@ -272,10 +277,20 @@ impl ICloudReadSession {
             if complete || !active(old, plan, true, false) {
                 return Ok((HandoffObserved::Diverged, None));
             }
-            self.verify_active_handoff_package(old, &p.original, directory, cancel)
-                .await?;
-            self.verify_active_handoff_package(staged, &p.staged, directory, cancel)
-                .await?;
+            self.verify_active_handoff_package(
+                old,
+                &p.original,
+                staging(self, directory).await?,
+                cancel,
+            )
+            .await?;
+            self.verify_active_handoff_package(
+                staged,
+                &p.staged,
+                staging(self, directory).await?,
+                cancel,
+            )
+            .await?;
             let Some(after) = self.handoff_items(plan).await? else {
                 return Ok((HandoffObserved::Diverged, None));
             };
@@ -312,8 +327,13 @@ impl ICloudReadSession {
             cancel,
         )
         .await?;
-        self.verify_active_handoff_package(staged, &p.staged, directory, cancel)
-            .await?;
+        self.verify_active_handoff_package(
+            staged,
+            &p.staged,
+            staging(self, directory).await?,
+            cancel,
+        )
+        .await?;
         if crate::package_trash::observation(
             &self.item_details(&plan.original_id).await?,
             &request(),

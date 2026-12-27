@@ -606,6 +606,12 @@ impl UploadJournal {
         Ok(ids)
     }
     pub fn discard_stuck_removal(&mut self, id: Uuid) -> Result<()> {
+        // Read both the removal and its stream ownership under the same
+        // writer reservation that will restore the namespace entry.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let record = self.mutation(id)?;
         if !matches!(
             record.state,
@@ -641,10 +647,25 @@ impl UploadJournal {
         // the node it would follow is the one this journal stored, which is the
         // stale one. Refreshing from the provider is the delta feed's job and
         // doing it from inside a discard would be a second, worse copy of it.
+        // Never restore a pathname over a detached descriptor or invalidate
+        // the operation that retained recovery bytes still point to.
+        if !record.local_ready
+            || record.working_file.is_some()
+            || object.working_file.is_some()
+            || self
+                .working_by_identity(&object.scope, &object.node.id)?
+                .is_some()
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_detached_streams WHERE owner=?1)",
+                [object.id.to_string()],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(JournalError::RetainedStream);
+        }
         object.unlinked = false;
         object.latest = None;
         object.revision = object.revision.checked_add(1).ok_or(JournalError::Quota)?;
-        let tx = self.db.transaction()?;
         super::namespace::save(&tx, &object)?;
         tx.execute(
             "DELETE FROM namespace_operations WHERE operation=?1",

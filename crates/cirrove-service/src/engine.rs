@@ -103,7 +103,7 @@ mod paths;
 mod persistence;
 #[cfg(test)]
 mod pinning;
-use crate::{accounts::Account, content::ContentCache, private_dir, refresh};
+use crate::{accounts::Account, content::ContentCache, private_dir};
 use anyhow::{Context, Result};
 pub use changes::ChangeNotifications;
 use cirrove_core::notifications::{ChangeHint, ChangeHintSender, NotificationState, WatchEnd};
@@ -290,6 +290,7 @@ struct KeptOffline {
 pub struct Engine {
     /// Correlates access inquiries across a single running account lifetime.
     pub(crate) instance: uuid::Uuid,
+    pub(crate) mounted: StdMutex<Weak<crate::filesystem::Inner>>,
     icloud_write_staging_budget: Option<cirrove_icloud::ICloudWriteStagingBudget>,
     pub account: Account,
     pub db: PathBuf,
@@ -400,6 +401,7 @@ impl Engine {
         .await??;
         Ok(Arc::new(Self {
             instance: uuid::Uuid::new_v4(),
+            mounted: StdMutex::default(),
             icloud_write_staging_budget: matches!(
                 account.registration,
                 cirrove_auth::AppRegistration::ICloud
@@ -559,6 +561,9 @@ impl Engine {
     /// and after every pin change; a mount that skipped it would evict pinned
     /// content while the registry still said it was kept.
     pub async fn refresh_reservations(&self) -> Result<()> {
+        // Serialize snapshot acquisition through publication. A periodic read
+        // must never replace a pin job's newer protection set.
+        let _refresh = self.cache.reservation_refresh.lock().await;
         let db = self.db.clone();
         let (reserved, protected) = tokio::task::spawn_blocking(
             move || -> cirrove_store::Result<(u64, std::collections::HashSet<String>)> {
@@ -1821,18 +1826,17 @@ impl Engine {
             generation = hints.borrow_and_update().generation;
             let was = health.begin_poll();
             self.set_health(&scope, &health, &cancel).await;
-            let result = refresh(
+            let result = crate::refresh_round(
                 self.provider.as_ref(),
                 &scope,
                 &self.db,
-                reset,
+                &mut reset,
                 &cancel,
                 Some(&self.recent),
             )
             .await;
             match result {
                 Ok(_) => {
-                    reset = false;
                     failures = 0;
                     health.state = "ready".into();
                     health.last_success = Some(now());

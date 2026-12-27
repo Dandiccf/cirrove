@@ -19,8 +19,22 @@ use std::{
 };
 use tokio::sync::RwLock;
 
+/// An uncapped observation of the running account, separate from history.
+/// Absent if the daemon could not inspect any part of the mount.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MountActivity {
+    pub pending_uploads: u64,
+    pub pending_mutations: u64,
+    pub dirty_working_files: u64,
+    pub open_file_handles: u64,
+    pub verifying: u64,
+    pub active_jobs: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AccountStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<MountActivity>,
     /// Observed mount with an active writer. Never authorizes a particular item.
     /// Older daemons omit this and clients still need the per-file checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,27 +198,37 @@ impl ProviderSelection {
         state: &Path,
         writes: Option<WriteFactory>,
     ) -> Result<(Arc<dyn ReadProvider>, Option<WriteFactory>)> {
-        // The configured OneDrive adapter implements both halves. A second
-        // instance would have an independent throttle, budget and token broker.
-        // Retain only the adapter across remounts, never the old write context.
+        // A single adapter shares token refresh and rate limits across both
+        // interfaces. iCloud alone requires a journal-bound writer.
         if matches!(self, Self::ConfiguredOwned)
-            && matches!(
-                account.registration,
-                cirrove_auth::AppRegistration::Microsoft { .. }
-            )
+            && !matches!(account.registration, cirrove_auth::AppRegistration::ICloud)
             && account.access == cirrove_auth::AccessMode::ReadWrite
             && writes.is_some()
         {
-            let graph = crate::accounts::onedrive_provider(account)?;
-            let writer = graph.clone();
+            let (read, writer) = crate::accounts::writable_adapters(account)?;
             let factory: WriteFactory = Arc::new(move |_, _| Ok(writer.clone()));
-            return Ok((graph, Some(factory)));
+            return Ok((read, Some(factory)));
         }
         let read = match self {
             Self::ConfiguredOwned => crate::accounts::provider_with_state(account, state)?,
             Self::Injected(factory) => factory(account)?,
         };
         Ok((read, writes))
+    }
+
+    async fn prepare_mount_write(
+        &self,
+        engine: &Engine,
+        state: &Path,
+        writes: Option<&WriteFactory>,
+    ) -> Result<Option<(Arc<dyn WriteProvider>, WriteContext)>> {
+        if matches!(self, Self::ConfiguredOwned)
+            && writes.is_some()
+            && engine.account.access == cirrove_auth::AccessMode::ReadWrite
+        {
+            crate::accounts::check_write_grant(&engine.account).await?;
+        }
+        prepare_write(engine, state, writes).await
     }
 
     fn owns_icloud_session(
@@ -746,7 +770,7 @@ impl Manager {
         revision: Option<[u8; 32]>,
     ) -> Result<crate::KeepBothReply> {
         let (engine, control) = self.recovery_writer(label, selected).await?;
-        let (report, ready) = self
+        let (report, ready, journal_revision) = self
             .keep_both_candidates(&engine, &control, revision.is_some())
             .await?;
         if let Some(expected) = revision {
@@ -756,7 +780,9 @@ impl Manager {
             );
         }
         Ok(crate::KeepBothReply {
-            kept: control.keep_both(ready).await?,
+            kept: control
+                .keep_both(ready, revision.map(|_| journal_revision))
+                .await?,
             considered: report.considered,
             add_denied: report.add_denied,
             add_unknown: report.add_unknown,
@@ -778,7 +804,7 @@ impl Manager {
                 ),
             "folder checks require a writable OneDrive work or school connection"
         );
-        let (report, _) = self
+        let (report, _, _) = self
             .keep_both_candidates(&engine, &control, selected.is_some())
             .await?;
         Ok(report)
@@ -789,10 +815,14 @@ impl Manager {
         engine: &Arc<Engine>,
         control: &crate::filesystem::WriteControl,
         bind_preview: bool,
-    ) -> Result<(crate::KeepBothCheck, Vec<(uuid::Uuid, String, String)>)> {
+    ) -> Result<(
+        crate::KeepBothCheck,
+        Vec<(uuid::Uuid, String, String)>,
+        [u8; 32],
+    )> {
         // Leave time for the journal and reply within the control socket deadline.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        let plans = control.keep_both_plans(1000).await?;
+        let (plans, journal_revision) = control.keep_both_plans(1000).await?;
         // Equal counts can describe different failed saves. Bind the input
         // identities and the actual copy destinations to this engine instance.
         use sha2::{Digest, Sha256};
@@ -800,6 +830,7 @@ impl Manager {
         if let Some(hash) = &mut comparison {
             hash.update(engine.instance.as_bytes());
             hash.update(serde_json::to_vec(&plans)?);
+            hash.update(journal_revision);
         }
         let mut reply = crate::KeepBothCheck {
             considered: plans.len() as u64,
@@ -924,7 +955,7 @@ impl Manager {
             ))?);
             reply.revision = Some(hash.finalize().into());
         }
-        Ok((reply, ready))
+        Ok((reply, ready, journal_revision))
     }
     /// What changed lately on one account: the delta feed's recent deliveries
     /// and the journal's latest saves, latest first, `limit` of each. Names for
@@ -1031,6 +1062,20 @@ impl Manager {
             ),
         }
     }
+    pub(crate) async fn mount_activity(&self, account: &AccountStatus) -> Option<MountActivity> {
+        let engine = self.engines.read().await.get(&account.account_id).cloned();
+        let Some(engine) = engine else {
+            return (!account.enabled && !account.mounted).then(MountActivity::default);
+        };
+        // A missing session during startup, remount or drain is unknown.
+        let mount = engine.mounted.lock().ok()?.upgrade()?;
+        let mut activity = tokio::task::spawn_blocking(move || mount.activity())
+            .await
+            .ok()??;
+        activity.active_jobs = engine.jobs.running() as u64;
+        Some(activity)
+    }
+
     /// What every running account is working on right now, by account id.
     ///
     /// Read from the engines rather than from the cached status vector, so a
@@ -1182,12 +1227,11 @@ impl Manager {
             ..Default::default()
         };
         let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        let frontier = writer.as_ref().map(|w| w.access_frontier()).transpose()?;
         let (scope, node) = if let Some(control) = &writer {
             anyhow::ensure!(control.belongs_to(&engine), "mount changed");
             if unpin {
-                control
-                    .resolve_visible_path(&engine, &selected.path)
-                    .await?
+                control.resolve_unpin_path(&engine, &selected.path).await?
             } else {
                 control.resolve_pin_path(&engine, &selected.path).await?
             }
@@ -1198,7 +1242,9 @@ impl Manager {
         // a replacement engine, even if it has the same configuration.
         let current = self.selected_pin_engine(&selected).await?;
         let same_mode = match self.writers.read().await.get(&engine.account.id) {
-            Some(control) => writer.is_some() && control.belongs_to(&engine),
+            Some(control) => {
+                control.belongs_to(&engine) && frontier == Some(control.access_frontier()?)
+            }
             None => writer.is_none(),
         };
         anyhow::ensure!(
@@ -1668,6 +1714,7 @@ impl Manager {
                     let mut statuses = vec![];
                     for account in &settings.accounts {
                         let mut status = AccountStatus {
+                            activity: None,
                             writable_mount: Some(false),
                             local_recovery: false,
                             recovery_only: self.recovery_only,
@@ -1764,12 +1811,13 @@ impl Manager {
                                             .await;
                                         }
                                         let remounted = async {
-                                            let writable = prepare_write(
-                                                &active.engine,
-                                                &state,
-                                                active.write_factory.as_ref(),
-                                            )
-                                            .await?;
+                                            let writable = factory
+                                                .prepare_mount_write(
+                                                    &active.engine,
+                                                    &state,
+                                                    active.write_factory.as_ref(),
+                                                )
+                                                .await?;
                                             if writable.is_none() && !self.recovery_only {
                                                 active.engine.start_ordinary_metadata_readonly();
                                             }
@@ -1937,7 +1985,10 @@ impl Manager {
         };
         // The grant selects write mode; ownership and the index must exist
         // before a factory can resolve identities or retain operation state.
-        let writable = match prepare_write(&engine, &state, write_factory.as_ref()).await {
+        let writable = match factory
+            .prepare_mount_write(&engine, &state, write_factory.as_ref())
+            .await
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 engine.stop().await;

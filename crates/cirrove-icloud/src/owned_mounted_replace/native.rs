@@ -633,6 +633,20 @@ impl ICloudFileReplace {
     }
     async fn native_before_stage(&self, cancel: &CancellationToken) -> UploadResult<()> {
         let context = self.native.as_ref().ok_or(UploadError::Invalid)?;
+        let file = context
+            .provider
+            .staging_budget
+            .create(&context.staging)
+            .await
+            .map_err(|_| UploadError::Uncertain)?;
+        self.verify_native_original(file, cancel).await
+    }
+    async fn verify_native_original(
+        &self,
+        file: Arc<crate::write_staging::WriteStagingFile>,
+        cancel: &CancellationToken,
+    ) -> UploadResult<()> {
+        let context = self.native.as_ref().ok_or(UploadError::Invalid)?;
         let (UploadRepresentation::PackageReplacementArchive {
             original_semantic, ..
         }
@@ -651,11 +665,11 @@ impl ICloudFileReplace {
                 &self.folder,
                 &self.original,
                 original_semantic,
-                &context.staging,
+                file,
                 cancel,
             )
             .await
-            .map_err(crate::file_create::map_session_error)
+            .map_err(original_verification_error)
     }
     async fn native_wrap_stage(
         &self,
@@ -808,8 +822,11 @@ impl ICloudFileReplace {
         };
         let context = self.native_check(op, r)?;
         tokio::select! {biased; _ = c.cancelled() => Err(UploadError::Uncertain), result = async {
-            self.native_before_stage(c).await?;
-            let step = context.provider.allocate_upload_for_operation(op,&self.native_stage_request()?,&unpack(inner)?,c).await?;
+            let allocation = context.provider.claim_allocation(op, &self.native_stage_request()?, &unpack(inner)?)?;
+            // Use the reserved file for the second original check. Requiring
+            // another permit here would strand a job admitted with one free slot.
+            self.verify_native_original(allocation.file.clone(), c).await?;
+            let step = context.provider.allocate_reserved(allocation, c).await?;
             self.native_wrap_stage(step,c).await
         } => result}
     }

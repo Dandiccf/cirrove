@@ -99,7 +99,10 @@ impl Store {
         reserved: u64,
         budget: u64,
     ) -> Result<std::result::Result<Pin, PinRefusal>> {
-        let existing: u64 = self.db.query_row(
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: u64 = tx.query_row(
             "SELECT COALESCE(SUM(reserved),0) FROM pins WHERE NOT (scope=?1 AND item=?2)",
             params![scope, item],
             |r| r.get::<_, i64>(0),
@@ -112,12 +115,13 @@ impl Store {
             }));
         }
         let created = timestamp();
-        self.db.execute(
+        tx.execute(
             "INSERT INTO pins(scope,item,recursive,reserved,created) VALUES(?1,?2,?3,?4,?5)
             ON CONFLICT(scope,item) DO UPDATE SET
                 recursive=excluded.recursive, reserved=excluded.reserved",
             params![scope, item, recursive, reserved as i64, created],
         )?;
+        tx.commit()?;
         Ok(Ok(Pin {
             scope: scope.into(),
             item: item.into(),

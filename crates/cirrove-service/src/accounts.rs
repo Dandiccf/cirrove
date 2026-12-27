@@ -350,6 +350,29 @@ fn browser_failure(error: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(error).context("could not start the browser")
 }
 
+fn google_client_secret(
+    app: &AppRegistration,
+    secret: Option<SecretString>,
+) -> Result<Option<SecretString>> {
+    let secret = if matches!(
+        app,
+        AppRegistration::Google { client_id }
+            if client_id == cirrove_auth::google::CIRROVE_DESKTOP_CLIENT_ID
+    ) {
+        Some(
+            secret
+                .or_else(cirrove_auth::google::bundled_desktop_client_secret)
+                .context(
+                    "this build lacks Cirrove's Google Desktop OAuth client_secret; use an \
+                     official build or choose a custom Desktop OAuth client JSON",
+                )?,
+        )
+    } else {
+        secret
+    };
+    Ok(secret)
+}
+
 async fn browser_login_with_secret(
     app: AppRegistration,
     access: AccessMode,
@@ -668,7 +691,9 @@ pub async fn reauthenticate(
         // the grant afterwards has wasted all of them.
         DesktopVault::reachable().await?;
         let secret = if matches!(original.registration, AppRegistration::Google { .. }) {
-            cirrove_auth::saved_client_secret(&DesktopVault, &original.credential_id).await?
+            let saved =
+                cirrove_auth::saved_client_secret(&DesktopVault, &original.credential_id).await?;
+            google_client_secret(&original.registration, saved)?
         } else {
             None
         };
@@ -940,16 +965,69 @@ pub(crate) fn provider_with_owned_state(
     ))
 }
 
-pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
-    if !matches!(account.registration, AppRegistration::Google { .. }) {
-        bail!("this operation requires a Google Drive connection");
-    }
+fn oauth_broker(account: &Account, required: AccessMode) -> Result<TokenBroker> {
     let broker = TokenBroker::new(
         account.registration.clone(),
         account.identity.clone(),
         account.credential_id.clone(),
         Arc::new(DesktopVault),
     )?;
+    if required == AccessMode::ReadWrite {
+        anyhow::ensure!(
+            account.access == AccessMode::ReadWrite,
+            "write access required"
+        );
+        Ok(broker.require_write_access())
+    } else {
+        Ok(broker)
+    }
+}
+
+/// A sign-in can replace the grant and stop before updating settings. Check
+/// its recorded scope under account ownership, without refreshing a token or
+/// requiring connectivity. The shared broker also enforces it on token use.
+pub(crate) async fn check_write_grant(account: &Account) -> Result<()> {
+    use secrecy::ExposeSecret;
+    #[derive(Deserialize)]
+    struct Grant {
+        access: AccessMode,
+        provider: Option<String>,
+    }
+    if !matches!(
+        account.registration,
+        AppRegistration::Microsoft { .. }
+            | AppRegistration::Google { .. }
+            | AppRegistration::Dropbox { .. }
+    ) {
+        return Ok(());
+    }
+    let encoded = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        DesktopVault.load(&account.credential_id),
+    )
+    .await
+    .context("desktop keyring operation timed out")??
+    .context("missing credential for writable mount")?;
+    let grant: Grant = serde_json::from_str(encoded.expose_secret())
+        .map_err(|_| anyhow::anyhow!("could not verify saved write access"))?;
+    anyhow::ensure!(
+        grant.access == AccessMode::ReadWrite
+            && grant.provider.as_deref().unwrap_or("onedrive")
+                == account.registration.provider_id(),
+        "credential lacks write access for this provider, sign in again"
+    );
+    Ok(())
+}
+
+pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
+    google_adapter(account, AccessMode::ReadOnly)
+}
+
+fn google_adapter(account: &Account, required: AccessMode) -> Result<Arc<GoogleDrive>> {
+    if !matches!(account.registration, AppRegistration::Google { .. }) {
+        bail!("this operation requires a Google Drive connection");
+    }
+    let broker = oauth_broker(account, required)?;
     Ok(Arc::new(
         GoogleDrive::new(
             account.id.clone(),
@@ -967,17 +1045,7 @@ fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<Dropb
             "Dropbox writes require a home connection with a separate write grant"
         );
     }
-    let broker = TokenBroker::new(
-        account.registration.clone(),
-        account.identity.clone(),
-        account.credential_id.clone(),
-        Arc::new(DesktopVault),
-    )?;
-    let broker = if required == AccessMode::ReadWrite {
-        broker.require_write_access()
-    } else {
-        broker
-    };
+    let broker = oauth_broker(account, required)?;
     Ok(Arc::new(configured_dropbox(account, Arc::new(broker))?))
 }
 
@@ -1000,19 +1068,38 @@ fn configured_dropbox(account: &Account, tokens: Arc<dyn TokenSource>) -> Result
 }
 
 pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::WriteProvider>> {
-    match account.registration {
-        AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
-        AppRegistration::Google { .. } => Ok(google_provider(account)?),
-        AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadWrite)?),
-        AppRegistration::Nextcloud { .. } => {
-            anyhow::ensure!(
-                account.access == AccessMode::ReadWrite,
-                "Nextcloud changes require explicit write access"
-            );
-            Ok(nextcloud::provider(account)?)
-        }
-        AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
+    Ok(writable_adapters(account)?.1)
+}
+
+pub(crate) fn writable_adapters(
+    account: &Account,
+) -> Result<(
+    Arc<dyn ReadProvider>,
+    Arc<dyn crate::writable::WriteProvider>,
+)> {
+    fn shared<T: ReadProvider + crate::writable::WriteProvider + 'static>(
+        adapter: Arc<T>,
+    ) -> (
+        Arc<dyn ReadProvider>,
+        Arc<dyn crate::writable::WriteProvider>,
+    ) {
+        (adapter.clone(), adapter)
     }
+    anyhow::ensure!(
+        account.access == AccessMode::ReadWrite,
+        "write access required"
+    );
+    Ok(match account.registration {
+        AppRegistration::Microsoft { .. } => {
+            shared(onedrive_adapter(account, AccessMode::ReadWrite)?)
+        }
+        AppRegistration::Google { .. } => shared(google_adapter(account, AccessMode::ReadWrite)?),
+        AppRegistration::Dropbox { .. } => {
+            shared(dropbox_provider(account, AccessMode::ReadWrite)?)
+        }
+        AppRegistration::Nextcloud { .. } => shared(nextcloud::provider(account)?),
+        AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
+    })
 }
 /// The iCloud router needs the journal and metadata owned by this mount.
 /// Ordinary iCloud writes use this context-bound factory; the context-free
@@ -1031,15 +1118,14 @@ pub fn write_provider_with_context(
 /// Microsoft-only validation and write workers must refuse other accounts before
 /// loading credentials or making a request.
 pub fn onedrive_provider(account: &Account) -> Result<Arc<OneDrive>> {
+    onedrive_adapter(account, AccessMode::ReadOnly)
+}
+
+fn onedrive_adapter(account: &Account, required: AccessMode) -> Result<Arc<OneDrive>> {
     if !matches!(account.registration, AppRegistration::Microsoft { .. }) {
         bail!("this operation requires a OneDrive connection");
     }
-    let broker = TokenBroker::new(
-        account.registration.clone(),
-        account.identity.clone(),
-        account.credential_id.clone(),
-        Arc::new(DesktopVault),
-    )?;
+    let broker = oauth_broker(account, required)?;
     let graph = OneDrive::new(account.id.clone(), Arc::new(broker))?
         .with_mounted_drive(&account.drive.id)
         .with_checkout_identity(&account.identity.graph_user_id, &account.identity.tenant_id);
@@ -1680,22 +1766,7 @@ async fn begin_connect_with_secret(
     selection: DriveSelection<'_>,
 ) -> Result<PendingConnection> {
     app.validate()?;
-    let secret = if matches!(
-        &app,
-        AppRegistration::Google { client_id }
-            if client_id == cirrove_auth::google::CIRROVE_DESKTOP_CLIENT_ID
-    ) {
-        Some(
-            secret
-                .or_else(cirrove_auth::google::bundled_desktop_client_secret)
-                .context(
-                    "this build lacks Cirrove's Google Desktop OAuth client_secret; use an \
-                     official build or choose a custom Desktop OAuth client JSON",
-                )?,
-        )
-    } else {
-        secret
-    };
+    let secret = google_client_secret(&app, secret)?;
     if !valid_label(&label) {
         bail!("use a label of 1–48 letters, digits, hyphens or underscores");
     }
@@ -2022,19 +2093,36 @@ fn update_enabled_with(
 /// already asserted to survive a remount, and removal must not become the
 /// exception.
 pub fn forget(state: &Path, label: &str, discard_unsent: bool) -> Result<String> {
+    forget_selected(state, |a| a.label == label, discard_unsent)
+}
+
+/// A confirmation in the desktop belongs to the selected settings UUID.
+pub fn forget_by_id(state: &Path, id: &str, discard_unsent: bool) -> Result<String> {
+    forget_selected(state, |a| a.id == id, discard_unsent)
+}
+
+fn forget_selected(
+    state: &Path,
+    selected: impl Fn(&Account) -> bool,
+    discard_unsent: bool,
+) -> Result<String> {
     let _lock = config_lock(state)?;
     let mut settings = Settings::load(state)?;
     let index = settings
         .accounts
         .iter()
-        .position(|a| a.label == label)
-        .context("no account carries that label")?;
+        .position(selected)
+        .context("the selected account is no longer configured")?;
     let account = settings.accounts[index].clone();
+    let label = &account.label;
     let _operation = account_operation(state, &account.id)?;
     if account.enabled {
         bail!("{label} is still enabled; disable it first so removal cannot race a running mount");
     }
     let directory = state.join("accounts").join(&account.id);
+    // A read-only engine has no upload journal lock. Keep its ownership
+    // fence through the directory move and settings commit.
+    let _owner = account_lock(&directory)?;
     let unsent = unsent_uploads(&directory, &account.id)?;
     if unsent > 0 && !discard_unsent {
         bail!(
@@ -2717,12 +2805,21 @@ fn remove_dir_contents_at(
 /// question is "remove?", with more it is "remove and discard these?". Takes the
 /// same locks `forget` takes and refuses an enabled account for the same reason.
 pub fn unsent_changes(state: &Path, label: &str) -> Result<usize> {
+    unsent_selected(state, |a| a.label == label)
+}
+
+pub fn unsent_changes_by_id(state: &Path, id: &str) -> Result<usize> {
+    unsent_selected(state, |a| a.id == id)
+}
+
+fn unsent_selected(state: &Path, selected: impl Fn(&Account) -> bool) -> Result<usize> {
     let _lock = config_lock(state)?;
     let account = Settings::load(state)?
         .accounts
         .into_iter()
-        .find(|a| a.label == label)
-        .context("no account carries that label")?;
+        .find(selected)
+        .context("the selected account is no longer configured")?;
+    let label = &account.label;
     let _operation = account_operation(state, &account.id)?;
     if account.enabled {
         bail!("{label} is still enabled; disable it first");
@@ -4751,6 +4848,29 @@ mod tests {
             cache_bytes: 8 * 1024 * 1024,
         }
     }
+    #[test]
+    fn forget_waits_for_the_read_only_owner() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = &temp.path().join("state");
+        private_dir(state)?;
+        let account = fixture_account(AccessMode::ReadOnly);
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(state)?;
+        let directory = state.join("accounts").join(&account.id);
+        let owner = account_lock(&directory)?;
+        assert!(
+            forget(state, &account.label, true).is_err(),
+            "forget moved a directory owned by a stopping engine"
+        );
+        assert!(directory.is_dir());
+        drop(owner);
+        forget(state, &account.label, false)?;
+        Ok(())
+    }
+
     #[test]
     fn forget_refuses_failed_saves_and_unbounded_rows_beyond_one_thousand() -> Result<()> {
         use crate::journal::{UploadJournal, UploadState};

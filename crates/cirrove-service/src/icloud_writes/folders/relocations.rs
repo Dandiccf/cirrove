@@ -244,7 +244,9 @@ impl ICloudWriteProvider {
                     phase: Phase::Ready,
                 };
                 // Reuse exact scoped metadata validation before capturing bytes.
-                self.folder_plan(&saved.child()?.request).await?;
+                // Authenticate the original operation, never a synthetic child
+                // request, when the upload receipt precedes indexing.
+                self.validate_source(request, Some(operation)).await?;
                 if before.kind == NodeKind::File {
                     saved.original_sha256 =
                         Some(self.capture_original_digest(before, cancel).await?);

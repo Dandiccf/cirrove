@@ -66,7 +66,7 @@ async fn create_resumes_an_exact_lost_part_and_verifies_the_direct_receipt() {
     let mut receipt = file("Müsli.txt", "/renamed/müsli.txt");
     receipt["content_hash"] = json!(content_hash);
     let offset_error = json!({
-        "error": {".tag":"incorrect_offset", "incorrect_offset": {"correct_offset":4}},
+        "error": {".tag":"incorrect_offset", "correct_offset":4},
     });
     let parent = || {
         rpc(
@@ -95,11 +95,16 @@ async fn create_resumes_an_exact_lost_part_and_verifies_the_direct_receipt() {
             200,
             receipt.clone(),
         ),
-        rpc("get_metadata", json!({"path":"id:file"}), receipt),
+        rpc("get_metadata", json!({"path":"id:file"}), receipt.clone()),
         rpc(
             "get_metadata",
             json!({"path":"/renamed"}),
             folder("Renamed", "/renamed"),
+        ),
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder/Müsli.txt"}),
+            receipt,
         ),
     ])
     .await;
@@ -316,5 +321,92 @@ async fn expired_commit_session_cannot_recreate_a_possibly_deleted_file() {
             .unwrap(),
         Reconciliation::Conflict,
     ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn lost_second_append_resumes_only_at_the_exact_next_offset() {
+    let first = vec![1; PART as usize];
+    let last = b"tail";
+    let offset = u64::from(PART);
+    let next = offset + last.len() as u64;
+    let mismatch = |n| json!({"error":{".tag":"incorrect_offset","correct_offset":n}});
+    let (provider, scope, task) = fixture(vec![
+        start(),
+        append(&first, 0, 200, Value::Null),
+        append(last, offset, 503, Value::Null),
+        append(&[], offset, 409, mismatch(next - 1)),
+        append(&[], offset, 409, mismatch(next)),
+        append(last, offset, 409, mismatch(next + 1)),
+        append(last, offset, 409, mismatch(next)),
+    ])
+    .await;
+    let request = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "file".into(),
+        },
+        &[first.as_slice(), last].concat(),
+    );
+    let cancel = CancellationToken::new();
+    let initial = begin(&provider, &request).await;
+    let mut expected = Sha256::new();
+    expected.update(Sha256::digest(&first));
+    expected.update(Sha256::digest(last));
+    let second = progress(
+        provider
+            .upload_part(&request, &initial.checkpoint, 0, first, &cancel)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(second.offset, offset);
+    assert!(matches!(
+        provider
+            .upload_part(&request, &second.checkpoint, offset, last.to_vec(), &cancel)
+            .await,
+        Err(UploadError::UnexpectedStatus(503))
+    ));
+    assert!(matches!(
+        provider
+            .inspect_upload(&request, &second.checkpoint, &cancel)
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    let resumed = progress(
+        provider
+            .inspect_upload(&request, &second.checkpoint, &cancel)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(resumed.offset, offset);
+    assert!(matches!(
+        provider
+            .upload_part(
+                &request,
+                &resumed.checkpoint,
+                offset,
+                last.to_vec(),
+                &cancel
+            )
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    let UploadStep::Commit(saved) = provider
+        .upload_part(
+            &request,
+            &resumed.checkpoint,
+            offset,
+            last.to_vec(),
+            &cancel,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("lost append must reach commit");
+    };
+    let saved = Checkpoint::load(&request, &saved).unwrap();
+    assert_eq!(saved.offset, next);
+    assert_eq!(saved.hasher().unwrap().finalize(), expected.finalize());
     task.await.unwrap();
 }

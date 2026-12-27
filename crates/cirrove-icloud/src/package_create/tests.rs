@@ -260,7 +260,7 @@ async fn valid_archive_snapshot_checks_exact_root_and_semantics() {
 }
 #[tokio::test]
 async fn allocation_response_loss_retains_exact_armed_checkpoint_and_one_request() {
-    let (_dir, provider, request, saved) = fixture();
+    let (dir, provider, request, saved) = fixture();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     {
@@ -272,7 +272,7 @@ async fn allocation_response_loss_retains_exact_armed_checkpoint_and_one_request
         session.docs_endpoint = session.drive_endpoint.clone();
     }
     let task = tokio::spawn(async move {
-        for allocation in [false, true] {
+        for allocation in [false, false, true] {
             let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
                 .await
                 .unwrap()
@@ -312,8 +312,25 @@ async fn allocation_response_loss_retains_exact_armed_checkpoint_and_one_request
                 .is_err()
         );
     });
-    let checkpoint = ICloudPackageCreate::encode(&saved).unwrap();
     let cancel = CancellationToken::new();
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(provider.staging_budget.create(dir.path()).await.unwrap());
+    }
+    let UploadStep::Allocate(checkpoint) = provider
+        .begin_upload_for_operation(&saved.operation, &request, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("expected armed allocation")
+    };
+    assert!(
+        matches!(
+            provider.staging_budget.create(dir.path()).await,
+            Err(ProviderError::Unavailable)
+        ),
+        "armed allocation did not reserve the last staging slot"
+    );
     assert!(matches!(
         provider
             .allocate_upload_for_operation(&saved.operation, &request, &checkpoint, &cancel)
@@ -326,6 +343,13 @@ async fn allocation_response_loss_retains_exact_armed_checkpoint_and_one_request
             .await,
         Err(UploadError::Uncertain)
     ));
+    assert!(matches!(
+        provider
+            .reconcile_upload_for_operation(&saved.operation, &request, Some(&checkpoint), &cancel)
+            .await,
+        Err(UploadError::Uncertain)
+    ));
+    assert!(provider.staging_budget.create(dir.path()).await.is_ok());
     task.await.unwrap();
 }
 

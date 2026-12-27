@@ -9,6 +9,7 @@ from cirrove_provider import Provider, describe, exchange, locate, pin_identity,
 
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
+    "Current version cached temporarily": "Aktuelle Version vorübergehend gespeichert",
     "Kept offline": "Offline verfügbar",
     "Kept offline through a folder": "Über einen Ordner offline verfügbar",
 }
@@ -29,7 +30,7 @@ def mounted_accounts(provider):
 def details(state, language):
     message = describe(state)
     german = language.replace("_", "-").split("-", 1)[0] == "de"
-    if state.get("kind") == "folder" and state.get("pinned"):
+    if state.get("kind") == "folder" and state.get("pinned") and not state.get("cached_only"):
         if state["pinned"] == "inherited":
             message = "Offline-Vormerkung vom übergeordneten Ordner" if german else "Offline pin inherited from a parent folder"
         else:
