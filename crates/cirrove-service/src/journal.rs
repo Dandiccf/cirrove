@@ -381,7 +381,17 @@ impl GenerationCommit {
     }
 }
 
+/// The immutable object and its directory are durable. The owning journal
+/// stays locked until this generation has been committed or discarded.
+struct StagedGeneration {
+    record: UploadRecord,
+    prerequisites: Vec<Uuid>,
+    working: Option<GenerationCommit>,
+}
+
 pub struct UploadJournal {
+    #[cfg(test)]
+    pub(crate) replacement_copy_hook: Option<Box<dyn FnOnce() + Send>>,
     db: Connection,
     objects: PathBuf,
     working: PathBuf,
@@ -499,6 +509,8 @@ impl UploadJournal {
             crate::journal::durable::record("journal::open::4");
         }
         let mut journal = Self {
+            #[cfg(test)]
+            replacement_copy_hook: None,
             db,
             objects,
             working,
@@ -608,9 +620,25 @@ impl UploadJournal {
         order: WriteOrder,
         working: Option<GenerationCommit>,
         admission: representation::Admission,
-        mut bytes: impl Read,
+        bytes: impl Read,
         prepared: Option<working::native::PreparedNativeObject>,
     ) -> Result<UploadRecord> {
+        let staged =
+            self.stage_generation(scope, intent, order, working, admission, bytes, prepared)?;
+        self.commit_generation(staged)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_generation(
+        &mut self,
+        scope: Scope,
+        intent: UploadIntent,
+        order: WriteOrder,
+        working: Option<GenerationCommit>,
+        admission: representation::Admission,
+        mut bytes: impl Read,
+        prepared: Option<working::native::PreparedNativeObject>,
+    ) -> Result<StagedGeneration> {
         let representation::Admission {
             representation,
             receipt,
@@ -683,6 +711,12 @@ impl UploadJournal {
             let available = self.quota.saturating_sub(retained);
             let mut temporary = tempfile::NamedTempFile::new_in(&self.objects)?;
             let mut size = 0u64;
+            #[cfg(test)]
+            if matches!(working, Some(GenerationCommit::Replacement(_)))
+                && let Some(hook) = self.replacement_copy_hook.take()
+            {
+                hook();
+            }
             let mut hash = Sha256::new();
             let mut buffer = [0u8; 128 * 1024];
             loop {
@@ -718,7 +752,7 @@ impl UploadJournal {
         };
         #[cfg(feature = "test-support")]
         crate::journal::durable::record("journal::enqueue_generation::1");
-        let mut record = UploadRecord {
+        let record = UploadRecord {
             representation,
             package_completion: None,
             id: Uuid::new_v4(),
@@ -756,8 +790,19 @@ impl UploadJournal {
         }
         #[cfg(feature = "test-support")]
         crate::journal::durable::record("journal::enqueue_generation::2");
-        // Failures after publication retain an orphan; never delete possibly
-        // acknowledged bytes in an error/recovery path.
+        Ok(StagedGeneration {
+            record,
+            prerequisites: order.prerequisites,
+            working,
+        })
+    }
+
+    fn commit_generation(&mut self, staged: StagedGeneration) -> Result<UploadRecord> {
+        let StagedGeneration {
+            mut record,
+            prerequisites,
+            working,
+        } = staged;
         let tx = self.db.transaction()?;
         record.sequence = mutations::queue_insert(
             &tx,
@@ -775,7 +820,7 @@ impl UploadJournal {
             record.id,
             record.sequence,
             &record.scope,
-            &order.prerequisites,
+            &prerequisites,
         )?;
         tx.execute(
             "INSERT INTO uploads(id,resource,state,body,sequence) VALUES(?1,?2,'pending',?3,?4)",
@@ -1089,6 +1134,22 @@ impl UploadJournal {
         record.state = UploadState::Uploading;
         self.save(&record)
     }
+    // Only the provider's explicit pre-dispatch proof permits discarding a
+    // locally saved stream checkpoint. Recovery still requires is_fresh_create.
+    pub(crate) fn unsent_create(&self, id: Uuid, attempt: Uuid) -> Result<UploadRecord> {
+        let record = self.active_attempt(id, attempt)?;
+        if record.state != UploadState::Uploading
+            || !matches!(record.intent, UploadIntent::Create { .. })
+            || !record.representation.is_file_bytes()
+            || record.session_key.is_some_and(|key| key != id)
+            || record.transferred_bytes != 0
+            || record.remote.is_some()
+            || record.identity_handoff.is_some()
+        {
+            return Err(JournalError::Stale);
+        }
+        Ok(record)
+    }
     pub(crate) fn defer_unsent_create(
         &mut self,
         id: Uuid,
@@ -1096,10 +1157,8 @@ impl UploadJournal {
         delay: Option<std::time::Duration>,
         failure: Option<CreationFailure>,
     ) -> Result<UploadState> {
-        let mut record = self.active_attempt(id, attempt)?;
-        if record.state != UploadState::Uploading || !record.is_fresh_create() {
-            return Err(JournalError::Stale);
-        }
+        let mut record = self.unsent_create(id, attempt)?;
+        record.session_key = None;
         record.attempt = None;
         record.failed_attempts = record.failed_attempts.saturating_add(1);
         record.state = if let Some(delay) = delay {

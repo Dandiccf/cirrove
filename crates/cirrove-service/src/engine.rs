@@ -275,7 +275,7 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-/// A folder pin that has been walked and reserved, with the fetching left.
+/// Files and reservation needed for a pin, before admission.
 struct PlannedPin {
     files: Vec<Node>,
     logical: u64,
@@ -461,13 +461,13 @@ impl Engine {
         destination: PathBuf,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<crate::jobs::Job> {
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             crate::jobs::JobKind::ExportLocal,
             destination.to_string_lossy().into_owned(),
             1,
             source.source().size,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())
@@ -506,13 +506,13 @@ impl Engine {
         destination: PathBuf,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<crate::jobs::Job> {
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             crate::jobs::JobKind::ExportLocal,
             destination.to_string_lossy().into_owned(),
             1,
             source.size,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())
@@ -734,27 +734,14 @@ impl Engine {
     /// `Cirrove pin timed out` to the person who asked for it while the daemon
     /// went on keeping every file, which is a wrong answer about work that
     /// succeeded.
-    async fn keep_offline_job(
+    fn keep_offline_job(
         self: &Arc<Self>,
         scope: &Scope,
         root: &Node,
         files: Vec<Node>,
         fetch: Arc<()>,
-        bytes: u64,
+        handle: crate::jobs::JobHandle,
     ) -> String {
-        // Named by where it sits in the drive. The item id is what the daemon
-        // acts on and it is not something a person can recognise.
-        let name = self
-            .relative_path_of(scope, &root.id)
-            .await
-            .unwrap_or_else(|| root.name.clone());
-        let handle = self.jobs.start(
-            crate::jobs::JobKind::KeepOffline,
-            name,
-            files.len() as u64,
-            bytes,
-            &self.cancel,
-        );
         let id = handle.id().to_owned();
         let engine = self.clone();
         let scope = scope.clone();
@@ -763,8 +750,17 @@ impl Engine {
             let outcome = engine
                 .keep_files_offline(&scope, &item, &files, Some(&handle))
                 .await;
+            #[cfg(test)]
+            if engine
+                .jobs
+                .stop_after_download
+                .swap(false, Ordering::SeqCst)
+            {
+                assert!(outcome.as_ref().is_ok_and(|kept| !kept.stopped));
+                assert_eq!(engine.jobs.stop(handle.id()), crate::jobs::Stopped::Asked);
+            }
             match outcome {
-                Ok(kept) if kept.stopped => {
+                Ok(kept) if kept.stopped || !handle.try_finish() => {
                     // Only a stop somebody asked for releases the pin. The same
                     // token is cancelled when the account stops, and unpinning
                     // there would quietly throw away what a user chose to keep
@@ -782,10 +778,7 @@ impl Engine {
                     drop(fetch);
                     handle.failed(crate::jobs::JobState::Stopped, None);
                 }
-                Ok(_) => {
-                    drop(fetch);
-                    handle.finished();
-                }
+                Ok(_) => drop(fetch),
                 Err(error) => {
                     drop(fetch);
                     handle.failed(crate::jobs::JobState::Failed, Some(error.to_string()));
@@ -849,18 +842,21 @@ impl Engine {
         scope: &Scope,
         root: &Node,
     ) -> Result<std::result::Result<(usize, bool), cirrove_store::pins::PinRefusal>> {
-        let planned = match self.plan_folder_pin(scope, root, 0).await? {
-            Ok(planned) => planned,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
+        let planned = self.plan_folder_pin(scope, root, 0).await?;
+        if let Err(refusal) = self
+            .pin(scope.clone(), root.id.clone(), true, planned.reserved)
+            .await?
+        {
+            return Ok(Err(refusal));
+        }
         self.keep_files_offline(scope, &root.id, &planned.files, None)
             .await?;
         Ok(Ok((planned.files.len(), planned.complete)))
     }
-    /// Walk the subtree and reserve what it needs, without fetching anything.
+    /// Walk the subtree and compute its reservation without fetching anything.
     ///
     /// The half of a folder pin that belongs inside a request: it reads the
-    /// local index and writes one row, so it answers in milliseconds and it is
+    /// local index, so it answers in milliseconds and it is
     /// where every refusal a caller can act on comes from. The fetching half is
     /// minutes of network and belongs to a job.
     async fn plan_folder_pin(
@@ -868,7 +864,7 @@ impl Engine {
         scope: &Scope,
         root: &Node,
         minimum: u64,
-    ) -> Result<std::result::Result<PlannedPin, cirrove_store::pins::PinRefusal>> {
+    ) -> Result<PlannedPin> {
         let (files, logical, complete) = self.subtree_files(scope, &root.id).await?;
         // Same correction as a single file, per file in the walk: the walk sums
         // logical sizes and the cache stores a digest with every block.
@@ -877,18 +873,12 @@ impl Engine {
             .map(|f| crate::content::stored_bytes(f.size))
             .fold(0u64, u64::saturating_add)
             .max(minimum);
-        if let Err(refusal) = self
-            .pin(scope.clone(), root.id.clone(), true, reserved)
-            .await?
-        {
-            return Ok(Err(refusal));
-        }
-        Ok(Ok(PlannedPin {
+        Ok(PlannedPin {
             files,
             logical,
             reserved,
             complete,
-        }))
+        })
     }
     /// What pinning has claimed of the cache and what is left.
     pub async fn pin_budget(&self) -> Result<PinBudget> {
@@ -1364,6 +1354,13 @@ impl Engine {
         scope: Scope,
         node: Node,
     ) -> Result<crate::PinReply> {
+        if self.jobs.is_restart_fenced() {
+            return Ok(crate::PinReply {
+                item: node.id,
+                refusal: Some("Cirrove is busy preparing to restart".into()),
+                ..Default::default()
+            });
+        }
         // Acquire before planning or changing the reservation. A stopped
         // job may still be releasing it, even after an explicit unpin.
         let fetch = Arc::new(());
@@ -1386,38 +1383,8 @@ impl Engine {
             active.insert(key, Arc::downgrade(&fetch));
         }
         let minimum = request.bytes.unwrap_or_default();
-        if request.recursive && node.kind == cirrove_core::NodeKind::Folder {
-            return Ok(match self.plan_folder_pin(&scope, &node, minimum).await? {
-                Ok(planned) => {
-                    let files = planned.files.len() as u64;
-                    let complete = planned.complete;
-                    let job = self
-                        .keep_offline_job(&scope, &node, planned.files, fetch, planned.logical)
-                        .await;
-                    crate::PinReply {
-                        accepted: true,
-                        reserved: planned.reserved,
-                        item: node.id,
-                        files,
-                        complete,
-                        job: Some(job),
-                        refusal: None,
-                    }
-                }
-                Err(refusal) => crate::PinReply {
-                    item: node.id,
-                    refusal: Some(refusal.to_string()),
-                    ..Default::default()
-                },
-            });
-        }
-        // A folder has no content of its own to keep; what a pin on it can mean
-        // is everything beneath it, and that is a choice the caller makes with
-        // `recursive`, not one to make for them by charging their budget for a
-        // subtree they did not ask about. Refused in words: the first version
-        // fell through to materialising a folder, which has no blocks, and the
-        // error dropped the connection with no reply at all.
-        if node.kind == cirrove_core::NodeKind::Folder {
+        let folder = node.kind == cirrove_core::NodeKind::Folder;
+        if folder && !request.recursive {
             return Ok(crate::PinReply {
                 item: node.id,
                 refusal: Some(
@@ -1427,37 +1394,59 @@ impl Engine {
                 ..Default::default()
             });
         }
-        // A recursive selection of a file still has to fetch that file.
-        let reserved = minimum.max(crate::content::stored_bytes(node.size));
-        match self
-            .pin(scope.clone(), node.id.clone(), false, reserved)
+        let plan = if folder {
+            self.plan_folder_pin(&scope, &node, minimum).await?
+        } else {
+            PlannedPin {
+                files: vec![node.clone()],
+                logical: node.size,
+                reserved: minimum.max(crate::content::stored_bytes(node.size)),
+                complete: true,
+            }
+        };
+        let name = self
+            .relative_path_of(&scope, &node.id)
+            .await
+            .unwrap_or_else(|| node.name.clone());
+        let files = plan.files.len() as u64;
+        // The fence can change during planning. Register under its mutex
+        // before changing a durable reservation, including an existing pin.
+        let handle = match self.jobs.try_start(
+            crate::jobs::JobKind::KeepOffline,
+            name,
+            files,
+            plan.logical,
+            &self.cancel,
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                return Ok(crate::PinReply {
+                    item: node.id,
+                    refusal: Some(error.to_string()),
+                    ..Default::default()
+                });
+            }
+        };
+        if let Err(refusal) = self
+            .pin(scope.clone(), node.id.clone(), folder, plan.reserved)
             .await?
         {
-            Err(refusal) => Ok(crate::PinReply {
+            return Ok(crate::PinReply {
                 item: node.id,
                 refusal: Some(refusal.to_string()),
                 ..Default::default()
-            }),
-            Ok(_) => {
-                // A single file is a job too. Most are small and the job is over
-                // before anyone looks, but "most" is not a size limit: one file
-                // can be a four-gigabyte recording, and the request that keeps it
-                // must answer in the same breath as the one that keeps a folder.
-                let size = node.size;
-                let job = self
-                    .keep_offline_job(&scope, &node, vec![node.clone()], fetch, size)
-                    .await;
-                Ok(crate::PinReply {
-                    accepted: true,
-                    item: node.id,
-                    reserved,
-                    files: 1,
-                    complete: true,
-                    job: Some(job),
-                    refusal: None,
-                })
-            }
+            });
         }
+        let job = self.keep_offline_job(&scope, &node, plan.files, fetch, handle);
+        Ok(crate::PinReply {
+            accepted: true,
+            item: node.id,
+            reserved: plan.reserved,
+            files,
+            complete: plan.complete,
+            job: Some(job),
+            refusal: None,
+        })
     }
     /// Release a pin named by item id, from the local registry alone.
     ///

@@ -135,10 +135,8 @@ impl MutationWorker {
             .await
         } else {
             // A cancellation between preparation and the first poll
-            // cannot have sent an unprepared folder creation.
-            let mut dispatch = if record.prepared_item.is_none()
-                && matches!(record.request.intent, MutationIntent::CreateFolder { .. })
-            {
+            // cannot have sent any unprepared mutation.
+            let mut dispatch = if record.prepared_item.is_none() {
                 CreateDispatch::Checking
             } else {
                 CreateDispatch::Unknown
@@ -180,8 +178,15 @@ impl MutationWorker {
                         .await?;
                     MutationState::Pending
                 } else {
-                    self.local(move |j| j.fail_unsent_create(id, attempt))
+                    if matches!(record.request.intent, MutationIntent::CreateFolder { .. }) {
+                        self.local(move |j| j.fail_unsent_create(id, attempt))
+                            .await?;
+                    } else {
+                        self.local(move |j| {
+                            j.defer_mutation(id, attempt, MutationState::Failed, Duration::ZERO)
+                        })
                         .await?;
+                    }
                     MutationState::Failed
                 };
                 (state, Some(reason.to_string()))

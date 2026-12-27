@@ -48,12 +48,7 @@ impl Writeback {
     }
     pub fn publish_open(&self, inner: &Inner, handle: u64, file: OpenFile) -> Result<()> {
         let file = self.register_open(file)?;
-        inner
-            .files
-            .lock()
-            .map_err(|_| Errno::EIO)?
-            .insert(handle, file);
-        Ok(())
+        inner.insert_file_handle(handle, file)
     }
     pub fn read_source(&self, file: &OpenFile) -> Result<ReadSource> {
         let p = self.projection.lock().map_err(|_| Errno::EIO)?;
@@ -274,21 +269,22 @@ impl Writeback {
                 *self.preserving_cursor.lock().map_err(|_| Errno::EIO)? = 0;
                 0
             };
-            let records = self
+            let (records, exhausted) = self
                 .local(move |j| {
                     let mut records = Vec::new();
-                    for r in j.unlinked_readers(after, 16)? {
+                    for r in j.unlinked_readers(after, 17)? {
                         let object = j
                             .namespace_for_operation(r.id)?
                             .ok_or(JournalError::Corrupt)?;
                         records.push((r.sequence, r.id, vec![object.id], false));
                     }
-                    for (sequence, r) in j.replacement_readers(after, 16)? {
+                    for (sequence, r) in j.replacement_readers(after, 17)? {
                         records.push((sequence, r.id, vec![r.source, r.victim], true));
                     }
                     records.sort_by_key(|r| r.0);
+                    let exhausted = records.len() <= 16;
                     records.truncate(16);
-                    Ok(records)
+                    Ok((records, exhausted))
                 })
                 .await?;
             if records.is_empty() {
@@ -360,6 +356,11 @@ impl Writeback {
                         return Err(error);
                     }
                 }
+            }
+            // Keep advancing while another batch remains ahead. Only a
+            // completed forward scan may revisit a newly prepared source.
+            if !exhausted {
+                break;
             }
         }
         Ok(false)

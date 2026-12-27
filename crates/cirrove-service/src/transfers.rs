@@ -164,6 +164,14 @@ impl TransferWorker {
                 if matches!(reason, ProviderError::Permission) {
                     creation_failure.get_or_insert(CreationFailure::PermissionBeforeDispatch);
                 }
+                // Clean only this attempt's local stream checkpoint, before
+                // another worker can claim the retry and publish a new one.
+                if self
+                    .local(move |j| Ok(j.unsent_create(id, attempt)?.session_key.is_some()))
+                    .await?
+                {
+                    self.clean_checkpoint(id).await;
+                }
                 let state = self
                     .local(move |j| j.defer_unsent_create(id, attempt, delay, creation_failure))
                     .await?;

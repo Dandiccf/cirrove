@@ -670,13 +670,15 @@ async fn working_job_receipt_requires_exact_selection_and_preserves_sealed_compa
         destination: "/local/copy".into(),
     };
     let jobs = Arc::new(Jobs::default());
-    let handle = jobs.start(
-        JobKind::ExportLocal,
-        "copy".into(),
-        1,
-        3,
-        &cirrove_core::CancellationToken::new(),
-    );
+    let handle = jobs
+        .try_start(
+            JobKind::ExportLocal,
+            "copy".into(),
+            1,
+            3,
+            &cirrove_core::CancellationToken::new(),
+        )
+        .unwrap();
     let initial = jobs.find(handle.id()).unwrap();
     let receipt = cirrove_service::journal::WorkingExportReceipt {
         source: cirrove_service::journal::WorkingRecovery {

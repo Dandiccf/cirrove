@@ -1080,20 +1080,22 @@ impl Manager {
         let status = self.status.read().await.clone();
         let engines = self.engines.read().await.clone();
         let mut seen = std::collections::HashSet::new();
-        let mut fenced: Vec<Arc<crate::filesystem::Inner>> = Vec::new();
+        type Fence = (Arc<crate::filesystem::Inner>, Arc<crate::jobs::Jobs>);
+        let mut fenced: Vec<Fence> = Vec::new();
         let mut mounts = Vec::new();
 
-        let abort =
-            |fenced: &[Arc<crate::filesystem::Inner>], mounts: Vec<PathBuf>, reason: &str| {
-                for inner in fenced {
-                    inner.clear_restart_fence();
-                }
-                crate::QuiesceRestartReply {
-                    quiesced: false,
-                    mounts,
-                    refusal: Some(reason.to_owned()),
-                }
-            };
+        let abort = |fenced: &[Fence], mounts: Vec<PathBuf>, reason: &str| {
+            for (inner, jobs) in fenced {
+                inner.clear_restart_fence();
+                jobs.clear_restart_fence();
+            }
+            crate::QuiesceRestartReply {
+                quiesced: false,
+                lease_ms: None,
+                mounts,
+                refusal: Some(reason.to_owned()),
+            }
+        };
 
         for account in &status {
             seen.insert(account.account_id.clone());
@@ -1109,13 +1111,14 @@ impl Manager {
                 }
                 continue;
             };
-            if engine.jobs.running() > 0 {
-                return abort(&fenced, mounts, "active background jobs");
-            }
             let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) else {
                 return abort(&fenced, mounts, "mount session transition in progress");
             };
-            let check_mount = mount.clone();
+            if !engine.jobs.try_quiesce_for_restart(lease) {
+                return abort(&fenced, mounts, "active background jobs");
+            }
+            fenced.push((mount.clone(), engine.jobs.clone()));
+            let check_mount = mount;
             let ok =
                 tokio::task::spawn_blocking(move || check_mount.try_quiesce_for_restart(lease))
                     .await
@@ -1124,7 +1127,6 @@ impl Manager {
             if ok != Some(true) {
                 return abort(&fenced, mounts, "files or transfers are active");
             }
-            fenced.push(mount);
         }
 
         if engines.keys().any(|id| !seen.contains(id)) {
@@ -1133,6 +1135,7 @@ impl Manager {
 
         crate::QuiesceRestartReply {
             quiesced: true,
+            lease_ms: Some(lease.as_millis() as u64),
             mounts,
             refusal: None,
         }
@@ -1141,6 +1144,7 @@ impl Manager {
     pub async fn unquiesce_for_restart(&self) {
         let engines = self.engines.read().await.clone();
         for engine in engines.values() {
+            engine.jobs.clear_restart_fence();
             if let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) {
                 mount.clear_restart_fence();
             }

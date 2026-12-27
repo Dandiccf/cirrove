@@ -116,6 +116,22 @@ impl UploadJournal {
         victim_revision: u64,
         preserve_readers: bool,
     ) -> Result<ReplacementRecord> {
+        self.replace_namespace_file_with(source, source_revision, victim, victim_revision, || {
+            Ok((preserve_readers, ()))
+        })
+        .map(|(record, ())| record)
+    }
+
+    /// Take the projection lock only after staging. Keep the returned guard
+    /// through the transaction and the caller's in-memory publication.
+    pub(crate) fn replace_namespace_file_with<G>(
+        &mut self,
+        source: Uuid,
+        source_revision: u64,
+        victim: Uuid,
+        victim_revision: u64,
+        readers: impl FnOnce() -> Result<(bool, G)>,
+    ) -> Result<(ReplacementRecord, G)> {
         let source = self.namespace_object(source)?;
         let victim = self.namespace_object(victim)?;
         if source.scope != victim.scope || source.scope.account != self.account {
@@ -206,31 +222,60 @@ impl UploadJournal {
             prerequisites: source.latest.into_iter().collect(),
         };
         let scope = source.scope.clone();
-        let plan = ReplacementCommit {
+        let mut plan = ReplacementCommit {
             source,
             victim,
             source_working,
             victim_working,
             cleanup_request,
             cleanup_base,
-            preserve_readers,
+            preserve_readers: false,
         };
-        let upload = if let Some(file) = &plan.source_working {
+        let (upload, guard) = if let Some(file) = &plan.source_working {
             let bytes = self.working_descriptor(file.id, false)?;
             if bytes.metadata()?.len() != file.node.size {
                 return Err(JournalError::Corrupt);
             }
-            self.enqueue_generation(
+            let mut staged = self.stage_generation(
                 scope,
                 intent,
                 order,
                 Some(GenerationCommit::Replacement(Box::new(plan))),
+                representation::Admission {
+                    representation: UploadRepresentation::FileBytes,
+                    receipt: None,
+                },
                 bytes,
-            )?
+                None,
+            )?;
+            let id = staged.record.id;
+            let result = (|| {
+                let (preserve, guard) = readers()?;
+                let Some(GenerationCommit::Replacement(plan)) = &mut staged.working else {
+                    return Err(JournalError::Corrupt);
+                };
+                plan.preserve_readers = preserve;
+                Ok((self.commit_generation(staged)?, guard))
+            })();
+            // An error at COMMIT may be ambiguous. Only remove our own new
+            // object after confirming rollback and absence of the upload.
+            if result.is_err()
+                && self.db.is_autocommit()
+                && matches!(self.get(id), Err(JournalError::Missing))
+            {
+                std::fs::remove_file(self.objects.join(id.to_string()))?;
+                File::open(&self.objects)?.sync_all()?;
+            }
+            result?
         } else {
-            self.enqueue_preparing_replacement(scope, intent, order, plan)?
+            let (preserve, guard) = readers()?;
+            plan.preserve_readers = preserve;
+            (
+                self.enqueue_preparing_replacement(scope, intent, order, plan)?,
+                guard,
+            )
         };
-        self.replacement(upload.id)
+        Ok((self.replacement(upload.id)?, guard))
     }
     /// Until the receipt transfers the remote binding, a visible editor
     /// replacement may still point at an unrelated temporary cloud item.

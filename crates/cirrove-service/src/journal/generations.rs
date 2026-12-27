@@ -439,7 +439,7 @@ impl UploadJournal {
             || owner.follows_remote
             || !owner.remote_owned
             || owner.native_archive.is_some()
-            || owner.latest != Some(id)
+            || (unlinked && owner.latest != Some(id))
             || owner.remote.as_ref() != Some(before)
             || owner.remote_sequence != upload.sequence
             || owner.working_file != Some(working_id)
@@ -455,16 +455,31 @@ impl UploadJournal {
             || working.native
             || working.scope != request.scope
             || working.unlinked != unlinked
-            || working.latest != Some(id)
+            || working.latest != owner.latest
             || working.node != owner.node
         {
             return Err(JournalError::Stale);
         }
-        // Mutable bytes may have changed since staging. Only the sealed
-        // upload's receipt authorizes a remote source.
+        // Local saves can advance both heads while a relocation waits for
+        // its direct predecessor. Follow only incomplete, ordered successors
+        // on this stream. No newer receipt may have reached this owner.
         let bound: bool = self.db.query_row(
-            "SELECT
-             EXISTS(SELECT 1 FROM write_successors WHERE predecessor=?1 AND successor=?2)
+            "WITH RECURSIVE descendants(id,sequence) AS (
+                 SELECT ?2,?5
+                 UNION ALL
+                 SELECT q.id,q.sequence FROM descendants d
+                 JOIN write_successors s ON s.predecessor=d.id
+                 JOIN write_queue q ON q.id=s.successor AND q.sequence>d.sequence AND q.complete=0
+                 JOIN namespace_operations n ON n.operation=q.id AND n.object=?3
+                 LEFT JOIN uploads u ON u.id=q.id AND u.sequence=q.sequence
+                 LEFT JOIN mutations m ON m.id=q.id AND m.sequence=q.sequence
+                 WHERE json_extract(coalesce(u.body,m.body),'$.working_file')=?6
+                   AND json_extract(coalesce(u.body,m.body),'$.base.predecessor')=d.id
+             )
+             SELECT EXISTS(SELECT 1 FROM descendants WHERE id=?7)
+             AND NOT EXISTS(SELECT 1 FROM namespace_operations n JOIN write_queue q ON q.id=n.operation
+                            WHERE n.object=?3 AND q.sequence>?4 AND q.complete=1)
+             AND EXISTS(SELECT 1 FROM write_successors WHERE predecessor=?1 AND successor=?2)
              AND (SELECT count(*) FROM namespace_operations
                   WHERE operation IN (?1,?2) AND object=?3)=2
              AND EXISTS(SELECT 1 FROM namespace_objects WHERE id=?3)
@@ -486,6 +501,7 @@ impl UploadJournal {
                 upload_sequence,
                 sequence,
                 working_id.to_string(),
+                owner.latest.map(|latest| latest.to_string()),
             ],
             |row| row.get(0),
         )?;
