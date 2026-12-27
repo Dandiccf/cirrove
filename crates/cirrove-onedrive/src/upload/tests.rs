@@ -2024,9 +2024,9 @@ fn missing_ranges_are_bounded_sorted_nonoverlapping_and_aligned() {
 }
 
 #[tokio::test]
-async fn reconciliation_checks_actual_content_instead_of_acknowledging_equal_size() {
-    for matches in [false, true] {
-        let request = spec(b"abc", false);
+async fn reconciliation_verifies_content_only_for_a_known_replacement() {
+    for (replace, matches) in [(true, false), (true, true), (false, true)] {
+        let request = spec(b"abc", replace);
         assert_eq!(
             request.sha256,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -2046,10 +2046,52 @@ async fn reconciliation_checks_actual_content_instead_of_acknowledging_equal_siz
             .reconcile_upload(&request, None, &CancellationToken::new())
             .await
             .unwrap();
+        if !replace {
+            // Even a successful read-back could only establish byte equality.
+            server.abort();
+            assert!(
+                matches!(result, Reconciliation::Conflict),
+                "adopted a matching file by name"
+            );
+            assert_eq!(p.read_counters().content_get_attempts, 0);
+            continue;
+        }
         assert_eq!(matches, matches!(result, Reconciliation::Committed(_)));
         let requests = server.await.unwrap();
         assert!(requests.iter().all(|r| r.head.starts_with("GET ")));
         assert!(!requests[2].head.to_lowercase().contains("authorization:"));
+    }
+}
+
+#[tokio::test]
+async fn uncertain_create_distinguishes_absence_from_an_identical_sibling() {
+    let cancel = CancellationToken::new();
+    for bytes in [b"".as_slice(), b"abc"] {
+        let request = spec(bytes, false);
+        let mut sibling = node(&request, "other-v1");
+        sibling["id"] = json!("other");
+        for status in [404, 403, 200] {
+            let (graph, server) = fixture(vec![reply(status, sibling.to_string())]).await;
+            let result = graph.reconcile_upload(&request, None, &cancel).await;
+            let calls = server.await.unwrap();
+            assert!(
+                calls[0]
+                    .head
+                    .starts_with("GET /v1.0/drives/drive/items/root:/")
+            );
+            match status {
+                404 => assert!(matches!(result, Ok(Reconciliation::Uncommitted))),
+                403 => assert!(matches!(
+                    result,
+                    Err(UploadError::Provider(ProviderError::Permission))
+                )),
+                _ => assert!(
+                    matches!(result, Ok(Reconciliation::Conflict)),
+                    "occupied create must conflict after the path lookup"
+                ),
+            }
+            assert_eq!(graph.read_counters().graph_get_attempts, 1);
+        }
     }
 }
 
@@ -2387,6 +2429,10 @@ async fn empty_upload_recovery_requires_consistent_file_and_destination_evidence
                 continue;
             }
             for first in [true, false] {
+                if !replace && !first {
+                    // A name lookup cannot authorize a second read by ID.
+                    continue;
+                }
                 let mut responses = [valid.clone(), valid.clone()];
                 responses[usize::from(!first)][field] = value.clone();
                 let (graph, server) = fixture(
@@ -2415,13 +2461,25 @@ async fn empty_upload_recovery_requires_consistent_file_and_destination_evidence
             reply(200, valid.to_string()),
         ])
         .await;
-        assert!(matches!(
+        assert!(
             graph
-                .reconcile_upload(&request, None, &CancellationToken::new())
-                .await,
-            Ok(Reconciliation::Committed(_))
-        ));
-        assert_eq!(server.await.unwrap().len(), 2);
+                .receipt(&request, valid.to_string().as_bytes())
+                .is_ok()
+        );
+        let result = graph
+            .reconcile_upload(&request, None, &CancellationToken::new())
+            .await;
+        if replace {
+            assert!(matches!(result, Ok(Reconciliation::Committed(_))));
+            assert_eq!(server.await.unwrap().len(), 2);
+        } else {
+            server.abort();
+            assert!(
+                matches!(result, Ok(Reconciliation::Conflict)),
+                "adopted an empty file by name"
+            );
+            assert_eq!(graph.read_counters().graph_get_attempts, 1);
+        }
     }
 }
 

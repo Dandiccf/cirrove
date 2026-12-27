@@ -1,5 +1,5 @@
-//! Conditional read-session prototype. Ordinary account construction stays
-//! conservative until the complete provider acceptance matrix has passed.
+//! Conditional read sessions are enabled by default. Setting
+//! `CIRROVE_CONSERVATIVE_READS=1` when opening an account restores per-block validation.
 mod probe;
 use super::*;
 use cirrove_core::reads::{ReadIdentity, ReadSession, ReadWindowSink};
