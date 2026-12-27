@@ -297,3 +297,307 @@ async fn move_into_an_external_mount_is_refused_before_dispatch() {
     ));
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn non_create_preflight_errors_defer_before_the_worker_dispatches() {
+    for remove in [false, true] {
+        let (step, intent) = if remove {
+            let mut probe = dav("PROPFIND", TRASH, Some("0"), String::new());
+            probe.status = 503;
+            (
+                probe,
+                MutationIntent::RemoveFile {
+                    before: before_file(),
+                },
+            )
+        } else {
+            (
+                exchange("SEARCH", DAV_ROOT, 429, "", ""),
+                MutationIntent::Relocate {
+                    before: before_file(),
+                    parent: ROOT_ID.into(),
+                    name: "New Report.txt".into(),
+                },
+            )
+        };
+        let (provider, scope, task) = fixture(vec![step]).await;
+        let result = provider
+            .prepare_mutation_for_operation(
+                "op",
+                &request(scope, intent),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                (remove, result),
+                (
+                    false,
+                    Err(MutationError::Provider(ProviderError::Throttled(_)))
+                ) | (
+                    true,
+                    Err(MutationError::Provider(ProviderError::Unavailable))
+                )
+            ),
+            "MOVE and DELETE lookup errors must defer in preparation"
+        );
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mkcol_marks_parent_errors_unsent_but_lost_writes_uncertain() {
+    use cirrove_core::upload::CreateDispatch;
+    for status in [503, 429] {
+        let (provider, scope, task) =
+            fixture(vec![exchange("SEARCH", DAV_ROOT, status, "", "")]).await;
+        let request = request(
+            scope,
+            MutationIntent::CreateFolder {
+                parent: "75".into(),
+                name: "New folder".into(),
+            },
+        );
+        let mut dispatch = CreateDispatch::Unknown;
+        let result = provider
+            .mutate_tracking_create(
+                "op",
+                &request,
+                None,
+                &CancellationToken::new(),
+                &mut dispatch,
+            )
+            .await;
+        assert!(
+            matches!(
+                (status, result),
+                (
+                    503,
+                    Err(MutationError::CreateNotSent(ProviderError::Unavailable))
+                ) | (
+                    429,
+                    Err(MutationError::CreateNotSent(ProviderError::Throttled(_)))
+                )
+            ),
+            "parent lookup must leave MKCOL unsent"
+        );
+        assert!(dispatch == CreateDispatch::Checking);
+        task.await.unwrap();
+    }
+    let (provider, scope, task) = fixture(vec![exchange("MKCOL", MKCOL, 503, "", "")]).await;
+    let request = request(
+        scope,
+        MutationIntent::CreateFolder {
+            parent: ROOT_ID.into(),
+            name: "New folder".into(),
+        },
+    );
+    let mut dispatch = CreateDispatch::Checking;
+    let result = provider
+        .mutate_tracking_create(
+            "op",
+            &request,
+            None,
+            &CancellationToken::new(),
+            &mut dispatch,
+        )
+        .await;
+    assert!(matches!(result, Err(MutationError::Uncertain)));
+    assert!(dispatch == CreateDispatch::Unknown);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn occupied_rename_checks_both_files_without_blocking_ordinary_shared_saves() {
+    use cirrove_core::upload::{UploadIntent, UploadProvider, UploadRepresentation, UploadRequest};
+    for (source_kind, target_kind, allowed) in [
+        (Some("shared"), "", false),
+        (Some(""), "external", false),
+        (None, "shared", false),
+        (Some(""), "", true),
+    ] {
+        let source = mount(file(OLD, "75"), source_kind, Some(false));
+        let target = mount(file(NEW, "76"), Some(target_kind), Some(false));
+        let mut steps = vec![dav(
+            "PROPFIND",
+            HOME,
+            Some("1"),
+            multistatus(&[root(), source.clone(), target.clone()]),
+        )];
+        if source_kind.is_some() {
+            steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[source])));
+        }
+        if source_kind != Some("shared") {
+            steps.push(dav(
+                "PROPFIND",
+                NEW,
+                Some("0"),
+                multistatus(std::slice::from_ref(&target)),
+            ));
+        }
+        steps.push(dav("PROPFIND", NEW, Some("0"), multistatus(&[target])));
+        steps.push(
+            exchange("PUT", NEW, 412, "", "")
+                .expect_request(&[("if-match", r#""rev1""#)], Some("")),
+        );
+        let (provider, scope, task) = fixture(steps).await;
+        let files = provider.list(ROOT_ID).await.unwrap();
+        let cancel = CancellationToken::new();
+        let outcome = validate_replacement(
+            &provider,
+            &scope,
+            source_kind.map(|_| &files[0]),
+            &files[1],
+            &cancel,
+        )
+        .await;
+        if allowed {
+            outcome.unwrap();
+        } else {
+            assert!(
+                matches!(outcome, Err(MutationError::Unsupported(_))),
+                "non-personal replacement passed admission"
+            );
+        }
+        let save = UploadRequest {
+            scope,
+            representation: UploadRepresentation::FileBytes,
+            intent: UploadIntent::Replace {
+                item: "76".into(),
+                expected_etag: "\"rev1\"".into(),
+            },
+            size: 0,
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        };
+        let cirrove_core::upload::UploadStep::Stream(checkpoint) =
+            provider.begin_upload(&save, &cancel).await.unwrap()
+        else {
+            panic!("expected in-place upload");
+        };
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // Even a shared destination reaches its own conditional PUT. The
+        // synthetic 412 proves that it was the server that refused this save.
+        assert!(matches!(
+            provider
+                .upload_stream(&save, &checkpoint, file, &cancel)
+                .await,
+            Err(cirrove_core::upload::UploadError::Conflict)
+        ));
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn prepared_move_and_delete_do_not_repeat_checks_or_retry_a_lost_write() {
+    use cirrove_core::upload::CreateDispatch;
+    for remove in [false, true] {
+        let local = mount(file(OLD, "75"), Some(""), Some(false));
+        let mut steps = Vec::new();
+        if remove {
+            steps.push(dav("PROPFIND", TRASH, Some("0"), trash_status(None)));
+        }
+        steps.push(dav(
+            "SEARCH",
+            DAV_ROOT,
+            None,
+            multistatus(&[file(OLD, "75")]),
+        ));
+        steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[local])));
+        let intent = if remove {
+            steps.push(exchange("DELETE", OLD, 503, "", ""));
+            MutationIntent::RemoveFile {
+                before: before_file(),
+            }
+        } else {
+            steps.push(dav(
+                "PROPFIND",
+                HOME,
+                Some("0"),
+                multistatus(&[mount(root(), Some(""), Some(true))]),
+            ));
+            steps.push(exchange("MOVE", OLD, 503, "", ""));
+            MutationIntent::Relocate {
+                before: before_file(),
+                parent: ROOT_ID.into(),
+                name: "New Report.txt".into(),
+            }
+        };
+        let (provider, scope, task) = fixture(steps).await;
+        let request = request(scope, intent);
+        let cancel = CancellationToken::new();
+        let mut dispatch = CreateDispatch::Unknown;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        let result = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await;
+        assert!(
+            matches!(result, Err(MutationError::Uncertain)),
+            "a lost MOVE or DELETE must require verification"
+        );
+        assert!(dispatch == CreateDispatch::Unknown);
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn unsent_move_and_delete_return_create_not_sent_before_dispatch() {
+    use cirrove_core::upload::CreateDispatch;
+    for remove in [false, true] {
+        let local = mount(file(OLD, "75"), Some(""), Some(false));
+        let mut steps = Vec::new();
+        if remove {
+            steps.push(dav("PROPFIND", TRASH, Some("0"), trash_status(None)));
+        }
+        steps.push(dav(
+            "SEARCH",
+            DAV_ROOT,
+            None,
+            multistatus(&[file(OLD, "75")]),
+        ));
+        steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[local])));
+        let intent = if remove {
+            MutationIntent::RemoveFile {
+                before: before_file(),
+            }
+        } else {
+            steps.push(dav(
+                "PROPFIND",
+                HOME,
+                Some("0"),
+                multistatus(&[mount(root(), Some(""), Some(true))]),
+            ));
+            MutationIntent::Relocate {
+                before: before_file(),
+                parent: ROOT_ID.into(),
+                name: "New Report.txt".into(),
+            }
+        };
+        let (provider, scope, task) = fixture(steps).await;
+        let request = request(scope, intent);
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        *provider.cooldown.lock().await =
+            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30));
+        let mut dispatch = CreateDispatch::Unknown;
+        let result = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(MutationError::CreateNotSent(
+                    cirrove_core::ProviderError::Throttled(_)
+                ))
+            ),
+            "unsent Nextcloud MOVE/DELETE under cooldown did not return CreateNotSent"
+        );
+        assert!(dispatch == CreateDispatch::Checking);
+        task.await.unwrap();
+    }
+}

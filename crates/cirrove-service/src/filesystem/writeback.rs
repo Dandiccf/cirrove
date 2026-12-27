@@ -416,6 +416,10 @@ impl Writeback {
             .await
     }
 
+    pub(super) async fn pin_binding_pending(&self, scope: Scope, item: String) -> Result<bool> {
+        self.local(move |j| j.pin_binding_pending(&scope, &item))
+            .await
+    }
     pub(super) async fn pending_item_changes(&self, scope: Scope, item: String) -> Result<bool> {
         self.local(move |journal| journal.pending_item_changes(&scope, &item))
             .await
@@ -505,8 +509,12 @@ impl Writeback {
             // place; what is left is still counted by `stuck_changes`, so
             // nothing is hidden by skipping it here.
             for id in j.stuck_removals(1000)? {
-                if j.discard_stuck_removal(id).is_ok() {
-                    discarded += 1;
+                match j.discard_stuck_removal(id) {
+                    Ok(()) => discarded += 1,
+                    Err(
+                        JournalError::RetainedStream | JournalError::Stale | JournalError::Missing,
+                    ) => continue,
+                    Err(error) => return Err(error),
                 }
             }
             Ok(discarded)
@@ -573,8 +581,11 @@ impl Writeback {
     pub async fn stuck_changes(&self) -> Result<u64> {
         self.local(|j| j.stuck_mutations()).await
     }
-    /// Saves that did not reach the cloud, from the upload journal. See
-    /// `UploadJournal::failed_uploads`.
+    pub(super) fn activity(&self) -> Option<crate::manager::MountActivity> {
+        // A busy journal is not evidence of quiescence. Never block a status
+        // reply behind a long local seal.
+        self.journal.try_lock().ok()?.activity().ok()
+    }
     pub async fn unconfirmed_changes(&self) -> Result<u64> {
         self.local(|j| j.unconfirmed_changes()).await
     }
@@ -715,13 +726,16 @@ impl Writeback {
     /// caller needs to name the copy. A create already knows its parent and
     /// name; a replace knows only the item it was acting on, and the caller is
     /// the one with an index to resolve that against.
-    pub async fn keep_both_plans(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(cirrove_core::Scope, crate::recent::SavePlan)>> {
+    pub async fn keep_both_plans(&self, limit: usize) -> Result<crate::recent::SavePlans> {
         use cirrove_core::upload::UploadIntent;
-        let records = self.local(move |j| j.failed_upload_list(limit)).await?;
-        Ok(records
+        let (records, revision) = self
+            .local(move |j| {
+                let records = j.failed_upload_list(limit)?;
+                let revision = j.rescue_revision(&records)?;
+                Ok((records, revision))
+            })
+            .await?;
+        let plans = records
             .into_iter()
             .map(|record| {
                 (
@@ -742,15 +756,27 @@ impl Writeback {
                     },
                 )
             })
-            .collect())
+            .collect();
+        Ok((plans, revision))
     }
 
     /// Keep both copies for each save named here. One that cannot be resolved
     /// does not stop the others: what is left is still counted, so nothing is
     /// hidden by skipping it.
-    pub async fn keep_both(&self, plans: Vec<(uuid::Uuid, String, String)>) -> Result<u64> {
+    pub async fn keep_both(
+        &self,
+        plans: Vec<(uuid::Uuid, String, String)>,
+        revision: Option<[u8; 32]>,
+    ) -> Result<u64> {
         let kept = self
             .local(move |j| {
+                // All provider checks happened outside this lock. Compare the
+                // entire batch again before resolving even the first save.
+                if let Some(expected) = revision
+                    && j.rescue_revision(&j.failed_upload_list(1000)?)? != expected
+                {
+                    return Err(JournalError::Stale);
+                }
                 let mut kept = 0u64;
                 for (id, parent, name) in plans {
                     if j.keep_both(id, parent, name).is_ok() {

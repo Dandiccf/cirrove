@@ -4,12 +4,24 @@ use cirrove_core::mutation::{
     DeletionSupport, MutationError, MutationIntent, MutationProvider, MutationReceipt,
     MutationReconciliation, MutationRequest, Result,
 };
-use cirrove_core::{CancellationToken, Node, NodeKind, Priority, ProviderError};
+use cirrove_core::{
+    CancellationToken, Node, NodeKind, Priority, ProviderError, upload::CreateDispatch,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
 const EMPTY_FOLDER_REMOVAL: &str = "Dropbox cannot delete a folder only if it is still empty";
+
+// The account worker prepares and dispatches serially. Only the matching
+// operation can consume this one-shot observation. A missing or stale entry
+// always requires a fresh preflight, including for direct mutate() callers.
+pub(super) struct Prepared {
+    operation: String,
+    request: MutationRequest,
+    checked: tokio::time::Instant,
+    source_hash: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct Response<T = Entry> {
@@ -17,7 +29,7 @@ struct Response<T = Entry> {
 }
 
 fn target_name(name: &str) -> Result<()> {
-    if name.chars().any(char::is_control) || name.ends_with(char::is_whitespace) {
+    if super::name_problem(name).is_some() {
         return Err(MutationError::Invalid);
     }
     Ok(())
@@ -42,6 +54,7 @@ fn rejected(error: &Value) -> MutationError {
     let tag = error[".tag"].as_str().unwrap_or_default();
     let reason = error[tag][".tag"].as_str().unwrap_or(tag);
     match reason {
+        "internal_error" => MutationError::Uncertain,
         "too_many_write_operations" => ProviderError::Throttled(Duration::from_secs(2)).into(),
         "conflict"
         | "not_found"
@@ -68,17 +81,18 @@ fn rejected(error: &Value) -> MutationError {
     }
 }
 
-fn write_error(error: WriteError) -> MutationError {
+fn write_error(error: WriteError, dispatch: &CreateDispatch) -> MutationError {
     match error {
+        // Keep the original cooldown or credential error until the caller can
+        // distinguish a retryable pre-dispatch failure from a lost response.
+        WriteError::Provider(reason) if *dispatch == CreateDispatch::Checking => reason.into(),
         WriteError::Rejected(error) => rejected(&error),
         WriteError::Status(400) => MutationError::Invalid,
         WriteError::Status(404 | 412) => MutationError::Conflict,
         WriteError::Status(423) => MutationError::Locked,
         WriteError::Status(507) => MutationError::InsufficientStorage,
         WriteError::Provider(
-            error @ (ProviderError::Permission
-            | ProviderError::Authentication
-            | ProviderError::Throttled(_)),
+            error @ (ProviderError::Permission | ProviderError::Authentication),
         ) => error.into(),
         _ => MutationError::Uncertain,
     }
@@ -112,7 +126,24 @@ impl DropboxProvider {
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
         self.require_home()?;
         self.check_scope(&request.scope)?;
-        match request.intent {
+        match &request.intent {
+            // create_folder_v2 accepts only absolute WritePath. No later
+            // verification can undo creation under a recycled parent path.
+            MutationIntent::CreateFolder { parent, .. } if parent != ROOT_ID => {
+                return Err(MutationError::Unsupported(
+                    "Dropbox folder creation outside the root",
+                ));
+            }
+            MutationIntent::Relocate {
+                before,
+                parent,
+                name,
+            } if before.parent_id.as_ref() == Some(parent)
+                && before.name != *name
+                && before.name.to_lowercase() == name.to_lowercase() =>
+            {
+                return Err(MutationError::Unsupported("case-only Dropbox rename"));
+            }
             MutationIntent::RemoveFolder { .. } => {
                 return Err(MutationError::Unsupported(EMPTY_FOLDER_REMOVAL));
             }
@@ -161,73 +192,55 @@ impl DropboxProvider {
         Ok(hash)
     }
 
-    async fn mkdir_path(&self, parent: &str, name: &str) -> Result<String> {
-        if parent == ROOT_ID {
-            return child_path("", name);
+    async fn preflight(&self, intent: &MutationIntent) -> Result<Option<String>> {
+        let before = intent.before().ok_or(MutationError::Invalid)?;
+        let hash = self.check_source(before).await?;
+        if let MutationIntent::Relocate { parent, .. } = intent
+            && before.parent_id.as_ref() != Some(parent)
+            && parent != ROOT_ID
+        {
+            self.home_folder(parent).await.map_err(preflight_error)?;
         }
-        // create_folder_v2 requires a path rather than a folder ID. Resolve
-        // the intended parent before submitting and check the returned parent
-        // again before recording a receipt.
-        let item = self.home_folder(parent).await.map_err(preflight_error)?;
-        child_path(
-            item.path_lower.as_deref().ok_or(MutationError::Conflict)?,
-            name,
-        )
+        Ok(hash)
     }
 
-    async fn mkdir(&self, parent: &str, name: &str) -> Result<MutationReceipt> {
-        let path = self.mkdir_path(parent, name).await?;
+    async fn mkdir(&self, name: &str, dispatch: &mut CreateDispatch) -> Result<MutationReceipt> {
+        let path = child_path("", name)?;
         // CreateFolderResult carries concrete FolderMetadata without a tag.
         // Move and delete instead return a tagged Metadata union.
         let Response { metadata: item }: Response<Item> = self
             .write_rpc(
                 "create_folder_v2",
                 &json!({"path": path, "autorename": false}),
+                dispatch,
             )
             .await
-            .map_err(write_error)?;
+            .map_err(|error| write_error(error, dispatch))?;
         item.sharing
             .check_home()
             .map_err(|_| MutationError::Uncertain)?;
         let returned_parent =
             parent_path(item.path_lower.as_deref()).map_err(|_| MutationError::Uncertain)?;
-        if parent == ROOT_ID {
-            if !returned_parent.is_empty() {
-                return Err(MutationError::Uncertain);
-            }
-        } else {
-            // Confirm the returned identity beneath the original parent ID,
-            // even if its old absolute path has been recycled.
-            let target = child_path(parent, name)?;
-            let Entry::Folder { item: observed } = self
-                .lookup(&target)
-                .await
-                .map_err(|_| MutationError::Uncertain)?
-            else {
-                return Err(MutationError::Uncertain);
-            };
-            if observed.id != item.id || observed.path_lower != item.path_lower {
-                return Err(MutationError::Uncertain);
-            }
+        if !returned_parent.is_empty() {
+            return Err(MutationError::Uncertain);
         }
         let created = Entry::Folder { item }
-            .node(parent)
+            .node(ROOT_ID)
             .map_err(|_| MutationError::Uncertain)?
             .ok_or(MutationError::Uncertain)?;
         Ok(MutationReceipt::Upsert(created))
     }
 
-    async fn relocate(&self, before: &Node, parent: &str, name: &str) -> Result<MutationReceipt> {
-        let same_parent = before.parent_id.as_deref() == Some(parent);
-        if same_parent && before.name != name && before.name.to_lowercase() == name.to_lowercase() {
-            return Err(MutationError::Unsupported("case-only Dropbox rename"));
-        }
-        let source_hash = self.check_source(before).await?;
-        if same_parent && before.name == name {
+    async fn relocate(
+        &self,
+        before: &Node,
+        parent: &str,
+        name: &str,
+        source_hash: Option<String>,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        if before.parent_id.as_deref() == Some(parent) && before.name == name {
             return Ok(MutationReceipt::Upsert(before.clone()));
-        }
-        if !same_parent && parent != ROOT_ID {
-            self.home_folder(parent).await.map_err(preflight_error)?;
         }
         let to_path = child_path(if parent == ROOT_ID { "" } else { parent }, name)?;
         // Stable IDs bind the source and destination parent, and Dropbox
@@ -243,9 +256,10 @@ impl DropboxProvider {
                     "autorename": false,
                     "allow_ownership_transfer": false,
                 }),
+                dispatch,
             )
             .await
-            .map_err(write_error)?;
+            .map_err(|error| write_error(error, dispatch))?;
         let result_hash = content_hash(&response.metadata).map(str::to_owned);
         let moved = self
             .entry_with_parent(response.metadata)
@@ -270,15 +284,19 @@ impl DropboxProvider {
         Ok(MutationReceipt::Upsert(moved))
     }
 
-    async fn remove_file(&self, before: &Node) -> Result<MutationReceipt> {
-        self.check_source(before).await?;
+    async fn remove_file(
+        &self,
+        before: &Node,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
         let response: Response = self
             .write_rpc(
                 "delete_v2",
                 &json!({"path": before.id, "parent_rev": before.etag}),
+                dispatch,
             )
             .await
-            .map_err(write_error)?;
+            .map_err(|error| write_error(error, dispatch))?;
         let Entry::File { item, rev, .. } = response.metadata else {
             return Err(MutationError::Uncertain);
         };
@@ -305,23 +323,82 @@ impl MutationProvider for DropboxProvider {
         }
     }
 
+    async fn prepare_mutation(
+        &self,
+        request: &MutationRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        self.check_mutation(request)?;
+        Ok(None)
+    }
+
+    async fn prepare_mutation_for_operation(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        self.check_mutation(request)?;
+        if request.intent.before().is_some() {
+            // This phase has its own retry/backoff path for every mutation.
+            let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+            let source_hash = tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+                result = self.preflight(&request.intent) => result?,
+            };
+            *self.prepared.lock().await = Some(Prepared {
+                operation: operation.into(),
+                request: request.clone(),
+                checked: tokio::time::Instant::now(),
+                source_hash,
+            });
+        }
+        Ok(None)
+    }
+
     async fn mutate(
         &self,
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt> {
+        self.mutate_tracking_create("", request, None, cancel, &mut CreateDispatch::Unknown)
+            .await
+    }
+
+    async fn mutate_tracking_create(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        *dispatch = CreateDispatch::Unknown;
+        if prepared_item.is_some() {
+            return Err(MutationError::Invalid);
+        }
         self.check_mutation(request)?;
-        tokio::select! { biased;
+        *dispatch = CreateDispatch::Checking;
+        let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(MutationError::Uncertain),
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
-                let receipt = match &request.intent {
-                    MutationIntent::CreateFolder { parent, name } => self.mkdir(parent, name).await?,
-                    MutationIntent::Relocate { before, parent, name } => {
-                        self.relocate(before, parent, name).await?
+                let source_hash = if request.intent.before().is_some() {
+                    let prepared = self.prepared.lock().await.take_if(|p|
+                        !operation.is_empty() && p.operation == operation && p.request == *request);
+                    match prepared {
+                        Some(p) if p.checked.elapsed() < Duration::from_secs(5) => p.source_hash,
+                        _ => self.preflight(&request.intent).await?,
                     }
-                    MutationIntent::RemoveFile { before } => self.remove_file(before).await?,
-                    // Checked before acquiring a permit.
+                } else {
+                    None
+                };
+                let receipt = match &request.intent {
+                    MutationIntent::CreateFolder { name, .. } => self.mkdir(name, dispatch).await?,
+                    MutationIntent::Relocate { before, parent, name } => {
+                        self.relocate(before, parent, name, source_hash, dispatch).await?
+                    }
+                    MutationIntent::RemoveFile { before } => self.remove_file(before, dispatch).await?,
                     _ => return Err(MutationError::Invalid),
                 };
                 if !request.accepts(&receipt) {
@@ -329,6 +406,26 @@ impl MutationProvider for DropboxProvider {
                 }
                 Ok(receipt)
             } => result,
+        };
+        if *dispatch == CreateDispatch::Unknown {
+            return result;
+        }
+        match result {
+            Err(MutationError::Uncertain) => {
+                Err(MutationError::CreateNotSent(ProviderError::Cancelled))
+            }
+            Err(MutationError::Provider(reason))
+                if matches!(request.intent, MutationIntent::CreateFolder { .. })
+                    || matches!(
+                        reason,
+                        ProviderError::Throttled(_)
+                            | ProviderError::Unavailable
+                            | ProviderError::Cancelled
+                    ) =>
+            {
+                Err(MutationError::CreateNotSent(reason))
+            }
+            other => other,
         }
     }
 

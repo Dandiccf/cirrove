@@ -104,6 +104,8 @@ pub enum JournalError {
          but nothing can be saved until space is freed on that filesystem"
     )]
     DeviceFull,
+    #[error("cannot discard this removal while an unlinked file stream is retained")]
+    RetainedStream,
     #[error("upload operation not found")]
     Missing,
     #[error("upload attempt is stale or out of order")]
@@ -291,6 +293,13 @@ pub struct ReplacementFailure {
     pub missing_edit_right: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnsentCheckpointCleanup {
+    Pending,
+    Failed,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UploadRecord {
     #[serde(default, skip_serializing_if = "UploadRepresentation::is_file_bytes")]
@@ -323,6 +332,11 @@ pub struct UploadRecord {
     /// checkpoint. Older and interrupted attempts require verification.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) create_not_sent: bool,
+    /// Set before publishing or disposing an unsent checkpoint and cleared only
+    /// once vault removal succeeds or session publication commits before polling,
+    /// surviving intermediate retries and crash recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unsent_checkpoint_cleanup: Option<UnsentCheckpointCleanup>,
     /// Contiguous prefix acknowledged by the remote session, not a committed file.
     #[serde(default)]
     pub transferred_bytes: u64,
@@ -345,6 +359,10 @@ pub struct UploadRecord {
     pub saved_at: u64,
 }
 impl UploadRecord {
+    pub fn has_unsent_checkpoint_cleanup(&self) -> bool {
+        self.unsent_checkpoint_cleanup.is_some()
+    }
+
     pub(crate) fn is_fresh_create(&self) -> bool {
         matches!(self.intent, UploadIntent::Create { .. })
             && self.representation.is_file_bytes()
@@ -379,7 +397,17 @@ impl GenerationCommit {
     }
 }
 
+/// The immutable object and its directory are durable. The owning journal
+/// stays locked until this generation has been committed or discarded.
+struct StagedGeneration {
+    record: UploadRecord,
+    prerequisites: Vec<Uuid>,
+    working: Option<GenerationCommit>,
+}
+
 pub struct UploadJournal {
+    #[cfg(test)]
+    pub(crate) replacement_copy_hook: Option<Box<dyn FnOnce() + Send>>,
     db: Connection,
     objects: PathBuf,
     working: PathBuf,
@@ -497,6 +525,8 @@ impl UploadJournal {
             crate::journal::durable::record("journal::open::4");
         }
         let mut journal = Self {
+            #[cfg(test)]
+            replacement_copy_hook: None,
             db,
             objects,
             working,
@@ -606,9 +636,25 @@ impl UploadJournal {
         order: WriteOrder,
         working: Option<GenerationCommit>,
         admission: representation::Admission,
-        mut bytes: impl Read,
+        bytes: impl Read,
         prepared: Option<working::native::PreparedNativeObject>,
     ) -> Result<UploadRecord> {
+        let staged =
+            self.stage_generation(scope, intent, order, working, admission, bytes, prepared)?;
+        self.commit_generation(staged)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_generation(
+        &mut self,
+        scope: Scope,
+        intent: UploadIntent,
+        order: WriteOrder,
+        working: Option<GenerationCommit>,
+        admission: representation::Admission,
+        mut bytes: impl Read,
+        prepared: Option<working::native::PreparedNativeObject>,
+    ) -> Result<StagedGeneration> {
         let representation::Admission {
             representation,
             receipt,
@@ -681,6 +727,12 @@ impl UploadJournal {
             let available = self.quota.saturating_sub(retained);
             let mut temporary = tempfile::NamedTempFile::new_in(&self.objects)?;
             let mut size = 0u64;
+            #[cfg(test)]
+            if matches!(working, Some(GenerationCommit::Replacement(_)))
+                && let Some(hook) = self.replacement_copy_hook.take()
+            {
+                hook();
+            }
             let mut hash = Sha256::new();
             let mut buffer = [0u8; 128 * 1024];
             loop {
@@ -716,7 +768,7 @@ impl UploadJournal {
         };
         #[cfg(feature = "test-support")]
         crate::journal::durable::record("journal::enqueue_generation::1");
-        let mut record = UploadRecord {
+        let record = UploadRecord {
             representation,
             package_completion: None,
             id: Uuid::new_v4(),
@@ -733,6 +785,7 @@ impl UploadJournal {
             working_file: working.as_ref().and_then(GenerationCommit::working_id),
             session_key: None,
             create_not_sent: false,
+            unsent_checkpoint_cleanup: None,
             transferred_bytes: 0,
             retry_at: 0,
             saved_at: now_seconds(),
@@ -754,8 +807,19 @@ impl UploadJournal {
         }
         #[cfg(feature = "test-support")]
         crate::journal::durable::record("journal::enqueue_generation::2");
-        // Failures after publication retain an orphan; never delete possibly
-        // acknowledged bytes in an error/recovery path.
+        Ok(StagedGeneration {
+            record,
+            prerequisites: order.prerequisites,
+            working,
+        })
+    }
+
+    fn commit_generation(&mut self, staged: StagedGeneration) -> Result<UploadRecord> {
+        let StagedGeneration {
+            mut record,
+            prerequisites,
+            working,
+        } = staged;
         let tx = self.db.transaction()?;
         record.sequence = mutations::queue_insert(
             &tx,
@@ -773,7 +837,7 @@ impl UploadJournal {
             record.id,
             record.sequence,
             &record.scope,
-            &order.prerequisites,
+            &prerequisites,
         )?;
         tx.execute(
             "INSERT INTO uploads(id,resource,state,body,sequence) VALUES(?1,?2,'pending',?3,?4)",
@@ -824,6 +888,21 @@ impl UploadJournal {
             .optional()?
             .ok_or(JournalError::Missing)?;
         Ok(serde_json::from_str(&body)?)
+    }
+    pub(crate) fn activity(&self) -> Result<crate::manager::MountActivity> {
+        let mut activity = self.db.query_row(
+            "SELECT (SELECT count(*) FROM uploads WHERE state IN ('preparing','pending','uploading')),
+                    (SELECT count(*) FROM mutations WHERE state IN ('pending','applying')),
+                    (SELECT count(*) FROM working_files WHERE json_extract(body,'$.dirty')=1)",
+            [], |row| Ok(crate::manager::MountActivity {
+                pending_uploads: row.get::<_, i64>(0)? as u64,
+                pending_mutations: row.get::<_, i64>(1)? as u64,
+                dirty_working_files: row.get::<_, i64>(2)? as u64,
+                ..Default::default()
+            }),
+        )?;
+        activity.verifying = self.unconfirmed_changes()?;
+        Ok(activity)
     }
     /// Upload and namespace outcomes waiting for or undergoing inspection.
     pub fn unconfirmed_changes(&self) -> Result<u64> {
@@ -1072,6 +1151,67 @@ impl UploadJournal {
         record.state = UploadState::Uploading;
         self.save(&record)
     }
+    /// Durably record an orphaned deterministic checkpoint key recovered during
+    /// verification before any provider inspection that could mutate remotely.
+    pub fn repair_verifying_session_key(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        key: Uuid,
+    ) -> Result<()> {
+        let mut record = self.active_attempt(id, attempt)?;
+        if record.state != UploadState::Verifying {
+            return Err(JournalError::Stale);
+        }
+        if record.session_key == Some(key) {
+            return Ok(());
+        }
+        if record.session_key.is_some() {
+            return Err(JournalError::Stale);
+        }
+        record.session_key = Some(key);
+        self.save(&record)
+    }
+    // Only the provider's explicit pre-dispatch proof permits discarding a
+    // locally saved stream checkpoint. Recovery still requires is_fresh_create.
+    pub(crate) fn unsent_create(&self, id: Uuid, attempt: Uuid) -> Result<UploadRecord> {
+        let record = self.active_attempt(id, attempt)?;
+        if !matches!(
+            record.state,
+            UploadState::Uploading | UploadState::Verifying
+        ) || !matches!(record.intent, UploadIntent::Create { .. })
+            || !record.representation.is_file_bytes()
+            || record.session_key.is_some_and(|key| key != id)
+            || record.transferred_bytes != 0
+            || record.remote.is_some()
+            || record.identity_handoff.is_some()
+        {
+            return Err(JournalError::Stale);
+        }
+        Ok(record)
+    }
+    pub(crate) fn arm_unsent_stream_publication(&mut self, id: Uuid, attempt: Uuid) -> Result<()> {
+        let mut record = self.unsent_create(id, attempt)?;
+        record.session_key = None;
+        record.transferred_bytes = 0;
+        record.state = UploadState::Uploading;
+        record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+        self.save(&record)
+    }
+    pub(crate) fn commit_stream_session_before_poll(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        key: Uuid,
+    ) -> Result<()> {
+        let mut record = self.unsent_create(id, attempt)?;
+        record.session_key = Some(key);
+        record.transferred_bytes = 0;
+        record.state = UploadState::Uploading;
+        record.unsent_checkpoint_cleanup = None;
+        self.save(&record)
+    }
+    #[cfg(test)]
     pub(crate) fn defer_unsent_create(
         &mut self,
         id: Uuid,
@@ -1079,21 +1219,123 @@ impl UploadJournal {
         delay: Option<std::time::Duration>,
         failure: Option<CreationFailure>,
     ) -> Result<UploadState> {
-        let mut record = self.active_attempt(id, attempt)?;
-        if record.state != UploadState::Uploading || !record.is_fresh_create() {
-            return Err(JournalError::Stale);
+        let (state, needs_cleanup) =
+            self.begin_unsent_create_cleanup(id, attempt, delay, failure)?;
+        if needs_cleanup {
+            self.finish_unsent_create_cleanup(id, attempt)
+        } else {
+            Ok(state)
         }
-        record.attempt = None;
+    }
+    pub(crate) fn begin_unsent_create_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        delay: Option<std::time::Duration>,
+        failure: Option<CreationFailure>,
+    ) -> Result<(UploadState, bool)> {
+        let mut record = self.unsent_create(id, attempt)?;
+        let needs_vault_cleanup =
+            record.session_key.take().is_some() || record.unsent_checkpoint_cleanup.is_some();
         record.failed_attempts = record.failed_attempts.saturating_add(1);
-        record.state = if let Some(delay) = delay {
+        let target = if let Some(delay) = delay {
             record.retry_at = now_seconds()
                 .saturating_add(delay.as_secs())
                 .min(i64::MAX as u64);
-            UploadState::Pending
+            record.create_not_sent = false;
+            record.creation_failure = None;
+            UnsentCheckpointCleanup::Pending
         } else {
             record.create_not_sent = true;
             record.creation_failure = failure.filter(|_| record.scope.provider == "onedrive");
-            UploadState::Failed
+            UnsentCheckpointCleanup::Failed
+        };
+        let target_state = match target {
+            UnsentCheckpointCleanup::Pending => UploadState::Pending,
+            UnsentCheckpointCleanup::Failed => UploadState::Failed,
+        };
+        if needs_vault_cleanup {
+            // Retain Uploading + attempt while vault.remove runs so no second
+            // worker can claim this operation before disposal finishes.
+            record.state = UploadState::Uploading;
+            record.unsent_checkpoint_cleanup = Some(target);
+            self.save(&record)?;
+            Ok((target_state, true))
+        } else {
+            record.attempt = None;
+            record.state = target_state;
+            self.save(&record)?;
+            Ok((target_state, false))
+        }
+    }
+    pub(crate) fn finish_unsent_create_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+    ) -> Result<UploadState> {
+        let mut record = self.active_attempt(id, attempt)?;
+        let Some(target) = record.unsent_checkpoint_cleanup.take() else {
+            return Err(JournalError::Stale);
+        };
+        record.session_key = None;
+        record.attempt = None;
+        record.state = match target {
+            UnsentCheckpointCleanup::Pending => UploadState::Pending,
+            UnsentCheckpointCleanup::Failed => UploadState::Failed,
+        };
+        self.save(&record)?;
+        Ok(record.state)
+    }
+    pub(crate) fn park_unsent_create_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+    ) -> Result<UploadState> {
+        let mut record = self.active_attempt(id, attempt)?;
+        let Some(target) = record.unsent_checkpoint_cleanup else {
+            return Err(JournalError::Stale);
+        };
+        record.session_key = None;
+        record.attempt = None;
+        record.state = match target {
+            UnsentCheckpointCleanup::Pending => UploadState::Pending,
+            UnsentCheckpointCleanup::Failed => UploadState::Failed,
+        };
+        self.save(&record)?;
+        Ok(record.state)
+    }
+    pub(crate) fn clear_unsent_create_cleanup_for_active_upload(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+    ) -> Result<()> {
+        let mut record = self.active_attempt(id, attempt)?;
+        if record.state != UploadState::Uploading || record.unsent_checkpoint_cleanup.is_none() {
+            return Err(JournalError::Stale);
+        }
+        record.session_key = None;
+        record.unsent_checkpoint_cleanup = None;
+        self.save(&record)
+    }
+    pub(crate) fn defer_unfinished_unsent_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+    ) -> Result<UploadState> {
+        let mut record = self.active_attempt(id, attempt)?;
+        let Some(target) = record.unsent_checkpoint_cleanup else {
+            return Err(JournalError::Stale);
+        };
+        record.session_key = None;
+        record.attempt = None;
+        record.failed_attempts = record.failed_attempts.saturating_add(1);
+        record.state = match target {
+            UnsentCheckpointCleanup::Pending => {
+                let delay = 2u64.pow(record.failed_attempts.min(6));
+                record.retry_at = now_seconds().saturating_add(delay).min(i64::MAX as u64);
+                UploadState::Pending
+            }
+            UnsentCheckpointCleanup::Failed => UploadState::Failed,
         };
         self.save(&record)?;
         Ok(record.state)
@@ -1149,6 +1391,39 @@ impl UploadJournal {
     /// The provider worker must prove the old attempt did not commit before
     /// calling this. A conflict requires a new user-approved intent, not replay.
     pub fn retry_verified_uncommitted(&mut self, id: Uuid) -> Result<()> {
+        self.retry_verified_uncommitted_with_cleanup(id, false)
+    }
+    pub(crate) fn begin_verified_uncommitted_cleanup(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        needs_vault_cleanup: bool,
+    ) -> Result<bool> {
+        let mut record = self.active_attempt(id, attempt)?;
+        self.payload(id)?;
+        record.replacement_failure = None;
+        record.creation_failure = None;
+        record.create_not_sent = false;
+        record.retry_at = 0;
+        record.session_key = None;
+        record.transferred_bytes = 0;
+        if needs_vault_cleanup {
+            record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+            self.save(&record)?;
+            Ok(true)
+        } else {
+            record.unsent_checkpoint_cleanup = None;
+            record.attempt = None;
+            record.state = UploadState::Pending;
+            self.save(&record)?;
+            Ok(false)
+        }
+    }
+    pub(crate) fn retry_verified_uncommitted_with_cleanup(
+        &mut self,
+        id: Uuid,
+        needs_checkpoint_cleanup: bool,
+    ) -> Result<()> {
         let mut record = self.get(id)?;
         if !matches!(
             record.state,
@@ -1161,6 +1436,8 @@ impl UploadJournal {
         record.replacement_failure = None;
         record.creation_failure = None;
         record.create_not_sent = false;
+        record.unsent_checkpoint_cleanup =
+            needs_checkpoint_cleanup.then_some(UnsentCheckpointCleanup::Pending);
         record.attempt = None;
         record.retry_at = 0;
         record.session_key = None;
@@ -1182,10 +1459,17 @@ impl UploadJournal {
         }
         // Consume proof in the same transaction that enables the retry.
         // If that attempt is interrupted it must use normal recovery.
-        record.state = if record.create_not_sent
+        let retry_unsent = record.create_not_sent
             && record.state == UploadState::Failed
-            && record.is_fresh_create()
+            && record.is_fresh_create();
+        if retry_unsent && record.unsent_checkpoint_cleanup == Some(UnsentCheckpointCleanup::Failed)
         {
+            record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+        }
+        record.state = if retry_unsent || record.unsent_checkpoint_cleanup.is_some() {
+            if record.unsent_checkpoint_cleanup == Some(UnsentCheckpointCleanup::Failed) {
+                record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+            }
             UploadState::Pending
         } else {
             UploadState::VerifyRequired
@@ -1246,8 +1530,8 @@ impl UploadJournal {
             };
             if let Some(name) = name {
                 // A content replacement cannot rename an item. Atomic editor
-                // replacement is owned by the source object, whose local name
-                // is already the destination; an ordinary save keeps its prior
+                // replacement takes its name from the detached destination
+                // captured at staging. An ordinary save keeps its prior
                 // remote presentation.
                 remote.name = name;
             }

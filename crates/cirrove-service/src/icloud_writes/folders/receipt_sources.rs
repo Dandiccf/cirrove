@@ -1383,3 +1383,124 @@ mod atomic_cleanup_sources {
         }
     }
 }
+
+#[tokio::test]
+async fn unindexed_upload_supplies_exact_relocation_source() {
+    check_unindexed_relocation(false).await;
+}
+
+#[tokio::test]
+async fn unindexed_relocation_with_a_queued_save_uses_only_the_direct_receipt() {
+    check_unindexed_relocation(true).await;
+}
+
+async fn check_unindexed_relocation(queue_save: bool) {
+    for cross_parent in [false, true] {
+        let (temp, provider) = fixture();
+        let parent = Node {
+            id: format!("FOLDER::com.apple.CloudDocs::{}", Uuid::new_v4()),
+            ..folder(ROOT_ID)
+        };
+        let current = Node {
+            id: format!("FILE::com.apple.CloudDocs::{}", Uuid::new_v4()),
+            parent_id: Some(parent.id.clone()),
+            name: "editor.tmp".into(),
+            kind: NodeKind::File,
+            size: CONTENT.len() as u64,
+            modified_unix: 0,
+            etag: Some("revision".into()),
+            content_version: Some("content".into()),
+            target: None,
+            package: false,
+        };
+        let (claimed, latest) = {
+            let mut j = provider.journal.lock().unwrap();
+            let file = j
+                .create_working(
+                    provider.scope.clone(),
+                    Node {
+                        size: 0,
+                        ..current.clone()
+                    },
+                    true,
+                    &b""[..],
+                )
+                .unwrap();
+            j.write_working(file.id, 0, CONTENT).unwrap();
+            j.seal_working(file.id).unwrap();
+            let upload = j.claim_next().unwrap().unwrap();
+            let (destination, name) = if cross_parent {
+                (ROOT_ID.to_owned(), current.name.clone())
+            } else {
+                (parent.id.clone(), "saved.txt".to_owned())
+            };
+            j.relocate_working(file.id, destination, name).unwrap();
+            if queue_save {
+                j.write_working(file.id, 0, b"later").unwrap();
+                j.seal_working(file.id).unwrap().unwrap();
+            }
+            let latest = j.working_file(file.id).unwrap().latest.unwrap();
+            j.acknowledge(upload.id, upload.attempt.unwrap(), current.clone())
+                .unwrap();
+            (j.claim_mutation().unwrap().unwrap(), latest)
+        };
+        let mut store = Store::open(&provider.metadata).unwrap();
+        store.observe_node(&provider.scope, &parent).unwrap();
+        assert_eq!(claimed.request.intent.before(), Some(&current));
+        let plan = provider
+            .folder_plan_for_operation(claimed.id, &claimed.request)
+            .await
+            .expect("exact upload receipt must authorize relocation before indexing");
+        assert_eq!(plan.destination.is_some(), cross_parent);
+        assert!(plan.original_sha256.is_none() && provider.folder_adapter(&plan).is_err());
+        if queue_save {
+            assert_ne!(claimed.id, latest);
+            let mut foreign = claimed.request.clone();
+            if let MutationIntent::Relocate { before, .. } = &mut foreign.intent {
+                before.etag = Some("foreign".into());
+            }
+            assert!(
+                provider
+                    .folder_plan_for_operation(claimed.id, &foreign)
+                    .await
+                    .is_err()
+            );
+            let db = Connection::open(temp.path().join("journal/uploads.db")).unwrap();
+            let sql = "UPDATE write_queue SET complete=?1 WHERE id=?2";
+            assert_eq!(db.execute(sql, params![1, latest.to_string()]).unwrap(), 1);
+            assert!(
+                provider
+                    .folder_plan_for_operation(claimed.id, &claimed.request)
+                    .await
+                    .is_err()
+            );
+            db.execute(sql, params![0, latest.to_string()]).unwrap();
+            db.execute(
+                "DELETE FROM write_successors WHERE successor=?1",
+                [latest.to_string()],
+            )
+            .unwrap();
+            assert!(
+                provider
+                    .folder_plan_for_operation(claimed.id, &claimed.request)
+                    .await
+                    .is_err()
+            );
+            db.execute(
+                "INSERT INTO write_successors(predecessor,successor) VALUES(?1,?2)",
+                params![claimed.id.to_string(), latest.to_string()],
+            )
+            .unwrap();
+        }
+        let ticket = store
+            .node_observation(&provider.scope, &current.id)
+            .unwrap();
+        store.publish_absence(&ticket).unwrap();
+        assert!(
+            provider
+                .folder_plan_for_operation(claimed.id, &claimed.request)
+                .await
+                .is_err()
+        );
+    }
+}

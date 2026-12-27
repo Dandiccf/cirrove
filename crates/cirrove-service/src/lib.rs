@@ -227,6 +227,29 @@ pub struct StopJobReply {
     pub refusal: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QuiesceRestartRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_token: Option<String>,
+}
+
+/// Atomically confirm that all managed mounts and transfer workers are idle and
+/// fence new FUSE opens/mutations for a short restart lease window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QuiesceRestartReply {
+    /// Older daemons grant a fixed ten-second lease.
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_token: Option<String>,
+    #[serde(default)]
+    pub quiesced: bool,
+    #[serde(default)]
+    pub mounts: Vec<PathBuf>,
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
 pub fn state_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(value) => PathBuf::from(value),
@@ -281,25 +304,33 @@ pub async fn refresh(
     cancel: &CancellationToken,
     recent: Option<&recent::RecentChanges>,
 ) -> Result<u64> {
+    let mut reset = reset;
+    refresh_round(provider, scope, db_path, &mut reset, cancel, recent).await
+}
+
+async fn refresh_round(
+    provider: &dyn MetadataProvider,
+    scope: &Scope,
+    db_path: &Path,
+    reset: &mut bool,
+    cancel: &CancellationToken,
+    recent: Option<&recent::RecentChanges>,
+) -> Result<u64> {
     let path = db_path.to_owned();
     let s = scope.clone();
     let mode = provider.feed_mode();
-    let mut cursor = tokio::task::spawn_blocking(move || {
+    let restart = *reset;
+    let (mut cursor, baseline) = tokio::task::spawn_blocking(move || {
         let mut store = Store::open(path)?;
-        if reset {
-            store.begin(&s, true)
-        } else if mode == FeedMode::FullSnapshot {
-            store.begin_snapshot(&s)
+        if mode == FeedMode::FullSnapshot && !restart {
+            Ok((store.begin_snapshot(&s)?, true))
         } else {
-            store.begin(&s, false)
+            store.begin_round(&s, restart)
         }
     })
     .await??;
-    // Whether this refresh continues from a saved cursor, decided once: a
-    // baseline can run to several pages, and every page after the first
-    // carries a cursor too. The first version looked at the page and recorded
-    // a whole drive's second page as activity.
-    let continuation = mode == FeedMode::Incremental && cursor.is_some() && !reset;
+    // The durable round now owns its continuation, even on a later page error.
+    *reset = false;
     let mut pages = 0u64;
     loop {
         let page = provider.changes(scope, cursor.as_ref(), cancel).await?;
@@ -311,65 +342,38 @@ pub async fn refresh(
         let path = db_path.to_owned();
         let s = scope.clone();
         let expected = cursor.clone();
-        // Activity, not baseline: a page continuing from a saved cursor is
-        // what changed since; the first delta and a re-baseline list the
-        // whole drive and would swamp a list meant to answer "what happened
-        // while I was looking away".
-        let record = recent.is_some() && continuation;
+        let limit = if recent.is_some() && !baseline {
+            recent::CAPACITY
+        } else {
+            0
+        };
         let recorded = tokio::task::spawn_blocking(move || {
-            let mut store = Store::open(path)?;
-            let mut out = Vec::new();
-            if record {
-                for change in &page.changes {
-                    out.push(match change {
-                        cirrove_core::Change::Upsert(node) => recent::RemoteChange {
-                            at_unix: recent::now_unix(),
-                            id: node.id.clone(),
-                            parent_id: node.parent_id.clone(),
-                            name: node.name.clone(),
-                            kind: if node.kind == cirrove_core::NodeKind::Folder {
-                                "folder"
-                            } else {
-                                "file"
-                            }
-                            .into(),
-                            size: node.size,
-                            removed: false,
-                        },
-                        cirrove_core::Change::Delete { id } => {
-                            // The store still holds the item until this page
-                            // publishes, which is the last chance at its name.
-                            let known = store.node(&s, id).ok().flatten();
-                            recent::RemoteChange {
-                                at_unix: recent::now_unix(),
-                                id: id.clone(),
-                                parent_id: known.as_ref().and_then(|n| n.parent_id.clone()),
-                                name: known
-                                    .as_ref()
-                                    .map_or_else(|| id.clone(), |n| n.name.clone()),
-                                kind: if matches!(
-                                    known.as_ref().map(|n| &n.kind),
-                                    Some(cirrove_core::NodeKind::Folder)
-                                ) {
-                                    "folder"
-                                } else {
-                                    "file"
-                                }
-                                .into(),
-                                size: known.as_ref().map_or(0, |n| n.size),
-                                removed: true,
-                            }
-                        }
-                    });
-                }
-            }
-            store.stage(&s, expected.as_ref(), &page)?;
-            Ok::<_, anyhow::Error>(out)
+            Store::open(path)?.stage_with_recent(&s, expected.as_ref(), &page, limit)
         })
         .await??;
         if let Some(recent) = recent {
-            for change in recorded {
-                recent.record(change);
+            for (change, previous) in recorded {
+                let (id, node, removed) = match change {
+                    cirrove_core::Change::Upsert(node) => (node.id.clone(), Some(node), false),
+                    cirrove_core::Change::Delete { id } => (id, previous, true),
+                };
+                recent.record(recent::RemoteChange {
+                    at_unix: recent::now_unix(),
+                    parent_id: node.as_ref().and_then(|n| n.parent_id.clone()),
+                    name: node.as_ref().map_or_else(|| id.clone(), |n| n.name.clone()),
+                    kind: if node
+                        .as_ref()
+                        .is_some_and(|n| n.kind == cirrove_core::NodeKind::Folder)
+                    {
+                        "folder"
+                    } else {
+                        "file"
+                    }
+                    .into(),
+                    size: node.as_ref().map_or(0, |n| n.size),
+                    id,
+                    removed,
+                });
             }
         }
         pages += 1;
@@ -1237,6 +1241,42 @@ pub async fn status(socket: &Path) -> Result<Status> {
 pub async fn capabilities(socket: &Path) -> Result<Capabilities> {
     request(socket, "capabilities", None::<()>, "Cirrove capabilities").await
 }
+pub async fn quiesce_for_restart(socket: &Path) -> Result<QuiesceRestartReply> {
+    quiesce_for_restart_with_token(socket, None).await
+}
+pub async fn quiesce_for_restart_with_token(
+    socket: &Path,
+    lease_token: Option<&str>,
+) -> Result<QuiesceRestartReply> {
+    let body = lease_token.map(|token| QuiesceRestartRequest {
+        lease_token: Some(token.to_owned()),
+    });
+    request(
+        socket,
+        "quiesce-for-restart",
+        body,
+        "Cirrove restart quiesce",
+    )
+    .await
+}
+pub async fn unquiesce_for_restart(socket: &Path) -> Result<QuiesceRestartReply> {
+    unquiesce_for_restart_with_token(socket, None).await
+}
+pub async fn unquiesce_for_restart_with_token(
+    socket: &Path,
+    lease_token: Option<&str>,
+) -> Result<QuiesceRestartReply> {
+    let body = lease_token.map(|token| QuiesceRestartRequest {
+        lease_token: Some(token.to_owned()),
+    });
+    request(
+        socket,
+        "unquiesce-for-restart",
+        body,
+        "Cirrove restart unquiesce",
+    )
+    .await
+}
 /// A live subscription to daemon changes.
 ///
 /// The client half of `subscribe`. Kept here rather than in the desktop crate
@@ -1573,6 +1613,7 @@ impl Capabilities {
                 ("delete-checked".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
+                ("quiesce-for-restart".to_string(), 1),
                 (NEXTCLOUD_WRITES_CAPABILITY.to_string(), 1),
                 (DROPBOX_MOUNTED_SHARES_CAPABILITY.to_string(), 1),
             ]
@@ -1811,7 +1852,26 @@ pub async fn serve_managed(
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
-                        if matches!(verb, "abandon-native-stage" | "native-stage-abandonment") {
+                        if verb == "abandon-native-stage" {
+                            let _guard = match &manager {
+                                Some(m) => match m.begin_control_mutation() {
+                                    Ok(guard) => Some(guard),
+                                    Err(error) => {
+                                        return write_reply(
+                                            &mut stream,
+                                            &native_abandon::NativeAbandonReply {
+                                                refusal: Some(error.to_string()),
+                                                ..Default::default()
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                },
+                                None => None,
+                            };
+                            return write_reply(&mut stream, &native_abandon::handle(verb, body, manager.as_ref()).await).await;
+                        }
+                        if verb == "native-stage-abandonment" {
                             return write_reply(&mut stream, &native_abandon::handle(verb, body, manager.as_ref()).await).await;
                         }
                         if verb=="replace-native-package" {
@@ -2007,6 +2067,61 @@ pub async fn serve_managed(
                             };
                             return write_reply(&mut stream,&reply).await;
                         }
+                        if verb=="quiesce-for-restart" {
+                            let parsed = if body.is_empty() {
+                                Ok(QuiesceRestartRequest::default())
+                            } else {
+                                serde_json::from_str::<QuiesceRestartRequest>(body)
+                            };
+                            let reply = match (parsed, &manager) {
+                                (Ok(req), Some(m)) => {
+                                    m.quiesce_for_restart_with_token(
+                                        Duration::from_secs(30),
+                                        req.lease_token.as_deref(),
+                                    )
+                                    .await
+                                }
+                                (Ok(_), None) => QuiesceRestartReply {
+                                    lease_ms: Some(30_000),
+                                    lease_token: None,
+                                    quiesced: true,
+                                    mounts: Vec::new(),
+                                    refusal: None,
+                                },
+                                (Err(_), _) => QuiesceRestartReply {
+                                    quiesced: false,
+                                    refusal: Some("malformed request body".into()),
+                                    ..Default::default()
+                                },
+                            };
+                            return write_reply(&mut stream, &reply).await;
+                        }
+                        if verb=="unquiesce-for-restart" {
+                            let parsed = if body.is_empty() {
+                                Ok(QuiesceRestartRequest::default())
+                            } else {
+                                serde_json::from_str::<QuiesceRestartRequest>(body)
+                            };
+                            let reply = match (parsed, &manager) {
+                                (Ok(req), Some(m)) => {
+                                    m.unquiesce_for_restart_with_token(req.lease_token.as_deref())
+                                        .await
+                                }
+                                (Ok(_), None) => QuiesceRestartReply {
+                                    lease_ms: None,
+                                    lease_token: None,
+                                    quiesced: false,
+                                    mounts: Vec::new(),
+                                    refusal: None,
+                                },
+                                (Err(_), _) => QuiesceRestartReply {
+                                    quiesced: false,
+                                    refusal: Some("malformed request body".into()),
+                                    ..Default::default()
+                                },
+                            };
+                            return write_reply(&mut stream, &reply).await;
+                        }
                         if verb!="status" {
                             // An error here used to end the exchange with no
                             // reply, which a client reads as a parse failure on
@@ -2025,6 +2140,7 @@ pub async fn serve_managed(
                         if let Some(m)=&manager {
                             let mut running=m.jobs().await;
                             for account in &mut accounts {
+                                account.activity = m.mount_activity(account).await;
                                 if let Some(jobs)=running.remove(&account.account_id) {account.jobs=jobs;}
                             }
                         }
@@ -2743,6 +2859,69 @@ mod tests {
         );
     }
 
+    struct ResumingFeed;
+    #[async_trait::async_trait]
+    impl MetadataProvider for ResumingFeed {
+        fn provider_id(&self) -> &'static str {
+            "fixture"
+        }
+        async fn changes(
+            &self,
+            _: &Scope,
+            cursor: Option<&cirrove_core::Cursor>,
+            _: &CancellationToken,
+        ) -> std::result::Result<cirrove_core::ChangePage, ProviderError> {
+            use cirrove_core::{Change, ChangePage, Checkpoint, Cursor};
+            let (id, checkpoint) = match cursor.map(|c| c.0.as_str()) {
+                Some("resume-here") => ("baseline", Checkpoint::Complete(Cursor("delta".into()))),
+                Some("delta") => ("first", Checkpoint::Continue(Cursor("interrupted".into()))),
+                _ => return Err(ProviderError::Unavailable),
+            };
+            Ok(ChangePage {
+                changes: vec![Change::Delete { id: id.into() }],
+                checkpoint,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resumed_baseline_and_unpublished_delta_stay_out_of_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.db");
+        let scope = Scope {
+            account: "a".into(),
+            provider: "fixture".into(),
+            collection: "d".into(),
+        };
+        let recent = recent::RecentChanges::default();
+        let cancel = CancellationToken::new();
+        assert!(
+            refresh(
+                &InterruptedProvider,
+                &scope,
+                &path,
+                true,
+                &cancel,
+                Some(&recent)
+            )
+            .await
+            .is_err()
+        );
+        refresh(&ResumingFeed, &scope, &path, false, &cancel, Some(&recent))
+            .await
+            .unwrap();
+        assert!(
+            refresh(&ResumingFeed, &scope, &path, false, &cancel, Some(&recent))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            recent.len(),
+            0,
+            "resumed baseline or uncommitted delta leaked into recent"
+        );
+    }
+
     struct SnapshotProvider(std::sync::atomic::AtomicUsize);
     #[async_trait::async_trait]
     impl MetadataProvider for SnapshotProvider {
@@ -3001,6 +3180,534 @@ mod tests {
             );
             task.await.unwrap();
         }
+    }
+
+    #[derive(Default)]
+    struct BlockingDeleteProvider {
+        deletes: std::sync::atomic::AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        block: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl cirrove_core::MetadataProvider for BlockingDeleteProvider {
+        fn provider_id(&self) -> &'static str {
+            "googledrive"
+        }
+        async fn changes(
+            &self,
+            _: &cirrove_core::Scope,
+            _: Option<&cirrove_core::Cursor>,
+            _: &CancellationToken,
+        ) -> std::result::Result<cirrove_core::ChangePage, cirrove_core::ProviderError> {
+            Ok(cirrove_core::ChangePage {
+                changes: vec![],
+                checkpoint: cirrove_core::Checkpoint::Complete(cirrove_core::Cursor("done".into())),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cirrove_core::ReadProvider for BlockingDeleteProvider {
+        async fn node(
+            &self,
+            _: &cirrove_core::Scope,
+            id: &str,
+            _: &CancellationToken,
+        ) -> std::result::Result<cirrove_core::Node, cirrove_core::ProviderError> {
+            if id == "note-1" {
+                Ok(cirrove_core::Node {
+                    id: "note-1".into(),
+                    parent_id: Some("root".into()),
+                    name: "Note.txt".into(),
+                    kind: cirrove_core::NodeKind::File,
+                    size: 5,
+                    modified_unix: 2,
+                    etag: Some("\"v1\"".into()),
+                    content_version: Some("rev-1".into()),
+                    target: None,
+                    package: false,
+                })
+            } else {
+                Err(cirrove_core::ProviderError::NotFound)
+            }
+        }
+        async fn children(
+            &self,
+            _: &cirrove_core::Scope,
+            _: &str,
+            _: Option<&cirrove_core::Cursor>,
+            _: &CancellationToken,
+        ) -> std::result::Result<cirrove_core::DirectoryPage, cirrove_core::ProviderError> {
+            Err(cirrove_core::ProviderError::NotFound)
+        }
+        async fn read_range(
+            &self,
+            _: &cirrove_core::Scope,
+            _: &cirrove_core::Node,
+            _: u64,
+            _: u32,
+            _: &CancellationToken,
+        ) -> std::result::Result<Vec<u8>, cirrove_core::ProviderError> {
+            Err(cirrove_core::ProviderError::NotFound)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cirrove_core::mutation::MutationProvider for BlockingDeleteProvider {
+        fn deletion(&self) -> cirrove_core::mutation::DeletionSupport {
+            cirrove_core::mutation::DeletionSupport {
+                recycle_bin: true,
+                permanent: true,
+            }
+        }
+        async fn mutate(
+            &self,
+            _: &cirrove_core::mutation::MutationRequest,
+            _: &CancellationToken,
+        ) -> cirrove_core::mutation::Result<cirrove_core::mutation::MutationReceipt> {
+            Err(cirrove_core::mutation::MutationError::Unsupported(
+                "fixture",
+            ))
+        }
+        async fn reconcile_mutation(
+            &self,
+            _: &cirrove_core::mutation::MutationRequest,
+            _: &CancellationToken,
+        ) -> cirrove_core::mutation::Result<cirrove_core::mutation::MutationReconciliation>
+        {
+            Err(cirrove_core::mutation::MutationError::Unsupported(
+                "fixture",
+            ))
+        }
+        async fn delete_permanently(
+            &self,
+            _: &cirrove_core::Scope,
+            _: &str,
+            _: Option<&str>,
+            _: Option<tokio::time::Instant>,
+            _: &CancellationToken,
+        ) -> cirrove_core::mutation::Result<()> {
+            self.deletes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.block.load(std::sync::atomic::Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(())
+        }
+    }
+
+    async fn test_restart_manager(
+        temp: &tempfile::TempDir,
+        provider: std::sync::Arc<BlockingDeleteProvider>,
+    ) -> (
+        std::sync::Arc<manager::Manager>,
+        std::sync::Arc<engine::Engine>,
+        filesystem::CloudFs,
+    ) {
+        let acc = accounts::Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "google".into(),
+            registration: cirrove_auth::AppRegistration::Google {
+                client_id: "client.apps.googleusercontent.com".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "sub".into(),
+                username: "user@example.invalid".into(),
+                graph_user_id: "sub".into(),
+                display_name: "User".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadWrite,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive-1".into(),
+                name: "My Drive".into(),
+                drive_type: "personal".into(),
+                web_url: "https://drive.example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path: temp.path().join("mount"),
+            enabled: true,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        let eng = engine::Engine::new(acc.clone(), provider.clone(), temp.path().join("state"))
+            .await
+            .unwrap();
+        let scope = eng.scope(&acc.drive.id);
+        let root = cirrove_core::Node {
+            id: "root".into(),
+            parent_id: None,
+            name: "My Drive".into(),
+            kind: cirrove_core::NodeKind::Folder,
+            size: 0,
+            modified_unix: 1,
+            etag: None,
+            content_version: None,
+            target: None,
+            package: false,
+        };
+        let note = cirrove_core::Node {
+            id: "note-1".into(),
+            parent_id: Some("root".into()),
+            name: "Note.txt".into(),
+            kind: cirrove_core::NodeKind::File,
+            size: 5,
+            modified_unix: 2,
+            etag: Some("\"v1\"".into()),
+            content_version: Some("rev-1".into()),
+            target: None,
+            package: false,
+        };
+        {
+            let mut store = Store::open(&eng.db).unwrap();
+            store.observe_node(&scope, &root).unwrap();
+            store.observe_directory(&scope, "root", &[note]).unwrap();
+        }
+        let journal =
+            journal::UploadJournal::open(&temp.path().join("journal"), &acc.id, 4096).unwrap();
+        let fs = filesystem::CloudFs::new_experimental_writable(
+            eng.clone(),
+            std::sync::Arc::new(std::sync::Mutex::new(journal)),
+        )
+        .await
+        .unwrap();
+        *eng.mounted.lock().unwrap() = std::sync::Arc::downgrade(&fs.test_inner());
+        let writer = fs.write_control().unwrap().with_provider(provider);
+        let mgr =
+            std::sync::Arc::new(manager::Manager::with_test_mount(eng.clone(), Some(writer)).await);
+        (mgr, eng, fs)
+    }
+
+    #[tokio::test]
+    async fn concurrent_restart_client_cannot_clear_active_quiesce_fence() {
+        let temp = tempfile::tempdir().unwrap();
+        let provider = std::sync::Arc::new(BlockingDeleteProvider::default());
+        let (mgr, eng, _fs) = test_restart_manager(&temp, provider).await;
+        let (_dir, socket, cancel, task) = serving(Some(mgr)).await;
+
+        let first = quiesce_for_restart(&socket).await.unwrap();
+        assert!(first.quiesced, "initial restart client must acquire fence");
+        assert!(eng.jobs.is_restart_fenced());
+
+        // Competing client attempts quiesce and then unquiesce without owning first's lease.
+        let competing = quiesce_for_restart(&socket).await.unwrap();
+        assert!(
+            !competing.quiesced,
+            "competing restart client must not take over an active restart lease"
+        );
+        let _ = unquiesce_for_restart(&socket).await.unwrap();
+        assert!(
+            eng.jobs.is_restart_fenced(),
+            "competing client cleared the active owner's restart fence"
+        );
+        assert!(
+            eng.jobs
+                .try_start(
+                    jobs::JobKind::KeepOffline,
+                    "Note.txt".into(),
+                    1,
+                    5,
+                    &CancellationToken::new(),
+                )
+                .is_err(),
+            "fenced job registry admitted work after competing unquiesce"
+        );
+
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+        eng.stop().await;
+    }
+
+    #[tokio::test]
+    async fn active_restart_fence_blocks_concurrent_account_mount_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mount = temp.path().join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        // Keep mount non-empty so launch never needs /dev/fuse even when unblocked.
+        std::fs::write(mount.join("occupant"), b"x").unwrap();
+
+        let mut acc = accounts::Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "work".into(),
+            registration: cirrove_auth::AppRegistration::Microsoft {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "sub".into(),
+                username: "user@example.invalid".into(),
+                graph_user_id: "sub".into(),
+                display_name: "User".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadOnly,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive-1".into(),
+                name: "OneDrive".into(),
+                drive_type: "business".into(),
+                web_url: "https://example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path: mount,
+            enabled: false,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        accounts::Settings {
+            version: 2,
+            accounts: vec![acc.clone()],
+        }
+        .save(&state)
+        .unwrap();
+
+        let launches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let launches_probe = launches.clone();
+        let run_cancel = CancellationToken::new();
+        let (mgr, run_task) = manager::Manager::start_with_providers(
+            state.clone(),
+            run_cancel.clone(),
+            std::sync::Arc::new(move |_| {
+                launches_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(std::sync::Arc::new(BlockingDeleteProvider::default()))
+            }),
+            None,
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while mgr.status.read().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let fenced = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        assert!(fenced.quiesced);
+
+        // Enable the account while the restart lease is active and wait across one manager tick.
+        acc.enabled = true;
+        accounts::Settings {
+            version: 2,
+            accounts: vec![acc.clone()],
+        }
+        .save(&state)
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(5300)).await;
+        assert_eq!(
+            launches.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "account launch ran while restart lease was active"
+        );
+
+        run_cancel.cancel();
+        run_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn permanent_deletion_and_restart_quiesce_are_mutually_exclusive() {
+        let temp = tempfile::tempdir().unwrap();
+        let provider = std::sync::Arc::new(BlockingDeleteProvider {
+            block: std::sync::atomic::AtomicBool::new(true),
+            ..Default::default()
+        });
+        let (mgr, eng, _fs) = test_restart_manager(&temp, provider.clone()).await;
+        let (_dir, socket, cancel, task) = serving(Some(mgr)).await;
+
+        let sock_del = socket.clone();
+        let body = serde_json::json!({
+            "label": "google",
+            "paths": ["Note.txt"],
+            "confirmed": true,
+        });
+        let inflight =
+            tokio::spawn(
+                async move { ask(&sock_del, &format!("delete-permanently {body}\n")).await },
+            );
+        tokio::time::timeout(Duration::from_secs(3), provider.entered.notified())
+            .await
+            .expect("delete-permanently did not enter provider");
+
+        let during_delete = quiesce_for_restart(&socket).await.unwrap();
+        provider.release.notify_one();
+        let del_reply: PermanentDeleteReply =
+            serde_json::from_str(&inflight.await.unwrap()).unwrap();
+        assert!(del_reply.refusal.is_none());
+        assert_eq!(del_reply.deletions.len(), 1);
+        assert!(
+            !during_delete.quiesced,
+            "quiesce-for-restart succeeded while permanent deletion was in flight"
+        );
+
+        // Once deletion finishes, quiesce succeeds and blocks subsequent permanent deletion.
+        provider
+            .block
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let fenced = quiesce_for_restart(&socket).await.unwrap();
+        assert!(fenced.quiesced);
+        let body2 = serde_json::json!({
+            "label": "google",
+            "paths": ["Note.txt"],
+            "confirmed": true,
+        });
+        let blocked: PermanentDeleteReply =
+            serde_json::from_str(&ask(&socket, &format!("delete-permanently {body2}\n")).await)
+                .unwrap();
+        assert!(
+            blocked.refusal.is_some() && blocked.deletions.is_empty(),
+            "permanent deletion ran during an active restart lease"
+        );
+        assert_eq!(
+            provider.deletes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+        eng.stop().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_unquiesce_cannot_clear_newer_owners_restart_fence() {
+        let temp = tempfile::tempdir().unwrap();
+        let provider = std::sync::Arc::new(BlockingDeleteProvider::default());
+        let (mgr, eng, _fs) = test_restart_manager(&temp, provider).await;
+
+        let first = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        assert!(first.quiesced);
+        let token_a = first.lease_token.clone().unwrap();
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *mgr.unquiesce_pause.lock().unwrap() = Some((entered_tx, release_rx));
+
+        let mgr_a = mgr.clone();
+        let unquiesce_a =
+            tokio::spawn(
+                async move { mgr_a.unquiesce_for_restart_with_token(Some(&token_a)).await },
+            );
+        entered_rx.await.unwrap();
+
+        // While A is still clearing subordinate fences, B attempts to acquire a lease.
+        // Either B is refused until A finishes, or if B ever acquired a lease, A must
+        // never clear B's subordinate fences upon resuming.
+        let during_release = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        release_tx.send(()).unwrap();
+        let _ = unquiesce_a.await.unwrap();
+
+        if during_release.quiesced {
+            assert!(
+                eng.jobs.is_restart_fenced(),
+                "previous release cleared the newer lease owner's job fence"
+            );
+        } else {
+            let after_release = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+            assert!(after_release.quiesced);
+            assert!(eng.jobs.is_restart_fenced());
+        }
+
+        eng.stop().await;
+    }
+
+    #[tokio::test]
+    async fn deferred_remount_during_active_restart_fence_preserves_account_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mount = temp.path().join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        // Keep mount non-empty so initial launch creates Engine with mounted = false.
+        std::fs::write(mount.join("occupant"), b"x").unwrap();
+
+        let acc = accounts::Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "work".into(),
+            registration: cirrove_auth::AppRegistration::Microsoft {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "sub".into(),
+                username: "user@example.invalid".into(),
+                graph_user_id: "sub".into(),
+                display_name: "User".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadOnly,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive-1".into(),
+                name: "OneDrive".into(),
+                drive_type: "business".into(),
+                web_url: "https://example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path: mount,
+            enabled: true,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        accounts::Settings {
+            version: 2,
+            accounts: vec![acc.clone()],
+        }
+        .save(&state)
+        .unwrap();
+
+        let run_cancel = CancellationToken::new();
+        let (mgr, run_task) = manager::Manager::start_with_providers(
+            state,
+            run_cancel.clone(),
+            std::sync::Arc::new(|_| Ok(std::sync::Arc::new(BlockingDeleteProvider::default()))),
+            None,
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while mgr.status.read().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Attach a test filesystem inner so quiesce_for_restart sees an idle engine.
+        let eng = mgr.engine(&acc.label).await.unwrap();
+        let fs = filesystem::CloudFs::new(eng.clone()).unwrap();
+        *eng.mounted.lock().unwrap() = std::sync::Arc::downgrade(&fs.test_inner());
+
+        let fenced = mgr.quiesce_for_restart(Duration::from_secs(30)).await;
+        assert!(fenced.quiesced, "{:?}", fenced.refusal);
+
+        // Deterministically wait until a subsequent manager tick observes the
+        // unmounted account under the active restart fence and defers remount.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while mgr.status.read().await.first().map(|s| s.state.as_str())
+                != Some("service is preparing to restart")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("manager tick did not observe deferred remount state");
+        assert_eq!(
+            mgr.status.read().await.len(),
+            1,
+            "deferred remount omitted the configured account from published status"
+        );
+        let renewed = mgr
+            .quiesce_for_restart_with_token(Duration::from_secs(30), fenced.lease_token.as_deref())
+            .await;
+        assert!(
+            renewed.quiesced,
+            "deferred remount broke subsequent lease renewal: {:?}",
+            renewed.refusal
+        );
+
+        run_cancel.cancel();
+        run_task.await.unwrap();
     }
 }
 

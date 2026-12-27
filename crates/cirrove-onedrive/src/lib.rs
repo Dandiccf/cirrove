@@ -161,6 +161,8 @@ impl OneDrive {
             downloads: Client::builder()
                 .https_only(endpoint.scheme() == "https")
                 .redirect(Policy::limited(5))
+                // The download URL itself can carry credentials in its query.
+                .referer(false)
                 .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(40))
@@ -815,7 +817,7 @@ impl ReadProvider for OneDrive {
         let mut url = self.resource_url(&["drives", &scope.collection, "items", id])?;
         url.query_pairs_mut().append_pair(
             "$select",
-            &format!("{},pendingOperations", AccessItem::SELECT),
+            &format!("{},size,pendingOperations", AccessItem::SELECT),
         );
         AccessItem::expand_rights(&mut url, tenant);
         let current: AccessItem = self.resource_at(url, cancel).await?;
@@ -1261,6 +1263,13 @@ fn map_item(item: DriveItem) -> Result<Change, ProviderError> {
     } else {
         return Err(ProviderError::Protocol("unsupported item facet"));
     };
+    // A zero length allows writeback to skip fetching the original bytes.
+    let size = match kind {
+        NodeKind::File => item
+            .size
+            .ok_or(ProviderError::Protocol("file missing size"))?,
+        NodeKind::Folder | NodeKind::Shortcut => item.size.unwrap_or(0),
+    };
     Ok(Change::Upsert(Node {
         package,
         id: item.id,
@@ -1269,7 +1278,7 @@ fn map_item(item: DriveItem) -> Result<Change, ProviderError> {
             .name
             .ok_or(ProviderError::Protocol("item missing name"))?,
         kind,
-        size: item.size.unwrap_or(0),
+        size,
         modified_unix: item
             .last_modified_date_time
             .as_deref()
@@ -2350,13 +2359,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selection_children_never_reparent_a_foreign_item() {
+    async fn selection_children_require_the_requested_parent_and_file_size() {
         for parent in [
             r#"{"driveId":"other","id":"folder"}"#,
             r#"{"driveId":"drive","id":"another"}"#,
         ] {
             let body = format!(
-                r#"{{"value":[{{"id":"same","name":"report","file":{{}},"parentReference":{parent}}}]}}"#
+                r#"{{"value":[{{"id":"same","name":"report","file":{{}},"size":1,"parentReference":{parent}}}]}}"#
             );
             let (url, _) = server(200, &body, "").await;
             assert!(matches!(
@@ -2364,6 +2373,90 @@ mod tests {
                     .children(&scope(), "folder", None, &CancellationToken::new())
                     .await,
                 Err(ProviderError::Protocol(_))
+            ));
+        }
+        for file in files_without_size() {
+            let body = serde_json::json!({"value":[file]});
+            let (url, _) = server(200, &body.to_string(), "").await;
+            assert!(
+                matches!(
+                    provider(url)
+                        .children(&scope(), "folder", None, &CancellationToken::new())
+                        .await,
+                    Err(ProviderError::Protocol("file missing size"))
+                ),
+                "directory accepted a file without a size"
+            );
+        }
+    }
+
+    fn files_without_size() -> [serde_json::Value; 2] {
+        let file = serde_json::json!({"id":"file","name":"report","file":{},"eTag":"v1"});
+        let mut null = file.clone();
+        null["size"] = serde_json::Value::Null;
+        [file, null]
+    }
+
+    #[tokio::test]
+    async fn direct_lookup_requires_an_explicit_file_size() {
+        let cancel = CancellationToken::new();
+        let (url, _) = server(
+            200,
+            r#"{"id":"file","name":"report","file":{},"size":0,"eTag":"v1"}"#,
+            "",
+        )
+        .await;
+        assert_eq!(
+            provider(url)
+                .node(&scope(), "file", &cancel)
+                .await
+                .unwrap()
+                .size,
+            0
+        );
+        for file in files_without_size() {
+            let (url, _) = server(200, &file.to_string(), "").await;
+            assert!(
+                matches!(
+                    provider(url).node(&scope(), "file", &cancel).await,
+                    Err(ProviderError::Protocol("file missing size"))
+                ),
+                "direct lookup accepted a file without a size"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn access_metadata_selects_the_size_of_the_returned_file() {
+        let (url, task) = server(
+            200,
+            r#"{"id":"file","name":"report","file":{},"size":17,"eTag":"v1"}"#,
+            "",
+        )
+        .await;
+        let (node, _) = provider(url.clone())
+            .access_metadata(&scope(), "file", USER_TENANT, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(node.size, 17);
+        let request = task.await.unwrap();
+        let query = url
+            .join(request.split_whitespace().nth(1).unwrap())
+            .unwrap();
+        assert!(
+            query
+                .query_pairs()
+                .any(|(key, value)| key == "$select"
+                    && value.split(',').any(|field| field == "size")),
+            "access metadata omitted size from $select"
+        );
+        for file in files_without_size() {
+            let (url, _) = server(200, &file.to_string(), "").await;
+            assert!(matches!(
+                provider(url)
+                    .access_metadata(&scope(), "file", USER_TENANT, &CancellationToken::new())
+                    .await,
+                Err(ProviderError::Protocol("file missing size"))
             ));
         }
     }
@@ -2684,6 +2777,90 @@ mod tests {
         let _ = server.await;
     }
     #[tokio::test]
+    async fn signed_download_redirects_keep_credentials_and_referers_private() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1.0/", origin.local_addr().unwrap());
+        let location = format!(
+            "Location: http://{}/bytes\r\n",
+            target.local_addr().unwrap()
+        );
+        let graph = provider(Url::parse(&base).unwrap());
+        let serve = async {
+            let metadata = r#"{"id":"file","file":{},"size":10,"eTag":"v1","@microsoft.graph.downloadUrl":"BASEdownload?sig=fixture"}"#;
+            let headers = "Content-Range: bytes 0-8/10\r\nETag: \"strong\"\r\n";
+            let mut referers = Vec::new();
+            for (path, count) in [("range", 1), ("setup", 1), ("conditional", 1), ("probe", 5)] {
+                if path != "conditional" {
+                    let request = respond(&origin, &base, 200, metadata, "").await;
+                    assert!(request.starts_with("GET /v1.0/drives/drive/items/file "));
+                }
+                for _ in 0..count {
+                    let first = respond(&origin, &base, 302, "", &location).await;
+                    assert!(first.starts_with("GET /v1.0/download?sig=fixture "));
+                    assert!(!first.to_ascii_lowercase().contains("authorization:"));
+                    let redirected = respond(&target, "", 206, "abcdefghi", headers)
+                        .await
+                        .to_ascii_lowercase();
+                    assert!(redirected.starts_with("get /bytes "));
+                    assert!(!redirected.contains("authorization:"));
+                    if path == "conditional" {
+                        assert!(redirected.contains("if-match: \"strong\""));
+                    }
+                    if redirected.contains("referer:") {
+                        referers.push(path);
+                    }
+                }
+                if path != "conditional" {
+                    respond(&origin, &base, 200, metadata, "").await;
+                }
+            }
+            referers
+        };
+        let read = async {
+            let scope = scope();
+            let node = download_node();
+            let cancel = CancellationToken::new();
+            assert_eq!(
+                graph
+                    .read_range(&scope, &node, 0, 9, &cancel)
+                    .await
+                    .unwrap(),
+                b"abcdefghi"
+            );
+            let session = graph
+                .open_read_session(&scope, &node, &cancel)
+                .await
+                .unwrap()
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    session.read_range(0, 9, &cancel).await.unwrap(),
+                    b"abcdefghi"
+                );
+            }
+            let report = graph
+                .inspect_read_validation(&scope, &node, &cancel)
+                .await
+                .unwrap();
+            assert!(
+                report
+                    .observations
+                    .iter()
+                    .all(|sample| sample.redirected && sample.body_complete)
+            );
+        };
+        let (referers, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve, read) })
+                .await
+                .unwrap();
+        assert!(
+            referers.is_empty(),
+            "redirect sent Referer for {referers:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn checked_range_requires_an_ordinary_accessible_file_on_both_sides() {
         for mode in [
             "revoked_after",
@@ -2750,7 +2927,13 @@ mod tests {
     }
     #[tokio::test]
     async fn packages_do_not_abort_delta_or_directory_enumeration() {
-        let body = r#"{"value":[{"id":"notebook","name":"Notes","package":{"type":"oneNote"}},{"id":"ordinary","name":"report.txt","file":{}},{"id":"linked-notebook","name":"Team notes","remoteItem":{"id":"target","parentReference":{"driveId":"team"},"package":{"type":"futurePackage"}}}],"@odata.deltaLink":"BASEdrives/drive/root/delta?token=next"}"#;
+        let body = r#"{"value":[
+            {"id":"notebook","name":"Notes","package":{"type":"oneNote"}},
+            {"id":"ordinary","name":"report.txt","file":{},"size":0},
+            {"id":"linked-notebook","name":"Team notes","remoteItem":{"id":"target","parentReference":{"driveId":"team"},"package":{"type":"futurePackage"}}},
+            {"id":"folder","name":"Reports","folder":{}},
+            {"id":"deleted","file":{},"deleted":{}}
+        ],"@odata.deltaLink":"BASEdrives/drive/root/delta?token=next"}"#;
         let (url, task) = server(200, body, "").await;
         let graph = provider(url);
         let result = graph
@@ -2758,7 +2941,7 @@ mod tests {
             .await;
         task.await.unwrap();
         let page = result.unwrap();
-        assert_eq!(page.changes.len(), 3);
+        assert_eq!(page.changes.len(), 5);
         let Change::Upsert(notebook) = &page.changes[0] else {
             panic!("missing notebook")
         };
@@ -2772,10 +2955,15 @@ mod tests {
             panic!("missing ordinary file")
         };
         assert!(!ordinary.package, "an ordinary file is not a package");
+        assert_eq!(ordinary.size, 0);
         let Change::Upsert(link) = &page.changes[2] else {
             panic!("missing linked notebook")
         };
         assert_eq!(link.target.as_ref().unwrap().kind, Some(NodeKind::Folder));
+        assert!(
+            matches!(&page.changes[3], Change::Upsert(node) if node.kind == NodeKind::Folder && !node.package)
+        );
+        assert!(matches!(&page.changes[4], Change::Delete { id } if id == "deleted"));
 
         let mut children: serde_json::Value = serde_json::from_str(body).unwrap();
         children.as_object_mut().unwrap().remove("@odata.deltaLink");
@@ -2786,14 +2974,30 @@ mod tests {
             .await;
         task.await.unwrap();
         let listing = result.unwrap();
-        assert_eq!(listing.nodes.len(), 3);
+        assert_eq!(listing.nodes.len(), 4);
         assert_eq!(listing.nodes[0].kind, NodeKind::Folder);
+        assert_eq!(listing.nodes[1].size, 0);
         assert!(
             listing
                 .nodes
                 .iter()
                 .all(|node| node.parent_id.as_deref() == Some("root"))
         );
+
+        for file in files_without_size() {
+            let mut delta: serde_json::Value = serde_json::from_str(body).unwrap();
+            delta["value"][1] = file;
+            let (url, _) = server(200, &delta.to_string(), "").await;
+            assert!(
+                matches!(
+                    provider(url)
+                        .changes(&scope(), None, &CancellationToken::new())
+                        .await,
+                    Err(ProviderError::Protocol("file missing size"))
+                ),
+                "delta accepted a file without a size"
+            );
+        }
     }
     #[tokio::test]
     async fn content_tags_allow_metadata_only_changes_but_reject_new_bytes() {

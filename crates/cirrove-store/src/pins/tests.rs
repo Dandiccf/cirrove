@@ -233,3 +233,39 @@ fn schema_eight_retains_recorded_blocks_and_rolls_back_a_failed_copy() {
         assert_eq!(store.blocks_of("library", "child").expect("new"), ["bb"]);
     }
 }
+
+#[test]
+fn pin_budget_is_checked_after_the_concurrent_reservation_commits() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BLOCKED: AtomicBool = AtomicBool::new(false);
+    let (temp, mut contender) = store();
+    contender
+        .db
+        .busy_handler(Some(|attempt| {
+            BLOCKED.store(true, Ordering::Release);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            attempt < 5000
+        }))
+        .expect("busy handler");
+    let mut first = Store::open(temp.path().join("metadata.db")).expect("second connection");
+    let tx = first
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("writer");
+    tx.execute(
+        "INSERT INTO pins(scope,item,recursive,reserved,created) VALUES('scope','first',0,8,1)",
+        [],
+    )
+    .expect("first reservation");
+    let task = std::thread::spawn(move || contender.pin("scope", "other", false, 8, 10));
+    let start = std::time::Instant::now();
+    while !BLOCKED.load(Ordering::Acquire) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::yield_now();
+    }
+    tx.commit().expect("commit");
+    assert!(
+        task.join().expect("contender").expect("pin").is_err(),
+        "concurrent pin exceeded the shared budget"
+    );
+}

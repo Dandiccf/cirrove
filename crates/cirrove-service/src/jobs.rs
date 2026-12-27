@@ -183,13 +183,23 @@ struct Inner {
     /// Small, and in the order a person started them. A map would order by hash,
     /// which is the one order a list of someone's own actions must not have.
     running: Vec<Running>,
+    restart_fence_until: Option<Instant>,
     ended: VecDeque<(Instant, Job)>,
+}
+
+impl Inner {
+    fn is_restart_fenced(&self) -> bool {
+        self.restart_fence_until
+            .is_some_and(|until| Instant::now() < until)
+    }
 }
 
 /// The register. One per account, because that is how everything else a client
 /// draws is keyed.
 #[derive(Default)]
 pub struct Jobs {
+    #[cfg(test)]
+    pub(crate) stop_after_download: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     /// Woken when any job ends, so a caller that must wait for one -- the
     /// command line, a validator -- can do it without polling.
@@ -210,18 +220,35 @@ impl Jobs {
         })
     }
 
+    pub(crate) fn try_quiesce_for_restart(&self, lease: Duration) -> bool {
+        let mut inner = self.inner();
+        if !inner.running.is_empty() {
+            return false;
+        }
+        inner.restart_fence_until = Some(Instant::now() + lease);
+        true
+    }
+
+    pub(crate) fn clear_restart_fence(&self) {
+        self.inner().restart_fence_until = None;
+    }
+
+    pub(crate) fn is_restart_fenced(&self) -> bool {
+        self.inner().is_restart_fenced()
+    }
+
     /// Register a new job and hand back the handle that drives it.
     ///
     /// The token is a child of the caller's, so stopping the account or the
     /// daemon stops the job too, and stopping the job leaves them alone.
-    pub fn start(
+    pub fn try_start(
         self: &Arc<Self>,
         kind: JobKind,
         name: String,
         files_total: u64,
         bytes_total: u64,
         parent: &CancellationToken,
-    ) -> JobHandle {
+    ) -> anyhow::Result<JobHandle> {
         let id = uuid::Uuid::new_v4().to_string();
         let cancel = parent.child_token();
         let job = Job {
@@ -245,15 +272,20 @@ impl Jobs {
             native_trash: None,
             native_abandon: None,
         };
-        self.inner().running.push(Running {
+        let mut inner = self.inner();
+        anyhow::ensure!(
+            !inner.is_restart_fenced(),
+            "Cirrove is busy preparing to restart"
+        );
+        inner.running.push(Running {
             job,
             cancel: cancel.clone(),
         });
-        JobHandle {
+        Ok(JobHandle {
             jobs: self.clone(),
             id,
             cancel,
-        }
+        })
     }
 
     /// Everything worth showing: what is running, then what ended badly and has
@@ -335,6 +367,42 @@ impl Jobs {
         }
     }
 
+    // Completion and stop compete for the same entry. Keep an accepted
+    // stop visible until its owner finishes undoing the reservation.
+    fn try_finish(&self, id: &str) -> bool {
+        let mut inner = self.inner();
+        let Some(index) = inner.running.iter().position(|r| r.job.id == id) else {
+            return false;
+        };
+        if inner.running[index].job.state == JobState::Stopping {
+            return false;
+        }
+        inner.running.remove(index);
+        drop(inner);
+        self.ended.notify_waiters();
+        true
+    }
+
+    fn try_fail(&self, id: &str, issue: String) -> bool {
+        let mut inner = self.inner();
+        let Some(index) = inner.running.iter().position(|r| r.job.id == id) else {
+            return true;
+        };
+        if inner.running[index].job.state == JobState::Stopping {
+            return false;
+        }
+        let mut job = inner.running.remove(index).job;
+        job.state = JobState::Failed;
+        job.issue = Some(issue);
+        if inner.ended.len() == RETAINED {
+            inner.ended.pop_front();
+        }
+        inner.ended.push_back((Instant::now(), job));
+        drop(inner);
+        self.ended.notify_waiters();
+        true
+    }
+
     fn end(&self, id: &str, outcome: Option<Ended>) {
         {
             let mut inner = self.inner();
@@ -371,10 +439,9 @@ struct Ended {
 
 /// The running job's half: where progress is written and cancellation is read.
 ///
-/// Dropping one without calling [`JobHandle::finished`] or
-/// [`JobHandle::failed`] removes the job silently, which is what an interrupted
-/// daemon should do: it is not a failure anybody can act on, and a stopped
-/// service has no one to tell.
+/// Dropping a running handle removes its job silently on daemon shutdown.
+/// If [`JobHandle::try_finish`] loses to a user stop, complete the cleanup
+/// and call [`JobHandle::failed`] before dropping the handle.
 pub struct JobHandle {
     jobs: Arc<Jobs>,
     id: String,
@@ -516,9 +583,13 @@ impl JobHandle {
             .find(&self.id)
             .is_some_and(|job| job.state == JobState::Stopping)
     }
-    /// It did what it was asked. The record goes away.
-    pub fn finished(self) {
-        self.jobs.end(&self.id, None);
+    /// Return false when an accepted stop still needs cleanup.
+    pub fn try_finish(&self) -> bool {
+        self.jobs.try_finish(&self.id)
+    }
+    /// Atomically publish `Failed` unless a user stop was already accepted.
+    pub fn try_fail(&self, issue: String) -> bool {
+        self.jobs.try_fail(&self.id, issue)
     }
     /// Keep a verified export receipt so an asynchronous caller can confirm publication.
     pub fn exported(self, receipt: crate::journal::LocalExportReceipt) {
@@ -561,7 +632,7 @@ impl JobHandle {
 
 impl Drop for JobHandle {
     /// An interrupted daemon reports nothing: the job is removed, not recorded
-    /// as a failure somebody could act on. Harmless after `finished` or
+    /// as a failure somebody could act on. Harmless after `try_finish` or
     /// `failed`, which have already taken the job out of the running list.
     fn drop(&mut self) {
         self.jobs.end(&self.id, None);
@@ -595,13 +666,15 @@ mod tests {
     #[tokio::test]
     async fn native_import_queue_is_running_with_durable_operation_but_no_remote_receipt() {
         let jobs = register();
-        let handle = jobs.start(
-            JobKind::ImportNativePackage,
-            "Imported.pages".into(),
-            1,
-            0,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ImportNativePackage,
+                "Imported.pages".into(),
+                1,
+                0,
+                &CancellationToken::new(),
+            )
+            .unwrap();
         let operation = uuid::Uuid::new_v4();
         handle.native_import_queued(operation, 1234);
         let job = jobs.find(handle.id()).unwrap();
@@ -624,13 +697,15 @@ mod tests {
     async fn native_import_failure_preserves_operation_for_recovery_without_claiming_remote_success()
      {
         let jobs = register();
-        let handle = jobs.start(
-            JobKind::ImportNativePackage,
-            "Imported.pages".into(),
-            1,
-            0,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ImportNativePackage,
+                "Imported.pages".into(),
+                1,
+                0,
+                &CancellationToken::new(),
+            )
+            .unwrap();
         let id = handle.id().to_owned();
         let operation = uuid::Uuid::new_v4();
         handle.native_import_queued(operation, 1234);
@@ -657,13 +732,15 @@ mod tests {
     #[tokio::test]
     async fn native_import_wrong_operation_cannot_publish_a_success_receipt() {
         let jobs = register();
-        let handle = jobs.start(
-            JobKind::ImportNativePackage,
-            "Imported.pages".into(),
-            1,
-            0,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ImportNativePackage,
+                "Imported.pages".into(),
+                1,
+                0,
+                &CancellationToken::new(),
+            )
+            .unwrap();
         let id = handle.id().to_owned();
         let operation = uuid::Uuid::new_v4();
         handle.native_import_queued(operation, 1234);
@@ -684,13 +761,15 @@ mod tests {
     async fn native_import_accepted_stop_cannot_be_overwritten_by_completion() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(
-            JobKind::ImportNativePackage,
-            "Imported.pages".into(),
-            1,
-            0,
-            &parent,
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ImportNativePackage,
+                "Imported.pages".into(),
+                1,
+                0,
+                &parent,
+            )
+            .unwrap();
         let id = handle.id().to_owned();
         let operation = uuid::Uuid::new_v4();
         handle.native_import_queued(operation, 1234);
@@ -713,13 +792,15 @@ mod tests {
     #[tokio::test]
     async fn native_import_matching_completion_retains_exact_remote_receipt_until_dismissed() {
         let jobs = register();
-        let handle = jobs.start(
-            JobKind::ImportNativePackage,
-            "Imported.pages".into(),
-            1,
-            0,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ImportNativePackage,
+                "Imported.pages".into(),
+                1,
+                0,
+                &CancellationToken::new(),
+            )
+            .unwrap();
         let id = handle.id().to_owned();
         let operation = uuid::Uuid::new_v4();
         let remote = imported_node();
@@ -743,13 +824,15 @@ mod tests {
     #[tokio::test]
     async fn export_completion_retains_an_exact_receipt_until_dismissed() {
         let jobs = register();
-        let handle = jobs.start(
-            JobKind::ExportLocal,
-            "/local/copy".into(),
-            1,
-            3,
-            &CancellationToken::new(),
-        );
+        let handle = jobs
+            .try_start(
+                JobKind::ExportLocal,
+                "/local/copy".into(),
+                1,
+                3,
+                &CancellationToken::new(),
+            )
+            .unwrap();
         let id = handle.id().to_owned();
         let receipt = crate::journal::LocalExportReceipt {
             operation: uuid::Uuid::new_v4(),
@@ -770,14 +853,16 @@ mod tests {
     async fn a_running_job_reports_where_it_has_got_to() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(JobKind::KeepOffline, "Photos".into(), 3, 300, &parent);
+        let handle = jobs
+            .try_start(JobKind::KeepOffline, "Photos".into(), 3, 300, &parent)
+            .unwrap();
         handle.advance(1, 100);
         let listed = jobs.list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "Photos");
         assert_eq!((listed[0].files_done, listed[0].bytes_done), (1, 100));
         assert_eq!((listed[0].files_total, listed[0].bytes_total), (3, 300));
-        handle.finished();
+        assert!(handle.try_finish());
         assert!(
             jobs.list().is_empty(),
             "a job that finished leaves no progress bar behind"
@@ -788,7 +873,9 @@ mod tests {
     async fn stopping_cancels_the_token_the_work_is_watching() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent);
+        let handle = jobs
+            .try_start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent)
+            .unwrap();
         assert!(!handle.stopping());
         assert_eq!(jobs.stop(handle.id()), Stopped::Asked);
         assert!(handle.stopping(), "the work is watching this token");
@@ -810,7 +897,9 @@ mod tests {
     async fn stopping_one_job_leaves_the_account_alone() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent);
+        let handle = jobs
+            .try_start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent)
+            .unwrap();
         jobs.stop(handle.id());
         assert!(
             !parent.is_cancelled(),
@@ -822,7 +911,9 @@ mod tests {
     async fn a_failure_stays_visible_and_says_why() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(JobKind::KeepOffline, "Photos".into(), 9, 900, &parent);
+        let handle = jobs
+            .try_start(JobKind::KeepOffline, "Photos".into(), 9, 900, &parent)
+            .unwrap();
         handle.advance(4, 400);
         handle.failed(JobState::Failed, Some("the cloud was unreachable".into()));
         let listed = jobs.list();
@@ -844,7 +935,9 @@ mod tests {
         let jobs = register();
         let parent = CancellationToken::new();
         for i in 0..RETAINED + 2 {
-            let handle = jobs.start(JobKind::KeepOffline, format!("f{i}"), 1, 1, &parent);
+            let handle = jobs
+                .try_start(JobKind::KeepOffline, format!("f{i}"), 1, 1, &parent)
+                .unwrap();
             handle.failed(JobState::Failed, None);
         }
         let listed = jobs.list();
@@ -856,7 +949,9 @@ mod tests {
     async fn waiting_returns_when_the_job_ends() {
         let jobs = register();
         let parent = CancellationToken::new();
-        let handle = jobs.start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent);
+        let handle = jobs
+            .try_start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent)
+            .unwrap();
         let id = handle.id().to_owned();
         let waiter = {
             let jobs = jobs.clone();
@@ -887,7 +982,10 @@ mod tests {
     async fn a_dropped_handle_is_not_reported_as_a_failure() {
         let jobs = register();
         let parent = CancellationToken::new();
-        drop(jobs.start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent));
+        drop(
+            jobs.try_start(JobKind::KeepOffline, "Photos".into(), 1, 1, &parent)
+                .unwrap(),
+        );
         assert!(
             jobs.list().is_empty(),
             "a daemon shutting down has nobody to tell"
@@ -917,13 +1015,15 @@ mod native_replace_tests {
     async fn native_replace_job_rejects_wrong_operation_and_honors_accepted_stop() {
         for stop in [false, true] {
             let jobs = Arc::new(Jobs::default());
-            let handle = jobs.start(
-                JobKind::ReplaceNativePackage,
-                "Owned.pages".into(),
-                1,
-                1,
-                &CancellationToken::new(),
-            );
+            let handle = jobs
+                .try_start(
+                    JobKind::ReplaceNativePackage,
+                    "Owned.pages".into(),
+                    1,
+                    1,
+                    &CancellationToken::new(),
+                )
+                .unwrap();
             let id = handle.id().to_owned();
             let op = uuid::Uuid::new_v4();
             let before = node("old");

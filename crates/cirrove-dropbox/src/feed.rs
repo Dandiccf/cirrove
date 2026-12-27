@@ -1,4 +1,6 @@
-use super::{DropboxProvider, MAX_PAGE, PROVIDER_ID, root_node, valid_id, valid_token};
+use super::{
+    DropboxProvider, MAX_PAGE, PROVIDER_ID, PageHistory, root_node, valid_id, valid_token,
+};
 use async_trait::async_trait;
 use cirrove_core::{
     CancellationToken, Change, ChangePage, Checkpoint, Cursor, FeedMode, MetadataProvider,
@@ -25,6 +27,8 @@ struct Walk {
 struct Frame {
     folder: String,
     page: Page,
+    #[serde(default)]
+    history: PageHistory,
     pending: Vec<String>,
 }
 
@@ -40,6 +44,7 @@ impl Frame {
         Self {
             folder,
             page: Page::Start,
+            history: PageHistory::default(),
             pending: Vec::new(),
         }
     }
@@ -174,10 +179,19 @@ impl MetadataProvider for DropboxProvider {
             // The folder may disappear halfway through a walk. Start another
             // snapshot rather than completing with a partial subtree.
             ProviderError::NotFound if frame.folder != root => ProviderError::CursorExpired,
+            // Reset the pending walk on a malformed continuation. Retrying
+            // its saved cursor could otherwise loop on the same bad page.
+            ProviderError::Protocol(_) if page.is_some() => ProviderError::CursorExpired,
             other => other,
         })?;
 
         let (nodes, next_page) = listing.into_page(&frame.folder, self.share_namespace())?;
+        if let Some(token) = &next_page {
+            frame
+                .history
+                .record(token)
+                .map_err(|_| ProviderError::CursorExpired)?;
+        }
         frame.page = next_page.map_or(Page::Done, Page::Continue);
         let mut changes = Vec::with_capacity(nodes.len() + 1);
         if cursor.is_none() {

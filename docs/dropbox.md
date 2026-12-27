@@ -40,11 +40,16 @@ same account and home namespace before it replaces the saved grant.
 
 ## Supported write operations
 
-The shared Cirrove journal queues file creation, replacement, folder creation,
-relocation and ordinary file deletion. Dropbox uploads use resumable sessions
+The shared Cirrove journal queues file creation, replacement, relocation
+and ordinary file deletion. Dropbox uploads use resumable sessions
 and conditional revision checks for replacements. File deletion targets the
 saved item ID and revision. Files removed through ordinary deletion can be
 recovered from Dropbox Deleted Files under the account's retention policy.
+
+You can create folders at the root of your Dropbox home drive. Dropbox's
+folder creation endpoint takes a pathname and cannot bind the request to a
+parent folder ID. Cirrove refuses nested folder creation before it enters
+the journal because another folder could take over the same path.
 
 Dropbox moves target the stable item ID and refuse an occupied destination.
 Dropbox's move API offers no atomic precondition for the old location or

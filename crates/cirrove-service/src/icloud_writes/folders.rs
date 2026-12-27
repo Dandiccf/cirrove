@@ -78,7 +78,7 @@ impl ICloudWriteProvider {
                     let confirmed = journal
                         .lock()
                         .map_err(|_| MutationError::Uncertain)?
-                        .confirmed_remove_base(operation, &request)
+                        .confirmed_file_mutation_base(operation, &request)
                         .map_err(|_| MutationError::Conflict)?
                         .ok_or(MutationError::Conflict)?;
                     store
@@ -147,15 +147,16 @@ impl ICloudWriteProvider {
         Ok(id)
     }
 
+    #[cfg(test)]
     async fn folder_plan(&self, request: &MutationRequest) -> MutationResult<FolderPlan> {
         self.folder_plan_with_operation(request, None).await
     }
 
-    async fn folder_plan_with_operation(
+    async fn validate_source(
         &self,
         request: &MutationRequest,
         operation: Option<Uuid>,
-    ) -> MutationResult<FolderPlan> {
+    ) -> MutationResult<()> {
         request.validate()?;
         if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
             return Err(MutationError::Unsupported(
@@ -186,6 +187,15 @@ impl ICloudWriteProvider {
                 return Err(MutationError::Conflict);
             }
         }
+        Ok(())
+    }
+
+    async fn folder_plan_with_operation(
+        &self,
+        request: &MutationRequest,
+        operation: Option<Uuid>,
+    ) -> MutationResult<FolderPlan> {
+        self.validate_source(request, operation).await?;
         let destination = match &request.intent {
             MutationIntent::CreateFolder { parent, .. } => {
                 Some(self.parent(parent).await.map_err(local_error)?)
@@ -234,7 +244,7 @@ impl ICloudWriteProvider {
     ) -> MutationResult<FolderPlan> {
         let operation = self.mutation_operation(&operation.to_string(), request)?;
         // A completed predecessor can assign a new ID before listings index it.
-        // Only this exact resolved ordinary Remove may supply the missing leaf;
+        // Only this exact resolved ordinary removal or relocation may supply the missing leaf;
         // indexed changes and independent cloud content/revision checks still win.
         self.folder_plan_with_operation(request, Some(operation))
             .await

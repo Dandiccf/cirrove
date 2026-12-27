@@ -70,7 +70,7 @@ async fn server(steps: Vec<Step>) -> (GoogleDrive, tokio::task::JoinHandle<()>) 
     let fixture_endpoint = endpoint.to_string();
     let task = tokio::spawn(async move {
         for step in steps {
-            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
                 .await
                 .unwrap()
                 .unwrap();
@@ -110,7 +110,7 @@ async fn server(steps: Vec<Step>) -> (GoogleDrive, tokio::task::JoinHandle<()>) 
             for (key, value) in step.query {
                 assert_eq!(query.get(key).map(|v| v.as_ref()), Some(value));
             }
-            if step.status == 206 {
+            if step.status == 206 && step.path != "/drive/v3/fixture-download" {
                 assert!(request.to_ascii_lowercase().contains("range: bytes=1-3"));
             }
             let body = if step
@@ -1093,5 +1093,250 @@ async fn rejected_listing_token_requests_a_new_baseline_and_redirects_are_not_fo
         p.node(&scope(), "same-id", &CancellationToken::new()).await,
         Err(ProviderError::Protocol(_))
     ));
+    task.await.unwrap();
+}
+
+fn native_source(mime: &str, version: &str) -> Value {
+    let mut source = file(version);
+    source["mimeType"] = json!(mime);
+    source.as_object_mut().unwrap().remove("headRevisionId");
+    source
+}
+
+fn native_node(source: Value) -> cirrove_core::Node {
+    serde_json::from_value::<files::File>(source)
+        .unwrap()
+        .node("root-id")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn native_package_and_format_snapshots_bind_the_source_version() {
+    let (drive, task) = server(vec![]).await;
+    let cancel = CancellationToken::new();
+    for mime in [
+        "application/vnd.google-apps.document",
+        "application/vnd.google-apps.spreadsheet",
+    ] {
+        let source = native_node(native_source(mime, "8"));
+        let newer = native_node(native_source(mime, "9"));
+        let formats = drive
+            .children_for_node(&scope(), &source, None, &cancel)
+            .await
+            .unwrap();
+        let changed = drive
+            .children_for_node(&scope(), &newer, None, &cancel)
+            .await
+            .unwrap();
+        assert!(drive.retry_package_source_on_version_change(&source));
+        for (old, new) in formats.nodes.iter().zip(&changed.nodes).take(3) {
+            assert!(drive.retry_package_source_on_version_change(old));
+            assert_eq!(old.parent_id.as_deref(), Some(source.id.as_str()));
+            assert_eq!(old.id, new.id);
+            assert_ne!(old.content_revision(), new.content_revision());
+            let mut unrelated = old.clone();
+            unrelated.parent_id = Some("unrelated".into());
+            assert!(!drive.retry_package_source_on_version_change(&unrelated));
+        }
+        assert!(!drive.retry_package_source_on_version_change(&formats.nodes[3]));
+    }
+    assert!(!drive.retry_package_source_on_version_change(&native_node(file("1"))));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn native_format_refresh_resolves_the_real_source() {
+    let mime = "application/vnd.google-apps.document";
+    let (drive, task) = server(vec![json_step(
+        "/drive/v3/files/same-id",
+        native_source(mime, "9"),
+    )])
+    .await;
+    let cancel = CancellationToken::new();
+    let source = native_node(native_source(mime, "8"));
+    let old = drive
+        .children_for_node(&scope(), &source, None, &cancel)
+        .await
+        .unwrap();
+    let newer = native_node(native_source(mime, "9"));
+    let new = drive
+        .children_for_node(&scope(), &newer, None, &cancel)
+        .await
+        .unwrap();
+    let refreshed = drive
+        .node(&scope(), &old.nodes[0].id, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(refreshed, new.nodes[0]);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn only_verified_native_artifact_ids_get_the_conversion_deadline() {
+    let doc = native_source("application/vnd.google-apps.document", "1");
+    let source = native_node(doc.clone());
+    let mut steps = vec![json_step("/drive/v3/files/same-id", doc.clone())];
+    steps.extend(completed_download("application/pdf", b"pdf"));
+    steps.push(json_step("/drive/v3/files/same-id", doc));
+    let (drive, task) = server(steps).await;
+    let cancel = CancellationToken::new();
+    let formats = drive
+        .children_for_node(&scope(), &source, None, &cancel)
+        .await
+        .unwrap();
+    let page = drive
+        .children_for_node(&scope(), &formats.nodes[1], None, &cancel)
+        .await
+        .unwrap();
+    let artifact = &page.nodes[0];
+    let mut forged = artifact.clone();
+    forged.id.push('x');
+    for ordinary in [
+        &forged,
+        &source,
+        &formats.nodes[1],
+        &formats.nodes[3],
+        &native_node(file("1")),
+    ] {
+        assert_eq!(
+            drive.content_read_timeout(ordinary),
+            Duration::from_secs(30)
+        );
+    }
+    assert_eq!(
+        drive.content_read_timeout(artifact),
+        Duration::from_secs(360)
+    );
+    task.await.unwrap();
+}
+
+async fn refused_export(status: u16, headers: &'static str, bytes: &[u8]) {
+    let doc = native_source("application/vnd.google-apps.document", "1");
+    let source = native_node(doc.clone());
+    let mut steps = vec![json_step("/drive/v3/files/same-id", doc.clone())];
+    steps.extend(completed_download("application/pdf", bytes));
+    steps[2].status = status;
+    steps[2].headers = headers;
+    // A valid post-check makes an erroneously accepted response publishable.
+    steps.push(json_step("/drive/v3/files/same-id", doc));
+    let (drive, task) = server(steps).await;
+    let cancel = CancellationToken::new();
+    let formats = drive
+        .children_for_node(&scope(), &source, None, &cancel)
+        .await
+        .unwrap();
+    let result = drive
+        .children_for_node(&scope(), &formats.nodes[1], None, &cancel)
+        .await;
+    task.abort();
+    assert!(
+        matches!(result, Err(ProviderError::Protocol(_))),
+        "incomplete export was not rejected at the download boundary"
+    );
+    assert!(drive.native_exports.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn native_export_refuses_partial_success() {
+    refused_export(206, "", b"partial").await;
+}
+
+#[tokio::test]
+async fn native_export_refuses_content_range_even_on_ok() {
+    refused_export(200, "Content-Range: bytes 0-2/9\r\n", b"pdf").await;
+}
+
+#[tokio::test]
+async fn native_export_refuses_empty_success() {
+    refused_export(200, "", b"").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_download_accepts_completion_on_the_twelfth_poll() {
+    let doc = native_source("application/vnd.google-apps.document", "1");
+    let source = native_node(doc.clone());
+    let pending = json!({"name":"operations/synthetic","done":false});
+    let mut steps = vec![
+        json_step("/drive/v3/files/same-id", doc.clone()),
+        json_step("/drive/v3/files/same-id/download", pending.clone()),
+    ];
+    steps.extend(vec![
+        json_step("/drive/v3/operations/synthetic", pending);
+        11
+    ]);
+    let mut completed = completed_download("application/pdf", b"pdf");
+    completed[0].path = "/drive/v3/operations/synthetic";
+    completed[0].query.clear();
+    steps.extend(completed);
+    steps.push(json_step("/drive/v3/files/same-id", doc));
+    let (drive, task) = server(steps).await;
+    let cancel = CancellationToken::new();
+    let formats = drive
+        .children_for_node(&scope(), &source, None, &cancel)
+        .await
+        .unwrap();
+    let page = drive
+        .children_for_node(&scope(), &formats.nodes[1], None, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(page.nodes[0].size, 3);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn bounded_body_rejects_a_mismatched_declared_length() {
+    let (drive, task) = server(vec![json_step("/drive/v3/fixture-download", json!({}))]).await;
+    let mut response = drive
+        .download_response(drive.url(&["fixture-download"]).unwrap())
+        .await
+        .unwrap();
+    // Simulate conflicting length metadata independently of HTTP framing.
+    response
+        .headers_mut()
+        .insert(reqwest::header::CONTENT_LENGTH, "7".parse().unwrap());
+    assert!(matches!(
+        transport::body(response, 16).await,
+        Err(ProviderError::Protocol(_))
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn cached_native_export_cannot_republish_after_a_source_change() {
+    let mime = "application/vnd.google-apps.document";
+    let doc = native_source(mime, "1");
+    let source = native_node(doc.clone());
+    let mut steps = vec![json_step("/drive/v3/files/same-id", doc.clone())];
+    steps.extend(completed_download("application/pdf", b"pdf"));
+    steps.push(json_step("/drive/v3/files/same-id", doc));
+    steps.push(json_step(
+        "/drive/v3/files/same-id",
+        native_source(mime, "2"),
+    ));
+    let (drive, task) = server(steps).await;
+    let cancel = CancellationToken::new();
+    let formats = drive
+        .children_for_node(&scope(), &source, None, &cancel)
+        .await
+        .unwrap();
+    let format = &formats.nodes[1];
+    let opened = drive
+        .children_for_node(&scope(), format, None, &cancel)
+        .await
+        .unwrap();
+    let retry = drive
+        .children_for_node(&scope(), format, None, &cancel)
+        .await;
+    assert!(
+        matches!(retry, Err(ProviderError::VersionChanged)),
+        "cached artifact republished under a stale format version"
+    );
+    assert_eq!(
+        drive
+            .read_range(&scope(), &opened.nodes[0], 0, 3, &cancel)
+            .await
+            .unwrap(),
+        b"pdf"
+    );
     task.await.unwrap();
 }

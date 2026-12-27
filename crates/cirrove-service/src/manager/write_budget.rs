@@ -169,3 +169,63 @@ async fn onedrive_sharing_does_not_create_writers_for_read_only_or_injected_moun
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn configured_writers_share_google_dropbox_and_nextcloud_read_adapters() -> Result<()> {
+    use cirrove_auth::AppRegistration;
+    let temp = tempfile::tempdir()?;
+    let state = temp.path();
+    let mut separate = Vec::new();
+    for provider in ["google", "dropbox", "nextcloud"] {
+        let mut a = account(state.join(provider), 96 << 20);
+        a.registration = match provider {
+            "google" => {
+                a.drive.drive_type = "my_drive".into();
+                a.drive.id = a.root_id.clone();
+                AppRegistration::Google {
+                    client_id: "123-fixture.apps.googleusercontent.com".into(),
+                }
+            }
+            "dropbox" => {
+                a.identity.tenant_id = "123".into();
+                a.identity.subject = "dbid:fixture".into();
+                a.identity.graph_user_id = a.identity.subject.clone();
+                a.drive.id = "123".into();
+                a.drive.drive_type = "dropbox_home".into();
+                a.root_id = cirrove_dropbox::ROOT_ID.into();
+                AppRegistration::Dropbox {
+                    client_id: "public-fixture-key".into(),
+                }
+            }
+            _ => {
+                a.drive.drive_type = "nextcloud_home".into();
+                a.drive.id = a.identity.subject.clone();
+                a.identity.graph_user_id = a.identity.subject.clone();
+                a.root_id = cirrove_nextcloud::ROOT_ID.into();
+                AppRegistration::Nextcloud {
+                    server: cirrove_nextcloud::Instance::parse("https://example.invalid")?
+                        .as_str()
+                        .into(),
+                }
+            }
+        };
+        let (read, factory) = ProviderSelection::ConfiguredOwned.mount_providers(
+            &a,
+            state,
+            Some(Arc::new(crate::accounts::write_provider_with_context)),
+        )?;
+        let engine = Engine::new(a, read.clone(), state.to_owned()).await?;
+        let (writer, _context) = prepare_write(&engine, state, factory.as_ref())
+            .await?
+            .expect("writer");
+        if !std::ptr::addr_eq(Arc::as_ptr(&read), Arc::as_ptr(&writer)) {
+            separate.push(provider);
+        }
+        engine.stop().await;
+    }
+    assert!(
+        separate.is_empty(),
+        "separate read/write adapters: {separate:?}"
+    );
+    Ok(())
+}

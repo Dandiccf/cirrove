@@ -95,6 +95,7 @@ struct State {
     requests: usize,
     package_507_after_trash_once: bool,
     package_507_responses: usize,
+    archive_root: Option<String>,
 }
 struct Server {
     state: Arc<Mutex<State>>,
@@ -266,7 +267,7 @@ impl Server {
                             status="507 Insufficient Storage";
                             Some(b"PRIVATE PACKAGE PROVIDER BODY auth-secret".to_vec())
                         } else {
-                            let name=if old||s.installed{&plan.target_name}else{&plan.staged_name};
+                            let name=s.archive_root.as_deref().unwrap_or(if old||s.installed{&plan.target_name}else{&plan.staged_name});
                             Some(if let Some(generation)=&s.generation {
                                 crate::native_import::synthetic_package_archive(&format!("{name}/Document"), if s.corrupt {b"divergent"} else if old {&generation.original_body} else {&generation.current_body})
                             } else {archive(name,old,s.corrupt)})

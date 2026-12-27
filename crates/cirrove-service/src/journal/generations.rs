@@ -331,11 +331,11 @@ impl UploadJournal {
         Ok(Some(node))
     }
 
-    /// An unlinked ordinary stream's acknowledged generation can authorize its
-    /// exact successor removal even before an evictable metadata index sees it.
+    /// A sealed ordinary stream's receipt can authorize its exact successor
+    /// removal or relocation before the metadata index sees it.
     /// This supplies identity authority only; the provider still verifies the
     /// indexed parent chain and the current remote revision independently.
-    pub(crate) fn confirmed_remove_base(
+    pub(crate) fn confirmed_file_mutation_base(
         &self,
         id: Uuid,
         request: &MutationRequest,
@@ -349,33 +349,35 @@ impl UploadJournal {
             )
             .optional()?
             .ok_or(JournalError::Missing)?;
-        let remove: MutationRecord = serde_json::from_str(&body)?;
-        if remove.id != id
+        let mutation: MutationRecord = serde_json::from_str(&body)?;
+        if mutation.id != id
             || sequence <= 0
-            || sequence as u64 != remove.sequence
-            || remove.request != *request
+            || sequence as u64 != mutation.sequence
+            || mutation.request != *request
             || request.scope.account != self.account
             || request.validate().is_err()
         {
             return Err(JournalError::Stale);
         }
-        let MutationIntent::RemoveFile { before } = &request.intent else {
+        let (before, unlinked) = match &request.intent {
+            MutationIntent::RemoveFile { before } => (before, true),
+            MutationIntent::Relocate { before, .. } => (before, false),
+            _ => return Ok(None),
+        };
+        let Some(base) = &mutation.base else {
             return Ok(None);
         };
-        let Some(base) = &remove.base else {
-            return Ok(None);
-        };
-        let phase_matches = match remove.state {
-            MutationState::Pending => state == "pending" && remove.attempt.is_none(),
-            MutationState::Applying => state == "applying" && remove.attempt.is_some(),
+        let phase_matches = match mutation.state {
+            MutationState::Pending => state == "pending" && mutation.attempt.is_none(),
+            MutationState::Applying => state == "applying" && mutation.attempt.is_some(),
             _ => false,
         };
         if !phase_matches
             || !base.resolved
-            || !remove.local_ready
-            || remove.prepared_item.is_some()
-            || remove.receipt.is_some()
-            || remove.verified_content.is_some()
+            || !mutation.local_ready
+            || mutation.prepared_item.is_some()
+            || mutation.receipt.is_some()
+            || mutation.verified_content.is_some()
             || before.kind != NodeKind::File
             || before.package
             || before.target.is_some()
@@ -396,7 +398,7 @@ impl UploadJournal {
         if upload.id != base.predecessor
             || upload_sequence <= 0
             || upload_sequence as u64 != upload.sequence
-            || upload.sequence >= remove.sequence
+            || upload.sequence >= mutation.sequence
             || upload_state != "uploaded"
             || upload.state != UploadState::Uploaded
             || upload.scope != request.scope
@@ -422,7 +424,10 @@ impl UploadJournal {
         {
             return Err(JournalError::Stale);
         }
-        if let Some(confirmed) = self.confirmed_atomic_cleanup_base(&remove, &upload, before)? {
+        if unlinked
+            && let Some(confirmed) =
+                self.confirmed_atomic_cleanup_base(&mutation, &upload, before)?
+        {
             return Ok(Some(confirmed));
         }
         let owner = self
@@ -430,15 +435,15 @@ impl UploadJournal {
             .ok_or(JournalError::Stale)?;
         let working_id = upload.working_file.ok_or(JournalError::Stale)?;
         if owner.scope != request.scope
-            || !owner.unlinked
+            || owner.unlinked != unlinked
             || owner.follows_remote
             || !owner.remote_owned
             || owner.native_archive.is_some()
-            || owner.latest != Some(id)
+            || (unlinked && owner.latest != Some(id))
             || owner.remote.as_ref() != Some(before)
             || owner.remote_sequence != upload.sequence
             || owner.working_file != Some(working_id)
-            || remove.working_file != Some(working_id)
+            || mutation.working_file != Some(working_id)
             || owner.node.kind != NodeKind::File
             || owner.node.package
             || owner.node.target.is_some()
@@ -449,17 +454,32 @@ impl UploadJournal {
         if working.id != working_id
             || working.native
             || working.scope != request.scope
-            || !working.unlinked
-            || working.latest != Some(id)
+            || working.unlinked != unlinked
+            || working.latest != owner.latest
             || working.node != owner.node
         {
             return Err(JournalError::Stale);
         }
-        // Mutable bytes may have changed after unlink. Only the sealed upload's
-        // receipt, not today's dirty size or generation, authorizes this removal.
+        // Local saves can advance both heads while a relocation waits for
+        // its direct predecessor. Follow only incomplete, ordered successors
+        // on this stream. No newer receipt may have reached this owner.
         let bound: bool = self.db.query_row(
-            "SELECT
-             EXISTS(SELECT 1 FROM write_successors WHERE predecessor=?1 AND successor=?2)
+            "WITH RECURSIVE descendants(id,sequence) AS (
+                 SELECT ?2,?5
+                 UNION ALL
+                 SELECT q.id,q.sequence FROM descendants d
+                 JOIN write_successors s ON s.predecessor=d.id
+                 JOIN write_queue q ON q.id=s.successor AND q.sequence>d.sequence AND q.complete=0
+                 JOIN namespace_operations n ON n.operation=q.id AND n.object=?3
+                 LEFT JOIN uploads u ON u.id=q.id AND u.sequence=q.sequence
+                 LEFT JOIN mutations m ON m.id=q.id AND m.sequence=q.sequence
+                 WHERE json_extract(coalesce(u.body,m.body),'$.working_file')=?6
+                   AND json_extract(coalesce(u.body,m.body),'$.base.predecessor')=d.id
+             )
+             SELECT EXISTS(SELECT 1 FROM descendants WHERE id=?7)
+             AND NOT EXISTS(SELECT 1 FROM namespace_operations n JOIN write_queue q ON q.id=n.operation
+                            WHERE n.object=?3 AND q.sequence>?4 AND q.complete=1)
+             AND EXISTS(SELECT 1 FROM write_successors WHERE predecessor=?1 AND successor=?2)
              AND (SELECT count(*) FROM namespace_operations
                   WHERE operation IN (?1,?2) AND object=?3)=2
              AND EXISTS(SELECT 1 FROM namespace_objects WHERE id=?3)
@@ -481,6 +501,7 @@ impl UploadJournal {
                 upload_sequence,
                 sequence,
                 working_id.to_string(),
+                owner.latest.map(|latest| latest.to_string()),
             ],
             |row| row.get(0),
         )?;

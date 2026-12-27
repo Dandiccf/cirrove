@@ -9,7 +9,7 @@ mod upload;
 
 use async_trait::async_trait;
 use cirrove_core::{
-    CancellationToken, Cursor, DirectoryPage, Node, NodeKind, Priority, ProviderError,
+    CancellationToken, Cursor, DirectoryPage, NameProblem, Node, NodeKind, Priority, ProviderError,
     ReadProvider, RequestBudget, Scope, TokenSource,
 };
 use reqwest::{Client, Url};
@@ -39,6 +39,7 @@ pub struct DropboxProvider {
     notify: Url,
     budget: RequestBudget,
     cooldown: Mutex<Option<Instant>>,
+    prepared: Mutex<Option<mutation::Prepared>>,
 }
 
 impl DropboxProvider {
@@ -97,6 +98,7 @@ impl DropboxProvider {
             notify: endpoint(notify)?,
             budget: RequestBudget::default(),
             cooldown: Mutex::new(None),
+            prepared: Mutex::new(None),
         })
     }
 
@@ -143,6 +145,7 @@ impl DropboxProvider {
     async fn entry_with_parent(&self, entry: Entry) -> Result<Node, ProviderError> {
         self.check_location(&entry.item().sharing)?;
         let path = parent_path(entry.item().path_lower.as_deref())?;
+        let nested = !path.is_empty();
         let parent = if path.is_empty() {
             self.root_id().to_owned()
         } else {
@@ -155,9 +158,30 @@ impl DropboxProvider {
             valid_id(&item.id)?;
             item.id
         };
-        entry
+        let observed_path = entry.item().path_lower.clone();
+        let node = entry
             .node_in(&parent, self.share_namespace())?
-            .ok_or(ProviderError::NotFound)
+            .ok_or(ProviderError::NotFound)?;
+        if nested {
+            // The folder at the absolute path may have been replaced. Require
+            // the same revision and location relative to its stable ID.
+            if parent.len() + 1 + node.name.len() > MAX_PATH {
+                return Err(ProviderError::Protocol("invalid Dropbox child path"));
+            }
+            let member = self
+                .lookup(&format!("{parent}/{}", node.name))
+                .await
+                .map_err(|error| match error {
+                    ProviderError::NotFound => ProviderError::VersionChanged,
+                    other => other,
+                })?;
+            if member.item().path_lower != observed_path
+                || member.node_in(&parent, self.share_namespace())?.as_ref() != Some(&node)
+            {
+                return Err(ProviderError::VersionChanged);
+            }
+        }
+        Ok(node)
     }
 
     async fn list(&self, parent: &str, page: Option<&str>) -> Result<Listing, ProviderError> {
@@ -203,11 +227,9 @@ impl DropboxProvider {
         if result.entries.len() > MAX_PAGE {
             return Err(ProviderError::Protocol("oversized Dropbox listing"));
         }
-        if result.has_more {
-            valid_token(&result.cursor)?;
-            if page == Some(result.cursor.as_str()) {
-                return Err(ProviderError::Protocol("repeated Dropbox listing cursor"));
-            }
+        valid_token(&result.cursor)?;
+        if result.has_more && page == Some(result.cursor.as_str()) {
+            return Err(ProviderError::Protocol("repeated Dropbox listing cursor"));
         }
         Ok(result)
     }
@@ -414,7 +436,7 @@ fn valid_id(id: &str) -> Result<(), ProviderError> {
 }
 
 fn valid_token(value: &str) -> Result<(), ProviderError> {
-    if value.is_empty() || value.len() > MAX_TOKEN {
+    if value.trim().is_empty() || value.len() > MAX_TOKEN {
         Err(ProviderError::Protocol("invalid Dropbox continuation"))
     } else {
         Ok(())
@@ -444,17 +466,58 @@ fn parent_path(path: Option<&str>) -> Result<&str, ProviderError> {
         .ok_or(ProviderError::Protocol("Dropbox metadata lacks parent"))
 }
 
+fn name_problem(name: &str) -> Option<NameProblem> {
+    if matches!(name, "" | "." | "..") || name.contains('/') || name.chars().any(char::is_control) {
+        Some(NameProblem::Invalid("an invalid Dropbox path component"))
+    } else if name.ends_with(char::is_whitespace) {
+        Some(NameProblem::Invalid("trailing whitespace"))
+    } else {
+        None
+    }
+}
+
+// Brent's cycle detection, one fingerprint per folder. Compare with
+// continuations 1, 3, 7, ... over successively doubled intervals. Once an
+// interval spans a full cycle it must revisit the saved continuation.
+#[derive(Default, Serialize, Deserialize)]
+struct PageHistory {
+    pages: u32,
+    anchor: String,
+}
+
+impl PageHistory {
+    fn record(&mut self, token: &str) -> Result<(), ProviderError> {
+        let fingerprint = hex::encode(Sha256::digest(token.as_bytes()));
+        if self.pages >= 65_536 || self.anchor == fingerprint {
+            return Err(ProviderError::Protocol(
+                "Dropbox continuation cycle or page limit",
+            ));
+        }
+        self.pages += 1;
+        if (self.pages + 1).is_power_of_two() {
+            self.anchor = fingerprint;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct DirectoryCursor {
     scope: Scope,
     parent: String,
     page: String,
+    #[serde(default)]
+    history: PageHistory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     share_root: Option<String>,
 }
 
 #[async_trait]
 impl ReadProvider for DropboxProvider {
+    fn name_problem(&self, name: &str) -> Option<NameProblem> {
+        name_problem(name)
+    }
+
     async fn node(
         &self,
         scope: &Scope,
@@ -519,9 +582,11 @@ impl ReadProvider for DropboxProvider {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
                 let listing = self.list(parent, page.as_ref().map(|page| page.page.as_str())).await?;
                 let (nodes, next_page) = listing.into_page(parent, self.share_namespace())?;
+                let mut history = page.map(|cursor| cursor.history).unwrap_or_default();
                 let next = next_page.map(|page| {
+                    history.record(&page)?;
                     serde_json::to_string(&DirectoryCursor {
-                        scope: scope.clone(), parent: parent.into(), page,
+                        scope: scope.clone(), parent: parent.into(), page, history,
                         share_root: share_root.map(str::to_owned),
                     }).map(Cursor).map_err(|_| ProviderError::Protocol("Dropbox directory cursor encoding"))
                 }).transpose()?;

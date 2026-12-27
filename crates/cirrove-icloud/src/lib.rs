@@ -200,6 +200,29 @@ const MAX_COOKIE_RECORD: usize = 4096;
 #[derive(Debug)]
 pub(crate) struct StaleRead;
 
+// StaleRead also covers missing items and ambiguous observations. Only a
+// different, usable ETag on the exact file proves a revision conflict.
+#[derive(Debug)]
+struct RevisionMismatch;
+impl std::fmt::Display for RevisionMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("iCloud returned a different file revision")
+    }
+}
+
+fn check_file_etag(entry: &DriveEntry, id: &str, expected: &str) -> Result<()> {
+    let usable = |tag: &str| handoff_transport::valid_etag(tag) && !tag.contains('*');
+    if entry.drivewsid == id
+        && entry.kind == "FILE"
+        && entry.etag != expected
+        && usable(expected)
+        && usable(&entry.etag)
+    {
+        return Err(anyhow::Error::new(StaleRead).context(RevisionMismatch));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(crate) struct SessionRejected;
 
@@ -242,11 +265,13 @@ impl std::fmt::Display for SessionRejected {
 
 impl std::error::Error for SessionRejected {}
 
-/// Preserve typed session/storage refusals at a namespace-write boundary.
+/// Preserve typed revision, session and storage failures at a namespace-write boundary.
 /// Other failures remain uncertain; no remote response text is exposed.
 /// A refusal does not establish whether an earlier mutation committed.
 pub fn mutation_error(error: anyhow::Error) -> cirrove_core::mutation::MutationError {
-    if error.downcast_ref::<StorageRefused>().is_some() {
+    if error.is::<RevisionMismatch>() {
+        cirrove_core::mutation::MutationError::Conflict
+    } else if error.downcast_ref::<StorageRefused>().is_some() {
         cirrove_core::mutation::MutationError::InsufficientStorage
     } else if error.downcast_ref::<SessionRejected>().is_some() {
         cirrove_core::ProviderError::Authentication.into()
@@ -1342,6 +1367,7 @@ impl ICloudReadSession {
             bail!("iCloud file is outside the bounded verification limit");
         }
         let before = self.item_for_read(drive_id, Some(folder_id)).await?;
+        check_file_etag(&before, drive_id, etag)?;
         if before.is_folder() || before.etag != etag || before.size != size {
             bail!("iCloud file changed before bounded verification");
         }
@@ -1384,6 +1410,7 @@ impl ICloudReadSession {
             }
         }
         let after = self.item_for_read(drive_id, Some(folder_id)).await?;
+        check_file_etag(&after, drive_id, etag)?;
         if after.is_folder() || after.etag != etag || after.size != size {
             bail!("iCloud file changed during bounded verification");
         }

@@ -32,13 +32,13 @@ impl Engine {
         control: WriteControl,
         input: crate::native_import::NativeReplaceInput,
     ) -> Result<Job> {
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::ReplaceNativePackage,
             input.selected.path.clone(),
             1,
             0,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())
@@ -78,13 +78,13 @@ impl Engine {
         row: UploadRecord,
     ) -> Result<Job> {
         let before = original(&row)?.clone();
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::ReplaceNativePackage,
             before.name.clone(),
             1,
             row.size,
             &self.cancel,
-        );
+        )?;
         handle.native_replace_queued(row.id, before, row.size);
         let initial = self
             .jobs

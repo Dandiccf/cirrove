@@ -66,17 +66,21 @@ for the native host-service delivery model.
 
 ## Initial release targets
 
-The table records the original plan. Current packages come from GitHub
-Releases. The [local APT tests](#local-apt-channel-test) and
-[offline Fedora build](#offline-fedora-source-rpm) leave public APT
-and COPR channels outside the agreed release scope. See
+Packages ship on GitHub Releases alongside a live signed Ubuntu 24.04 APT
+repository (`https://dandiccf.github.io/cirrove-apt`, master fingerprint
+`D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) and a live offline-built Fedora
+COPR repository (`dandiccf/cirrove`, signing fingerprint
+`92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2` for `fedora-43-x86_64` and
+`fedora-44-x86_64`); see the
+[live channel validation record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)
+and [publication runbook](apt-and-copr-publication-plan.md). See
 [supported versions](#supported-versions) for current platform coverage.
 
-| Target | Native package and update route | Acceptance still required |
+| Target | Native package and update route | Validation status |
 | --- | --- | --- |
-| Arch / Omarchy | PKGBUILD, pacman package and AUR recipe | Clean build, install, login, upgrade and removal |
-| Ubuntu LTS / Debian stable | `.deb`, Debian packaging source and signed APT update channel | Declared supported releases and clean desktop/VM installation matrix |
-| Fedora | `.rpm`, spec/source RPM and COPR build/update channel | Declared supported Fedora releases and SELinux-enabled desktop/VM matrix |
+| Arch / Omarchy | PKGBUILD, pacman package and AUR recipe | Clean build, install, login, upgrade and removal verified |
+| Ubuntu LTS / Debian stable | `.deb`, Debian packaging source and signed APT update channel (`https://dandiccf.github.io/cirrove-apt`) | Ubuntu 24.04 LTS Desktop VM AppArmor, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and purge verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
+| Fedora | `.rpm`, spec/source RPM and COPR build/update channel (`dandiccf/cirrove`) | Fedora 44 Workstation SELinux-Enforcing VM install, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and removal verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
 
 Start with x86_64 across those families. Additional architectures and distributions
 require their own build and runtime evidence; do not label an untested generic
@@ -95,10 +99,13 @@ standard binary, desktop-entry and systemd user-unit locations. Package scripts
 must not assume Omarchy, a particular shell, a logged-in user's home directory or
 access to their session D-Bus. Avoid root-running account services.
 
-APT/COPR availability is planned, not an assertion that repositories already exist.
-Choose and validate the APT hosting/build service and signing-key procedure during
-milestone 6. COPR is a Fedora community build/update service, not inclusion in
-Fedora's official package repositories. The comparison motivating this work is
+Both the signed Ubuntu 24.04 APT channel (`https://dandiccf.github.io/cirrove-apt`)
+and the offline Fedora COPR channel (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
+`--enable-net off`) are live and validated across `0.5.1-1` (`N-1`) and
+`0.6.0-1` (`N`); see [apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md)
+and [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
+COPR is a Fedora community build/update service, not inclusion in Fedora's
+official package repositories. The comparison motivating this work is
 supported by [onedriver's installation documentation](https://github.com/jstaf/onedriver#quick-start),
 which describes COPR and Debian/Ubuntu package-manager installation through OBS.
 Its documentation alone does not verify every listed distribution's current builds.
@@ -139,10 +146,14 @@ core version and Dolphin required the exact desktop version. The build
 excluded uncommitted application changes and production OAuth input.
 No packages were installed.
 
-COPR still needs an approved project and target releases, a build with
-distribution dependencies checked, review of bundled dependency licenses
-and sign-in configuration, and a published repository tested through an
-install and an upgrade. No source package was submitted.
+On 27 December 2026, pruned `--offline-srpm --copr` source RPMs for `0.5.1-1`
+and `0.6.0-1` passed `--enforce-copr-policy` (`0` prebuilt binaries in the
+selected Linux build tree), built completely offline (`--enable-net off`) on
+Fedora COPR (`dandiccf/cirrove`, chroots `fedora-43-x86_64` and
+`fedora-44-x86_64`), and passed clean SELinux-Enforcing Fedora 44 Workstation
+VM installation, reboot, offline pending-edit upgrade, `dnf downgrade` rollback
+and clean uninstall checks
+([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)).
 
 ### Reviewing bundled RPM sources
 
@@ -218,12 +229,15 @@ Omit the flag for a full inventory even when the policy fails. See the
 
 ## Local APT channel test
 
-The development tree can stage successive Ubuntu 24.04 amd64 snapshots.
-There is no public repository. [stage-apt.sh](../scripts/stage-apt.sh)
+The development tree stages successive Ubuntu 24.04 amd64 snapshots for both
+local verification and the live signed HTTPS repository at
+`https://dandiccf.github.io/cirrove-apt` ([live validation record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)).
+[stage-apt.sh](../scripts/stage-apt.sh)
 requires matching core and desktop packages, including the desktop's exact
 dependency on the core version. It writes the package pool, SHA-256 indexes
-and an unsigned Release file in a new directory. The test snapshot expires
-after seven days. The production refresh schedule is undecided.
+and an unsigned Release file in a new directory. Snapshots carry a seven-day
+`Valid-Until` header and are re-signed every 72 hours by scheduled automation
+with daily expiry monitoring ([apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md#23-seven-day-valid-until-metadata-refresh-automation)).
 
 To retain downloads for clients that already have a previous index, supply
 each trusted, still-supported snapshot explicitly. Use a new directory for

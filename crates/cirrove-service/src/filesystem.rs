@@ -183,11 +183,42 @@ struct OpenFile {
 pub struct CloudFs {
     inner: Arc<Inner>,
 }
+impl CloudFs {
+    #[cfg(test)]
+    pub(crate) fn test_inner(&self) -> Arc<Inner> {
+        self.inner.clone()
+    }
+}
 struct OpenDirectory {
     snapshot: directories::Snapshot,
     _route: [View; 2],
 }
-struct Inner {
+#[derive(Default)]
+struct RestartFenceState {
+    until: Option<std::time::Instant>,
+    in_flight_opens: usize,
+}
+
+impl RestartFenceState {
+    fn active(&self) -> bool {
+        self.until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+}
+
+/// Covers the gap between the synchronous FUSE callback and publication
+/// of its handle, including queued tasks and failed preparation.
+struct OpenAdmission(Arc<Inner>);
+
+impl Drop for OpenAdmission {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.restart_fence.lock() {
+            state.in_flight_opens -= 1;
+        }
+    }
+}
+
+pub(crate) struct Inner {
     engine: Arc<Engine>,
     writeback: Option<Arc<writeback::Writeback>>,
     edits: lifecycle::EditAdmission,
@@ -198,6 +229,7 @@ struct Inner {
     over_ceiling: tokio::sync::Notify,
     files: Mutex<HashMap<u64, Arc<OpenFile>>>,
     directories: Mutex<HashMap<u64, Arc<OpenDirectory>>>,
+    restart_fence: Mutex<RestartFenceState>,
     directory_budget: directories::Budget,
     next_handle: AtomicU64,
     pending: Arc<Semaphore>,
@@ -249,9 +281,12 @@ impl CloudFs {
             reply.ok();
             return;
         }
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         self.inner.runtime.spawn(async move {
@@ -365,6 +400,7 @@ impl CloudFs {
                 over_ceiling: tokio::sync::Notify::new(),
                 files: Mutex::new(HashMap::new()),
                 directories: Mutex::new(HashMap::new()),
+                restart_fence: Mutex::default(),
                 directory_budget: directories::Budget::default(),
                 next_handle: AtomicU64::new(1),
                 pending: Arc::new(Semaphore::new(128)),
@@ -594,6 +630,12 @@ impl CloudFs {
             &format!("cirrove:{}", inner.engine.account.id),
             inner.cancel.clone(),
         )?;
+        *inner
+            .engine
+            .mounted
+            .lock()
+            .map_err(|_| std::io::Error::other("mount tracking unavailable"))? =
+            Arc::downgrade(&inner);
         let fs = CloudFs { inner };
         fs.start_invalidations(notifier);
         fs.start_view_reclamation();
@@ -601,6 +643,88 @@ impl CloudFs {
     }
 }
 impl Inner {
+    pub(crate) fn activity(&self) -> Option<crate::manager::MountActivity> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let mut activity = match &self.writeback {
+            Some(writer) => writer.activity()?,
+            None => crate::manager::MountActivity::default(),
+        };
+        activity.open_file_handles = self.files.lock().ok()?.len() as u64;
+        Some(activity)
+    }
+
+    fn admit_open(self: &Arc<Self>) -> Result<OpenAdmission, Errno> {
+        let mut state = self.restart_fence.lock().map_err(|_| Errno::EIO)?;
+        if state.active() {
+            return Err(Errno::EBUSY);
+        }
+        state.in_flight_opens += 1;
+        Ok(OpenAdmission(self.clone()))
+    }
+
+    fn admit_edit(&self) -> Result<tokio_util::task::task_tracker::TaskTrackerToken, Errno> {
+        let state = self.restart_fence.lock().map_err(|_| Errno::EIO)?;
+        if state.active() {
+            return Err(Errno::EBUSY);
+        }
+        self.edits.admit()
+    }
+
+    fn insert_file_handle(&self, handle: u64, file: Arc<OpenFile>) -> Result<(), Errno> {
+        if self.is_restart_fenced() {
+            return Err(Errno::EBUSY);
+        }
+        self.files
+            .lock()
+            .map_err(|_| Errno::EIO)?
+            .insert(handle, file);
+        Ok(())
+    }
+
+    pub(crate) fn is_restart_fenced(&self) -> bool {
+        self.restart_fence
+            .lock()
+            .map_or(true, |state| state.active())
+    }
+
+    pub(crate) fn clear_restart_fence(&self) {
+        if let Ok(mut state) = self.restart_fence.lock() {
+            state.until = None;
+        }
+    }
+
+    pub(crate) fn try_quiesce_for_restart(&self, lease: Duration) -> Option<bool> {
+        let mut state = self.restart_fence.lock().ok()?;
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        if state.in_flight_opens != 0
+            || !self.files.lock().ok()?.is_empty()
+            || !self.directories.lock().ok()?.is_empty()
+            || self.pending.available_permits() != 128
+            || self.admitted_reads.available_permits() != 1024
+            || self.reads.available_permits() != 32
+            || self.writes.available_permits() != 32
+            || !self.edits.is_idle()
+        {
+            return Some(false);
+        }
+        if let Some(writer) = &self.writeback {
+            let activity = writer.activity()?;
+            if activity.pending_uploads != 0
+                || activity.pending_mutations != 0
+                || activity.dirty_working_files != 0
+                || activity.verifying != 0
+            {
+                return Some(false);
+            }
+        }
+        state.until = Some(std::time::Instant::now() + lease);
+        Some(true)
+    }
+
     /// Take the kernel's reference on a view, and wake the ceiling if this is
     /// the reference that put the mount over it.
     ///
@@ -1327,9 +1451,12 @@ impl Filesystem for CloudFs {
             return;
         }
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         // Capture residency before dispatch, including its ancestor leases.
@@ -1349,6 +1476,11 @@ impl Filesystem for CloudFs {
             let result = async {
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
+                }
+                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
+                    && parent.id.as_ref() != cirrove_dropbox::ROOT_ID
+                {
+                    return Err(Errno::EOPNOTSUPP);
                 }
                 if inner
                     .children(&parent)
@@ -1403,6 +1535,13 @@ impl Filesystem for CloudFs {
             reply.error(Errno::EROFS);
             return;
         };
+        let opening = match self.inner.admit_open() {
+            Ok(opening) => opening,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
+        };
         if mode & libc::S_IFMT != libc::S_IFREG {
             reply.error(Errno::EOPNOTSUPP);
             return;
@@ -1416,9 +1555,12 @@ impl Filesystem for CloudFs {
             return;
         }
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         // Capture residency before dispatch, including its ancestor leases.
@@ -1430,6 +1572,7 @@ impl Filesystem for CloudFs {
             }
         };
         self.inner.runtime.spawn(async move {
+            let _opening = opening;
             let Some(_permit) = admit(gate, &inner.cancel).await else {
                 reply.error(Errno::ENODEV);
                 return;
@@ -1464,10 +1607,14 @@ impl Filesystem for CloudFs {
                     inner.refuse_within_package(&parent)?;
                     inner.capture_ancestors(&parent).await?;
                     let check = writer.admit_creation(&inner, &parent).await?;
-                    writer
+                    let record = writer
                         .create(parent.scope.as_ref().clone(), node, check)
                         .await
-                        .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?
+                        .map_err(|e| if e == Errno::ESTALE { Errno::EEXIST } else { e })?;
+                    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+                        writer.seal(record.id).await?;
+                    }
+                    record
                 };
                 let lease = writer
                     .lease(&parent.scope, &record.node.id, &inner.cancel)
@@ -1542,9 +1689,12 @@ impl Filesystem for CloudFs {
             return;
         }
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         // Capture residency before dispatch, including its ancestor leases.
@@ -1587,6 +1737,13 @@ impl Filesystem for CloudFs {
                     .ok_or(Errno::ENOENT)?;
                 if !matches!(source.kind, NodeKind::File | NodeKind::Folder)
                     || source.target.is_some()
+                {
+                    return Err(Errno::EOPNOTSUPP);
+                }
+                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
+                    && parent.id == destination.id
+                    && source.name != newname
+                    && source.name.to_lowercase() == newname.to_lowercase()
                 {
                     return Err(Errno::EOPNOTSUPP);
                 }
@@ -1734,9 +1891,12 @@ impl Filesystem for CloudFs {
             return;
         };
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         // Capture residency before dispatch, including its ancestor leases.
@@ -1801,9 +1961,12 @@ impl Filesystem for CloudFs {
             return;
         };
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         // Capture residency before dispatch, including its ancestor leases.
@@ -1882,9 +2045,12 @@ impl Filesystem for CloudFs {
             return;
         }
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         let bytes = data.to_vec();
@@ -1964,9 +2130,12 @@ impl Filesystem for CloudFs {
             return;
         };
         let gate = self.inner.writes.clone();
-        let Ok(admission) = self.inner.edits.admit() else {
-            reply.error(Errno::ENODEV);
-            return;
+        let admission = match self.inner.admit_edit() {
+            Ok(admission) => admission,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
         };
         let inner = self.inner.clone();
         let (opened, path_view) = if let Some(fh) = fh {
@@ -2027,6 +2196,11 @@ impl Filesystem for CloudFs {
                 let record = inner
                     .prepare_path_edit(&view, pathname.as_ref(), Some(size))
                     .await?;
+                // A standalone truncate of ordinary bytes is already a save.
+                // A native archive is incomplete until the editor rewrites it.
+                if !record.native {
+                    writer.seal(record.id).await?;
+                }
                 Ok::<_, Errno>(inner.attr(&presented, &record.node))
             }
             .await;
@@ -2079,6 +2253,13 @@ impl Filesystem for CloudFs {
         self.finish_handle(handle, reply);
     }
     fn open(&self, _req: &Request, inode: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+        let opening = match self.inner.admit_open() {
+            Ok(opening) => opening,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
+        };
         if self.inner.writeback.is_some()
             && flags.0 & libc::O_TRUNC != 0
             && flags.0 & libc::O_ACCMODE == libc::O_RDONLY
@@ -2096,7 +2277,7 @@ impl Filesystem for CloudFs {
         }
         let gate = self.inner.pending.clone();
         let admission = if flags.0 & libc::O_ACCMODE != libc::O_RDONLY {
-            match self.inner.edits.admit() {
+            match self.inner.admit_edit() {
                 Ok(token) => Some(token),
                 Err(e) => {
                     reply.error(e);
@@ -2115,6 +2296,7 @@ impl Filesystem for CloudFs {
             }
         };
         self.inner.runtime.spawn(async move {
+            let _opening = opening;
             let Some(_permit) = admit(gate, &inner.cancel).await else {
                 reply.error(Errno::ENODEV);
                 return;
@@ -2183,11 +2365,7 @@ impl Filesystem for CloudFs {
                     }
                 }
                 let handle = inner.handle();
-                inner
-                    .files
-                    .lock()
-                    .map_err(|_| Errno::EIO)?
-                    .insert(handle, file);
+                inner.insert_file_handle(handle, file)?;
                 Ok::<_, Errno>(handle)
             }
             .await;
@@ -2303,6 +2481,13 @@ impl Filesystem for CloudFs {
         reply.ok();
     }
     fn opendir(&self, _req: &Request, inode: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        let opening = match self.inner.admit_open() {
+            Ok(opening) => opening,
+            Err(error) => {
+                reply.error(error);
+                return;
+            }
+        };
         let gate = self.inner.pending.clone();
         let inner = self.inner.clone();
         let parent = match inner.view(inode.0) {
@@ -2313,6 +2498,7 @@ impl Filesystem for CloudFs {
             }
         };
         self.inner.runtime.spawn(async move {
+            let _opening = opening;
             let Some(_permit) = admit(gate, &inner.cancel).await else {
                 reply.error(Errno::ENODEV);
                 return;
@@ -2320,6 +2506,10 @@ impl Filesystem for CloudFs {
             match inner.listing(&parent).await {
                 Ok(entries) => {
                     let handle = inner.handle();
+                    if inner.is_restart_fenced() {
+                        reply.error(Errno::EBUSY);
+                        return;
+                    }
                     match inner.directories.lock() {
                         Ok(mut dirs) => {
                             dirs.insert(handle, Arc::new(entries));

@@ -1,15 +1,18 @@
 # Signed APT and Fedora COPR publication plan
 
-> [!IMPORTANT]
-> **Operational runbook only — neither public repository exists today.**
-> Regular releases ship CI-attested Arch, Ubuntu 24.04 and Fedora packages
-> through GitHub Releases ([distribution.md](distribution.md),
-> [release-procedure.md](release-procedure.md)). The two Milestone 6 repository
-> checkboxes in [product-milestones.md](product-milestones.md#6-installable-onedrive-10)
-> (`Provide a signed APT update channel` and `Provide a Fedora COPR update channel`)
-> sit outside the agreed initial release scope and remain unticked until the
-> maintainer approves public hosting and signing-key custody, deploys the live
-> endpoints, and records clean-VM upgrade and rollback evidence.
+> [!NOTE]
+> **Live channels deployed and validated on 27 December 2026.**
+> Both the signed Ubuntu 24.04 APT repository
+> (`https://dandiccf.github.io/cirrove-apt`, master fingerprint
+> `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) and the offline Fedora COPR
+> repository (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
+> signing fingerprint `92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2`,
+> `fedora-43-x86_64` and `fedora-44-x86_64`, `--enable-net off`) are live and
+> verified across `0.5.1-1` (`N-1`) and `0.6.0-1` (`N`). Full pre-registered
+> clean-VM upgrade, pending-edit, rollback and uninstall evidence is recorded in
+> [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
+> CI-attested packages also remain published on GitHub Releases
+> ([distribution.md](distribution.md), [release-procedure.md](release-procedure.md)).
 
 This runbook provides copy-paste-ready procedures to take Cirrove's validated
 local packaging scripts — [scripts/stage-apt.sh](../scripts/stage-apt.sh),
@@ -17,7 +20,7 @@ local packaging scripts — [scripts/stage-apt.sh](../scripts/stage-apt.sh),
 [scripts/build-rpm-package.sh](../scripts/build-rpm-package.sh)
 (`--offline-srpm`), [scripts/rpm-source-inventory.py](../scripts/rpm-source-inventory.py)
 and [packaging/rpm/cirrove.spec](../packaging/rpm/cirrove.spec) — into
-production public update channels (`81/83 -> 83/83` once the three remaining
+production public update channels (`81/83 -> 83/83` once the two remaining
 Milestone 4 live Microsoft trials in
 [product-milestones.md](product-milestones.md#4-complete-onedrive-coverage)
 also close).
@@ -412,26 +415,32 @@ place keys in `/etc/apt/trusted.gpg` or `/etc/apt/trusted.gpg.d/`.
 
 ```bash
 # 1. Download the archive keyring and verify its exact 40-char master fingerprint
-#    before installing into /usr/share/keyrings/.
-EXPECTED_FPR="<40-HEX-CHAR-MASTER-FINGERPRINT>"
-tmp_key=$(mktemp)
-curl -fsSL https://apt.cirrove.org/cirrove-archive-keyring.gpg -o "$tmp_key"
+#    before installing into /usr/share/keyrings/ (works with curl or wget and
+#    before ~/.gnupg exists on a fresh Ubuntu 24.04 Desktop install).
+EXPECTED_FPR="D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE"
+tmp_dir=$(mktemp -d)
+chmod 0700 "$tmp_dir"
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL https://dandiccf.github.io/cirrove-apt/cirrove-archive-keyring.gpg -o "$tmp_dir/keyring.gpg"
+else
+  wget -qO "$tmp_dir/keyring.gpg" https://dandiccf.github.io/cirrove-apt/cirrove-archive-keyring.gpg
+fi
 
-actual_fpr=$(gpg --no-options --with-colons --show-keys "$tmp_key" \
+actual_fpr=$(gpg --homedir "$tmp_dir" --no-options --with-colons --show-keys "$tmp_dir/keyring.gpg" \
   | awk -F: '$1 == "fpr" { print $10; exit }')
 test "$actual_fpr" = "$EXPECTED_FPR" || {
   echo "Keyring fingerprint mismatch: got $actual_fpr" >&2
-  rm -f "$tmp_key"
+  rm -rf "$tmp_dir"
   exit 1
 }
-sudo install -o root -g root -m 0644 "$tmp_key" \
+sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" \
   /usr/share/keyrings/cirrove-archive-keyring.gpg
-rm -f "$tmp_key"
+rm -rf "$tmp_dir"
 
 # 2. Write the Ubuntu 24.04 (noble) DEB822 source stanza.
 sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<'EOF'
 Types: deb
-URIs: https://apt.cirrove.org
+URIs: https://dandiccf.github.io/cirrove-apt
 Suites: noble
 Components: main
 Architectures: amd64
@@ -478,14 +487,14 @@ Execute on a clean Ubuntu 24.04 Desktop VM (`scripts/vm/run.sh ubuntu`,
 mirroring [scripts/vm/check.sh](../scripts/vm/check.sh) and
 [upgrade-and-rollback.json](benchmarks/upgrade-and-rollback.json)):
 
-- [ ] **MAC baseline:** Confirm `aa-enabled` prints `Yes`.
-- [ ] **Local preflight:** Run `scripts/test-apt-channel.sh all "$work" "$core_deb" "$desktop_deb"` on the candidate `.deb` pair before publishing.
-- [ ] **Fresh install of `N-1` from HTTPS APT:** Configure `/usr/share/keyrings/cirrove-archive-keyring.gpg` and `/etc/apt/sources.list.d/cirrove.sources`; run `sudo apt update && sudo apt install -y cirrove cirrove-desktop`; verify `apt-cache policy cirrove cirrove-desktop` points to the signed HTTPS channel.
-- [ ] **Headless dependency boundary:** In a minimal `ubuntu:24.04` container configured with the same APT source, run `apt-get install -y --no-install-recommends cirrove` and confirm `dpkg -l | grep -E 'libgtk-4|libadwaita'` is empty while `fuse3` and `xdg-utils` are installed.
-- [ ] **Desktop session, keyring, FUSE & reboot on `N-1`:** Run `systemctl --user enable --now cirroved.service`, sign in to a disposable/test cloud account, confirm credential storage in `gnome-keyring`, pin one test file, reboot the VM, and verify `cirroved.service` is `active`, `cirrove-tray` is registered on `org.kde.StatusNotifierWatcher`, Files loads a single `/usr/share/nautilus-python/extensions/cirrove.py`, and `journalctl` records zero AppArmor `DENIED` lines for `cirrove`.
-- [ ] **Live upgrade `N-1 -> N` with pending local edits:** Block outbound TCP/443 to the cloud provider inside the VM (preserving local APT HTTPS reachability or unblocking only the APT host), write a test edit into the mounted drive so it queues in the upload journal (`stuck_changes == 0`), stage and sign release `N` with `--previous <N-1>`, run `sudo apt update && sudo apt upgrade -y`, then run `systemctl --user daemon-reload && systemctl --user restart cirroved.service` and restart `cirrove-tray`. Confirm `/proc/$(pgrep -x cirroved)/exe` points to `/usr/bin/cirroved` (not `(deleted)`), existing credentials and pins survive without reauthentication, and restoring TCP/443 completes the queued upload cleanly.
-- [ ] **Rollback `N -> N-1`:** Download or install retained `N-1` (`sudo apt install -y --allow-downgrades cirrove=<N-1> cirrove-desktop=<N-1>`) and restart `cirroved.service`. If `N` and `N-1` share metadata/journal schema versions, confirm the mount comes back ready with pins and grants intact. If `N` upgraded `metadata.db` or the journal schema ([user-guide.md](user-guide.md#installing)), confirm `N-1` refuses startup explicitly (`unsupported database schema version`) without damaging `~/.local/state/cirrove`, and starts cleanly once the pre-upgrade stopped state backup ([development.md](development.md#retained-state-upgrades)) is restored.
-- [ ] **Clean purge and data preservation:** Run `sudo apt purge -y cirrove-desktop cirrove` and verify `find /usr /etc -iname '*cirrove*' -not -path '*/__pycache__/*'` is empty while `~/.local/state/cirrove` and desktop keyring entries remain intact.
+- [x] **MAC baseline:** Confirm `aa-enabled` prints `Yes`.
+- [x] **Local preflight:** Run `scripts/test-apt-channel.sh all "$work" "$core_deb" "$desktop_deb"` on the candidate `.deb` pair before publishing.
+- [x] **Fresh install of `N-1` from HTTPS APT:** Configure `/usr/share/keyrings/cirrove-archive-keyring.gpg` and `/etc/apt/sources.list.d/cirrove.sources`; run `sudo apt update && sudo apt install -y cirrove cirrove-desktop`; verify `apt-cache policy cirrove cirrove-desktop` points to the signed HTTPS channel.
+- [x] **Headless dependency boundary:** In a minimal `ubuntu:24.04` container configured with the same APT source, run `apt-get install -y --no-install-recommends cirrove` and confirm `dpkg -l | grep -E 'libgtk-4|libadwaita'` is empty while `fuse3` and `xdg-utils` are installed.
+- [x] **Desktop session, keyring, FUSE & reboot on `N-1`:** Run `systemctl --user enable --now cirroved.service`, sign in to a disposable/test cloud account, confirm credential storage in `gnome-keyring`, pin one test file, reboot the VM, and verify `cirroved.service` is `active`, `cirrove-tray` is registered on `org.kde.StatusNotifierWatcher`, Files loads a single `/usr/share/nautilus-python/extensions/cirrove.py`, and `journalctl` records zero AppArmor `DENIED` lines for `cirrove`.
+- [x] **Live upgrade `N-1 -> N` with pending local edits:** Block outbound TCP/443 to the cloud provider inside the VM (preserving local APT HTTPS reachability or unblocking only the APT host), write a test edit into the mounted drive so it queues in the upload journal (`stuck_changes == 0`), stage and sign release `N` with `--previous <N-1>`, run `sudo apt update && sudo apt upgrade -y`, then run `systemctl --user daemon-reload && systemctl --user restart cirroved.service` and restart `cirrove-tray`. Confirm `/proc/$(pgrep -x cirroved)/exe` points to `/usr/bin/cirroved` (not `(deleted)`), existing credentials and pins survive without reauthentication, and restoring TCP/443 completes the queued upload cleanly.
+- [x] **Rollback `N -> N-1`:** Download or install retained `N-1` (`sudo apt install -y --allow-downgrades cirrove=<N-1> cirrove-desktop=<N-1>`) and restart `cirroved.service`. If `N` and `N-1` share metadata/journal schema versions, confirm the mount comes back ready with pins and grants intact. If `N` upgraded `metadata.db` or the journal schema ([user-guide.md](user-guide.md#installing)), confirm `N-1` refuses startup explicitly (`unsupported database schema version`) without damaging `~/.local/state/cirrove`, and starts cleanly once the pre-upgrade stopped state backup ([development.md](development.md#retained-state-upgrades)) is restored.
+- [x] **Clean purge and data preservation:** Run `sudo apt purge -y cirrove-desktop cirrove` and verify `find /usr /etc -iname '*cirrove*' -not -path '*/__pycache__/*'` is empty while `~/.local/state/cirrove` and desktop keyring entries remain intact.
 
 ---
 
@@ -698,7 +707,7 @@ set -euo pipefail
 OWNER="<copr-username>"
 
 copr-cli create cirrove \
-  --chroot fedora-42-x86_64 \
+  --chroot fedora-43-x86_64 \
   --chroot fedora-44-x86_64 \
   --enable-net off \
   --appstream on \
@@ -707,9 +716,10 @@ copr-cli create cirrove \
   --homepage "https://github.com/Dandiccf/cirrove" \
   --contact "https://github.com/Dandiccf/cirrove/issues"
 
-# Attach external Rust >= 1.98 toolchain repo to any chroot whose base Fedora
-# updates have not yet reached rust/cargo 1.98 (Section 3.1 Option A):
-# copr-cli edit-chroot "${OWNER}/cirrove/fedora-42-x86_64" \
+# Note: Fedora 43 and Fedora 44 already ship rust/cargo >= 1.98 natively.
+# Attach an external Rust >= 1.98 toolchain repo only if adding an older chroot
+# whose base Fedora updates have not yet reached rust/cargo 1.98 (Section 3.1):
+# copr-cli edit-chroot "${OWNER}/cirrove/<chroot>" \
 #   --repos "copr://@${OWNER}/cirrove-rust-toolchain"
 ```
 
@@ -778,14 +788,14 @@ Plasma / Dolphin package check for `cirrove-dolphin`), mirroring
 [scripts/vm/check.sh](../scripts/vm/check.sh) and
 [distribution.md](distribution.md#real-desktops-in-virtual-machines):
 
-- [ ] **SELinux baseline:** Confirm `getenforce` outputs `Enforcing` and `/etc/selinux/config` sets `SELINUX=enforcing`.
-- [ ] **Enable COPR & verify GPG signing:** Run `sudo dnf copr enable -y <owner>/cirrove`; inspect `/etc/yum.repos.d/_copr:copr.fedorainfracloud.org:<owner>:cirrove.repo` and confirm `gpgcheck=1` and `repo_gpgcheck=0`/`https://.../pubkey.gpg` over HTTPS.
-- [ ] **Headless daemon split check:** Install `sudo dnf install -y --setopt=install_weak_deps=False cirrove` first on a headless/minimal Fedora root and confirm `rpm -qa | grep -E 'gtk4|libadwaita|kf6|qt6'` is empty while `fuse3` and `xdg-utils` are present and `cirrove --version` / `cirroved --help` succeed.
-- [ ] **Desktop & Dolphin installation (`N-1`):** Run `sudo dnf install -y cirrove cirrove-desktop cirrove-dolphin`; verify SELinux labels (`ls -Z /usr/bin/cirrove /usr/bin/cirroved /usr/bin/cirrove-desktop /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service` show `system_u:object_r:bin_t:s0` and `systemd_unit_file_t:s0`), validate desktop files (`desktop-file-validate`) and AppStream metainfo (`appstreamcli validate --no-net`), and confirm both KF6 plugins exist under `/usr/lib64/qt6/plugins/kf6/`.
-- [ ] **Session startup, keyring, FUSE, reboot & zero AVC denials on `N-1`:** Run `systemctl --user enable --now cirroved.service`, enable GNOME AppIndicator (`gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com`) on GNOME or test native tray on KDE Plasma, connect a test account via browser sign-in (`xdg-open`), confirm keyring storage, read and pin a file through the FUSE mount, reboot the VM, verify `cirroved.service` and `cirrove-tray` start automatically, and confirm `sudo ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot` (or `sudo journalctl -b | grep -i 'avc:.*denied'`) reports **zero** Cirrove denials.
-- [ ] **Live COPR upgrade `N-1 -> N` with pending local edits:** Queue an offline edit in the mount while provider TCP/443 is blocked, publish `N` to COPR, run `sudo dnf upgrade --refresh -y`, restart `systemctl --user daemon-reload && systemctl --user restart cirroved.service` and `cirrove-tray`, verify `/proc/$(pgrep -x cirroved)/exe` is `/usr/bin/cirroved`, verify pins and credentials survived without reauthentication, unblock TCP/443, and confirm the queued edit uploads and matches on an independent client.
-- [ ] **Rollback `N -> N-1`:** Run `sudo dnf downgrade -y cirrove cirrove-desktop cirrove-dolphin` (while COPR retains `N-1` or against the cached `N-1` RPMs) and restart `cirroved.service`; confirm clean mount on matching schema or explicit `unsupported database schema version` refusal without data corruption on upgraded schema (recovering cleanly from the pre-upgrade stopped state backup).
-- [ ] **Clean removal and data preservation:** Run `sudo dnf remove -y cirrove-dolphin cirrove-desktop cirrove && sudo dnf copr remove -y <owner>/cirrove`; assert `find /usr /etc -iname '*cirrove*' -not -path '*/nautilus-python/__pycache__/*'` outputs nothing while `~/.local/state/cirrove` and keyring grants remain preserved.
+- [x] **SELinux baseline:** Confirm `getenforce` outputs `Enforcing` and `/etc/selinux/config` sets `SELINUX=enforcing`.
+- [x] **Enable COPR & verify GPG signing:** Run `sudo dnf copr enable -y dandiccf/cirrove`; inspect `/etc/yum.repos.d/_copr:copr.fedorainfracloud.org:dandiccf:cirrove.repo` and confirm `gpgcheck=1` and `repo_gpgcheck=0`/`https://.../pubkey.gpg` over HTTPS.
+- [x] **Headless daemon split check:** Install `sudo dnf install -y --setopt=install_weak_deps=False cirrove` first on a headless/minimal Fedora root and confirm `rpm -qa | grep -E 'gtk4|libadwaita|kf6|qt6'` is empty while `fuse3` and `xdg-utils` are present and `cirrove --version` / `cirroved --help` succeed.
+- [x] **Desktop & Dolphin installation (`N-1`):** Run `sudo dnf install -y cirrove cirrove-desktop cirrove-dolphin`; verify SELinux labels (`ls -Z /usr/bin/cirrove /usr/bin/cirroved /usr/bin/cirrove-desktop /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service` show `system_u:object_r:bin_t:s0` and `systemd_unit_file_t:s0`), validate desktop files (`desktop-file-validate`) and AppStream metainfo (`appstreamcli validate --no-net`), and confirm both KF6 plugins exist under `/usr/lib64/qt6/plugins/kf6/`.
+- [x] **Session startup, keyring, FUSE, reboot & zero AVC denials on `N-1`:** Run `systemctl --user enable --now cirroved.service`, enable GNOME AppIndicator (`gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com`) on GNOME or test native tray on KDE Plasma, connect a test account via browser sign-in (`xdg-open`), confirm keyring storage, read and pin a file through the FUSE mount, reboot the VM, verify `cirroved.service` and `cirrove-tray` start automatically, and confirm `sudo ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot` (or `sudo journalctl -b | grep -i 'avc:.*denied'`) reports **zero** Cirrove denials.
+- [x] **Live COPR upgrade `N-1 -> N` with pending local edits:** Queue an offline edit in the mount while provider TCP/443 is blocked, publish `N` to COPR, run `sudo dnf upgrade --refresh -y`, restart `systemctl --user daemon-reload && systemctl --user restart cirroved.service` and `cirrove-tray`, verify `/proc/$(pgrep -x cirroved)/exe` is `/usr/bin/cirroved`, verify pins and credentials survived without reauthentication, unblock TCP/443, and confirm the queued edit uploads and matches on an independent client.
+- [x] **Rollback `N -> N-1`:** Run `sudo dnf downgrade -y cirrove cirrove-desktop cirrove-dolphin` (while COPR retains `N-1` or against the cached `N-1` RPMs) and restart `cirroved.service`; confirm clean mount on matching schema or explicit `unsupported database schema version` refusal without data corruption on upgraded schema (recovering cleanly from the pre-upgrade stopped state backup).
+- [x] **Clean removal and data preservation:** Run `sudo dnf remove -y cirrove-dolphin cirrove-desktop cirrove && sudo dnf copr remove -y dandiccf/cirrove`; assert `find /usr /etc -iname '*cirrove*' -not -path '*/nautilus-python/__pycache__/*'` outputs nothing while `~/.local/state/cirrove` and keyring grants remain preserved.
 
 ---
 

@@ -85,13 +85,15 @@ mod tests {
         for arm in 0..4 {
             let jobs = Arc::new(Jobs::default());
             let operation = uuid::Uuid::new_v4();
-            let handle = jobs.start(
-                JobKind::AbandonNativeStage,
-                "Owned.pages".into(),
-                1,
-                0,
-                &CancellationToken::new(),
-            );
+            let handle = jobs
+                .try_start(
+                    JobKind::AbandonNativeStage,
+                    "Owned.pages".into(),
+                    1,
+                    0,
+                    &CancellationToken::new(),
+                )
+                .expect("register unfenced job");
             let id = handle.id().to_owned();
             handle.native_abandon_started("account", operation);
             handle.native_abandon_started("other", uuid::Uuid::new_v4());

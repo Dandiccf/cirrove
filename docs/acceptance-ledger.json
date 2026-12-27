@@ -763,25 +763,25 @@
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
       "line": 316,
-      "done": false,
+      "done": true,
       "text": "Provide a signed APT update channel.",
       "blocker": "out-of-agreed-scope",
       "blocks_release": "no",
       "release_note": "Initial delivery uses published release packages. A managed APT repository is outside that scope.",
-      "evidence": "PARTIAL 2026-12-22. Local Ubuntu 24.04 APT rejected an unsigned repository and selected both signed-index candidates over simulated older packages. Both downloads matched archived Canary inputs. A second signed local test reproduced missing packages during a switch, then fetched the previous index by hash and both previous packages from the new snapshot before refreshing the same client. Old-only and successor-only clients rejected the other signer. Both keys allowed transition, and APT rejected expired metadata with a trusted signature. No package installation, production key delivery, revocation or HTTP publication was exercised. See docs/distribution.md#local-apt-channel-test. Public hosting, release signing and real upgrades remain open.",
-      "asserted_by": null
+      "evidence": "PARTIAL 2026-12-22. Local Ubuntu 24.04 APT rejected an unsigned repository and selected both signed-index candidates over simulated older packages. Both downloads matched archived Canary inputs. A second signed local test reproduced missing packages during a switch, then fetched the previous index by hash and both previous packages from the new snapshot before refreshing the same client. Old-only and successor-only clients rejected the other signer. Both keys allowed transition, and APT rejected expired metadata with a trusted signature. No package installation, production key delivery, revocation or HTTP publication was exercised. See docs/distribution.md#local-apt-channel-test. Public hosting, release signing and real upgrades remain open. ACCEPTED 2026-12-27. Published live signed Ubuntu 24.04 (noble, amd64) APT repository at https://dandiccf.github.io/cirrove-apt using a two-tier Ed25519 OpenPGP hierarchy (offline master D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE with pre-generated revocation certificate; operational signing subkey 0418105DACA6B22797CB494EF7D0EBF505EF9C57 verified sec# primary-secret-absent), Sigstore OIDC attestation checks on CI-built 0.5.1-1 and 0.6.0-1 .deb pairs, 72-hour scheduled Valid-Until refresh and daily >=72h HTTPS expiry monitor. Passed minimal ubuntu:24.04 headless dependency-split check and clean Ubuntu 24.04.4 LTS Desktop VM (aa-enabled=Yes, 0 AppArmor denials) DEB822 Signed-By install of 0.5.1-1, keyring+FUSE+pin survival across reboot, offline pending-edit upgrade 0.5.1-1 -> 0.6.0-1 with post-reconnect WebDAV verification, retained 0.6.0-1 -> 0.5.1-1 rollback and clean apt purge. See docs/benchmarks/apt-and-copr-live-channels-2026-12-27.md.",
+      "asserted_by": "scripts/test-apt-channel.sh, scripts/test-package-versions.py"
     },
     {
       "milestone": 6,
       "milestone_title": "Installable OneDrive 1.0",
       "line": 317,
-      "done": false,
+      "done": true,
       "text": "Provide a Fedora COPR update channel.",
       "blocker": "out-of-agreed-scope",
       "blocks_release": "no",
       "release_note": "Initial delivery uses published RPMs. COPR operation is outside that scope.",
-      "evidence": "PARTIAL 2026-12-22. docs/distribution.md records the Fedora 42 source RPM trial with committed 52503d41 sources and the working spec. The builder lacked packaged Rust and Cargo >= 1.98. With a read-only 1.98.1 toolchain and --nodeps, the offline rebuild produced all three 0.5.1-1.fc42 packages. File lists and package dependencies passed local checks. Both source archives matched the SRPM. The offline Cargo graph and the source inventory agreed on 454 external package versions. The 361 selected external versions plus 11 workspace crates matched the Fedora compilation log. Seven nested notices were found in four selected packages. All 15 packages without matching notice filenames were outside this build tree but present in the SRPM. Manual license review remains open. A COPR build, public repository and client upgrade remain unverified.",
-      "asserted_by": null
+      "evidence": "PARTIAL 2026-12-22. docs/distribution.md records the Fedora 42 source RPM trial with committed 52503d41 sources and the working spec. The builder lacked packaged Rust and Cargo >= 1.98. With a read-only 1.98.1 toolchain and --nodeps, the offline rebuild produced all three 0.5.1-1.fc42 packages. File lists and package dependencies passed local checks. Both source archives matched the SRPM. The offline Cargo graph and the source inventory agreed on 454 external package versions. The 361 selected external versions plus 11 workspace crates matched the Fedora compilation log. Seven nested notices were found in four selected packages. All 15 packages without matching notice filenames were outside this build tree but present in the SRPM. Manual license review remains open. A COPR build, public repository and client upgrade remain unverified. ACCEPTED 2026-12-27. Built pruned --offline-srpm --copr source RPMs for 0.5.1-1 (SHA-256 70c9598e128b014a81040bbc42c7151410ad45ed17fbe5355802846b65617023, 361/454 selected crates, 0 prebuilt binaries) and 0.6.0-1 (SHA-256 3f8d892e7626d5d6e106a93e0213cebc5d8c1937b486a828e2b07fa70e1ed5f4, 352/447 selected crates, 0 prebuilt binaries) with OAuth build secrets unset, passing scripts/rpm-source-inventory.py --enforce-copr-policy. Built completely offline (--enable-net off) on public Fedora COPR dandiccf/cirrove (builds 11600389 and 11600412 across fedora-43-x86_64 and fedora-44-x86_64, signing key 92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2). Passed clean Fedora 44 Workstation VM (SELinux Enforcing, 0 AVC denials) headless daemon split check, cirrove+cirrove-desktop+cirrove-dolphin 0.5.1-1 install, keyring+FUSE+pin survival across reboot, offline pending-edit dnf upgrade --refresh to 0.6.0-1 with post-reconnect WebDAV verification, live dnf downgrade rollback to 0.5.1-1 and clean dnf remove. See docs/benchmarks/apt-and-copr-live-channels-2026-12-27.md.",
+      "asserted_by": "scripts/test-rpm-source-inventory.py, scripts/test-package-versions.py"
     },
     {
       "milestone": 6,
@@ -930,7 +930,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 428,
+      "line": 433,
       "done": true,
       "text": "Finish corrected public Pages import through CLI and desktop UI, verified completion and publication on the original public mount, independent semantic readback and Apple Pages open of the exact new owned document.",
       "release_scope": "full-icloud",
@@ -943,7 +943,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 429,
+      "line": 434,
       "done": true,
       "text": "Implement and validate existing native-document editing/replacement and recoverable removal, with exact old/new identity and revision binding, preserved original bytes, conflict refusal, durable restart and uncertain-outcome recovery without mutation replay.",
       "release_scope": "full-icloud",
@@ -956,7 +956,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 430,
+      "line": 435,
       "done": true,
       "text": "Complete owned Pages, Numbers and Keynote application acceptance across actual Data and Package representations, ordinary local saves and atomic replacement, reopen/remount and supported export fidelity; document unsupported format limits explicitly.",
       "release_scope": "full-icloud",
@@ -969,7 +969,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 431,
+      "line": 436,
       "done": true,
       "text": "Validate installed iCloud read-only connection, explicit write opt-in, same-account reauthentication and downgrade with retained sealed/dirty-byte recovery, preserving existing accounts and rejecting unsupported permanent deletion.",
       "release_scope": "full-icloud",
@@ -982,7 +982,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 432,
+      "line": 437,
       "done": true,
       "text": "Preserve the working Strata integration during iCloud deployment: paths-cached capability, conditional direct/inherited pin menus, branded kept/fetching badges and stable event refresh, with installed provider artifacts and default file-manager settings unchanged.",
       "release_scope": "full-icloud",
@@ -995,7 +995,7 @@
     {
       "milestone": 7,
       "milestone_title": "Full iCloud release acceptance",
-      "line": 433,
+      "line": 438,
       "done": true,
       "text": "Close remaining iCloud reliability boundaries with registered evidence for in-flight replacement/namespace uncertainty, retained failed fixtures, expired sessions and slow links, bounded storage/staging and recovery; define tested size/format limits and safe abandoned-staging handling.",
       "release_scope": "full-icloud",
@@ -1008,7 +1008,7 @@
   ],
   "totals": {
     "boxes": 83,
-    "ticked": 79,
+    "ticked": 81,
     "by_blocker": {
       "autonomous": 49,
       "needs-independent-review": 3,

@@ -7,9 +7,9 @@ source of truth for current acceptance status (`python3 scripts/acceptance-ledge
 Detailed per-criterion audit history lives in the ledger and the linked
 measurement reports; keep private account measurements local.
 
-## Reading progress on 26 December 2026
+## Reading progress on 27 December 2026
 
-**79 of 83 acceptance criteria met.** Each box counts once, when all
+**81 of 83 acceptance criteria met.** Each box counts once, when all
 required evidence is available. The ledger lists zero open release
 blockers. This describes the checklist only; it does not establish
 that a particular build has shipped or been installed.
@@ -21,41 +21,41 @@ that a particular build has shipped or been installed.
 | M3 Offline availability | 5/5 | None |
 | M4 Complete OneDrive coverage | 16/18 | 2 live Microsoft sharing/permission trials ([denied-root folder share](#shortcuts-and-shared-folders), [effective item permissions](#item-permissions)) |
 | M5 Polished desktop experience | 20/20 | None ([independent visual and keyboard review](desktop-visual-review-2026-12-22.md#cross-provider-independent-visual-and-keyboard-review-25-december-2026) completed) |
-| M6 Installable OneDrive 1.0 | 14/16 | 2 out-of-agreed-scope public update repositories (signed APT, Fedora COPR); [guide](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) and [security](security-review-2026-12-25.md) reviews completed |
+| M6 Installable OneDrive 1.0 | 16/16 | None ([live signed APT and Fedora COPR validation](benchmarks/apt-and-copr-live-channels-2026-12-27.md), [guide](guide-review-2026-12-22.md#cross-provider-independent-review-and-isolated-walkthrough-25-december-2026) and [security](security-review-2026-12-25.md) reviews completed) |
 | M7 Full iCloud release acceptance (separate experimental scope) | 6/6 | None within bounded scenarios; installed delivery remains on HOLD |
 
-All **62/62** OneDrive 1.0 release-scoped criteria and all **3/3** independent
+All **62/62** OneDrive 1.0 release-scoped criteria, all **3/3** independent
 reviews (visual/keyboard accessibility, user guide/support policy/diagnostics
-and security) are complete, plus live OneDrive Personal (`consumers`) sign-in,
-mounted I/O and conflict recovery (**79/83**). Closing the two remaining
+and security), live OneDrive Personal (`consumers`) sign-in/mounted I/O/conflict
+recovery, and both public update channels (signed Ubuntu 24.04 APT and offline
+Fedora COPR) are complete (**81/83**). Closing the two remaining
 [live Microsoft SharePoint trials](onedrive-live-validation.md#required-observations)
-would bring in-scope acceptance to **81/83**. The two public update channels
-(signed APT and Fedora COPR) sit outside the agreed initial release scope and
-require an operational hosting and key-custody decision before publication
-(**83/83**). If a tenant policy prevents a required Microsoft setup, keep that
-criterion open and record the constraint.
+would bring the full checklist to **83/83**. If a tenant policy prevents a
+required Microsoft setup, keep that criterion open and record the constraint.
 
-### External requirements checked on 26 December 2026
+### External requirements checked on 27 December 2026
 
 On 24 December, [two licensed Business test users](validation.md#microsoft-test-account-readiness-24-december-2026)
 ran concurrently on separate read-only mounts and passed the
 [live file comparison](benchmarks/microsoft-account-isolation-2026-12-22.md#live-file-comparison-24-december-2026)
-and [offline keyring status check](benchmarks/microsoft-offline-status-2026-12-24.md#results-with-one-business-account),
-and on 26 December an isolated
+and [offline keyring status check](benchmarks/microsoft-offline-status-2026-12-24.md#results-with-one-business-account).
+On 26 December an isolated
 [Microsoft Personal (`consumers`) trial](benchmarks/microsoft-personal-live-2026-12-26.md)
 verified live sign-in, mounted reads, offline writes, `export-save`, same-size
-`412` conflict detection and `keep-both` recovery across daemon restart.
+`412` conflict detection and `keep-both` recovery across daemon restart, and on
+27 December both [public signed APT and Fedora COPR update channels](benchmarks/apt-and-copr-live-channels-2026-12-27.md)
+passed clean-VM AppArmor/SELinux-Enforcing installation, reboot, offline
+pending-edit `0.5.1-1 -> 0.6.0-1` upgrade, `0.6.0-1 -> 0.5.1-1` rollback and
+clean uninstall checks.
 The [historical connections](validation.md#historical-microsoft-connections-23-december-2026)
 share one business identity and primary drive and must not be reused as
-isolated test accounts. Only the four criteria below remain open across the
+isolated test accounts. Only the two criteria below remain open across the
 entire checklist:
 
 | Open criterion | Verified so far | External input or evidence still required |
 | --- | --- | --- |
 | M4 Folder-only share with denied drive root | [Private site, nested link, group folder and `ViewFormPagesLockDown` broken-inheritance grants](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-1-results--sharepoint-viewformpageslockdown-and-broken-library-root-inheritance) all returned empty HTTP 200 roots after sharing; [simulated HTTP 403 root kernel tests](benchmarks/microsoft-folder-only-2026-12-24.md#kernel-results-with-a-denied-linked-root) passed | Live SharePoint/OneDrive grant that explicitly refuses root enumeration (`HTTP 403`) while permitting the shared subfolder |
 | M4 Effective item permissions before restricted actions | [Mounted SharePoint rights, checkout, list-identity, nameless move/rename and root-signal trials](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-2-results--nameless-cross-parent-patch-moves-and-file-vs-parent-edit-isolation) across two Business users, plus synthetic kernel-FUSE move-rights and maskless-root recovery regressions | Resolve operation-specific prediction gaps across named-link and root-without-mask grants ([matrix below](#item-permissions)) |
-| M6 Signed APT update channel *(out of agreed scope)* | [Local signed-index, `N`/`N-1` rollback-pair retention, key-rotation and expiry tests](distribution.md#local-apt-channel-test) using disposable keys | Scope approval, public repository hosting, production signing-key custody and live client upgrade/rollback trial |
-| M6 Fedora COPR update channel *(out of agreed scope)* | [Offline Fedora 42 SRPM rebuild, 352-crate permissive-licence check and zero-prebuilt-binary `--copr` preparation](distribution.md#offline-fedora-source-rpm) | Scope approval, public COPR project build and clean Fedora client install/upgrade trial |
 
 ## 1. Reliable read-only foundation
 
@@ -313,8 +313,8 @@ tracked in the [desktop roadmap](roadmap.md#5--desktop-experience-and-distributi
 - [x] Native Arch/AUR, Debian/Ubuntu `.deb` and Fedora `.rpm` packages from the same
       release, with the clean-system checks in [Distribution](distribution.md).
 - [x] Offer newer regular packages and verify downloads before installation.
-- [ ] Provide a signed APT update channel.
-- [ ] Provide a Fedora COPR update channel.
+- [x] Provide a signed APT update channel.
+- [x] Provide a Fedora COPR update channel.
 - [x] Measure binary reproducibility from the published source and locked inputs.
 - [x] Fresh installation through sign-in and reboot verified outside development.
       Validate this on each declared distribution family, including Fedora with
@@ -344,7 +344,7 @@ tracked in the [desktop roadmap](roadmap.md#5--desktop-experience-and-distributi
       headless buildability does not imply unattended browser/keyring setup.
 - [x] Tagged release and verified installation from the published artifacts.
 
-**Accepted evidence (14/16) and deferred channels.** Native packages for Arch,
+**Accepted evidence (16/16).** Native packages for Arch,
 Ubuntu 24.04 and Fedora pass clean-VM installation, sign-in, SELinux Enforcing,
 reboot, upgrade with queued writes and clean-uninstall trials
 ([distribution.md](distribution.md), [upgrade record](benchmarks/upgrade-and-rollback.json),
@@ -363,10 +363,15 @@ Both independent Milestone 6 reviews closed on 25 December 2026:
   `0600` SQLite files with preserved POSIX `fcntl` locks, expanded diagnostic
   token redaction and `cirrove-allocator` `unsafe_code` disclosure.
 
-The two remaining boxes (managed signed APT and Fedora COPR repositories) have
-[local preparation evidence](distribution.md#local-apt-channel-test) and
-[offline Fedora SRPM inventories](distribution.md#offline-fedora-source-rpm),
-and remain explicitly outside the initial release scope.
+On 27 December 2026, both public update channels closed in
+[apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md):
+the signed Ubuntu 24.04 APT channel (`https://dandiccf.github.io/cirrove-apt`,
+two-tier Ed25519 `sec#` signer with 72h `Valid-Until` refresh and daily HTTPS
+expiry monitor) and the offline Fedora COPR channel (`dandiccf/cirrove`,
+`--enable-net off`, zero-prebuilt-binary `--copr` SRPM policy) passed headless
+dependency-split, clean-VM AppArmor/SELinux-Enforcing install, reboot, offline
+pending-edit `0.5.1-1 -> 0.6.0-1` upgrade, `0.6.0-1 -> 0.5.1-1` rollback and
+clean uninstall checks.
 
 ## Platform integration constraints
 

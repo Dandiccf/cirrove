@@ -38,6 +38,14 @@ impl Fixture {
         Self::with_body_pause(delays, final_tag, 0).await
     }
     async fn with_body_pause(delays: [u64; 4], final_tag: &str, body_pause: u64) -> Self {
+        Self::with_timeout(delays, final_tag, body_pause, Duration::from_secs(30)).await
+    }
+    async fn with_timeout(
+        delays: [u64; 4],
+        final_tag: &str,
+        body_pause: u64,
+        timeout: Duration,
+    ) -> Self {
         let decode = base64::engine::general_purpose::STANDARD;
         let cert = decode
             .decode(include_str!("../../package_create/fixtures/server-cert.b64").trim())
@@ -67,7 +75,7 @@ impl Fixture {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut stream = acceptor.accept(socket).await.unwrap();
                 let mut request = Vec::new();
-                let path = loop {
+                let (path, range) = loop {
                     let mut buf = [0; 4096];
                     let n = stream.read(&mut buf).await.unwrap();
                     assert!(n > 0 && request.len() + n <= 16384);
@@ -86,7 +94,7 @@ impl Fixture {
                         .map(|v| v.parse::<usize>().unwrap())
                         .unwrap_or(0);
                     if request.len() >= end + 4 + length {
-                        break headers
+                        let path = headers
                             .lines()
                             .next()
                             .unwrap()
@@ -97,6 +105,12 @@ impl Fixture {
                             .next()
                             .unwrap()
                             .to_owned();
+                        break (
+                            path,
+                            headers
+                                .lines()
+                                .any(|line| line.to_ascii_lowercase().starts_with("range:")),
+                        );
                     }
                 };
                 let expected = match index {
@@ -114,6 +128,7 @@ impl Fixture {
                         "items":[{"drivewsid":ITEM,"type":"FILE","name":"fixture","size":BODY.len(),"etag":if index==3 {final_tag.as_str()} else {"v1"}}]
                     }]).to_string().into_bytes()),
                     1 => ("200 OK",String::new(),serde_json::json!({"data_token":{"url":format!("{ORIGIN}/content")}}).to_string().into_bytes()),
+                    2 if !range => ("200 OK", String::new(), BODY.to_vec()),
                     2 => ("206 Partial Content",format!("Content-Range: bytes 0-{}/{}\r\n",BODY.len()-1,BODY.len()),BODY.to_vec()),
                     _ => unreachable!(),
                 };
@@ -167,7 +182,7 @@ impl Fixture {
             .danger_accept_invalid_certs(true)
             .resolve("fixture.icloud-content.com", address)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
+            .timeout(timeout)
             .build()
             .unwrap();
         session.drive_endpoint = Some(format!("{ORIGIN}/").parse().unwrap());
@@ -182,6 +197,16 @@ impl Fixture {
             first_half_sent,
             server,
         }
+    }
+    async fn capture_error(&self, etag: &str) -> cirrove_core::mutation::MutationError {
+        let mut state = self.drive.session.lock().await;
+        let session = ICloudDrive::active_session(&mut state).await.unwrap();
+        crate::mutation_error(
+            session
+                .hash_file_in_folder_for_revision(ROOT_ID, ITEM, etag, BODY.len() as u64)
+                .await
+                .unwrap_err(),
+        )
     }
     async fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ProviderError> {
         // This is the service's actual ContentCache::block deadline expression,
@@ -311,4 +336,42 @@ async fn ordinary_window_body_stall_keeps_good_bytes_and_final_revision() {
     assert_eq!(sink.0, BODY);
     assert_eq!(f.started.load(Ordering::SeqCst), 4);
     assert_eq!(f.completed.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn ordinary_capture_changed_revision_before_download_is_conflict_but_timeout_is_uncertain() {
+    use cirrove_core::mutation::MutationError;
+    let stalled = Fixture::with_timeout([0, 5, 0, 0], "v1", 0, Duration::from_millis(500)).await;
+    assert!(matches!(
+        stalled.capture_error("v1").await,
+        MutationError::Uncertain
+    ));
+    assert_eq!(stalled.started.load(Ordering::SeqCst), 2);
+    assert_eq!(stalled.completed.load(Ordering::SeqCst), 1);
+    let f = Fixture::new([0; 4], "v1").await;
+    let error = f.capture_error("v0").await;
+    assert_eq!(f.completed.load(Ordering::SeqCst), 1);
+    assert!(
+        matches!(error, MutationError::Conflict),
+        "before download: expected Conflict, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn ordinary_capture_changed_revision_after_download_is_conflict_but_missing_tag_is_uncertain()
+{
+    use cirrove_core::mutation::MutationError;
+    let incomplete = Fixture::new([0; 4], "").await;
+    assert!(matches!(
+        incomplete.capture_error("v1").await,
+        MutationError::Uncertain
+    ));
+    assert_eq!(incomplete.completed.load(Ordering::SeqCst), 4);
+    let f = Fixture::new([0; 4], "v2").await;
+    let error = f.capture_error("v1").await;
+    assert_eq!(f.completed.load(Ordering::SeqCst), 4);
+    assert!(
+        matches!(error, MutationError::Conflict),
+        "after download: expected Conflict, got {error:?}"
+    );
 }

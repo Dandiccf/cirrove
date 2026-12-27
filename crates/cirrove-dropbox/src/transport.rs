@@ -1,5 +1,5 @@
 use super::{DropboxProvider, SharingMetadata, valid_id, valid_revision};
-use cirrove_core::{Node, NodeKind, ProviderError};
+use cirrove_core::{Node, NodeKind, ProviderError, upload::CreateDispatch};
 use reqwest::{RequestBuilder, Response, StatusCode, header};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -81,13 +81,14 @@ impl DropboxProvider {
         &self,
         endpoint: &str,
         args: &impl Serialize,
+        dispatch: &mut CreateDispatch,
     ) -> Result<T, WriteError> {
         let url = self
             .metadata
             .join(endpoint)
             .map_err(|_| ProviderError::Protocol("invalid Dropbox RPC endpoint"))?;
         let bytes = self
-            .write_response(self.client.post(url).json(args))
+            .write_response(self.client.post(url).json(args), dispatch)
             .await?;
         serde_json::from_slice(&bytes)
             .map_err(|_| ProviderError::Protocol("invalid Dropbox write response").into())
@@ -109,13 +110,20 @@ impl DropboxProvider {
                 .header("Dropbox-API-Arg", ascii_json(args)?)
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .body(bytes),
+            &mut CreateDispatch::Unknown,
         )
         .await
     }
 
-    async fn write_response(&self, request: RequestBuilder) -> Result<Vec<u8>, WriteError> {
+    async fn write_response(
+        &self,
+        request: RequestBuilder,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Vec<u8>, WriteError> {
         self.require_home()?;
-        let response = self.send_response(&self.scope.collection, request).await?;
+        let response = self
+            .send_response(&self.scope.collection, request, dispatch)
+            .await?;
         match response.status() {
             StatusCode::OK => Ok(bounded_body(response, MAX_RPC_BODY).await?),
             StatusCode::CONFLICT => {
@@ -143,7 +151,9 @@ impl DropboxProvider {
         namespace: &str,
         request: RequestBuilder,
     ) -> Result<Response, ProviderError> {
-        let response = self.send_response(namespace, request).await?;
+        let response = self
+            .send_response(namespace, request, &mut CreateDispatch::Unknown)
+            .await?;
         match response.status() {
             StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
             StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication),
@@ -172,6 +182,7 @@ impl DropboxProvider {
         &self,
         namespace: &str,
         request: RequestBuilder,
+        dispatch: &mut CreateDispatch,
     ) -> Result<Response, ProviderError> {
         if let Some(wait) = self
             .cooldown
@@ -192,13 +203,12 @@ impl DropboxProvider {
             .header("Dropbox-API-Path-Root", path_root)
             .header(header::ACCEPT_ENCODING, "identity");
         let token = self.tokens.access_token().await?;
-        let mut response = request
+        let first = request
             .try_clone()
             .ok_or(ProviderError::Protocol("invalid Dropbox request body"))?
-            .bearer_auth(token.expose_secret())
-            .send()
-            .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .bearer_auth(token.expose_secret());
+        *dispatch = CreateDispatch::Unknown;
+        let mut response = first.send().await.map_err(|_| ProviderError::Unavailable)?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.tokens.invalidate(&token).await;
             let token = self.tokens.access_token().await?;

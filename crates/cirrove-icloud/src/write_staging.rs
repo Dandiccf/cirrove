@@ -1,15 +1,17 @@
 //! File-lifetime reservations for native write staging, separate from the journal.
 //! Share one budget across an account's fresh and restored adapters. This is not
 //! a host-wide quota and does not account for other independently created budgets.
-use cirrove_core::ProviderError;
+use cirrove_core::{CancellationToken, ProviderError};
 use std::{
+    collections::HashMap,
     fs::{File, Metadata},
     io,
     os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::{Component, Path},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, ReadBuf},
@@ -26,6 +28,16 @@ type Result<T> = std::result::Result<T, ProviderError>;
 #[derive(Clone)]
 pub struct WriteStagingBudget {
     slots: Arc<Semaphore>,
+    allocations: Arc<Mutex<HashMap<[u8; 32], PendingAllocation>>>,
+}
+
+// Begin and allocation run on different adapters in the account router. Only
+// the shared runtime owns the live file. A persisted checkpoint cannot recreate it.
+struct PendingAllocation {
+    operation: String,
+    file: Arc<WriteStagingFile>,
+    cancel: CancellationToken,
+    created: Instant,
 }
 impl Default for WriteStagingBudget {
     fn default() -> Self {
@@ -36,6 +48,17 @@ impl WriteStagingBudget {
     pub fn new() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(SLOTS)),
+            allocations: Arc::default(),
+        }
+    }
+
+    /// Reclaim an unconsumed armed hold for this exact operation before starting
+    /// a fresh mutation-free `begin_upload*` retry (for example after a vault save
+    /// failure or disposable wire-receipt check). Once taken by allocation, the
+    /// entry is gone from `allocations` and cannot be replayed.
+    pub(crate) fn release_unconsumed_operation(&self, operation: &str) {
+        if let Ok(mut pending) = self.allocations.lock() {
+            pending.retain(|_, entry| entry.operation != operation);
         }
     }
 
@@ -68,7 +91,46 @@ impl WriteStagingBudget {
         Ok(Arc::new(WriteStagingFile::new(file, reservation)))
     }
 
+    pub(crate) fn hold_allocation(
+        &self,
+        operation: &str,
+        key: [u8; 32],
+        file: Arc<WriteStagingFile>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut pending = self
+            .allocations
+            .lock()
+            .map_err(|_| ProviderError::Unavailable)?;
+        pending.retain(|_, entry| entry.operation != operation);
+        pending.insert(
+            key,
+            PendingAllocation {
+                operation: operation.to_owned(),
+                file,
+                cancel: cancel.clone(),
+                created: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn take_allocation(&self, key: [u8; 32]) -> Option<Arc<WriteStagingFile>> {
+        let pending = self.allocations.lock().ok()?.remove(&key)?;
+        (!pending.cancel.is_cancelled()).then_some(pending.file)
+    }
+
     fn reserve(&self) -> Result<OwnedSemaphorePermit> {
+        // A cancelled worker or failed checkpoint save can skip the callback.
+        // Reap abandoned holds on admission, well beyond the 30s vault deadline.
+        // Once taken, a file stays reserved until its final owner closes it.
+        self.allocations
+            .lock()
+            .map_err(|_| ProviderError::Unavailable)?
+            .retain(|_, pending| {
+                !pending.cancel.is_cancelled()
+                    && pending.created.elapsed() < Duration::from_secs(300)
+            });
         self.slots
             .clone()
             .try_acquire_owned()

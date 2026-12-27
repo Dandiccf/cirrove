@@ -222,7 +222,7 @@ impl Settings {
         }
         Ok(())
     }
-    fn save(&self, state: &Path) -> Result<()> {
+    pub(crate) fn save(&self, state: &Path) -> Result<()> {
         self.validate_for_state(state)?;
         let tmp = state.join(format!(".accounts-{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -348,6 +348,29 @@ fn browser_failure(error: std::io::Error) -> anyhow::Error {
         );
     }
     anyhow::Error::new(error).context("could not start the browser")
+}
+
+fn google_client_secret(
+    app: &AppRegistration,
+    secret: Option<SecretString>,
+) -> Result<Option<SecretString>> {
+    let secret = if matches!(
+        app,
+        AppRegistration::Google { client_id }
+            if client_id == cirrove_auth::google::CIRROVE_DESKTOP_CLIENT_ID
+    ) {
+        Some(
+            secret
+                .or_else(cirrove_auth::google::bundled_desktop_client_secret)
+                .context(
+                    "this build lacks Cirrove's Google Desktop OAuth client_secret; use an \
+                     official build or choose a custom Desktop OAuth client JSON",
+                )?,
+        )
+    } else {
+        secret
+    };
+    Ok(secret)
 }
 
 async fn browser_login_with_secret(
@@ -530,6 +553,7 @@ struct DesiredState {
     // The original mode used by rollback if a failed durable commit renamed
     // settings before its final directory sync failed.
     access: Option<AccessMode>,
+    credential_id: Option<String>,
     completed: bool,
 }
 impl DesiredState {
@@ -542,13 +566,14 @@ impl DesiredState {
         requested: Option<AccessMode>,
         persist: impl FnOnce(&Settings, &Path) -> Result<()>,
     ) -> Result<()> {
-        self.restore_with(requested, persist)?;
+        self.restore_with(requested, None, persist)?;
         self.completed = true;
         Ok(())
     }
     fn restore_with(
         &self,
         access: Option<AccessMode>,
+        credential_id: Option<&str>,
         persist: impl FnOnce(&Settings, &Path) -> Result<()>,
     ) -> Result<()> {
         let _lock = config_lock(&self.state)?;
@@ -559,18 +584,26 @@ impl DesiredState {
             .find(|a| a.id == self.id)
             .context("account removed during sign-in")?;
         settle(account, self.enabled, access);
+        if let Some(key) = credential_id {
+            account.credential_id = key.to_owned();
+        }
         persist(&settings, &self.state)?;
         // Only after settings are durable; otherwise restart still needs this wish.
         let _ = std::fs::remove_file(restore_marker(&self.state, &self.id));
         Ok(())
     }
-}
-impl Drop for DesiredState {
-    fn drop(&mut self) {
+    fn rollback(&mut self) -> Result<()> {
+        self.rollback_with(Settings::save)
+    }
+    fn rollback_with(
+        &mut self,
+        persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+    ) -> Result<()> {
         if self.completed {
-            return;
+            return Ok(());
         }
-        if let Err(error) = self.restore_with(self.access, Settings::save) {
+        let result = self.restore_with(self.access, self.credential_id.as_deref(), persist);
+        if let Err(ref error) = result {
             tracing::error!(
                 %error,
                 account = %self.id,
@@ -578,6 +611,82 @@ impl Drop for DesiredState {
                  re-enable it with `cirrove enable <label>`"
             );
         }
+        // Prevent Drop from repeating an unverified rollback attempt.
+        self.completed = true;
+        result
+    }
+}
+
+/// Independent keyring entries let a settings rename switch the grant and
+/// its mode together. The original stays usable until that rename is durable.
+async fn complete_reauth(
+    desired: DesiredState,
+    original: &Account,
+    requested: AccessMode,
+    vault: &dyn CredentialVault,
+    save: impl AsyncFnOnce(&str) -> Result<()>,
+    persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+) -> Result<()> {
+    complete_reauth_with_rollback(
+        desired,
+        original,
+        requested,
+        vault,
+        save,
+        persist,
+        Settings::save,
+    )
+    .await
+}
+
+async fn complete_reauth_with_rollback(
+    mut desired: DesiredState,
+    original: &Account,
+    requested: AccessMode,
+    vault: &dyn CredentialVault,
+    save: impl AsyncFnOnce(&str) -> Result<()>,
+    persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+    rollback_persist: impl FnOnce(&Settings, &Path) -> Result<()>,
+) -> Result<()> {
+    let next = uuid::Uuid::new_v4().to_string();
+    let result = save(&next)
+        .await
+        .and_then(|()| desired.restore_with(Some(requested), Some(&next), persist));
+    let state = desired.state.clone();
+    // A directory sync can fail after rename. Require explicit durability of
+    // either forward publication or rollback before deleting any credential; if
+    // neither directory sync succeeded, retain both keys in the vault.
+    let durable_obsolete = if result.is_ok() {
+        desired.completed = true;
+        drop(desired);
+        (original.credential_id != next).then_some(original.credential_id.as_str())
+    } else {
+        let rollback_durable = desired.rollback_with(rollback_persist).is_ok();
+        drop(desired);
+        rollback_durable.then_some(next.as_str())
+    };
+    if let Some(obsolete) = durable_obsolete {
+        let unreferenced = (|| -> Result<bool> {
+            let _lock = config_lock(&state)?;
+            let settings = Settings::load(&state)?;
+            Ok(!settings
+                .accounts
+                .iter()
+                .any(|a| a.credential_id == obsolete))
+        })()
+        .unwrap_or(false);
+        if unreferenced {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(obsolete))
+                    .await;
+        }
+    }
+    result
+}
+
+impl Drop for DesiredState {
+    fn drop(&mut self) {
+        let _ = self.rollback();
     }
 }
 
@@ -668,7 +777,9 @@ pub async fn reauthenticate(
         // the grant afterwards has wasted all of them.
         DesktopVault::reachable().await?;
         let secret = if matches!(original.registration, AppRegistration::Google { .. }) {
-            cirrove_auth::saved_client_secret(&DesktopVault, &original.credential_id).await?
+            let saved =
+                cirrove_auth::saved_client_secret(&DesktopVault, &original.credential_id).await?;
+            google_client_secret(&original.registration, saved)?
         } else {
             None
         };
@@ -714,17 +825,20 @@ pub async fn reauthenticate(
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
         }
-        save_credentials(&DesktopVault, &original.credential_id, &credentials).await?;
-        Ok(())
+        complete_reauth(
+            desired,
+            &original,
+            requested,
+            &DesktopVault,
+            async |key| save_credentials(&DesktopVault, key, &credentials).await,
+            Settings::save,
+        )
+        .await
     }
     .await;
-    if result.is_ok() {
-        desired.complete(Some(requested))?;
-        println!("{label} is signed in again; permission is now {requested:?}.");
-    } else {
-        drop(desired);
-    }
-    result
+    result?;
+    println!("{label} is signed in again; permission is now {requested:?}.");
+    Ok(())
 }
 
 /// Native reauthentication intent captured before password/2FA entry.
@@ -815,6 +929,9 @@ impl PendingICloudReauthentication {
             })
             .await
             .context("account did not stop; close files in this mount and try again")?;
+            // The account has one sealed session file whose authenticated
+            // binding includes this key ID. Rotating only the keyring entry
+            // would invalidate the file, and removing it would delete the session.
             SealedSessionVault::new(&state, &original.id)?
                 .save(&original.credential_id, snapshot)
                 .await
@@ -877,6 +994,7 @@ fn suspend_validated_account(state: &Path, original: &Account) -> Result<(File, 
         id: original.id.clone(),
         enabled,
         access: Some(original.access),
+        credential_id: Some(original.credential_id.clone()),
         completed: false,
     };
     account.enabled = false;
@@ -940,16 +1058,69 @@ pub(crate) fn provider_with_owned_state(
     ))
 }
 
-pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
-    if !matches!(account.registration, AppRegistration::Google { .. }) {
-        bail!("this operation requires a Google Drive connection");
-    }
+fn oauth_broker(account: &Account, required: AccessMode) -> Result<TokenBroker> {
     let broker = TokenBroker::new(
         account.registration.clone(),
         account.identity.clone(),
         account.credential_id.clone(),
         Arc::new(DesktopVault),
     )?;
+    if required == AccessMode::ReadWrite {
+        anyhow::ensure!(
+            account.access == AccessMode::ReadWrite,
+            "write access required"
+        );
+        Ok(broker.require_write_access())
+    } else {
+        Ok(broker)
+    }
+}
+
+/// A sign-in can replace the grant and stop before updating settings. Check
+/// its recorded scope under account ownership, without refreshing a token or
+/// requiring connectivity. The shared broker also enforces it on token use.
+pub(crate) async fn check_write_grant(account: &Account) -> Result<()> {
+    use secrecy::ExposeSecret;
+    #[derive(Deserialize)]
+    struct Grant {
+        access: AccessMode,
+        provider: Option<String>,
+    }
+    if !matches!(
+        account.registration,
+        AppRegistration::Microsoft { .. }
+            | AppRegistration::Google { .. }
+            | AppRegistration::Dropbox { .. }
+    ) {
+        return Ok(());
+    }
+    let encoded = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        DesktopVault.load(&account.credential_id),
+    )
+    .await
+    .context("desktop keyring operation timed out")??
+    .context("missing credential for writable mount")?;
+    let grant: Grant = serde_json::from_str(encoded.expose_secret())
+        .map_err(|_| anyhow::anyhow!("could not verify saved write access"))?;
+    anyhow::ensure!(
+        grant.access == AccessMode::ReadWrite
+            && grant.provider.as_deref().unwrap_or("onedrive")
+                == account.registration.provider_id(),
+        "credential lacks write access for this provider, sign in again"
+    );
+    Ok(())
+}
+
+pub fn google_provider(account: &Account) -> Result<Arc<GoogleDrive>> {
+    google_adapter(account, AccessMode::ReadOnly)
+}
+
+fn google_adapter(account: &Account, required: AccessMode) -> Result<Arc<GoogleDrive>> {
+    if !matches!(account.registration, AppRegistration::Google { .. }) {
+        bail!("this operation requires a Google Drive connection");
+    }
+    let broker = oauth_broker(account, required)?;
     Ok(Arc::new(
         GoogleDrive::new(
             account.id.clone(),
@@ -967,17 +1138,7 @@ fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<Dropb
             "Dropbox writes require a home connection with a separate write grant"
         );
     }
-    let broker = TokenBroker::new(
-        account.registration.clone(),
-        account.identity.clone(),
-        account.credential_id.clone(),
-        Arc::new(DesktopVault),
-    )?;
-    let broker = if required == AccessMode::ReadWrite {
-        broker.require_write_access()
-    } else {
-        broker
-    };
+    let broker = oauth_broker(account, required)?;
     Ok(Arc::new(configured_dropbox(account, Arc::new(broker))?))
 }
 
@@ -1000,19 +1161,38 @@ fn configured_dropbox(account: &Account, tokens: Arc<dyn TokenSource>) -> Result
 }
 
 pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::WriteProvider>> {
-    match account.registration {
-        AppRegistration::Microsoft { .. } => Ok(onedrive_provider(account)?),
-        AppRegistration::Google { .. } => Ok(google_provider(account)?),
-        AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadWrite)?),
-        AppRegistration::Nextcloud { .. } => {
-            anyhow::ensure!(
-                account.access == AccessMode::ReadWrite,
-                "Nextcloud changes require explicit write access"
-            );
-            Ok(nextcloud::provider(account)?)
-        }
-        AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
+    Ok(writable_adapters(account)?.1)
+}
+
+pub(crate) fn writable_adapters(
+    account: &Account,
+) -> Result<(
+    Arc<dyn ReadProvider>,
+    Arc<dyn crate::writable::WriteProvider>,
+)> {
+    fn shared<T: ReadProvider + crate::writable::WriteProvider + 'static>(
+        adapter: Arc<T>,
+    ) -> (
+        Arc<dyn ReadProvider>,
+        Arc<dyn crate::writable::WriteProvider>,
+    ) {
+        (adapter.clone(), adapter)
     }
+    anyhow::ensure!(
+        account.access == AccessMode::ReadWrite,
+        "write access required"
+    );
+    Ok(match account.registration {
+        AppRegistration::Microsoft { .. } => {
+            shared(onedrive_adapter(account, AccessMode::ReadWrite)?)
+        }
+        AppRegistration::Google { .. } => shared(google_adapter(account, AccessMode::ReadWrite)?),
+        AppRegistration::Dropbox { .. } => {
+            shared(dropbox_provider(account, AccessMode::ReadWrite)?)
+        }
+        AppRegistration::Nextcloud { .. } => shared(nextcloud::provider(account)?),
+        AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
+    })
 }
 /// The iCloud router needs the journal and metadata owned by this mount.
 /// Ordinary iCloud writes use this context-bound factory; the context-free
@@ -1031,15 +1211,14 @@ pub fn write_provider_with_context(
 /// Microsoft-only validation and write workers must refuse other accounts before
 /// loading credentials or making a request.
 pub fn onedrive_provider(account: &Account) -> Result<Arc<OneDrive>> {
+    onedrive_adapter(account, AccessMode::ReadOnly)
+}
+
+fn onedrive_adapter(account: &Account, required: AccessMode) -> Result<Arc<OneDrive>> {
     if !matches!(account.registration, AppRegistration::Microsoft { .. }) {
         bail!("this operation requires a OneDrive connection");
     }
-    let broker = TokenBroker::new(
-        account.registration.clone(),
-        account.identity.clone(),
-        account.credential_id.clone(),
-        Arc::new(DesktopVault),
-    )?;
+    let broker = oauth_broker(account, required)?;
     let graph = OneDrive::new(account.id.clone(), Arc::new(broker))?
         .with_mounted_drive(&account.drive.id)
         .with_checkout_identity(&account.identity.graph_user_id, &account.identity.tenant_id);
@@ -1680,22 +1859,7 @@ async fn begin_connect_with_secret(
     selection: DriveSelection<'_>,
 ) -> Result<PendingConnection> {
     app.validate()?;
-    let secret = if matches!(
-        &app,
-        AppRegistration::Google { client_id }
-            if client_id == cirrove_auth::google::CIRROVE_DESKTOP_CLIENT_ID
-    ) {
-        Some(
-            secret
-                .or_else(cirrove_auth::google::bundled_desktop_client_secret)
-                .context(
-                    "this build lacks Cirrove's Google Desktop OAuth client_secret; use an \
-                     official build or choose a custom Desktop OAuth client JSON",
-                )?,
-        )
-    } else {
-        secret
-    };
+    let secret = google_client_secret(&app, secret)?;
     if !valid_label(&label) {
         bail!("use a label of 1–48 letters, digits, hyphens or underscores");
     }
@@ -2022,19 +2186,36 @@ fn update_enabled_with(
 /// already asserted to survive a remount, and removal must not become the
 /// exception.
 pub fn forget(state: &Path, label: &str, discard_unsent: bool) -> Result<String> {
+    forget_selected(state, |a| a.label == label, discard_unsent)
+}
+
+/// A confirmation in the desktop belongs to the selected settings UUID.
+pub fn forget_by_id(state: &Path, id: &str, discard_unsent: bool) -> Result<String> {
+    forget_selected(state, |a| a.id == id, discard_unsent)
+}
+
+fn forget_selected(
+    state: &Path,
+    selected: impl Fn(&Account) -> bool,
+    discard_unsent: bool,
+) -> Result<String> {
     let _lock = config_lock(state)?;
     let mut settings = Settings::load(state)?;
     let index = settings
         .accounts
         .iter()
-        .position(|a| a.label == label)
-        .context("no account carries that label")?;
+        .position(selected)
+        .context("the selected account is no longer configured")?;
     let account = settings.accounts[index].clone();
+    let label = &account.label;
     let _operation = account_operation(state, &account.id)?;
     if account.enabled {
         bail!("{label} is still enabled; disable it first so removal cannot race a running mount");
     }
     let directory = state.join("accounts").join(&account.id);
+    // A read-only engine has no upload journal lock. Keep its ownership
+    // fence through the directory move and settings commit.
+    let _owner = account_lock(&directory)?;
     let unsent = unsent_uploads(&directory, &account.id)?;
     if unsent > 0 && !discard_unsent {
         bail!(
@@ -2717,12 +2898,21 @@ fn remove_dir_contents_at(
 /// question is "remove?", with more it is "remove and discard these?". Takes the
 /// same locks `forget` takes and refuses an enabled account for the same reason.
 pub fn unsent_changes(state: &Path, label: &str) -> Result<usize> {
+    unsent_selected(state, |a| a.label == label)
+}
+
+pub fn unsent_changes_by_id(state: &Path, id: &str) -> Result<usize> {
+    unsent_selected(state, |a| a.id == id)
+}
+
+fn unsent_selected(state: &Path, selected: impl Fn(&Account) -> bool) -> Result<usize> {
     let _lock = config_lock(state)?;
     let account = Settings::load(state)?
         .accounts
         .into_iter()
-        .find(|a| a.label == label)
-        .context("no account carries that label")?;
+        .find(selected)
+        .context("the selected account is no longer configured")?;
+    let label = &account.label;
     let _operation = account_operation(state, &account.id)?;
     if account.enabled {
         bail!("{label} is still enabled; disable it first");
@@ -3357,6 +3547,7 @@ mod tests {
             id,
             enabled: true,
             access: None,
+            credential_id: None,
             completed: false,
         });
 
@@ -3392,6 +3583,7 @@ mod tests {
                 id: original.id.clone(),
                 enabled: true,
                 access: Some(original.access),
+                credential_id: None,
                 completed: false,
             };
             let result =
@@ -3441,6 +3633,7 @@ mod tests {
                     id: original.id.clone(),
                     enabled,
                     access: Some(mode),
+                    credential_id: None,
                     completed: false,
                 }
                 .complete_with(None, |candidate, location| {
@@ -3687,6 +3880,149 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[derive(Default)]
+    struct ReauthVault(std::sync::Mutex<std::collections::HashMap<String, SecretString>>);
+    #[async_trait::async_trait]
+    impl CredentialVault for ReauthVault {
+        async fn load(&self, key: &str) -> Result<Option<SecretString>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        async fn save(&self, key: &str, value: SecretString) -> Result<()> {
+            self.0.lock().unwrap().insert(key.into(), value);
+            Ok(())
+        }
+        async fn remove(&self, key: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    async fn check_reauth_switch(had: AccessMode, requested: AccessMode) {
+        use secrecy::ExposeSecret;
+        for fail in [Some(false), Some(true), None] {
+            let temp = tempfile::tempdir().unwrap();
+            let state = temp.path().join("state");
+            private_dir(&state).unwrap();
+            let mut original = fixture_account(had);
+            original.enabled = true;
+            Settings {
+                version: 2,
+                accounts: vec![original.clone()],
+            }
+            .save(&state)
+            .unwrap();
+            let vault = ReauthVault::default();
+            vault
+                .save(&original.credential_id, SecretString::from("old"))
+                .await
+                .unwrap();
+            let (_operation, desired) = suspend_validated_account(&state, &original).unwrap();
+            let result = complete_reauth(
+                desired,
+                &original,
+                requested,
+                &vault,
+                async |key| vault.save(key, SecretString::from("new")).await,
+                |candidate, location| {
+                    assert_eq!(candidate.accounts[0].access, requested);
+                    if fail != Some(false) {
+                        candidate.save(location)?;
+                    }
+                    if fail.is_some() {
+                        bail!("injected settings persistence failure");
+                    }
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(result.is_err(), fail.is_some());
+            let account = Settings::load(&state).unwrap().accounts.remove(0);
+            assert!(account.enabled);
+            let restored = vault.load(&account.credential_id).await.unwrap().unwrap();
+            if fail.is_some() {
+                assert_eq!(account.access, had);
+                assert_eq!(account.credential_id, original.credential_id);
+                assert!(
+                    restored.expose_secret() == "old",
+                    "settings rollback left the original credential overwritten"
+                );
+            } else {
+                assert_eq!(account.access, requested);
+                assert_ne!(account.credential_id, original.credential_id);
+                assert!(restored.expose_secret() == "new");
+            }
+            assert_eq!(vault.0.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn reauth_switch_upgrade_keeps_access_and_credential_together() {
+        check_reauth_switch(AccessMode::ReadOnly, AccessMode::ReadWrite).await;
+    }
+
+    #[tokio::test]
+    async fn reauth_switch_downgrade_keeps_access_and_credential_together() {
+        check_reauth_switch(AccessMode::ReadWrite, AccessMode::ReadOnly).await;
+    }
+
+    #[tokio::test]
+    async fn reauth_retains_both_credentials_when_both_forward_and_rollback_directory_syncs_fail() {
+        use secrecy::ExposeSecret;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        private_dir(&state).unwrap();
+        let mut original = fixture_account(AccessMode::ReadOnly);
+        original.enabled = true;
+        Settings {
+            version: 2,
+            accounts: vec![original.clone()],
+        }
+        .save(&state)
+        .unwrap();
+        let vault = ReauthVault::default();
+        vault
+            .save(&original.credential_id, SecretString::from("old"))
+            .await
+            .unwrap();
+        let (_operation, desired) = suspend_validated_account(&state, &original).unwrap();
+        let result = complete_reauth_with_rollback(
+            desired,
+            &original,
+            AccessMode::ReadWrite,
+            &vault,
+            async |key| vault.save(key, SecretString::from("new")).await,
+            |candidate, location| {
+                // Forward rename succeeds, then its directory sync fails.
+                candidate.save(location)?;
+                bail!("injected forward directory sync failure after rename");
+            },
+            |rolled_back, location| {
+                // Rollback rename also succeeds (writing original.credential_id),
+                // then its directory sync fails so neither publication is durable.
+                rolled_back.save(location)?;
+                bail!("injected rollback directory sync failure after rename");
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        let stored = vault.0.lock().unwrap();
+        assert_eq!(
+            stored.len(),
+            2,
+            "both credentials must be retained when neither forward nor rollback durability succeeded"
+        );
+        assert_eq!(
+            stored.get(&original.credential_id).unwrap().expose_secret(),
+            "old"
+        );
+        assert!(
+            stored
+                .values()
+                .any(|secret| secret.expose_secret() == "new")
+        );
     }
 
     #[derive(Default)]
@@ -4642,6 +4978,7 @@ mod tests {
         loop {
             match account_lock(directory) {
                 Ok(reacquired) => {
+                    let _ = fs2::FileExt::unlock(&reacquired);
                     drop(reacquired);
                     assert!(
                         std::time::Instant::now() <= deadline,
@@ -4751,6 +5088,31 @@ mod tests {
             cache_bytes: 8 * 1024 * 1024,
         }
     }
+    #[test]
+    fn forget_waits_for_the_read_only_owner() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = &temp.path().join("state");
+        private_dir(state)?;
+        let account = fixture_account(AccessMode::ReadOnly);
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(state)?;
+        let directory = state.join("accounts").join(&account.id);
+        let owner = account_lock(&directory)?;
+        assert!(
+            forget(state, &account.label, true).is_err(),
+            "forget moved a directory owned by a stopping engine"
+        );
+        assert!(directory.is_dir());
+        fs2::FileExt::unlock(&owner)?;
+        drop(owner);
+        assert_account_owner_released(&directory);
+        forget(state, &account.label, false)?;
+        Ok(())
+    }
+
     #[test]
     fn forget_refuses_failed_saves_and_unbounded_rows_beyond_one_thousand() -> Result<()> {
         use crate::journal::{UploadJournal, UploadState};

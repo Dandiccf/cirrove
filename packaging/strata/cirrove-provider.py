@@ -11,15 +11,21 @@ import time
 LIMIT = 200
 FRAME = 1024 * 1024
 TIMEOUT = 1.0
+STATUS_LINE_LIMIT = 7680
+
+
+def request_line(verb, body):
+    line = verb + (" " + json.dumps(body, ensure_ascii=True) if body is not None else "")
+    return (line + "\n").encode("utf-8")
 
 
 def exchange(address, verb, body=None):
-    line = verb + (" " + json.dumps(body, ensure_ascii=True) if body is not None else "")
+    line = request_line(verb, body)
     deadline = time.monotonic() + TIMEOUT
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(TIMEOUT)
         stream.connect(address)
-        stream.sendall((line + "\n").encode())
+        stream.sendall(line)
         data = bytearray()
         while True:
             stream.settimeout(max(0.001, deadline - time.monotonic()))
@@ -33,6 +39,36 @@ def exchange(address, verb, body=None):
     if not isinstance(reply, dict) or reply.get("refusal"):
         raise ValueError("service refusal")
     return reply
+
+
+def cached_states(address, identity, paths):
+    """Keep the verb, escaped selection, paths and newline below the daemon's 8 KiB limit."""
+    verb = "paths-cached-selected"
+
+    def fits(batch):
+        return len(request_line(verb, {"selection": identity, "paths": batch})) <= STATUS_LINE_LIMIT
+
+    batches = []
+    batch = []
+    for path in paths:
+        if not fits(batch + [path]):
+            if not batch or not fits([path]):
+                return []
+            batches.append(batch)
+            batch = []
+        batch.append(path)
+    batches.append(batch)
+
+    states = []
+    for batch in batches:
+        reply = exchange(address, verb, {"selection": identity, "paths": batch})
+        rows = reply.get("states")
+        if (reply.get("refusal") or not isinstance(rows, list)
+                or any(not isinstance(row, dict) for row in rows)
+                or [row.get("path") for row in rows] != batch):
+            return []
+        states.extend(rows)
+    return states
 
 
 def valid_path(path):
@@ -92,6 +128,8 @@ def pin_request(account, relative, state):
 
 
 def describe(state):
+    if state.get("cached_only"):
+        return "Current version cached temporarily"
     inherited = state.get("pinned") == "inherited"
     if not state.get("pinned"):
         return "On demand"
@@ -102,7 +140,7 @@ def describe(state):
 
 
 def badge(state):
-    if state.get("refusal") or state.get("pinned") not in ("direct", "inherited"):
+    if state.get("refusal") or state.get("cached_only") or state.get("pinned") not in ("direct", "inherited"):
         return None
     return "kept" if state.get("kind") == "folder" or state.get("resident", 0) >= state.get("size", 0) else "fetching"
 
@@ -166,27 +204,24 @@ class Provider:
             if found:
                 a, relative = found
                 groups.setdefault(a["account_id"], []).append((path, a, relative))
-        # Bound total socket work as well as the size of each batch.
+        # Bound the number of accounts queried for a selection.
         if len(groups) > 2:
             return []
-        entries = []
+        entries = {}
         for group in groups.values():
             identity = mount_identity(group[0][1])
             if not identity:
                 continue
-            relative_paths = [e[2] for e in group]
-            reply = exchange(self.address, "paths-cached-selected",
-                             {"selection": identity, "paths": relative_paths})
-            states = reply.get("states", [])
-            if (reply.get("refusal") or not isinstance(states, list)
-                    or any(not isinstance(s, dict) for s in states)
-                    or [s.get("path") for s in states] != relative_paths):
+            try:
+                states = cached_states(self.address, identity, [e[2] for e in group])
+            except ValueError:
+                # A refusal or malformed reply invalidates this entire account.
                 continue
             for (path, account, relative), state in zip(group, states):
                 if state and not state.get("refusal") and state.get("kind") in ("file", "folder") and state.get("item"):
-                    entries.append((path, account, relative, state))
+                    entries[path] = (path, account, relative, state)
         with self.lock:
-            return entries if generation == self.generation else []
+            return [entries[p] for p in paths if p in entries] if generation == self.generation else []
 
     def handle(self, request):
         reply = {"version": 1, "id": request.get("id"), "decorations": [], "actions": []}

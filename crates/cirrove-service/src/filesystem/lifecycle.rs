@@ -23,6 +23,9 @@ impl EditAdmission {
         }
         Ok(self.tasks.token())
     }
+    pub fn is_idle(&self) -> bool {
+        self.tasks.is_empty()
+    }
     fn close(&self) {
         if let Ok(mut open) = self.open.lock() {
             *open = false;
@@ -49,6 +52,7 @@ enum VisiblePathLookup {
     Cached,
     Normal,
     Pin,
+    Unpin,
 }
 
 /// A pending local rename can hide the original path before Graph sees it.
@@ -132,7 +136,7 @@ impl AccessSelection {
 }
 
 impl WriteControl {
-    fn access_frontier(&self) -> std::io::Result<u64> {
+    pub(crate) fn access_frontier(&self) -> std::io::Result<u64> {
         self.writer
             .visible_frontier()
             .map_err(|_| std::io::Error::other("local view unavailable"))
@@ -188,6 +192,15 @@ impl WriteControl {
         links: &mut crate::item_access::ShortcutRoute,
     ) -> std::io::Result<(Scope, Node)> {
         self.resolve_path(engine, path, VisiblePathLookup::Normal, Some(links))
+            .await
+    }
+
+    pub(crate) async fn resolve_unpin_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<(Scope, Node)> {
+        self.resolve_path(engine, path, VisiblePathLookup::Unpin, None)
             .await
     }
 
@@ -269,7 +282,7 @@ impl WriteControl {
         }
         if let Some(target) = node.target.clone() {
             crate::engine::check_shortcut(&parents, &target)?;
-            if let Some(route) = links {
+            if let Some(route) = &mut links {
                 route.selected = true;
                 route.hops.push((scope.clone(), node.clone()));
             }
@@ -279,6 +292,17 @@ impl WriteControl {
                 .await
                 .map_err(unavailable)?;
             crate::engine::check_link_target(&node)?;
+        }
+        if matches!(lookup, VisiblePathLookup::Pin | VisiblePathLookup::Unpin)
+            && self
+                .writer
+                .pin_binding_pending(scope.clone(), node.id.clone())
+                .await
+                .map_err(|_| std::io::Error::other("could not check replacement status"))?
+        {
+            return Err(std::io::Error::other(
+                "file replacement is awaiting confirmation",
+            ));
         }
         if lookup == VisiblePathLookup::Pin {
             if let Some(bound) = self
@@ -299,6 +323,16 @@ impl WriteControl {
                 .status_node(&scope, &item, cached)
                 .await
                 .map_err(unavailable)?;
+        }
+        if let Some(route) = links {
+            route.canonicalize_directories(&scope, &mut node, |drive, id| {
+                self.writer
+                    .directory_identity(drive, id)
+                    .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    .ok_or_else(|| {
+                        std::io::Error::other("folder has no confirmed provider identity")
+                    })
+            })?;
         }
         Ok((scope, node))
     }
@@ -352,6 +386,12 @@ impl WriteControl {
     pub async fn maintain(&self) -> std::io::Result<bool> {
         self.writer
             .maintain(&self.inner.engine)
+            .await
+            .map_err(|_| std::io::Error::other("local namespace maintenance failed"))
+    }
+    pub async fn maintain_urgent(&self) -> std::io::Result<bool> {
+        self.writer
+            .maintain_urgent(&self.inner.engine)
             .await
             .map_err(|_| std::io::Error::other("local namespace maintenance failed"))
     }
@@ -471,10 +511,7 @@ impl WriteControl {
             .await
             .map_err(|_| std::io::Error::other("local namespace is unavailable"))
     }
-    pub async fn keep_both_plans(
-        &self,
-        limit: usize,
-    ) -> std::io::Result<Vec<(cirrove_core::Scope, crate::recent::SavePlan)>> {
+    pub async fn keep_both_plans(&self, limit: usize) -> std::io::Result<crate::recent::SavePlans> {
         self.writer
             .keep_both_plans(limit)
             .await
@@ -483,12 +520,19 @@ impl WriteControl {
     pub async fn keep_both(
         &self,
         plans: Vec<(uuid::Uuid, String, String)>,
+        revision: Option<[u8; 32]>,
     ) -> std::io::Result<u64> {
         let kept = self
             .writer
-            .keep_both(plans)
+            .keep_both(plans, revision)
             .await
-            .map_err(|_| std::io::Error::other("local namespace is unavailable"))?;
+            .map_err(|error| {
+                std::io::Error::other(if error == Errno::ESTALE {
+                    "saves changed, review the copies again"
+                } else {
+                    "local namespace is unavailable"
+                })
+            })?;
         self.inner.engine.changed.notify_waiters();
         Ok(kept)
     }

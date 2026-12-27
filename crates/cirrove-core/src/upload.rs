@@ -11,11 +11,16 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::time::Duration;
 
-/// Volatile evidence for a single future. Only a fresh create can enter
-/// Checking. Workers clear it on the first poll and providers reset it before the
+/// Volatile evidence for a single future. Providers enter Checking only while a
+/// create or conditional namespace change is still in its read-only preflight
+/// phase. Workers clear it on the first poll and providers reset it before the
 /// first mutating request, even when the response might never arrive.
-/// Workers inspect this only after dropping the future on interruption.
-/// Crashes and providers without this signal always require verification.
+/// Workers inspect this after interruption drops an in-flight upload/begin
+/// future, and also after a completed read-only `inspect_upload_tracking_create`
+/// transition to `UploadStep::Stream` so pre-poll cancellation or checkpoint
+/// publication failure can still distinguish an unsent create.
+/// Crashes without persisted unsent cleanup ownership and providers without this
+/// signal always require verification.
 #[derive(Default, PartialEq, Eq)]
 pub enum CreateDispatch {
     #[default]
@@ -273,6 +278,13 @@ pub trait UploadProvider: Send + Sync {
         false
     }
 
+    /// True only if `begin_upload` returned `UploadStep::Stream` directly without
+    /// any remote side effect or slot allocation, so cancellation before the
+    /// first poll of `upload_stream_tracking_create` is guaranteed unsent.
+    fn stream_is_mutation_free_before_poll(&self, _request: &UploadRequest) -> bool {
+        false
+    }
+
     fn staged_recovery_location(
         &self,
         operation: &str,
@@ -379,6 +391,21 @@ pub trait UploadProvider: Send + Sync {
     ) -> Result<UploadStep> {
         self.inspect_upload(request, checkpoint, cancel).await
     }
+    /// Report whether an inspection transitioning to `UploadStep::Stream` was a
+    /// purely read-only preflight step (such as resolving a nested parent path)
+    /// with no prior remote allocation or write.
+    async fn inspect_upload_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
+        self.inspect_upload_for_operation(operation, request, checkpoint, cancel)
+            .await
+    }
     async fn upload_part(
         &self,
         request: &UploadRequest,
@@ -417,6 +444,21 @@ pub trait UploadProvider: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         self.upload_stream(request, checkpoint, payload, cancel)
+            .await
+    }
+    /// Stream a payload while reporting whether a fresh create remained in its
+    /// non-mutating preflight phase if the caller drops or cancels the future.
+    async fn upload_stream_tracking_create(
+        &self,
+        operation: &str,
+        request: &UploadRequest,
+        checkpoint: &SecretString,
+        payload: File,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        *dispatch = CreateDispatch::Unknown;
+        self.upload_stream_for_operation(operation, request, checkpoint, payload, cancel)
             .await
     }
     async fn commit_upload(

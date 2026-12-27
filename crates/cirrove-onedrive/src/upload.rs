@@ -479,11 +479,10 @@ impl OneDrive {
         Ok(node)
     }
 
-    // Read-back after a lost response needs the same identity evidence as a
-    // receipt. map_item defaults a missing size to zero for directory views.
+    // Read-back after a lost replacement response needs the same identity
+    // evidence as a receipt. map_item requires an explicit file size.
     fn upload_evidence(request: &UploadRequest, item: DriveItem) -> Result<Node> {
         if item.ordinary_kind() != Some(NodeKind::File)
-            || item.size.is_none()
             || item
                 .parent_reference
                 .as_ref()
@@ -962,19 +961,25 @@ impl UploadProvider for OneDrive {
     ) -> Result<Reconciliation> {
         self.check_upload(request)?;
         let drive = request.scope.collection.as_str();
-        let initial: std::result::Result<DriveItem, ProviderError> = match &request.intent {
+        let (item, expected_etag) = match &request.intent {
             UploadIntent::Create { parent, name } => {
-                self.resource(
-                    &["drives", drive, "items", &format!("{parent}:"), name],
-                    cancel,
-                )
-                .await
+                // A lost create reply may have been a 409. Even identical bytes at
+                // this name cannot bind another client's item ID to our operation.
+                let path = &["drives", drive, "items", &format!("{parent}:"), name];
+                return match self.resource::<DriveItem>(path, cancel).await {
+                    Ok(_) => Ok(Reconciliation::Conflict),
+                    Err(ProviderError::NotFound) => Ok(Reconciliation::Uncommitted),
+                    Err(error) => Err(error.into()),
+                };
             }
-            UploadIntent::Replace { item, .. } => {
-                self.resource(&["drives", drive, "items", item], cancel)
-                    .await
-            }
+            UploadIntent::Replace {
+                item,
+                expected_etag,
+            } => (item, expected_etag),
         };
+        let initial = self
+            .resource::<DriveItem>(&["drives", drive, "items", item], cancel)
+            .await;
         let node = match initial {
             Ok(item)
                 if item.check_drive(drive).is_ok()
@@ -985,18 +990,10 @@ impl UploadProvider for OneDrive {
                 return Ok(Reconciliation::Conflict);
             }
             Ok(item) => Self::upload_evidence(request, item)?,
-            Err(ProviderError::NotFound) => {
-                return Ok(if matches!(request.intent, UploadIntent::Create { .. }) {
-                    Reconciliation::Uncommitted
-                } else {
-                    Reconciliation::Conflict
-                });
-            }
+            Err(ProviderError::NotFound) => return Ok(Reconciliation::Conflict),
             Err(error) => return Err(error.into()),
         };
-        if let UploadIntent::Replace { expected_etag, .. } = &request.intent
-            && node.etag.as_ref() == Some(expected_etag)
-        {
+        if node.etag.as_ref() == Some(expected_etag) {
             if let Some(saved) = checkpoint {
                 let Ok(session) = self.decode_session(request, saved) else {
                     return Ok(Reconciliation::Conflict);
@@ -1012,7 +1009,7 @@ impl UploadProvider for OneDrive {
         if node.size != request.size {
             return Ok(Reconciliation::Conflict);
         }
-        // Only uncertain completions require a streamed read-back. Matching size
+        // Only uncertain replacements require a streamed read-back. Matching size
         // alone could acknowledge somebody else's concurrent edit.
         let mut hash = Sha256::new();
         let mut offset = 0;

@@ -3,7 +3,7 @@ use super::{
     dav::{self, Entry},
     valid_id,
 };
-use cirrove_core::{Node, NodeKind, ProviderError};
+use cirrove_core::{Node, NodeKind, ProviderError, upload::CreateDispatch};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use secrecy::ExposeSecret;
 use std::time::{Duration, SystemTime};
@@ -88,6 +88,15 @@ impl NextcloudProvider {
         &self,
         request: RequestBuilder,
     ) -> Result<Response, ProviderError> {
+        self.send_tracking_create(request, &mut CreateDispatch::Unknown)
+            .await
+    }
+
+    pub(super) async fn send_tracking_create(
+        &self,
+        request: RequestBuilder,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Response, ProviderError> {
         if let Some(wait) = self
             .cooldown
             .lock()
@@ -97,9 +106,11 @@ impl NextcloudProvider {
             return Err(ProviderError::Throttled(wait));
         }
         let password = self.tokens.access_token().await?;
-        let response = request
+        let request = request
             .basic_auth(&self.login_name, Some(password.expose_secret()))
-            .header(header::ACCEPT_ENCODING, "identity")
+            .header(header::ACCEPT_ENCODING, "identity");
+        *dispatch = CreateDispatch::Unknown;
+        let response = request
             .send()
             .await
             .map_err(|_| ProviderError::Unavailable)?;

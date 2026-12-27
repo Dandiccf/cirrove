@@ -7,8 +7,8 @@ use cirrove_core::mutation::{
     MutationRequest,
 };
 use cirrove_core::upload::{
-    Reconciliation, Result, UploadError, UploadIntent, UploadProgress, UploadProvider,
-    UploadRequest, UploadStep,
+    CreateDispatch, Reconciliation, Result, UploadError, UploadIntent, UploadProgress,
+    UploadProvider, UploadRequest, UploadStep,
 };
 use cirrove_core::{CancellationToken, Node, NodeKind, Priority, ProviderError, ReadProvider};
 use reqwest::{Method, Response, StatusCode, Url};
@@ -369,6 +369,17 @@ impl GoogleDrive {
         valid_id(&plan.id).map_err(UploadError::Provider)
     }
 
+    fn check_upload_checksum(file: &File, request: &UploadRequest) -> Result<()> {
+        if file
+            .sha256_checksum
+            .as_deref()
+            .is_some_and(|digest| !digest.eq_ignore_ascii_case(&request.sha256))
+        {
+            return Err(UploadError::Conflict);
+        }
+        Ok(())
+    }
+
     /// Google can advance a file version after returning a successful write
     /// receipt. A chained save must use the version that later reads observe,
     /// including when the first write was the zero-byte truncation of O_TRUNC.
@@ -376,8 +387,8 @@ impl GoogleDrive {
     /// expose this node as the predecessor of another operation.
     async fn settle_written_node(
         &self,
-        scope: &Scope,
         initial: Node,
+        upload: Option<&UploadRequest>,
         cancel: &CancellationToken,
     ) -> Result<Node> {
         if !self.settle_write_receipts {
@@ -395,18 +406,34 @@ impl GoogleDrive {
                 .await
                 .map_err(UploadError::Provider)?;
             let raw_name = file.name.clone();
-            let mut current = file
-                .node(&scope.collection)
-                .map_err(UploadError::Provider)?;
+            let mut current = file.node(&self.collection).map_err(UploadError::Provider)?;
             current.name = raw_name;
             if current.id != initial.id
                 || current.parent_id != initial.parent_id
                 || current.name != initial.name
                 || current.kind != initial.kind
-                || current.size != initial.size
                 || current.target != initial.target
             {
                 return Err(UploadError::Uncertain);
+            }
+            if current.kind == NodeKind::File {
+                let request = upload.ok_or(UploadError::Invalid)?;
+                if current.size != request.size
+                    || file.mime_type.starts_with("application/vnd.google-apps.")
+                {
+                    return Err(UploadError::Conflict);
+                }
+                Self::check_upload_checksum(&file, request)?;
+                // The receipt proves its own head revision. Each subsequent
+                // revision needs its own proof, even after a successful probe.
+                // A metadata-only version bump can reuse the same proof.
+                let known = previous.as_ref().unwrap_or(&initial);
+                if current.content_revision() != known.content_revision()
+                    && file.sha256_checksum.is_none()
+                    && self.probe_sha256(&request.scope, &current, cancel).await? != request.sha256
+                {
+                    return Err(UploadError::Conflict);
+                }
             }
             if previous.as_ref() == Some(&current) {
                 return Ok(current);
@@ -489,6 +516,7 @@ impl GoogleDrive {
                     }),
                     None,
                     None,
+                    Some(&plan.parent),
                 )
                 .await?;
             let etag = strong_etag(&response);
@@ -497,7 +525,7 @@ impl GoogleDrive {
                 .map_err(|_| UploadError::Uncertain)?;
             let file: File = serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
             let node = self.folder_receipt(plan, file, etag)?;
-            self.settle_written_node(scope, node, cancel).await
+            self.settle_written_node(node, None, cancel).await
         })
         .await
     }
@@ -1417,7 +1445,11 @@ impl GoogleDrive {
                 *version
             }
         };
-        if version != 1 || saved.request() != request || valid_id(saved.id()).is_err() {
+        if version != 1
+            || saved.request() != request
+            || valid_id(saved.id()).is_err()
+            || matches!(&request.intent, UploadIntent::Replace { item, .. } if item != saved.id())
+        {
             return Err(UploadError::CheckpointInvalid);
         }
         if let SavedUpload::Session {
@@ -1486,6 +1518,16 @@ impl GoogleDrive {
         }
     }
 
+    /// A sibling scan is scoped to the selected drive, but an empty result
+    /// says nothing about a destination moved out of it by another client.
+    async fn check_destination_parent(&self, parent: &str) -> Result<()> {
+        let folder = self.file(parent).await?;
+        if folder.id != parent || folder.trashed || folder.mime_type != FOLDER_MIME {
+            return Err(UploadError::Conflict);
+        }
+        Ok(())
+    }
+
     async fn authorized_json_upload(
         &self,
         method: Method,
@@ -1493,6 +1535,7 @@ impl GoogleDrive {
         value: &serde_json::Value,
         size: Option<u64>,
         etag: Option<&str>,
+        destination: Option<&str>,
     ) -> Result<Response> {
         for attempt in 0..2 {
             let token = self.tokens.access_token().await?;
@@ -1509,6 +1552,9 @@ impl GoogleDrive {
             }
             if let Some(etag) = etag {
                 request = request.header(reqwest::header::IF_MATCH, etag);
+            }
+            if let Some(parent) = destination {
+                self.check_destination_parent(parent).await?;
             }
             let response = request.send().await.map_err(|_| UploadError::Uncertain)?;
             if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
@@ -1583,6 +1629,7 @@ impl GoogleDrive {
                 &json!({"title": name}),
                 None,
                 Some(etag),
+                None,
             )
             .await?;
         let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -1653,7 +1700,7 @@ impl GoogleDrive {
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
             let node = self.v2_replacement_node(request, item, file).await?;
             return Ok(UploadStep::Complete(
-                self.settle_written_node(&request.scope, node, cancel)
+                self.settle_written_node(node, Some(request), cancel)
                     .await?,
             ));
         }
@@ -1690,6 +1737,7 @@ impl GoogleDrive {
                 &json!({}),
                 Some(size),
                 Some(etag),
+                None,
             )
             .await?;
         let location = response
@@ -2005,6 +2053,9 @@ impl GoogleDrive {
         let mut node = file
             .node(&request.scope.collection)
             .map_err(|_| UploadError::Uncertain)?;
+        // Settlement compares raw Drive names. The mounted projection adds
+        // an ID suffix that is absent from subsequent metadata reads.
+        node.name = file.name;
         node.etag = Some(etag.ok_or_else(|| protocol("missing strong Google ETag"))?);
         if node.kind != NodeKind::File || node.target.is_some() || node.content_revision().is_none()
         {
@@ -2035,6 +2086,7 @@ impl GoogleDrive {
             return Err(UploadError::Uncertain);
         }
         let current = self.v3_file_for_v2(&file).await?;
+        Self::check_upload_checksum(&current, request)?;
         let raw_name = current.name.clone();
         let mut node = current
             .node(&request.scope.collection)
@@ -2072,7 +2124,10 @@ impl GoogleDrive {
             status
                 if session
                     && status.is_client_error()
-                    && status != StatusCode::TOO_MANY_REQUESTS =>
+                    && !matches!(
+                        status,
+                        StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
+                    ) =>
             {
                 Err(UploadError::SessionGone)
             }
@@ -2098,23 +2153,31 @@ impl GoogleDrive {
                 struct ErrorBody {
                     error: Detail,
                 }
-                let quota = serde_json::from_slice::<ErrorBody>(&bytes)
-                    .ok()
-                    .is_some_and(|error| {
-                        error.error.errors.iter().any(|error| {
-                            matches!(
-                                error.reason.as_str(),
-                                "rateLimitExceeded"
-                                    | "userRateLimitExceeded"
-                                    | "storageQuotaExceeded"
-                            )
-                        })
-                    });
-                Err(if quota {
-                    UploadError::Quota
+                let reasons = serde_json::from_slice::<ErrorBody>(&bytes)
+                    .map(|body| body.error.errors)
+                    .unwrap_or_default();
+                if reasons.iter().any(|e| e.reason == "storageQuotaExceeded") {
+                    return Err(UploadError::Quota);
+                }
+                if reasons.iter().any(|e| {
+                    matches!(
+                        e.reason.as_str(),
+                        "rateLimitExceeded"
+                            | "userRateLimitExceeded"
+                            | "sharingRateLimitExceeded"
+                            | "quotaExceeded"
+                    )
+                }) {
+                    return self
+                        .throttle(Duration::from_secs(60))
+                        .await
+                        .map_err(Into::into);
+                }
+                if session {
+                    Err(UploadError::SessionGone)
                 } else {
-                    ProviderError::Permission.into()
-                })
+                    Err(ProviderError::Permission.into())
+                }
             }
             StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
                 let delay = response
@@ -2125,10 +2188,7 @@ impl GoogleDrive {
                     .map(Duration::from_secs)
                     .unwrap_or(Duration::from_secs(30))
                     .clamp(Duration::from_secs(1), Duration::from_secs(86400));
-                let until = Instant::now() + delay;
-                let mut cooldown = self.cooldown.lock().await;
-                *cooldown = Some(cooldown.map_or(until, |old| old.max(until)));
-                Err(ProviderError::Throttled(delay).into())
+                self.throttle(delay).await.map_err(Into::into)
             }
             status if status.is_server_error() => Err(UploadError::Uncertain),
             _ => Err(UploadError::UnexpectedStatus(status.as_u16())),
@@ -2188,8 +2248,13 @@ impl GoogleDrive {
             return self.session_checkpoint(request, id.to_owned(), session.to_string(), 0);
         }
         let mut url = self.upload_endpoint();
-        let (method, metadata, etag) = match &request.intent {
-            UploadIntent::Create { .. } => (Method::POST, Self::create_metadata(request, id), None),
+        let (method, metadata, etag, destination) = match &request.intent {
+            UploadIntent::Create { parent, .. } => (
+                Method::POST,
+                Self::create_metadata(request, id),
+                None,
+                Some(parent.as_str()),
+            ),
             UploadIntent::Replace {
                 item,
                 expected_etag,
@@ -2200,14 +2265,21 @@ impl GoogleDrive {
                 url.path_segments_mut()
                     .map_err(|_| protocol("invalid Google upload endpoint"))?
                     .push(item);
-                (Method::PATCH, json!({}), Some(expected_etag.as_str()))
+                (Method::PATCH, json!({}), Some(expected_etag.as_str()), None)
             }
         };
         url.query_pairs_mut()
             .append_pair("uploadType", "resumable")
             .append_pair("fields", files::FIELDS);
         let response = self
-            .authorized_json_upload(method, url, &metadata, Some(request.size), etag)
+            .authorized_json_upload(
+                method,
+                url,
+                &metadata,
+                Some(request.size),
+                etag,
+                destination,
+            )
             .await?;
         if response.status() != StatusCode::OK {
             return Err(UploadError::Uncertain);
@@ -2226,6 +2298,9 @@ impl GoogleDrive {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        let UploadIntent::Create { parent, .. } = &request.intent else {
+            return Err(UploadError::Invalid);
+        };
         let mut url = self.url(&["files"])?;
         url.query_pairs_mut().append_pair("fields", files::FIELDS);
         let response = self
@@ -2235,6 +2310,7 @@ impl GoogleDrive {
                 &Self::create_metadata(request, id),
                 None,
                 None,
+                Some(parent),
             )
             .await?;
         Ok(UploadStep::Complete(
@@ -2260,13 +2336,14 @@ impl GoogleDrive {
             let file: V2File =
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
             let node = self.v2_replacement_node(request, id, file).await?;
-            return self.settle_written_node(&request.scope, node, cancel).await;
+            return self.settle_written_node(node, Some(request), cancel).await;
         }
         let etag = strong_etag(&response);
         let bytes = body(response, MAX_UPLOAD_RESPONSE)
             .await
             .map_err(|_| UploadError::Uncertain)?;
         let file: File = serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
+        Self::check_upload_checksum(&file, request)?;
         let node = match &request.intent {
             UploadIntent::Create { .. } => self.receipt_from_file(request, id, file)?,
             UploadIntent::Replace { .. } => self.replacement_node(request, id, file, etag)?,
@@ -2274,11 +2351,11 @@ impl GoogleDrive {
         if node.size != request.size {
             return Err(UploadError::Uncertain);
         }
-        self.settle_written_node(&request.scope, node, cancel).await
+        self.settle_written_node(node, Some(request), cancel).await
     }
 
     fn receipt_from_file(&self, request: &UploadRequest, id: &str, file: File) -> Result<Node> {
-        if file.id != id
+        if file.id != id || !self.accepts_file(&file)
             // Drive can sniff a more specific MIME type from uploaded bytes even
             // when the resumable session declares application/octet-stream. A
             // native Google type would mean conversion; an ordinary file MIME
@@ -2375,9 +2452,17 @@ impl GoogleDrive {
         match &request.intent {
             UploadIntent::Create { .. } => match self.file(id).await {
                 Ok(file) => {
-                    let node = self.receipt_from_file(request, id, file)?;
+                    // A generated ID can outlive a lost create response and
+                    // a later edit. Only the sealed bytes prove completion.
+                    Self::check_upload_checksum(&file, request)?;
+                    let node = self
+                        .receipt_from_file(request, id, file)
+                        .map_err(|_| UploadError::Conflict)?;
+                    if self.probe_sha256(&request.scope, &node, cancel).await? != request.sha256 {
+                        return Err(UploadError::Conflict);
+                    }
                     Ok(UploadStep::Complete(
-                        self.settle_written_node(&request.scope, node, cancel)
+                        self.settle_written_node(node, Some(request), cancel)
                             .await?,
                     ))
                 }
@@ -2421,7 +2506,7 @@ impl GoogleDrive {
                         && self.probe_sha256(&request.scope, &node, cancel).await? == request.sha256
                     {
                         return Ok(UploadStep::Complete(
-                            self.settle_written_node(&request.scope, node, cancel)
+                            self.settle_written_node(node, Some(request), cancel)
                                 .await?,
                         ));
                     }
@@ -2436,7 +2521,7 @@ impl GoogleDrive {
                     && self.probe_sha256(&request.scope, &node, cancel).await? == request.sha256
                 {
                     Ok(UploadStep::Complete(
-                        self.settle_written_node(&request.scope, node, cancel)
+                        self.settle_written_node(node, Some(request), cancel)
                             .await?,
                     ))
                 } else {
@@ -2568,6 +2653,7 @@ impl GoogleDrive {
                     &json!({"title": name}),
                     None,
                     Some(self.v2_etag(&current_file)?),
+                    Some(parent),
                 )
                 .await?;
             let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -2621,6 +2707,7 @@ impl GoogleDrive {
                     &json!({"labels":{"trashed":true}}),
                     None,
                     Some(self.v2_etag(&current_file)?),
+                    None,
                 )
                 .await?;
             let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -2707,6 +2794,7 @@ impl GoogleDrive {
                     &json!({"name": name}),
                     None,
                     before.etag.as_deref(),
+                    Some(parent),
                 )
                 .await?;
             let response_etag = strong_etag(&response);
@@ -2768,6 +2856,7 @@ impl GoogleDrive {
                     &json!({"trashed": true}),
                     None,
                     before.etag.as_deref(),
+                    None,
                 )
                 .await?;
             let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -3189,6 +3278,29 @@ impl MutationProvider for GoogleDrive {
 
 #[async_trait]
 impl UploadProvider for GoogleDrive {
+    fn begin_is_mutation_free_until_checkpoint(&self, request: &UploadRequest) -> bool {
+        self.check_upload(request).is_ok()
+    }
+
+    async fn begin_upload_tracking_create(
+        &self,
+        _operation: &str,
+        request: &UploadRequest,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<UploadStep> {
+        if !matches!(request.intent, UploadIntent::Create { .. }) {
+            return self.begin_upload(request, cancel).await;
+        }
+        // generateIds reserves an unused ID only. No file can be created
+        // until the worker persists Prepared and calls inspect_upload.
+        *dispatch = CreateDispatch::Checking;
+        match self.begin_upload(request, cancel).await {
+            Err(UploadError::Provider(reason)) => Err(UploadError::CreateNotSent(reason)),
+            other => other,
+        }
+    }
+
     async fn begin_upload(
         &self,
         request: &UploadRequest,
@@ -3276,6 +3388,12 @@ impl UploadProvider for GoogleDrive {
         }
         let end = offset + bytes.len() as u64;
         self.upload_call(cancel, Duration::from_secs(125), async {
+            // A long-running create may still be open when its parent moves.
+            if end == request.size
+                && let UploadIntent::Create { parent, .. } = &request.intent
+            {
+                self.check_destination_parent(parent).await?;
+            }
             let result = self
                 .session_request(
                     Method::PUT,
@@ -3296,9 +3414,9 @@ impl UploadProvider for GoogleDrive {
                 Ok(response) => Ok(UploadStep::Complete(
                     self.receipt(request, &id, response, cancel).await?,
                 )),
-                Err(UploadError::SessionGone) => {
-                    Ok(UploadStep::Prepared(self.prepared_checkpoint(request, id)?))
-                }
+                // Only inspection may transition back to Prepared. The worker
+                // retains this session checkpoint and verifies the same ID.
+                Err(UploadError::SessionGone) => Err(UploadError::Uncertain),
                 Err(error) => Err(error),
             }
         })
@@ -3324,12 +3442,15 @@ impl UploadProvider for GoogleDrive {
         cancel: &CancellationToken,
     ) -> Result<Reconciliation> {
         self.check_upload(request)?;
-        let Some(checkpoint) = checkpoint else {
-            // No mutation is permitted before a Prepared checkpoint is durable.
-            return Ok(Reconciliation::Uncommitted);
+        let id = match checkpoint {
+            Some(checkpoint) => self.load_upload(request, checkpoint)?.id().to_owned(),
+            None => match &request.intent {
+                // A lost checkpoint could have contained the only copy of a
+                // generated ID. A new ID would risk duplicating a committed file.
+                UploadIntent::Create { .. } => return Err(UploadError::Uncertain),
+                UploadIntent::Replace { item, .. } => item.clone(),
+            },
         };
-        let saved = self.load_upload(request, checkpoint)?;
-        let id = saved.id().to_owned();
         self.upload_call(cancel, Duration::from_secs(15 * 60), async {
             if let UploadIntent::Replace { expected_etag, .. } = &request.intent
                 && precondition_version(expected_etag).is_some()
@@ -3358,11 +3479,7 @@ impl UploadProvider for GoogleDrive {
                     node.name = raw_name;
                     node.etag = Some(version_precondition(&version));
                     if node.size == request.size {
-                        let digest = if node.size == 0 {
-                            Ok(hex::encode(Sha256::digest([])))
-                        } else {
-                            self.probe_sha256(&request.scope, &node, cancel).await
-                        };
+                        let digest = self.probe_sha256(&request.scope, &node, cancel).await;
                         match digest {
                             Ok(digest) if digest == request.sha256 => {
                                 return Ok(Reconciliation::Committed(node));
@@ -3388,11 +3505,8 @@ impl UploadProvider for GoogleDrive {
             let (file, etag) = match &request.intent {
                 UploadIntent::Create { .. } => match self.file(&id).await {
                     Ok(file) => (file, None),
-                    Err(ProviderError::NotFound)
-                        if matches!(saved, SavedUpload::Prepared { .. }) =>
-                    {
-                        return Ok(Reconciliation::Uncommitted);
-                    }
+                    // Preserve Prepared for the next inspection, which can
+                    // retry the same ID. Uncommitted would discard it.
                     Err(ProviderError::NotFound) => return Err(UploadError::Uncertain),
                     Err(error) => return Err(error.into()),
                 },
@@ -3412,29 +3526,9 @@ impl UploadProvider for GoogleDrive {
                 Ok(node) => node,
                 Err(_) => return Ok(Reconciliation::Conflict),
             };
-            if node.size != request.size {
-                return match &request.intent {
-                    UploadIntent::Replace { expected_etag, .. }
-                        if node.etag.as_deref() == Some(expected_etag) =>
-                    {
-                        Ok(Reconciliation::Uncommitted)
-                    }
-                    _ => Ok(Reconciliation::Conflict),
-                };
-            }
-            let mut digest = Sha256::new();
-            let mut offset = 0;
-            while offset < node.size {
-                let bytes = self
-                    .read_range(&request.scope, &node, offset, 4 * 1024 * 1024, cancel)
-                    .await?;
-                if bytes.is_empty() {
-                    return Err(UploadError::Uncertain);
-                }
-                offset += bytes.len() as u64;
-                digest.update(bytes);
-            }
-            if hex::encode(digest.finalize()) == request.sha256 {
+            if node.size == request.size
+                && self.probe_sha256(&request.scope, &node, cancel).await? == request.sha256
+            {
                 Ok(Reconciliation::Committed(node))
             } else {
                 match &request.intent {
@@ -3800,48 +3894,91 @@ mod tests {
         )
     }
 
+    mod reliability;
+
+    fn parent_read(id: &'static str) -> Exchange {
+        let path = match id {
+            "root-id" => "/drive/v3/files/root-id",
+            "shared-root" => "/drive/v3/files/shared-root",
+            "destination-id" => "/drive/v3/files/destination-id",
+            _ => panic!("unexpected fixture folder"),
+        };
+        let mut folder = json!({"id":id,"name":"Folder","mimeType":FOLDER_MIME,"version":"2"});
+        if id == "shared-root" {
+            folder["driveId"] = json!(id);
+        }
+        let mut read = Exchange::json("GET", path, 200, folder);
+        if id == "shared-root" {
+            read.query = vec![("supportsAllDrives", "true")];
+        }
+        read
+    }
+
+    fn session_for(provider: &GoogleDrive, request: &UploadRequest) -> SecretString {
+        let mut url = provider.upload_endpoint();
+        url.query_pairs_mut().append_pair("upload_id", "synthetic");
+        let UploadStep::Continue(progress) = provider
+            .session_checkpoint(request, "generated-id".into(), url.to_string(), 0)
+            .unwrap()
+        else {
+            panic!("expected a session")
+        };
+        progress.checkpoint
+    }
+
+    fn completed_session() -> Exchange {
+        let mut exchange = Exchange::json(
+            "PUT",
+            "/upload/drive/v3/files",
+            200,
+            named_file("generated-id", "report.txt", "6", 6),
+        );
+        exchange.authorized = false;
+        exchange.headers = vec!["content-range: bytes */6".into()];
+        exchange
+    }
+
     #[tokio::test]
     async fn a_created_receipt_waits_for_two_matching_provider_observations() {
-        let (mut provider, server) = fixture(|_| {
-            vec![
-                Exchange::json(
-                    "GET",
-                    "/drive/v3/files/generated-id",
-                    200,
-                    named_file("generated-id", "report.txt", "6", 6),
-                ),
-                Exchange::json(
-                    "GET",
-                    "/drive/v3/files/generated-id",
-                    200,
-                    named_file("generated-id", "report.txt", "6", 6),
-                ),
-            ]
-        })
-        .await;
-        provider.settle_write_receipts = true;
-        let initial = Node {
-            id: "generated-id".into(),
-            parent_id: Some("root-id".into()),
-            name: "report.txt".into(),
-            kind: NodeKind::File,
-            size: 6,
-            modified_unix: 0,
-            etag: Some("google-version:1".into()),
-            content_version: Some("google-revision:1".into()),
-            target: None,
-            package: false,
-        };
-        let settled = provider
-            .settle_written_node(&scope(), initial, &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(settled.etag.as_deref(), Some("google-version:6"));
-        assert_eq!(
-            settled.content_version.as_deref(),
-            Some("google-revision:revision-6")
-        );
-        server.await.unwrap();
+        let request = request(b"abcdef");
+        for contradictory in [false, true] {
+            let (mut provider, server) = fixture(|_| {
+                let mut file = named_file("generated-id", "report.txt", "6", 6);
+                file["version"] = json!("7");
+                let first =
+                    Exchange::json("GET", "/drive/v3/files/generated-id", 200, file.clone());
+                if contradictory {
+                    file["sha256Checksum"] = json!(hex::encode(Sha256::digest(b"edited")));
+                }
+                let second = Exchange::json("GET", "/drive/v3/files/generated-id", 200, file);
+                vec![completed_session(), first, second]
+            })
+            .await;
+            provider.settle_write_receipts = true;
+            let result = provider
+                .inspect_upload(
+                    &request,
+                    &session_for(&provider, &request),
+                    &CancellationToken::new(),
+                )
+                .await;
+            if contradictory {
+                assert!(
+                    matches!(result, Err(UploadError::Conflict)),
+                    "settled despite a contradictory checksum"
+                );
+            } else {
+                let UploadStep::Complete(settled) = result.unwrap() else {
+                    panic!("missing settled receipt")
+                };
+                assert_eq!(settled.etag.as_deref(), Some("google-version:7"));
+                assert_eq!(
+                    settled.content_version.as_deref(),
+                    Some("google-revision:revision-6")
+                );
+            }
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -3911,6 +4048,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mutation_free_begin_does_not_authorize_replacing_a_lost_create_checkpoint() {
+        let (provider, server) = fixture(|_| vec![]).await;
+        let create = request(b"data");
+        let replace = UploadRequest {
+            intent: UploadIntent::Replace {
+                item: "existing-id".into(),
+                expected_etag: "google-version:1".into(),
+            },
+            ..create.clone()
+        };
+        let mut invalid = create.clone();
+        invalid.scope.account = "other".into();
+        assert!(matches!(
+            provider
+                .reconcile_upload(&create, None, &CancellationToken::new())
+                .await,
+            Err(UploadError::Uncertain)
+        ));
+        assert_eq!(
+            [&create, &replace, &invalid]
+                .map(|r| provider.begin_is_mutation_free_until_checkpoint(r)),
+            [true, true, false]
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn generated_identity_is_persisted_before_session_and_used_for_exact_create() {
         let bytes = b"abcdef";
         let generated = "generated-id";
@@ -3944,7 +4108,14 @@ mod tests {
                 "content-type: application/octet-stream".into(),
             ];
             upload.body = Some(ExpectedBody::Bytes(bytes.to_vec()));
-            vec![generate, missing, start, upload]
+            vec![
+                generate,
+                missing,
+                parent_read("root-id"),
+                start,
+                parent_read("root-id"),
+                upload,
+            ]
         })
         .await;
         let request = request(bytes);
@@ -4016,7 +4187,7 @@ mod tests {
                 folder(generated),
             );
             inspect.response_headers = "ETag: \"folder-3\"\r\n".into();
-            vec![generate, create, inspect]
+            vec![generate, parent_read("root-id"), create, inspect]
         })
         .await;
         let cancel = CancellationToken::new();
@@ -4057,7 +4228,7 @@ mod tests {
                     "id":"generated-folder-id", "name":"Test", "parents":["shared-root"],
                     "mimeType": FOLDER_MIME
                 })));
-                vec![generate, create]
+                vec![generate, parent_read("shared-root"), create]
             }).await;
             let provider = provider
                 .for_collection(&cirrove_core::CollectionInfo {
@@ -4111,7 +4282,7 @@ mod tests {
                 200,
                 folder(generated),
             );
-            vec![generate, scan, create, inspect]
+            vec![generate, scan, parent_read("root-id"), create, inspect]
         })
         .await;
         let adapter = provider.validation_mutations();
@@ -4709,6 +4880,7 @@ mod tests {
                 v2_current,
                 v3_current,
                 destination,
+                parent_read("root-id"),
                 rename,
                 v3_lagging,
                 v3_renamed,
@@ -4812,7 +4984,14 @@ mod tests {
                 v3("renamed.txt", "10"),
             );
             renamed_v3.query = vec![("fields", files::FIELDS), ("supportsAllDrives", "true")];
-            vec![current, current_v3, destination, rename, renamed_v3]
+            vec![
+                current,
+                current_v3,
+                destination,
+                parent_read("shared-root"),
+                rename,
+                renamed_v3,
+            ]
         })
         .await;
         let provider = provider
@@ -4874,7 +5053,7 @@ mod tests {
             moved.headers = vec!["if-match: \"metadata-9\"".into()];
             moved.body = Some(ExpectedBody::Json(json!({"name":"moved.txt"})));
             moved.response_headers = "ETag: \"metadata-10\"\r\n".into();
-            vec![before, destination, moved]
+            vec![before, destination, parent_read("destination-id"), moved]
         })
         .await;
         let request = mutation_request("destination-id", "moved.txt", "\"metadata-9\"");
@@ -4925,7 +5104,7 @@ mod tests {
             moved.headers = vec!["if-match: \"folder-3\"".into()];
             moved.body = Some(ExpectedBody::Json(json!({"name":"moved-folder"})));
             moved.response_headers = "ETag: \"folder-4\"\r\n".into();
-            vec![before, destination, moved]
+            vec![before, destination, parent_read("destination-id"), moved]
         })
         .await;
         let request = folder_mutation_request("destination-id", "moved-folder", "\"folder-3\"");
@@ -5853,7 +6032,7 @@ mod tests {
             let mut create = Exchange::json("POST", "/drive/v3/files", 200, file(generated, 0));
             create.query = vec![("fields", files::FIELDS)];
             create.body = Some(ExpectedBody::Json(metadata(generated)));
-            vec![generate, missing, create]
+            vec![generate, missing, parent_read("root-id"), create]
         })
         .await;
         let request = request(b"");
@@ -6373,7 +6552,16 @@ mod tests {
             start2.response_headers = format!(
                 "Location: http://{address}/upload/drive/v3/files?upload_id=PRIVATE-TWO\r\n"
             );
-            vec![generate, missing1, start1, gone, missing2, start2]
+            vec![
+                generate,
+                missing1,
+                parent_read("root-id"),
+                start1,
+                gone,
+                missing2,
+                parent_read("root-id"),
+                start2,
+            ]
         })
         .await;
         let request = request(bytes);
@@ -6647,7 +6835,7 @@ mod tests {
             start.response_body.clear();
             start.response_headers =
                 "Location: https://evil.invalid/upload/drive/v3/files?private=session\r\n".into();
-            vec![generate, missing, start]
+            vec![generate, missing, parent_read("root-id"), start]
         })
         .await;
         let request = request(b"abcdef");

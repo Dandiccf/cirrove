@@ -164,6 +164,10 @@ pub(super) async fn fixture(steps: Vec<Step>) -> (DropboxProvider, Scope, JoinHa
                     assert_eq!(&args[key], value);
                 }
             }
+            if step.status == 0 {
+                // Drop the connection after checking the complete request.
+                continue;
+            }
             let reply = format!(
                 "HTTP/1.1 {} Synthetic\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
                 step.status,
@@ -329,6 +333,11 @@ async fn foreground_pages_are_bound_to_the_folder_and_scope() {
             "get_metadata",
             json!({"path":"/map"}),
             folder("Map", "/map"),
+        ),
+        rpc(
+            "get_metadata",
+            json!({"path":"id:folder/Überblick"}),
+            file("Überblick", "/map/überblick"),
         ),
     ])
     .await;
@@ -756,4 +765,107 @@ async fn unavailable_or_replaced_share_cannot_use_an_old_carrier_binding() {
         ));
     }
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_recycled_parent_path_is_not_evidence_of_membership() {
+    let mut other = file("Report", "/map/report");
+    other["id"] = json!("id:other");
+    let (provider, scope, task) = fixture(vec![
+        rpc(
+            "get_metadata",
+            json!({"path":"id:file"}),
+            file("Report", "/map/report"),
+        ),
+        rpc(
+            "get_metadata",
+            json!({"path":"/map"}),
+            folder("Map", "/map"),
+        ),
+        rpc("get_metadata", json!({"path":"id:folder/Report"}), other),
+    ])
+    .await;
+    assert!(
+        matches!(
+            provider
+                .node(&scope, "id:file", &CancellationToken::new())
+                .await,
+            Err(ProviderError::VersionChanged)
+        ),
+        "recycled path bound a file to the wrong parent"
+    );
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn empty_terminal_cursors_cannot_publish_a_snapshot() {
+    for token in ["", "  "] {
+        let (provider, scope, task) = fixture(vec![rpc(
+            "list_folder",
+            json!({"path":""}),
+            listing(token, false, vec![]),
+        )])
+        .await;
+        assert!(
+            matches!(
+                provider
+                    .changes(&scope, None, &CancellationToken::new())
+                    .await,
+                Err(ProviderError::Protocol(_))
+            ),
+            "invalid final cursor completed a snapshot"
+        );
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn continuation_cycles_are_bounded_in_walks_and_foreground_pages() {
+    for snapshot in [true, false] {
+        let (provider, scope, task) = fixture(vec![
+            rpc(
+                "list_folder",
+                json!({"path":""}),
+                listing("a", true, vec![]),
+            ),
+            rpc(
+                "list_folder/continue",
+                json!({"cursor":"a"}),
+                listing("b", true, vec![]),
+            ),
+            rpc(
+                "list_folder/continue",
+                json!({"cursor":"b"}),
+                listing("a", true, vec![]),
+            ),
+        ])
+        .await;
+        let cancel = CancellationToken::new();
+        let mut cursor = None;
+        for page in 0..3 {
+            let result = if snapshot {
+                provider
+                    .changes(&scope, cursor.as_ref(), &cancel)
+                    .await
+                    .map(|p| p.checkpoint.cursor().clone())
+            } else {
+                provider
+                    .children(&scope, ROOT_ID, cursor.as_ref(), &cancel)
+                    .await
+                    .map(|p| p.next.unwrap())
+            };
+            if page == 2 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ProviderError::Protocol(_) | ProviderError::CursorExpired)
+                    ),
+                    "accepted cyclic continuation"
+                );
+            } else {
+                cursor = Some(result.unwrap());
+            }
+        }
+        task.await.unwrap();
+    }
 }

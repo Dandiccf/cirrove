@@ -60,6 +60,39 @@ command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
 
+Install and receive updates from the signed APT repository (`noble`, `amd64`),
+verifying the archive master key fingerprint before trusting it:
+
+```bash
+EXPECTED_FPR="D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE"
+tmp_dir=$(mktemp -d)
+chmod 0700 "$tmp_dir"
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL https://dandiccf.github.io/cirrove-apt/cirrove-archive-keyring.gpg -o "$tmp_dir/keyring.gpg"
+else
+  wget -qO "$tmp_dir/keyring.gpg" https://dandiccf.github.io/cirrove-apt/cirrove-archive-keyring.gpg
+fi
+actual_fpr=$(gpg --homedir "$tmp_dir" --no-options --with-colons --show-keys "$tmp_dir/keyring.gpg" \
+  | awk -F: '$1 == "fpr" { print $10; exit }')
+test "$actual_fpr" = "$EXPECTED_FPR" || { echo "Keyring fingerprint mismatch: got $actual_fpr" >&2; rm -rf "$tmp_dir"; exit 1; }
+sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" /usr/share/keyrings/cirrove-archive-keyring.gpg
+rm -rf "$tmp_dir"
+
+sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://dandiccf.github.io/cirrove-apt
+Suites: noble
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/cirrove-archive-keyring.gpg
+EOF
+
+sudo apt update
+sudo apt install cirrove cirrove-desktop
+```
+
+Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
+
 ```bash
 sudo apt install ./cirrove_0.6.0-1_amd64.deb \
   ./cirrove-desktop_0.6.0-1_amd64.deb
@@ -67,7 +100,20 @@ sudo apt install ./cirrove_0.6.0-1_amd64.deb \
 
 ### Fedora
 
-The release RPMs are built on Fedora 42.
+On Fedora 43 and Fedora 44 (`x86_64`), enable the offline-built
+[Fedora COPR repository](https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/)
+(COPR signing key fingerprint `92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2`):
+
+```bash
+sudo dnf copr enable dandiccf/cirrove
+sudo dnf install cirrove cirrove-desktop
+```
+
+Add `cirrove-dolphin` if you want KDE Dolphin integration. Public COPR SRPMs
+omit bundled Google OAuth secrets, so choose **Use another Google OAuth app**
+for Google Drive on COPR builds or install the GitHub Release RPMs instead.
+
+The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
 sudo dnf install ./cirrove-0.6.0-1.fc42.x86_64.rpm \

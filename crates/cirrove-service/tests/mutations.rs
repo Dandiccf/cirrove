@@ -364,6 +364,16 @@ impl MutationProvider for Provider {
     async fn mutate(&self, r: &MutationRequest, c: &CancellationToken) -> Result<MutationReceipt> {
         self.unlocked();
         self.mutations.fetch_add(1, Ordering::SeqCst);
+        if self.mode == "unsent_throttled" {
+            return Err(MutationError::CreateNotSent(
+                cirrove_core::ProviderError::Throttled(Duration::from_secs(3)),
+            ));
+        }
+        if self.mode == "unsent_denied" {
+            return Err(MutationError::CreateNotSent(
+                cirrove_core::ProviderError::Permission,
+            ));
+        }
         if self.mode == "block" {
             self.entered.notify_one();
             c.cancelled().await;
@@ -1672,5 +1682,52 @@ async fn folder_create_cancelled_before_first_provider_poll_is_pending() {
     assert_eq!(
         j.lock().unwrap().mutation(id).unwrap().state,
         MutationState::Pending
+    );
+}
+
+#[tokio::test]
+async fn unsent_relocation_retries_throttling_and_cancellation_before_dispatch() {
+    for mode in ["unsent_throttled", "cancel_before_apply"] {
+        let temp = tempfile::tempdir().unwrap();
+        let j = Arc::new(Mutex::new(journal(&temp.path().join("journal"))));
+        let id = j.lock().unwrap().enqueue_mutation(request()).unwrap().id;
+        let p = provider(mode, &j);
+        let worker = MutationWorker::new(j.clone(), p.clone(), CancellationToken::new());
+        let result = worker.run_once().await.unwrap().unwrap();
+        assert_eq!(result.state, MutationState::Pending, "{mode}");
+        let record = j.lock().unwrap().mutation(id).unwrap();
+        assert_eq!(record.state, MutationState::Pending);
+        assert!(record.retry_at > 0 && record.attempt.is_none());
+        assert_eq!(p.checks.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn unsent_removal_denied_before_dispatch_fails_without_create_proof() {
+    let temp = tempfile::tempdir().unwrap();
+    let j = Arc::new(Mutex::new(journal(&temp.path().join("journal"))));
+    let id = j
+        .lock()
+        .unwrap()
+        .enqueue_mutation(MutationRequest {
+            scope: scope(),
+            intent: MutationIntent::RemoveFile { before: before() },
+        })
+        .unwrap()
+        .id;
+    let worker = MutationWorker::new(
+        j.clone(),
+        provider("unsent_denied", &j),
+        CancellationToken::new(),
+    );
+    let result = worker
+        .run_once()
+        .await
+        .expect("unsent removal must settle")
+        .unwrap();
+    assert_eq!(result.state, MutationState::Failed);
+    assert_eq!(
+        j.lock().unwrap().mutation(id).unwrap().state,
+        MutationState::Failed
     );
 }

@@ -670,3 +670,165 @@ async fn observed_package_source_opted_out_legacy_delta_and_reset_invalidate_pos
         engine.stop().await;
     }
 }
+
+#[tokio::test]
+async fn direct_cached_format_folder_access_revalidates_after_enclosing_google_package_delta() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))
+            .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let doc_version = Arc::new(AtomicUsize::new(1));
+    let server_version = doc_version.clone();
+    let server_origin = origin.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = Vec::new();
+            loop {
+                let mut chunk = [0u8; 2048];
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req = String::from_utf8(buf).unwrap();
+            let line = req.lines().next().unwrap();
+            let mut parts = line.split_ascii_whitespace();
+            let method = parts.next().unwrap();
+            let path = parts.next().unwrap();
+            let ver = server_version.load(Ordering::SeqCst);
+            let doc_json = serde_json::json!({
+                "id": "doc-1",
+                "name": "Spec",
+                "mimeType": "application/vnd.google-apps.document",
+                "parents": ["root-id"],
+                "version": ver.to_string(),
+                "modifiedTime": "2026-09-20T00:00:00Z",
+                "trashed": false,
+                "capabilities": {"canDownload": true}
+            });
+            let body = if method == "GET" && path.starts_with("/drive/v3/changes/startPageToken") {
+                serde_json::json!({"startPageToken": "tok-1"}).to_string()
+            } else if method == "GET" && path.starts_with("/drive/v3/files?") {
+                serde_json::json!({"files": [doc_json]}).to_string()
+            } else if method == "GET" && path.starts_with("/drive/v3/changes?") {
+                let changes = if ver > 1 {
+                    serde_json::json!([{"fileId": "doc-1", "removed": false, "file": doc_json}])
+                } else {
+                    serde_json::json!([])
+                };
+                serde_json::json!({
+                    "changes": changes,
+                    "newStartPageToken": format!("tok-{ver}")
+                })
+                .to_string()
+            } else if method == "GET" && path.starts_with("/drive/v3/files/doc-1?") {
+                doc_json.to_string()
+            } else if method == "POST" && path.starts_with("/drive/v3/files/doc-1/download?") {
+                serde_json::json!({
+                    "name": "operations/op-1",
+                    "done": true,
+                    "response": {
+                        "downloadUri": format!("{server_origin}/export/docx-v{ver}")
+                    }
+                })
+                .to_string()
+            } else if method == "GET" && path.starts_with("/export/docx-v") {
+                format!("exported-docx-payload-v{ver}")
+            } else {
+                panic!("unexpected Google request: {method} {path}");
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut account = fixture_account(root.path().join("mount"));
+    account.drive.id = "root-id".into();
+    account.root_id = "root-id".into();
+    let google = Arc::new(
+        cirrove_googledrive::GoogleDrive::synthetic_loopback(
+            account.id.clone(),
+            "root-id".into(),
+            &format!("{origin}/drive/v3/"),
+        )
+        .unwrap(),
+    );
+    let engine = Engine::new(account, google.clone(), root.path().join("state"))
+        .await
+        .unwrap();
+    let scope = engine.scope("root-id");
+    crate::refresh(
+        google.as_ref(),
+        &scope,
+        &engine.db,
+        false,
+        &engine.cancel,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let formats = engine.children(&scope, "doc-1").await.unwrap();
+    let docx_folder = formats.iter().find(|n| n.name == "DOCX").unwrap().clone();
+    let v1_export = engine
+        .child(&scope, &docx_folder.id, "Document.docx")
+        .await
+        .unwrap();
+    assert!(
+        v1_export
+            .content_version
+            .as_deref()
+            .unwrap()
+            .starts_with("google-export-docx:1:")
+    );
+
+    // Advance the source document in delta without revisiting "doc-1" first.
+    doc_version.store(2, Ordering::SeqCst);
+    crate::refresh(
+        google.as_ref(),
+        &scope,
+        &engine.db,
+        false,
+        &engine.cancel,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Direct access to the cached format folder must recheck the enclosing
+    // package and materialize the v2 export rather than serving stale v1.
+    let v2_export = engine
+        .child(&scope, &docx_folder.id, "Document.docx")
+        .await
+        .unwrap();
+    assert!(
+        v2_export
+            .content_version
+            .as_deref()
+            .unwrap()
+            .starts_with("google-export-docx:2:"),
+        "direct format-folder lookup served stale v1 export: {:?}",
+        v2_export.content_version
+    );
+    let bytes = engine
+        .cache
+        .read(google.as_ref(), &scope, &v2_export, 0, 64, &engine.cancel)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"exported-docx-payload-v2");
+    engine.stop().await;
+    server.abort();
+}

@@ -4,9 +4,13 @@ use cirrove_core::mutation::{
     DeletionSupport, MutationError, MutationIntent, MutationProvider, MutationReceipt,
     MutationReconciliation, MutationRequest, Result,
 };
-use cirrove_core::{CancellationToken, Node, NodeKind, Priority, ProviderError, ReadProvider};
+use cirrove_core::{
+    CancellationToken, Node, NodeKind, Priority, ProviderError, ReadProvider, Scope,
+    upload::CreateDispatch,
+};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use roxmltree::{Document, Node as XmlNode};
+use std::time::Duration;
 
 const DAV: &str = "DAV:";
 const OC: &str = "http://owncloud.org/ns";
@@ -15,6 +19,20 @@ const MAX_TRASH_RESPONSE: usize = 8 * 1024 * 1024;
 const FOLDER_RELOCATION: &str = "Nextcloud WebDAV cannot check a folder ETag when moving it";
 const FOLDER_REMOVAL: &str = "Nextcloud WebDAV cannot delete a folder only if it is still empty";
 const TRASH_REQUIRED: &str = "Nextcloud Deleted files is required to remove a file";
+
+// One serial account worker. Only the matching request consumes this
+// short-lived read-only observation. No DAV path is a prepared item ID.
+pub(super) struct Prepared {
+    operation: String,
+    request: MutationRequest,
+    checked: tokio::time::Instant,
+    action: Action,
+}
+
+enum Action {
+    Move { source: Entry, path: Vec<String> },
+    Remove { source: Entry, trash: Url },
+}
 
 fn preflight(error: ProviderError) -> MutationError {
     match error {
@@ -47,6 +65,54 @@ fn same_version(before: &Node, observed: &Node) -> bool {
 
 fn valid_parent(parent: &str) -> bool {
     parent == ROOT_ID || valid_id(parent)
+}
+
+/// Check an occupied rename before journaling the replacement PUT and cleanup.
+/// Pass the account's Nextcloud mutation provider and journal-resolved remote
+/// nodes. Omit the source only for a purely local temporary. Ordinary in-place
+/// saves do not call this helper and can still target writable shared files.
+pub async fn validate_replacement(
+    provider: &dyn MutationProvider,
+    scope: &Scope,
+    source: Option<&Node>,
+    destination: &Node,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    if scope.provider != super::PROVIDER_ID {
+        return Err(MutationError::Invalid);
+    }
+    if let Some(before) = source {
+        provider
+            .prepare_mutation(
+                &MutationRequest {
+                    scope: scope.clone(),
+                    intent: MutationIntent::RemoveFile {
+                        before: before.clone(),
+                    },
+                },
+                cancel,
+            )
+            .await?;
+    }
+    // A move to the same location checks the occupied file's own storage
+    // class, including a share mounted directly under a personal parent.
+    provider
+        .prepare_mutation(
+            &MutationRequest {
+                scope: scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: destination.clone(),
+                    parent: destination
+                        .parent_id
+                        .clone()
+                        .ok_or(MutationError::Invalid)?,
+                    name: destination.name.clone(),
+                },
+            },
+            cancel,
+        )
+        .await?;
+    Ok(())
 }
 
 impl NextcloudProvider {
@@ -100,8 +166,20 @@ impl NextcloudProvider {
         &self,
         request: RequestBuilder,
         success: StatusCode,
+        dispatch: &mut CreateDispatch,
     ) -> Result<Response> {
-        let response = self.write_request(request).await?;
+        let response = self
+            .send_tracking_create(request, dispatch)
+            .await
+            .map_err(|error| match error {
+                ProviderError::Unavailable | ProviderError::Throttled(_)
+                    if *dispatch == CreateDispatch::Unknown
+                        && success != StatusCode::MULTI_STATUS =>
+                {
+                    MutationError::Uncertain
+                }
+                other => other.into(),
+            })?;
         match response.status() {
             status if status == success => Ok(response),
             StatusCode::NOT_FOUND
@@ -209,7 +287,12 @@ impl NextcloudProvider {
         Ok(observed)
     }
 
-    async fn mkdir(&self, parent: &str, name: &str) -> Result<MutationReceipt> {
+    async fn mkdir(
+        &self,
+        parent: &str,
+        name: &str,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
         let path = self.namespace_target(parent, name, false).await?;
         let target = self.file_url(&path, false)?;
         let response = self
@@ -218,15 +301,21 @@ impl NextcloudProvider {
                     .request(method(b"MKCOL")?, target)
                     .header(header::IF_NONE_MATCH, "*"),
                 StatusCode::CREATED,
+                dispatch,
             )
             .await?;
         let entry = self.receipt_target(&path, parent, true, response).await?;
         Ok(MutationReceipt::Upsert(entry.into_node(parent.into())?))
     }
 
-    async fn relocate(&self, before: &Node, parent: &str, name: &str) -> Result<MutationReceipt> {
-        let source = self.mutation_source(before).await?;
-        let path = self.namespace_target(parent, name, true).await?;
+    async fn relocate(
+        &self,
+        before: &Node,
+        parent: &str,
+        source: Entry,
+        path: Vec<String>,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
         if source.path == path {
             return Ok(MutationReceipt::Upsert(before.clone()));
         }
@@ -239,6 +328,7 @@ impl NextcloudProvider {
                     .header("Destination", self.file_url(&path, false)?.as_str())
                     .header("Overwrite", "F"),
                 StatusCode::CREATED,
+                dispatch,
             )
             .await?;
         let observed = self.receipt_target(&path, parent, false, response).await?;
@@ -251,26 +341,51 @@ impl NextcloudProvider {
         Ok(MutationReceipt::Upsert(node))
     }
 
-    async fn remove_file(&self, before: &Node) -> Result<MutationReceipt> {
-        let trash = self.instance.endpoint(&[
-            "remote.php",
-            "dav",
-            "trashbin",
-            &self.user_id,
-            "trash",
-            "",
-        ])?;
-        self.trash_proof(&trash, None)
-            .await
-            .map_err(|error| match error {
-                MutationError::Conflict
-                | MutationError::Invalid
-                | MutationError::Provider(ProviderError::Permission) => {
-                    MutationError::Unsupported(TRASH_REQUIRED)
-                }
-                error => error,
-            })?;
-        let source = self.mutation_source(before).await?;
+    async fn prepare_action(&self, intent: &MutationIntent) -> Result<Action> {
+        match intent {
+            MutationIntent::Relocate {
+                before,
+                parent,
+                name,
+            } => Ok(Action::Move {
+                source: self.mutation_source(before).await?,
+                path: self.namespace_target(parent, name, true).await?,
+            }),
+            MutationIntent::RemoveFile { before } => {
+                let trash = self.instance.endpoint(&[
+                    "remote.php",
+                    "dav",
+                    "trashbin",
+                    &self.user_id,
+                    "trash",
+                    "",
+                ])?;
+                self.trash_proof(&trash, None)
+                    .await
+                    .map_err(|error| match error {
+                        MutationError::Conflict
+                        | MutationError::Invalid
+                        | MutationError::Provider(ProviderError::Permission) => {
+                            MutationError::Unsupported(TRASH_REQUIRED)
+                        }
+                        error => error,
+                    })?;
+                Ok(Action::Remove {
+                    source: self.mutation_source(before).await?,
+                    trash,
+                })
+            }
+            _ => Err(MutationError::Invalid),
+        }
+    }
+
+    async fn remove_file(
+        &self,
+        before: &Node,
+        source: Entry,
+        trash: Url,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
         let etag = before.etag.as_deref().ok_or(MutationError::Invalid)?;
         self.namespace_request(
             self.client
@@ -278,6 +393,7 @@ impl NextcloudProvider {
                 .header(header::IF_MATCH, etag)
                 .header("X-NC-Skip-Trashbin", "false"),
             StatusCode::NO_CONTENT,
+            dispatch,
         )
         .await?;
         // A backend can bypass Trash even when the user's Trash endpoint is
@@ -297,7 +413,11 @@ impl NextcloudProvider {
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(r#"<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:prop><d:resourcetype/><oc:fileid/><oc:size/><nc:trashbin-original-location/></d:prop></d:propfind>"#);
         let response = self
-            .namespace_request(request, StatusCode::MULTI_STATUS)
+            .namespace_request(
+                request,
+                StatusCode::MULTI_STATUS,
+                &mut CreateDispatch::Unknown,
+            )
             .await?;
         let body = super::transport::bounded_body(response, MAX_TRASH_RESPONSE).await?;
         let body = std::str::from_utf8(&body).map_err(|_| MutationError::Uncertain)?;
@@ -382,27 +502,117 @@ impl MutationProvider for NextcloudProvider {
         false
     }
 
+    // Read-only admission through the service's dyn MutationProvider.
+    // The worker independently repeats the full preflight at dispatch time.
+    async fn prepare_mutation(
+        &self,
+        request: &MutationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        self.check_mutation(request)?;
+        if let Some(before) = request.intent.before() {
+            let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+            tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+                result = self.mutation_source(before) => result?,
+            };
+        }
+        Ok(None)
+    }
+
+    async fn prepare_mutation_for_operation(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        self.check_mutation(request)?;
+        if request.intent.before().is_some() {
+            // MOVE and DELETE preflight runs in the worker's retryable preparation
+            // phase; unsent failures before dispatch also report CreateNotSent.
+            let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+            let action = tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+                result = self.prepare_action(&request.intent) => result?,
+            };
+            *self.prepared.lock().await = Some(Prepared {
+                operation: operation.into(),
+                request: request.clone(),
+                checked: tokio::time::Instant::now(),
+                action,
+            });
+        }
+        Ok(None)
+    }
+
     async fn mutate(
         &self,
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt> {
+        self.mutate_tracking_create("", request, None, cancel, &mut CreateDispatch::Unknown)
+            .await
+    }
+
+    async fn mutate_tracking_create(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<MutationReceipt> {
+        *dispatch = CreateDispatch::Unknown;
+        if prepared_item.is_some() {
+            return Err(MutationError::Invalid);
+        }
         self.check_mutation(request)?;
-        tokio::select! { biased;
+        *dispatch = CreateDispatch::Checking;
+        let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(MutationError::Uncertain),
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
-                let receipt = match &request.intent {
-                    MutationIntent::CreateFolder { parent, name } => self.mkdir(parent, name).await?,
-                    MutationIntent::Relocate { before, parent, name } => self.relocate(before, parent, name).await?,
-                    MutationIntent::RemoveFile { before } => self.remove_file(before).await?,
-                    _ => return Err(MutationError::Invalid),
+                let receipt = if let MutationIntent::CreateFolder { parent, name } = &request.intent {
+                    self.mkdir(parent, name, dispatch).await?
+                } else {
+                    let prepared = self.prepared.lock().await.take_if(|p|
+                        !operation.is_empty() && p.operation == operation && p.request == *request);
+                    let action = match prepared {
+                        Some(p) if p.checked.elapsed() < Duration::from_secs(5) => p.action,
+                        _ => self.prepare_action(&request.intent).await?,
+                    };
+                    match (&request.intent, action) {
+                        (MutationIntent::Relocate { before, parent, .. }, Action::Move { source, path }) =>
+                            self.relocate(before, parent, source, path, dispatch).await?,
+                        (MutationIntent::RemoveFile { before }, Action::Remove { source, trash }) =>
+                            self.remove_file(before, source, trash, dispatch).await?,
+                        _ => return Err(MutationError::Invalid),
+                    }
                 };
                 if !request.accepts(&receipt) {
                     return Err(MutationError::Uncertain);
                 }
                 Ok(receipt)
             } => result,
+        };
+        match result {
+            Err(MutationError::Uncertain) if *dispatch == CreateDispatch::Checking => {
+                Err(MutationError::CreateNotSent(ProviderError::Cancelled))
+            }
+            Err(MutationError::Provider(
+                reason @ (ProviderError::Throttled(_)
+                | ProviderError::Unavailable
+                | ProviderError::Cancelled),
+            )) if *dispatch == CreateDispatch::Checking => {
+                Err(MutationError::CreateNotSent(reason))
+            }
+            Err(MutationError::Provider(reason))
+                if *dispatch == CreateDispatch::Checking
+                    && matches!(request.intent, MutationIntent::CreateFolder { .. }) =>
+            {
+                Err(MutationError::CreateNotSent(reason))
+            }
+            other => other,
         }
     }
 

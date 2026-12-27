@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::tests::{file, fixture, folder, rpc};
+use crate::tests::{file, fixture, folder, rpc, rpc_status};
+use cirrove_core::{NameProblem, ReadProvider, upload::CreateDispatch};
 use serde_json::{Value, from_value};
 
 const INITIAL_REV: &str = "0102030405060708";
@@ -25,62 +26,375 @@ fn node(value: Value, parent: &str) -> Node {
 }
 
 #[tokio::test]
-async fn mkdir_verifies_the_parent_of_the_returned_identity() {
-    let parent = folder("Projects", "/projects");
-    let returned = json!({
-        ".tag":"folder", "id":"id:new", "name":"New", "path_lower":"/projects/new"
-    });
-    let created_metadata = json!({
-        "id":"id:new", "name":"New", "path_lower":"/projects/new"
-    });
-    for (visible_child, valid) in [
-        (returned.clone(), true),
-        (
-            json!({
-                ".tag":"folder", "id":"id:other", "name":"New", "path_lower":"/renamed/new"
-            }),
-            false,
+async fn mkdir_is_root_only_and_checks_the_returned_location() {
+    let (provider, scope, task) = fixture(vec![rpc(
+        "create_folder_v2",
+        json!({"path":"/New","autorename":false}),
+        json!({"metadata":{"id":"id:new","name":"New","path_lower":"/new"}}),
+    )])
+    .await;
+    let cancel = CancellationToken::new();
+    let mkdir = |parent: &str| MutationRequest {
+        scope: scope.clone(),
+        intent: MutationIntent::CreateFolder {
+            parent: parent.into(),
+            name: "New".into(),
+        },
+    };
+    assert!(
+        matches!(
+            provider
+                .prepare_mutation(&mkdir("id:folder"), &cancel)
+                .await,
+            Err(MutationError::Unsupported(_))
         ),
-    ] {
-        let (provider, scope, task) = fixture(vec![
-            rpc("get_metadata", json!({"path":"id:folder"}), parent.clone()),
-            rpc(
-                "create_folder_v2",
-                json!({"path":"/projects/New", "autorename":false}),
-                json!({"metadata": created_metadata}),
+        "nested mkdir must fail during preparation"
+    );
+    assert!(matches!(
+        provider.mutate(&mkdir("id:folder"), &cancel).await,
+        Err(MutationError::Unsupported(_))
+    ));
+    assert!(matches!(provider.mutate(&mkdir(ROOT_ID), &cancel).await,
+        Ok(MutationReceipt::Upsert(created)) if created.id == "id:new" && created.parent_id.as_deref() == Some(ROOT_ID)));
+    assert!(matches!(
+        provider.reconcile_mutation(&mkdir(ROOT_ID), &cancel).await,
+        Ok(MutationReconciliation::Indeterminate)
+    ));
+    task.await.unwrap();
+}
+
+fn rename(scope: cirrove_core::Scope, name: &str) -> MutationRequest {
+    MutationRequest {
+        scope,
+        intent: MutationIntent::Relocate {
+            before: node(file("Old.txt", "/old.txt"), ROOT_ID),
+            parent: ROOT_ID.into(),
+            name: name.into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn names_and_case_only_renames_are_rejected_before_dispatch() {
+    let (provider, scope, task) = fixture(vec![]).await;
+    for invalid in ["", ".", "..", "a/b", "bad\nname", "tail ", "a\u{7f}"] {
+        assert!(
+            matches!(
+                provider.name_problem(invalid),
+                Some(NameProblem::Invalid(_))
             ),
+            "invalid name passed admission"
+        );
+    }
+    assert!(provider.name_problem("Müsli.txt").is_none());
+    let request = rename(scope, "OLD.txt");
+    let cancel = CancellationToken::new();
+    assert!(matches!(
+        provider.prepare_mutation(&request, &cancel).await,
+        Err(MutationError::Unsupported(_))
+    ));
+    assert!(matches!(
+        provider.mutate(&request, &cancel).await,
+        Err(MutationError::Unsupported(_))
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn transient_source_checks_defer_in_preparation_before_move_or_delete() {
+    for status in [503, 429] {
+        let (provider, scope, task) = fixture(vec![rpc_status(
+            "get_metadata",
+            json!({"path":"id:file"}),
+            status,
+            Value::Null,
+        )])
+        .await;
+        let mut request = rename(scope, "New.txt");
+        if status == 429 {
+            request.intent = MutationIntent::RemoveFile {
+                before: request.intent.before().unwrap().clone(),
+            };
+        }
+        let result = provider
+            .prepare_mutation_for_operation("op", &request, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                (status, result),
+                (
+                    503,
+                    Err(MutationError::Provider(ProviderError::Unavailable))
+                ) | (
+                    429,
+                    Err(MutationError::Provider(ProviderError::Throttled(_)))
+                )
+            ),
+            "read-only lookup must defer before dispatch"
+        );
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn expired_move_and_delete_preflights_report_transient_failures_as_unsent() {
+    for (endpoint, status) in [("delete_v2", 429), ("move_v2", 503)] {
+        let (provider, scope, task) = fixture(vec![
             rpc(
                 "get_metadata",
-                json!({"path":"id:folder/New"}),
-                visible_child,
+                json!({"path":"id:file"}),
+                file("Old.txt", "/old.txt"),
+            ),
+            rpc_status(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                status,
+                Value::Null,
             ),
         ])
         .await;
-        let request = MutationRequest {
-            scope,
-            intent: MutationIntent::CreateFolder {
-                parent: "id:folder".into(),
-                name: "New".into(),
-            },
+        let request = file_mutation(scope, endpoint);
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        provider.prepared.lock().await.as_mut().unwrap().checked -= Duration::from_secs(6);
+        let mut dispatch = CreateDispatch::Unknown;
+        let error = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        task.await.unwrap();
+        assert!(
+            matches!(
+                (status, &error),
+                (
+                    503,
+                    MutationError::CreateNotSent(ProviderError::Unavailable)
+                ) | (
+                    429,
+                    MutationError::CreateNotSent(ProviderError::Throttled(_))
+                )
+            ),
+            "{endpoint} preflight returned {error:?}"
+        );
+        assert!(dispatch == CreateDispatch::Checking);
+    }
+}
+
+fn file_mutation(scope: cirrove_core::Scope, endpoint: &str) -> MutationRequest {
+    let mut request = rename(scope, "New.txt");
+    if endpoint == "delete_v2" {
+        request.intent = MutationIntent::RemoveFile {
+            before: request.intent.before().unwrap().clone(),
         };
-        let result = provider.mutate(&request, &CancellationToken::new()).await;
-        if valid {
-            let MutationReceipt::Upsert(created) = result.unwrap() else {
-                panic!("expected a created folder");
-            };
-            assert_eq!(created.id, "id:new");
-            assert_eq!(created.parent_id.as_deref(), Some("id:folder"));
-        } else {
-            assert!(matches!(result, Err(MutationError::Uncertain)));
+    }
+    request
+}
+
+#[tokio::test]
+async fn move_and_delete_distinguish_cooldown_from_a_lost_response() {
+    for (endpoint, args) in [
+        (
+            "delete_v2",
+            json!({"path":"id:file", "parent_rev":INITIAL_REV}),
+        ),
+        (
+            "move_v2",
+            json!({"from_path":"id:file","to_path":"/New.txt"}),
+        ),
+    ] {
+        let source = || {
+            rpc(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                file("Old.txt", "/old.txt"),
+            )
+        };
+        let (provider, scope, task) = fixture(vec![
+            source(),
+            source(),
+            rpc_status(endpoint, args, 0, Value::Null),
+        ])
+        .await;
+        let request = file_mutation(scope, endpoint);
+        let cancel = CancellationToken::new();
+        let mut dispatch = CreateDispatch::Unknown;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        *provider.cooldown.lock().await =
+            Some(tokio::time::Instant::now() + Duration::from_secs(30));
+        let blocked = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        let checking = dispatch == CreateDispatch::Checking;
+        *provider.cooldown.lock().await = None;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        let lost = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        task.await.unwrap();
+        assert!(matches!(lost, MutationError::Uncertain));
+        assert!(dispatch == CreateDispatch::Unknown);
+        assert!(
+            matches!(
+                blocked,
+                MutationError::CreateNotSent(ProviderError::Throttled(_))
+            ),
+            "{endpoint} cooldown returned {blocked:?}"
+        );
+        assert!(checking);
+    }
+}
+
+#[tokio::test]
+async fn move_preserves_token_failure_and_cancellation_reasons_before_dispatch() {
+    struct Denied(ProviderError);
+    #[async_trait]
+    impl cirrove_core::TokenSource for Denied {
+        async fn access_token(&self) -> std::result::Result<secrecy::SecretString, ProviderError> {
+            Err(self.0.clone())
         }
+    }
+
+    for reason in [ProviderError::Permission, ProviderError::Unavailable] {
+        let (mut provider, scope, task) = fixture(vec![rpc(
+            "get_metadata",
+            json!({"path":"id:file"}),
+            file("Old.txt", "/old.txt"),
+        )])
+        .await;
+        let request = rename(scope, "New.txt");
+        let cancel = CancellationToken::new();
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        task.await.unwrap();
+        provider.tokens = std::sync::Arc::new(Denied(reason.clone()));
+        let mut dispatch = CreateDispatch::Unknown;
+        let error = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(
+                (reason, &error),
+                (
+                    ProviderError::Permission,
+                    MutationError::Provider(ProviderError::Permission)
+                ) | (
+                    ProviderError::Unavailable,
+                    MutationError::CreateNotSent(ProviderError::Unavailable)
+                )
+            ),
+            "move token failure returned {error:?}"
+        );
+    }
+    let (provider, scope, task) = fixture(vec![]).await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        provider.mutate(&rename(scope, "New.txt"), &cancel).await,
+        Err(MutationError::CreateNotSent(ProviderError::Cancelled))
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn relocation_internal_error_and_lost_post_require_verification() {
+    for status in [409, 503] {
+        let (provider, scope, task) = fixture(vec![
+            rpc(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                file("Old.txt", "/old.txt"),
+            ),
+            rpc_status(
+                "move_v2",
+                json!({"from_path":"id:file","to_path":"/New.txt"}),
+                status,
+                json!({"error":{".tag":"internal_error"}}),
+            ),
+            rpc(
+                "get_metadata",
+                json!({"path":"id:file"}),
+                file("New.txt", "/new.txt"),
+            ),
+        ])
+        .await;
+        let request = rename(scope, "New.txt");
+        let cancel = CancellationToken::new();
+        let mut dispatch = CreateDispatch::Unknown;
+        provider
+            .prepare_mutation_for_operation("op", &request, &cancel)
+            .await
+            .unwrap();
+        let result = provider
+            .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+            .await;
+        assert!(
+            matches!(result, Err(MutationError::Uncertain)),
+            "a move may already have completed"
+        );
+        assert!(dispatch == CreateDispatch::Unknown);
         assert!(matches!(
-            provider
-                .reconcile_mutation(&request, &CancellationToken::new())
-                .await,
-            Ok(MutationReconciliation::Indeterminate)
+            provider.reconcile_mutation(&request, &cancel).await,
+            Ok(MutationReconciliation::Applied(_))
         ));
         task.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn mkdir_distinguishes_cooldown_from_a_lost_post() {
+    let (provider, scope, task) = fixture(vec![rpc_status(
+        "create_folder_v2",
+        json!({"path":"/New"}),
+        503,
+        Value::Null,
+    )])
+    .await;
+    let request = MutationRequest {
+        scope,
+        intent: MutationIntent::CreateFolder {
+            parent: ROOT_ID.into(),
+            name: "New".into(),
+        },
+    };
+    let cancel = CancellationToken::new();
+    let mut dispatch = CreateDispatch::Unknown;
+    *provider.cooldown.lock().await = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+    let result = provider
+        .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(MutationError::CreateNotSent(ProviderError::Throttled(_)))
+        ),
+        "cooldown must leave mkdir unsent"
+    );
+    assert!(dispatch == CreateDispatch::Checking);
+    *provider.cooldown.lock().await = None;
+    let result = provider
+        .mutate_tracking_create("op", &request, None, &cancel, &mut dispatch)
+        .await;
+    assert!(matches!(result, Err(MutationError::Uncertain)));
+    assert!(dispatch == CreateDispatch::Unknown);
+    task.await.unwrap();
 }
 
 #[tokio::test]
@@ -108,6 +422,7 @@ async fn move_uses_stable_ids_and_validates_actual_revision_content() {
                 json!({"path":"/projects"}),
                 folder("Projects", "/projects"),
             ),
+            rpc("get_metadata", json!({"path":"id:folder/New.txt"}), moved),
         ])
         .await;
         let request = MutationRequest {
@@ -164,22 +479,27 @@ async fn stale_shared_ids_cannot_be_used_as_write_sources_or_parents() {
     let mut shared_file = revision_file("old.txt", "/projects/old.txt", INITIAL_REV, ORIGINAL_HASH);
     shared_file["sharing_info"] = json!({"parent_shared_folder_id":"63", "read_only":false});
     let (provider, scope, task) = fixture(vec![
-        rpc(
-            "get_metadata",
-            json!({"path":"id:folder"}),
-            shared_parent.clone(),
-        ),
         rpc("get_metadata", json!({"path":"id:file"}), original.clone()),
         rpc("get_metadata", json!({"path":"id:folder"}), shared_parent),
         rpc("get_metadata", json!({"path":"id:file"}), shared_file),
     ])
     .await;
-    let stale = node(original, ROOT_ID);
-    for intent in [
-        MutationIntent::CreateFolder {
+    let nested = MutationRequest {
+        scope: scope.clone(),
+        intent: MutationIntent::CreateFolder {
             parent: "id:folder".into(),
             name: "New".into(),
         },
+    };
+    assert!(
+        matches!(
+            provider.mutate(&nested, &CancellationToken::new()).await,
+            Err(MutationError::Unsupported(_))
+        ),
+        "no nested creation, even under a stale shared ID"
+    );
+    let stale = node(original, ROOT_ID);
+    for intent in [
         MutationIntent::Relocate {
             before: stale.clone(),
             parent: "id:folder".into(),

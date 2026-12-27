@@ -92,6 +92,16 @@ pub struct ICloudSealedSignIn {
     pub credential_id: String,
 }
 
+// Only original verification before staging has a definitive unsent outcome.
+// Post-dispatch observation and reconciliation keep their existing error policy.
+fn original_verification_error(error: anyhow::Error) -> UploadError {
+    if error.is::<crate::RevisionMismatch>() {
+        UploadError::Conflict
+    } else {
+        crate::file_create::map_session_error(error)
+    }
+}
+
 impl ICloudFileReplace {
     #[cfg(feature = "write-probe")]
     pub fn with_discarded_stage_registration_response(mut self) -> Self {
@@ -655,7 +665,7 @@ impl ICloudFileReplace {
                 self.original.size,
             )
             .await
-            .map_err(crate::file_create::map_session_error)?;
+            .map_err(original_verification_error)?;
         if self
             .original_sha256
             .as_deref()

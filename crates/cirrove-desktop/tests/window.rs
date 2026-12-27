@@ -6212,7 +6212,10 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
     pump_until("historical completion wording", || {
         displays_text(
             window.upcast_ref(),
-            "Upload completion recorded. Check to confirm current availability.",
+            "#2 · Upload completion recorded. Check to confirm current availability.",
+        ) && displays_text(
+            window.upcast_ref(),
+            "#3 · This import remains saved. Checking observes its progress without submitting another copy.",
         )
     });
     {
@@ -6384,7 +6387,7 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         window.visible_dialog().is_some_and(|d| {
             displays_text(
                 d.upcast_ref(),
-                "Upload completion recorded. Check to confirm current availability.",
+                "#2 · Upload completion recorded. Check to confirm current availability.",
             ) && button(d.upcast_ref(), "Check saved import").is_some()
                 && button(d.upcast_ref(), "Close").is_some()
         })
@@ -6417,7 +6420,7 @@ fn saved_native_imports_are_paged_account_bound_and_observer_only() {
         window.visible_dialog().is_some_and(|d| {
             displays_text(
                 d.upcast_ref(),
-                "Upload completion recorded. Check to confirm current availability.",
+                "#2 · Upload completion recorded. Check to confirm current availability.",
             ) && button(d.upcast_ref(), "Check saved import").is_some()
         })
     });
@@ -6490,6 +6493,7 @@ fn post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_ope
         mount_users: vec!["nvim".into()],
         active_uploads: 0,
         active_jobs: 0,
+        ..Default::default()
     }));
     let restart_calls = Arc::new(AtomicUsize::new(0));
 

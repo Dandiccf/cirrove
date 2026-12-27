@@ -19,8 +19,22 @@ use std::{
 };
 use tokio::sync::RwLock;
 
+/// An uncapped observation of the running account, separate from history.
+/// Absent if the daemon could not inspect any part of the mount.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MountActivity {
+    pub pending_uploads: u64,
+    pub pending_mutations: u64,
+    pub dirty_working_files: u64,
+    pub open_file_handles: u64,
+    pub verifying: u64,
+    pub active_jobs: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AccountStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<MountActivity>,
     /// Observed mount with an active writer. Never authorizes a particular item.
     /// Older daemons omit this and clients still need the per-file checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,27 +198,37 @@ impl ProviderSelection {
         state: &Path,
         writes: Option<WriteFactory>,
     ) -> Result<(Arc<dyn ReadProvider>, Option<WriteFactory>)> {
-        // The configured OneDrive adapter implements both halves. A second
-        // instance would have an independent throttle, budget and token broker.
-        // Retain only the adapter across remounts, never the old write context.
+        // A single adapter shares token refresh and rate limits across both
+        // interfaces. iCloud alone requires a journal-bound writer.
         if matches!(self, Self::ConfiguredOwned)
-            && matches!(
-                account.registration,
-                cirrove_auth::AppRegistration::Microsoft { .. }
-            )
+            && !matches!(account.registration, cirrove_auth::AppRegistration::ICloud)
             && account.access == cirrove_auth::AccessMode::ReadWrite
             && writes.is_some()
         {
-            let graph = crate::accounts::onedrive_provider(account)?;
-            let writer = graph.clone();
+            let (read, writer) = crate::accounts::writable_adapters(account)?;
             let factory: WriteFactory = Arc::new(move |_, _| Ok(writer.clone()));
-            return Ok((graph, Some(factory)));
+            return Ok((read, Some(factory)));
         }
         let read = match self {
             Self::ConfiguredOwned => crate::accounts::provider_with_state(account, state)?,
             Self::Injected(factory) => factory(account)?,
         };
         Ok((read, writes))
+    }
+
+    async fn prepare_mount_write(
+        &self,
+        engine: &Engine,
+        state: &Path,
+        writes: Option<&WriteFactory>,
+    ) -> Result<Option<(Arc<dyn WriteProvider>, WriteContext)>> {
+        if matches!(self, Self::ConfiguredOwned)
+            && writes.is_some()
+            && engine.account.access == cirrove_auth::AccessMode::ReadWrite
+        {
+            crate::accounts::check_write_grant(&engine.account).await?;
+        }
+        prepare_write(engine, state, writes).await
     }
 
     fn owns_icloud_session(
@@ -297,9 +321,59 @@ struct NativeReplaceCaptureFixture {
     semantic: cirrove_core::upload::PackageSemanticIdentity,
     calls: std::sync::atomic::AtomicUsize,
 }
+#[cfg(test)]
+type UnquiescePause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[derive(Default)]
+struct RestartAdmissionState {
+    lease: Option<(String, std::time::Instant)>,
+    quiescing_in_progress: bool,
+    control_mutations: usize,
+    mount_transitions: usize,
+}
+impl RestartAdmissionState {
+    fn prune_expired(&mut self, now: std::time::Instant) {
+        if self.lease.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.lease = None;
+        }
+    }
+    fn has_active_lease(&mut self, now: std::time::Instant) -> bool {
+        self.prune_expired(now);
+        self.lease.is_some()
+    }
+}
+pub(crate) struct ControlMutationGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for ControlMutationGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.control_mutations = state.control_mutations.saturating_sub(1);
+        }
+    }
+}
+struct MountTransitionGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for MountTransitionGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.mount_transitions = state.mount_transitions.saturating_sub(1);
+        }
+    }
+}
+struct QuiesceProgressGuard<'a>(&'a std::sync::Mutex<RestartAdmissionState>);
+impl Drop for QuiesceProgressGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.quiescing_in_progress = false;
+        }
+    }
+}
+
 pub struct Manager {
     // Run-wide: reloads, re-enables and healed sign-ins cannot start a writer.
     recovery_only: bool,
+    restart_admission: std::sync::Mutex<RestartAdmissionState>,
     pub status: RwLock<Vec<AccountStatus>>,
     /// Changes to `status`, as edges, for desktop clients that cannot poll.
     ///
@@ -329,11 +403,14 @@ pub struct Manager {
     native_replace_capture_fixture: std::sync::Mutex<Option<Arc<NativeReplaceCaptureFixture>>>,
     #[cfg(test)]
     native_replace_after_enqueue: std::sync::Mutex<Option<NativeReplaceEnqueuePause>>,
+    #[cfg(test)]
+    pub(crate) unquiesce_pause: std::sync::Mutex<Option<UnquiescePause>>,
 }
 impl Default for Manager {
     fn default() -> Self {
         Self {
             recovery_only: false,
+            restart_admission: std::sync::Mutex::new(RestartAdmissionState::default()),
             status: RwLock::default(),
             engines: RwLock::default(),
             writers: RwLock::default(),
@@ -345,6 +422,8 @@ impl Default for Manager {
             native_replace_capture_fixture: std::sync::Mutex::new(None),
             #[cfg(test)]
             native_replace_after_enqueue: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            unquiesce_pause: std::sync::Mutex::new(None),
             events: tokio::sync::broadcast::channel(crate::events::EVENT_QUEUE_DEPTH).0,
         }
     }
@@ -605,11 +684,35 @@ impl Manager {
         self.discard_stuck_on(label, None).await
     }
 
+    pub(crate) fn begin_control_mutation(&self) -> Result<ControlMutationGuard<'_>> {
+        let mut state = self
+            .restart_admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("restart admission unavailable"))?;
+        let now = std::time::Instant::now();
+        if state.quiescing_in_progress || state.has_active_lease(now) {
+            bail!("Cirrove is busy preparing to restart");
+        }
+        state.control_mutations += 1;
+        Ok(ControlMutationGuard(&self.restart_admission))
+    }
+
+    fn try_begin_mount_transition(&self) -> Option<MountTransitionGuard<'_>> {
+        let mut state = self.restart_admission.lock().ok()?;
+        let now = std::time::Instant::now();
+        if state.quiescing_in_progress || state.has_active_lease(now) {
+            return None;
+        }
+        state.mount_transitions += 1;
+        Some(MountTransitionGuard(&self.restart_admission))
+    }
+
     pub(crate) async fn discard_stuck_on(
         &self,
         label: &str,
         selected: Option<&crate::SelectedMountRequest>,
     ) -> Result<(u64, u64)> {
+        let _mutation = self.begin_control_mutation()?;
         let (_, control) = self.recovery_writer(label, selected).await?;
         let discarded = control.discard_stuck().await?;
         Ok((discarded, control.stuck_changes().await.unwrap_or(0)))
@@ -625,6 +728,7 @@ impl Manager {
         label: &str,
         selected: Option<&crate::SelectedMountRequest>,
     ) -> Result<(u64, u64)> {
+        let _mutation = self.begin_control_mutation()?;
         let (_, control) = self.recovery_writer(label, selected).await?;
         Ok(control.retry_stuck().await?)
     }
@@ -655,6 +759,7 @@ impl Manager {
         if !confirmed {
             bail!("permanent deletion needs the person to have been asked; nothing was removed");
         }
+        let _mutation = self.begin_control_mutation()?;
         let id = self.account_id(label).await?;
         let engine = self
             .engines
@@ -745,8 +850,9 @@ impl Manager {
         selected: Option<&crate::SelectedMountRequest>,
         revision: Option<[u8; 32]>,
     ) -> Result<crate::KeepBothReply> {
+        let _mutation = self.begin_control_mutation()?;
         let (engine, control) = self.recovery_writer(label, selected).await?;
-        let (report, ready) = self
+        let (report, ready, journal_revision) = self
             .keep_both_candidates(&engine, &control, revision.is_some())
             .await?;
         if let Some(expected) = revision {
@@ -756,7 +862,9 @@ impl Manager {
             );
         }
         Ok(crate::KeepBothReply {
-            kept: control.keep_both(ready).await?,
+            kept: control
+                .keep_both(ready, revision.map(|_| journal_revision))
+                .await?,
             considered: report.considered,
             add_denied: report.add_denied,
             add_unknown: report.add_unknown,
@@ -778,7 +886,7 @@ impl Manager {
                 ),
             "folder checks require a writable OneDrive work or school connection"
         );
-        let (report, _) = self
+        let (report, _, _) = self
             .keep_both_candidates(&engine, &control, selected.is_some())
             .await?;
         Ok(report)
@@ -789,10 +897,14 @@ impl Manager {
         engine: &Arc<Engine>,
         control: &crate::filesystem::WriteControl,
         bind_preview: bool,
-    ) -> Result<(crate::KeepBothCheck, Vec<(uuid::Uuid, String, String)>)> {
+    ) -> Result<(
+        crate::KeepBothCheck,
+        Vec<(uuid::Uuid, String, String)>,
+        [u8; 32],
+    )> {
         // Leave time for the journal and reply within the control socket deadline.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        let plans = control.keep_both_plans(1000).await?;
+        let (plans, journal_revision) = control.keep_both_plans(1000).await?;
         // Equal counts can describe different failed saves. Bind the input
         // identities and the actual copy destinations to this engine instance.
         use sha2::{Digest, Sha256};
@@ -800,6 +912,7 @@ impl Manager {
         if let Some(hash) = &mut comparison {
             hash.update(engine.instance.as_bytes());
             hash.update(serde_json::to_vec(&plans)?);
+            hash.update(journal_revision);
         }
         let mut reply = crate::KeepBothCheck {
             considered: plans.len() as u64,
@@ -924,7 +1037,7 @@ impl Manager {
             ))?);
             reply.revision = Some(hash.finalize().into());
         }
-        Ok((reply, ready))
+        Ok((reply, ready, journal_revision))
     }
     /// What changed lately on one account: the delta feed's recent deliveries
     /// and the journal's latest saves, latest first, `limit` of each. Names for
@@ -1031,6 +1144,220 @@ impl Manager {
             ),
         }
     }
+    pub(crate) async fn mount_activity(&self, account: &AccountStatus) -> Option<MountActivity> {
+        let engine = self.engines.read().await.get(&account.account_id).cloned();
+        let Some(engine) = engine else {
+            return (!account.enabled && !account.mounted).then(MountActivity::default);
+        };
+        // A missing session during startup, remount or drain is unknown.
+        let mount = engine.mounted.lock().ok()?.upgrade()?;
+        let mut activity = tokio::task::spawn_blocking(move || mount.activity())
+            .await
+            .ok()??;
+        activity.active_jobs = engine.jobs.running() as u64;
+        Some(activity)
+    }
+
+    pub async fn quiesce_for_restart(&self, lease: Duration) -> crate::QuiesceRestartReply {
+        self.quiesce_for_restart_with_token(lease, None).await
+    }
+
+    pub async fn quiesce_for_restart_with_token(
+        &self,
+        lease: Duration,
+        token: Option<&str>,
+    ) -> crate::QuiesceRestartReply {
+        let (_progress, owner_token) = {
+            let Ok(mut state) = self.restart_admission.lock() else {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("restart admission unavailable".into()),
+                    ..Default::default()
+                };
+            };
+            let now = std::time::Instant::now();
+            state.prune_expired(now);
+            if state.quiescing_in_progress {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("another restart check is in progress".into()),
+                    ..Default::default()
+                };
+            }
+            let owner_token = match (&state.lease, token) {
+                (Some((active, _)), Some(provided)) if active == provided => active.clone(),
+                (Some(_), _) => {
+                    return crate::QuiesceRestartReply {
+                        quiesced: false,
+                        refusal: Some("another restart check holds the fence".into()),
+                        ..Default::default()
+                    };
+                }
+                (None, Some(_)) => {
+                    return crate::QuiesceRestartReply {
+                        quiesced: false,
+                        refusal: Some("restart fence expired".into()),
+                        ..Default::default()
+                    };
+                }
+                (None, None) => uuid::Uuid::new_v4().to_string(),
+            };
+            if state.control_mutations > 0 {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("active control request in progress".into()),
+                    ..Default::default()
+                };
+            }
+            if state.mount_transitions > 0 {
+                return crate::QuiesceRestartReply {
+                    quiesced: false,
+                    refusal: Some("account mount transition in progress".into()),
+                    ..Default::default()
+                };
+            }
+            state.quiescing_in_progress = true;
+            (QuiesceProgressGuard(&self.restart_admission), owner_token)
+        };
+
+        let status = self.status.read().await.clone();
+        let engines = self.engines.read().await.clone();
+        let mut seen = std::collections::HashSet::new();
+        type Fence = (Arc<crate::filesystem::Inner>, Arc<crate::jobs::Jobs>);
+        let mut fenced: Vec<Fence> = Vec::new();
+        let mut mounts = Vec::new();
+
+        let abort = |fenced: &[Fence], mounts: Vec<PathBuf>, reason: &str| {
+            if let Ok(mut state) = self.restart_admission.lock() {
+                state.lease = None;
+            }
+            for (inner, jobs) in fenced {
+                inner.clear_restart_fence();
+                jobs.clear_restart_fence();
+            }
+            crate::QuiesceRestartReply {
+                quiesced: false,
+                lease_ms: None,
+                lease_token: None,
+                mounts,
+                refusal: Some(reason.to_owned()),
+            }
+        };
+
+        for account in &status {
+            seen.insert(account.account_id.clone());
+            if account.mounted {
+                mounts.push(account.mount_path.clone());
+            }
+            if account.unconfirmed_changes > 0 {
+                return abort(&fenced, mounts, "active transfers");
+            }
+            let Some(engine) = engines.get(&account.account_id).cloned() else {
+                if account.enabled || account.mounted {
+                    return abort(&fenced, mounts, "account mount transition in progress");
+                }
+                continue;
+            };
+            let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) else {
+                return abort(&fenced, mounts, "mount session transition in progress");
+            };
+            if !engine.jobs.try_quiesce_for_restart(lease) {
+                return abort(&fenced, mounts, "active background jobs");
+            }
+            fenced.push((mount.clone(), engine.jobs.clone()));
+            let check_mount = mount;
+            let ok =
+                tokio::task::spawn_blocking(move || check_mount.try_quiesce_for_restart(lease))
+                    .await
+                    .ok()
+                    .flatten();
+            if ok != Some(true) {
+                return abort(&fenced, mounts, "files or transfers are active");
+            }
+        }
+
+        if engines.keys().any(|id| !seen.contains(id)) {
+            return abort(&fenced, mounts, "account status refresh in progress");
+        }
+
+        if let Ok(mut state) = self.restart_admission.lock() {
+            state.lease = Some((owner_token.clone(), std::time::Instant::now() + lease));
+        }
+
+        crate::QuiesceRestartReply {
+            quiesced: true,
+            lease_ms: Some(lease.as_millis() as u64),
+            lease_token: Some(owner_token),
+            mounts,
+            refusal: None,
+        }
+    }
+
+    pub async fn unquiesce_for_restart(&self) {
+        let _ = self.unquiesce_for_restart_with_token(None).await;
+    }
+
+    pub async fn unquiesce_for_restart_with_token(
+        &self,
+        token: Option<&str>,
+    ) -> crate::QuiesceRestartReply {
+        let _progress = {
+            let Ok(mut state) = self.restart_admission.lock() else {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart admission unavailable".into()),
+                    ..Default::default()
+                };
+            };
+            let now = std::time::Instant::now();
+            state.prune_expired(now);
+            if state.quiescing_in_progress {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart check is in progress".into()),
+                    ..Default::default()
+                };
+            }
+            if let Some((ref active, _)) = state.lease
+                && token != Some(active.as_str())
+            {
+                return crate::QuiesceRestartReply {
+                    quiesced: true,
+                    refusal: Some("restart fence belongs to another client".into()),
+                    ..Default::default()
+                };
+            }
+            state.lease = None;
+            state.quiescing_in_progress = true;
+            QuiesceProgressGuard(&self.restart_admission)
+        };
+        #[cfg(test)]
+        let pause = self
+            .unquiesce_pause
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        #[cfg(test)]
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        let engines = self.engines.read().await.clone();
+        for engine in engines.values() {
+            engine.jobs.clear_restart_fence();
+            if let Some(mount) = engine.mounted.lock().ok().and_then(|m| m.upgrade()) {
+                mount.clear_restart_fence();
+            }
+        }
+        crate::QuiesceRestartReply {
+            lease_ms: None,
+            lease_token: None,
+            quiesced: false,
+            mounts: Vec::new(),
+            refusal: None,
+        }
+    }
+
     /// What every running account is working on right now, by account id.
     ///
     /// Read from the engines rather than from the cached status vector, so a
@@ -1166,6 +1493,7 @@ impl Manager {
         selected: crate::SelectedPinRequest,
         unpin: bool,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         anyhow::ensure!(
             selected
                 .path
@@ -1182,12 +1510,11 @@ impl Manager {
             ..Default::default()
         };
         let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        let frontier = writer.as_ref().map(|w| w.access_frontier()).transpose()?;
         let (scope, node) = if let Some(control) = &writer {
             anyhow::ensure!(control.belongs_to(&engine), "mount changed");
             if unpin {
-                control
-                    .resolve_visible_path(&engine, &selected.path)
-                    .await?
+                control.resolve_unpin_path(&engine, &selected.path).await?
             } else {
                 control.resolve_pin_path(&engine, &selected.path).await?
             }
@@ -1198,7 +1525,9 @@ impl Manager {
         // a replacement engine, even if it has the same configuration.
         let current = self.selected_pin_engine(&selected).await?;
         let same_mode = match self.writers.read().await.get(&engine.account.id) {
-            Some(control) => writer.is_some() && control.belongs_to(&engine),
+            Some(control) => {
+                control.belongs_to(&engine) && frontier == Some(control.access_frontier()?)
+            }
             None => writer.is_none(),
         };
         anyhow::ensure!(
@@ -1217,6 +1546,7 @@ impl Manager {
     /// assigned an ID-qualified projection, so their paths must pass through the
     /// same overlay used by FUSE.
     pub async fn apply_pin_request(&self, request: &crate::PinRequest) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         let engine = self.engine(&request.label).await?;
         if let Some(path) = request.path.as_deref() {
             let control = { self.writers.read().await.get(&engine.account.id).cloned() };
@@ -1238,6 +1568,7 @@ impl Manager {
         &self,
         request: &crate::RecordedPinRequest,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         self.engine(&request.label)
             .await?
             .unpin_recorded(request)
@@ -1248,6 +1579,7 @@ impl Manager {
         &self,
         request: &crate::PinRequest,
     ) -> Result<crate::PinReply> {
+        let _mutation = self.begin_control_mutation()?;
         let engine = self.engine(&request.label).await?;
         if request.item.is_none()
             && let Some(path) = request.path.as_deref()
@@ -1612,6 +1944,7 @@ impl Manager {
                         }
                     }
                     let mut launch_errors = HashMap::new();
+                    let mut tick_transitions = Vec::new();
                     for account in settings.accounts.iter().filter(|a| a.enabled) {
                         if cancel.is_cancelled() {
                             break;
@@ -1619,6 +1952,10 @@ impl Manager {
                         if running.contains_key(&account.id) {
                             continue;
                         }
+                        let Some(transition) = self.try_begin_mount_transition() else {
+                            continue;
+                        };
+                        tick_transitions.push(transition);
                         match Self::launch(
                             account.clone(),
                             state.clone(),
@@ -1668,6 +2005,7 @@ impl Manager {
                     let mut statuses = vec![];
                     for account in &settings.accounts {
                         let mut status = AccountStatus {
+                            activity: None,
                             writable_mount: Some(false),
                             local_recovery: false,
                             recovery_only: self.recovery_only,
@@ -1740,58 +2078,68 @@ impl Manager {
                                         active.mount_error = None;
                                     }
                                     if !status.mounted && !cancel.is_cancelled() {
-                                        // A remount replaces the kernel session, so
-                                        // workers bound to the old one are drained
-                                        // before it is detached rather than left
-                                        // running against a mount nobody can reach.
-                                        // The engine is not cancelled: it survives.
-                                        // Drop the published control as well: it owns
-                                        // the old journal and must not pin its lock
-                                        // across the new account write context.
-                                        self.writers.write().await.remove(&account.id);
-                                        if let Some(writers) = active.writers.take()
-                                            && let Err(error) = writers.drain().await
+                                        if let Some(transition) = self.try_begin_mount_transition()
                                         {
-                                            tracing::warn!(
-                                                %error,
-                                                "local edits could not be sealed before remount"
-                                            );
-                                        }
-                                        if let Some(session) = active.session.take() {
-                                            let _ = tokio::task::spawn_blocking(move || {
-                                                session.umount_and_join()
-                                            })
-                                            .await;
-                                        }
-                                        let remounted = async {
-                                            let writable = prepare_write(
-                                                &active.engine,
-                                                &state,
-                                                active.write_factory.as_ref(),
-                                            )
-                                            .await?;
-                                            if writable.is_none() && !self.recovery_only {
-                                                active.engine.start_ordinary_metadata_readonly();
+                                            tick_transitions.push(transition);
+                                            // A remount replaces the kernel session, so
+                                            // workers bound to the old one are drained
+                                            // before it is detached rather than left
+                                            // running against a mount nobody can reach.
+                                            // The engine is not cancelled: it survives.
+                                            // Drop the published control as well: it owns
+                                            // the old journal and must not pin its lock
+                                            // across the new account write context.
+                                            self.writers.write().await.remove(&account.id);
+                                            if let Some(writers) = active.writers.take()
+                                                && let Err(error) = writers.drain().await
+                                            {
+                                                tracing::warn!(
+                                                    %error,
+                                                    "local edits could not be sealed before remount"
+                                                );
                                             }
-                                            mount_checked(active.engine.clone(), writable).await
-                                        }
-                                        .await;
-                                        match remounted {
-                                            Ok((session, workers)) => {
-                                                if let Some(writers) = &workers {
-                                                    self.writers.write().await.insert(
-                                                        account.id.clone(),
-                                                        writers.control(),
-                                                    );
+                                            if let Some(session) = active.session.take() {
+                                                let _ = tokio::task::spawn_blocking(move || {
+                                                    session.umount_and_join()
+                                                })
+                                                .await;
+                                            }
+                                            let remounted = async {
+                                                let writable = factory
+                                                    .prepare_mount_write(
+                                                        &active.engine,
+                                                        &state,
+                                                        active.write_factory.as_ref(),
+                                                    )
+                                                    .await?;
+                                                if writable.is_none() && !self.recovery_only {
+                                                    active
+                                                        .engine
+                                                        .start_ordinary_metadata_readonly();
                                                 }
-                                                active.session = Some(session);
-                                                active.writers = workers;
-                                                active.mount_error = None;
-                                                status.mounted = true;
+                                                mount_checked(active.engine.clone(), writable).await
                                             }
-                                            Err(error) => {
-                                                active.mount_error = Some(mount_error(&error));
+                                            .await;
+                                            match remounted {
+                                                Ok((session, workers)) => {
+                                                    if let Some(writers) = &workers {
+                                                        self.writers.write().await.insert(
+                                                            account.id.clone(),
+                                                            writers.control(),
+                                                        );
+                                                    }
+                                                    active.session = Some(session);
+                                                    active.writers = workers;
+                                                    active.mount_error = None;
+                                                    status.mounted = true;
+                                                }
+                                                Err(error) => {
+                                                    active.mount_error = Some(mount_error(&error));
+                                                }
                                             }
+                                        } else {
+                                            active.mount_error =
+                                                Some("service is preparing to restart".into());
                                         }
                                     }
                                 }
@@ -1885,6 +2233,7 @@ impl Manager {
                     let changes =
                         crate::events::diff(self.status.read().await.as_slice(), &statuses);
                     *self.status.write().await = statuses;
+                    drop(tick_transitions);
                     for change in changes {
                         let _ = self.events.send(change);
                     }
@@ -1937,7 +2286,10 @@ impl Manager {
         };
         // The grant selects write mode; ownership and the index must exist
         // before a factory can resolve identities or retain operation state.
-        let writable = match prepare_write(&engine, &state, write_factory.as_ref()).await {
+        let writable = match factory
+            .prepare_mount_write(&engine, &state, write_factory.as_ref())
+            .await
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 engine.stop().await;

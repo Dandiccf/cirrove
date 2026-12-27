@@ -438,14 +438,28 @@ fn initial_wal(db: &Connection) -> rusqlite::Result<()> {
 }
 // Start at actual shortcuts and walk their ancestors. Walking every descendant
 // of a library root turns an idle discovery poll into a whole-library operation.
-const SHORTCUTS_UNDER: &str = "WITH RECURSIVE ancestors(shortcut,id,parent) AS (
-    SELECT id,id,json_extract(body,'$.parent_id') FROM nodes
-    WHERE scope=?1 AND json_type(body,'$.target')='object'
+// A mount root may lack its own row. Follow the parent ID even then, unless
+// a foreground observation explicitly hides it.
+const SHORTCUTS_UNDER: &str = "WITH RECURSIVE shortcuts(id,body) AS MATERIALIZED (
+    SELECT o.id,o.body FROM observed o
+    WHERE o.scope=?1 AND json_type(o.body,'$.target')='object'
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=o.id)
+    UNION ALL
+    SELECT n.id,n.body FROM nodes n
+    WHERE n.scope=?1 AND json_type(n.body,'$.target')='object'
+      AND NOT EXISTS (SELECT 1 FROM observed WHERE scope=?1 AND id=n.id)
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=n.id)
+), ancestors(shortcut,id,parent) AS (
+    SELECT id,id,json_extract(body,'$.parent_id') FROM shortcuts
     UNION
-    SELECT a.shortcut,n.id,json_extract(n.body,'$.parent_id') FROM ancestors a
-    JOIN nodes n ON n.scope=?1 AND n.id=a.parent WHERE a.id!=?2
-) SELECT body FROM nodes WHERE scope=?1 AND id IN (
-    SELECT shortcut FROM ancestors WHERE id=?2 OR parent=?2
+    SELECT a.shortcut,a.parent,json_extract(coalesce(o.body,n.body),'$.parent_id')
+    FROM ancestors a
+    LEFT JOIN observed o ON o.scope=?1 AND o.id=a.parent
+    LEFT JOIN nodes n ON o.id IS NULL AND n.scope=?1 AND n.id=a.parent
+    WHERE a.id!=?2 AND a.parent IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM observed_absent WHERE scope=?1 AND id=a.parent)
+) SELECT body FROM shortcuts WHERE id IN (
+    SELECT shortcut FROM ancestors WHERE id=?2
 )";
 impl Store {
     /// Call from a blocking worker, never from a filesystem callback or while a
@@ -594,6 +608,10 @@ impl Store {
     /// Resume an interrupted refresh, or start from the completed cursor.
     /// Explicit reset stages a new baseline without clearing the visible index.
     pub fn begin(&mut self, scope: &Scope, reset: bool) -> Result<Option<Cursor>> {
+        Ok(self.begin_round(scope, reset)?.0)
+    }
+    /// The persisted reset flag distinguishes a resumed baseline from a delta.
+    pub fn begin_round(&mut self, scope: &Scope, reset: bool) -> Result<(Option<Cursor>, bool)> {
         let key = Self::key(scope)?;
         let gate = self.gate.clone();
         let _write = hold(&gate);
@@ -615,13 +633,13 @@ impl Store {
         } else {
             tx.execute("UPDATE feeds SET pending=1,next_cursor=cursor,reset=(cursor IS NULL) WHERE scope=?1 AND pending=0", [&key])?;
         }
-        let cursor = tx.query_row(
-            "SELECT next_cursor FROM feeds WHERE scope=?1",
+        let (cursor, baseline) = tx.query_row(
+            "SELECT next_cursor,reset FROM feeds WHERE scope=?1",
             [&key],
-            |r| r.get::<_, Option<String>>(0),
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
         )?;
         tx.commit()?;
-        Ok(cursor.map(Cursor))
+        Ok((cursor.map(Cursor), baseline))
     }
     /// Start a replacement baseline only when no round is pending. Retrying an
     /// interrupted scan keeps its staged rows and continuation; a completed
@@ -658,6 +676,18 @@ impl Store {
         expected: Option<&Cursor>,
         page: &ChangePage,
     ) -> Result<()> {
+        self.stage_with_recent(scope, expected, page, 0).map(|_| ())
+    }
+    /// Return the tail of a committed delta, including earlier staged pages.
+    /// For removals capture the old visible node before replacing the index.
+    pub fn stage_with_recent(
+        &mut self,
+        scope: &Scope,
+        expected: Option<&Cursor>,
+        page: &ChangePage,
+        limit: usize,
+    ) -> Result<Vec<(Change, Option<Node>)>> {
+        let mut recent = Vec::new();
         let key = Self::key(scope)?;
         // The cursor check and its following writes share a reserved writer;
         // concurrent foreground observations must not invalidate this snapshot.
@@ -690,9 +720,34 @@ impl Store {
                 Change::Upsert(node) => (node.id.as_str(), Some(serde_json::to_string(node)?)),
                 Change::Delete { id } => (id.as_str(), None),
             };
-            tx.execute("INSERT INTO staged(scope,id,body) VALUES(?1,?2,?3) ON CONFLICT(scope,id) DO UPDATE SET body=excluded.body", params![key,id,body])?;
+            // Replace rather than update in place so a repeated identity gets a
+            // fresh `rowid` at the tail of `ORDER BY rowid DESC`.
+            tx.execute(
+                "INSERT OR REPLACE INTO staged(scope,id,body) VALUES(?1,?2,?3)",
+                params![key, id, body],
+            )?;
         }
         if page.checkpoint.complete() {
+            if !reset && limit > 0 {
+                let mut query = tx.prepare(
+                    "SELECT id,body FROM staged WHERE scope=?1 ORDER BY rowid DESC LIMIT ?2",
+                )?;
+                let rows = query.query_map(
+                    params![key, i64::try_from(limit).unwrap_or(i64::MAX)],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )?;
+                for row in rows {
+                    let (id, body) = row?;
+                    recent.push(match body {
+                        Some(body) => (Change::Upsert(serde_json::from_str(&body)?), None),
+                        None => {
+                            let old = Self::node_on(&tx, scope, &id)?;
+                            (Change::Delete { id }, old)
+                        }
+                    });
+                }
+                recent.reverse();
+            }
             observations::publish_delta(&tx, &key, reset)?;
             // A delta with no relevant changes must not discard a fresher
             // foreground directory snapshot. Invalidate only touched identities
@@ -731,7 +786,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(recent)
     }
     pub fn cursor(&self, scope: &Scope) -> Result<Option<Cursor>> {
         Ok(self
@@ -2000,6 +2055,104 @@ mod tests {
         assert_eq!(db.shortcuts_under(&scope, "loop-a").unwrap().len(), 1);
     }
 
+    fn shortcut(id: &str, parent: &str) -> Node {
+        Node {
+            kind: NodeKind::Shortcut,
+            target: Some(Box::new(cirrove_core::RemoteRef {
+                collection: "library".into(),
+                item: "shared".into(),
+                kind: Some(NodeKind::Folder),
+            })),
+            ..ancestry_node(id, parent)
+        }
+    }
+
+    #[test]
+    fn shortcut_discovery_follows_foreground_only_ancestry() {
+        let mut db = Store::open(":memory:").unwrap();
+        let s = scope("owner");
+        let mut root = ancestry_node("root", "unused");
+        root.parent_id = None;
+        db.begin(&s, false).unwrap();
+        db.stage(&s, None, &page(vec![Change::Upsert(root)], true, "delta"))
+            .unwrap();
+        db.observe_node(&s, &ancestry_node("folder", "root"))
+            .unwrap();
+        let link = shortcut("link", "folder");
+        db.observe_node(&s, &link).unwrap();
+        assert_eq!(db.shortcuts_under(&s, "root").unwrap(), vec![link]);
+    }
+
+    #[test]
+    fn shortcut_discovery_hides_absent_and_superseded_baseline_rows() {
+        let mut db = Store::open(":memory:").unwrap();
+        let s = scope("owner");
+        let changes = [
+            shortcut("deleted", "root"),
+            shortcut("converted", "root"),
+            shortcut("moved", "folder"),
+            ancestry_node("folder", "root"),
+            shortcut("hidden", "missing"),
+            ancestry_node("missing", "root"),
+        ]
+        .map(Change::Upsert);
+        db.begin(&s, false).unwrap();
+        db.stage(&s, None, &page(changes.into(), true, "delta"))
+            .unwrap();
+        for id in ["deleted", "missing"] {
+            let ticket = db.node_observation(&s, id).unwrap();
+            db.publish_absence(&ticket).unwrap();
+        }
+        db.observe_node(&s, &ancestry_node("converted", "root"))
+            .unwrap();
+        db.observe_node(&s, &ancestry_node("folder", "elsewhere"))
+            .unwrap();
+        assert!(db.shortcuts_under(&s, "root").unwrap().is_empty());
+        assert_eq!(
+            db.shortcuts_under(&s, "elsewhere").unwrap(),
+            vec![shortcut("moved", "folder")]
+        );
+        assert!(db.shortcuts_under(&s, "missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn shortcut_discovery_uses_indexed_seeds_and_foreground_ancestor_lookups() {
+        let db = Store::open(":memory:").unwrap();
+        let plan = db
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {SHORTCUTS_UNDER}"))
+            .unwrap()
+            .query_map(
+                params![Store::key(&scope("owner")).unwrap(), "root"],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("node_shortcuts")),
+            "{plan:?}"
+        );
+        for line in &plan {
+            if matches!(line.split_whitespace().nth(1), Some("n" | "nodes")) {
+                assert!(
+                    line.contains("node_shortcuts") || line.contains("(scope=? AND id=?)"),
+                    "{line}"
+                );
+            }
+        }
+        let walk = plan
+            .iter()
+            .skip_while(|line| !line.contains("RECURSIVE STEP"));
+        for table in ["observed", "nodes", "observed_absent"] {
+            let lookup = format!("sqlite_autoindex_{table}_1 (scope=? AND id=?)");
+            assert!(
+                walk.clone().any(|line| line.contains(&lookup)),
+                "missing indexed {table} ancestor lookup"
+            );
+        }
+    }
+
     #[test]
     fn shortcut_discovery_work_does_not_scale_with_unrelated_regular_files() {
         let mut db = Store::open(":memory:").unwrap();
@@ -2012,17 +2165,7 @@ mod tests {
             item.parent_id = Some("root".into());
             changes.push(Change::Upsert(item));
         }
-        let Change::Upsert(mut shortcut) = node("link") else {
-            unreachable!()
-        };
-        shortcut.parent_id = Some("root".into());
-        shortcut.kind = NodeKind::Shortcut;
-        shortcut.target = Some(Box::new(cirrove_core::RemoteRef {
-            collection: "library".into(),
-            item: "shared".into(),
-            kind: Some(NodeKind::Folder),
-        }));
-        changes.push(Change::Upsert(shortcut));
+        changes.push(Change::Upsert(shortcut("link", "root")));
         db.begin(&scope, false).unwrap();
         db.stage(&scope, None, &page(changes, true, "delta"))
             .unwrap();
@@ -2852,5 +2995,101 @@ mod tests {
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    #[test]
+    fn recent_changes_reflect_latest_event_for_repeated_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("meta.db")).unwrap();
+        let scope = Scope {
+            account: "acc".into(),
+            provider: "onedrive".into(),
+            collection: "drive".into(),
+        };
+        let node_a = Node {
+            package: false,
+            id: "item-a".into(),
+            parent_id: Some("root".into()),
+            name: "a.txt".into(),
+            kind: NodeKind::File,
+            size: 10,
+            modified_unix: 1,
+            etag: Some("v1".into()),
+            content_version: Some("v1".into()),
+            target: None,
+        };
+        assert_eq!(store.begin(&scope, false).unwrap(), None);
+        store
+            .stage(
+                &scope,
+                None,
+                &ChangePage {
+                    changes: vec![Change::Upsert(node_a.clone())],
+                    checkpoint: Checkpoint::Complete(Cursor("c0".into())),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.begin(&scope, false).unwrap(),
+            Some(Cursor("c0".into()))
+        );
+        let mut updated_a = node_a.clone();
+        updated_a.etag = Some("v2".into());
+        store
+            .stage(
+                &scope,
+                Some(&Cursor("c0".into())),
+                &ChangePage {
+                    changes: vec![Change::Upsert(updated_a)],
+                    checkpoint: Checkpoint::Continue(Cursor("p1".into())),
+                },
+            )
+            .unwrap();
+
+        let middle: Vec<Change> = (0..200)
+            .map(|idx| {
+                Change::Upsert(Node {
+                    id: format!("other-{idx:03}"),
+                    name: format!("other-{idx:03}.txt"),
+                    ..node_a.clone()
+                })
+            })
+            .collect();
+        store
+            .stage(
+                &scope,
+                Some(&Cursor("p1".into())),
+                &ChangePage {
+                    changes: middle,
+                    checkpoint: Checkpoint::Continue(Cursor("p2".into())),
+                },
+            )
+            .unwrap();
+
+        let recent = store
+            .stage_with_recent(
+                &scope,
+                Some(&Cursor("p2".into())),
+                &ChangePage {
+                    changes: vec![Change::Delete {
+                        id: "item-a".into(),
+                    }],
+                    checkpoint: Checkpoint::Complete(Cursor("c1".into())),
+                },
+                200,
+            )
+            .unwrap();
+        assert_eq!(recent.len(), 200);
+        assert_eq!(
+            recent.last(),
+            Some(&(
+                Change::Delete {
+                    id: "item-a".into()
+                },
+                Some(node_a)
+            )),
+            "latest deletion of repeated identity was evicted by its earlier staged rowid"
+        );
     }
 }

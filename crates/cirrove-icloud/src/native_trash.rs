@@ -23,6 +23,12 @@ use uuid::Uuid;
 const LIMIT: usize = 96 * 1024;
 const ARCHIVE_LIMIT: u64 = 64 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+enum ArchiveRoot {
+    Exact,
+    AllowNumberedCopy,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
@@ -280,9 +286,27 @@ impl ICloudNativeTrash {
         }
         Ok(())
     }
-    /// Independently read and bind active native contents. No checkpoint or mutation.
+    /// Read active native contents with the numbered-copy allowance used by Trash.
     pub async fn capture_active_semantic(
         &self,
+        cancel: &CancellationToken,
+    ) -> Result<PackageSemanticIdentity> {
+        self.capture_active(ArchiveRoot::AllowNumberedCopy, cancel)
+            .await
+    }
+
+    /// Replacement admission must match the worker's exact original archive root.
+    /// This performs only revision-fenced reads, without a checkpoint or mutation.
+    pub async fn capture_active_semantic_strict_root(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<PackageSemanticIdentity> {
+        self.capture_active(ArchiveRoot::Exact, cancel).await
+    }
+
+    async fn capture_active(
+        &self,
+        policy: ArchiveRoot,
         cancel: &CancellationToken,
     ) -> Result<PackageSemanticIdentity> {
         tokio::select! { biased;
@@ -290,7 +314,7 @@ impl ICloudNativeTrash {
             result = tokio::time::timeout(crate::VERIFICATION_TRANSFER_TIMEOUT, async {
                 let mut state = self.session.lock().await;
                 let session = Self::active(&mut state).await?;
-                self.capture(session, 2, cancel).await
+                self.capture_with_root(session, 2, policy, cancel).await
             }) => result.map_err(|_| MutationError::Uncertain)?,
         }
     }
@@ -298,6 +322,16 @@ impl ICloudNativeTrash {
         &self,
         session: &mut ICloudReadSession,
         version: u32,
+        cancel: &CancellationToken,
+    ) -> Result<PackageSemanticIdentity> {
+        self.capture_with_root(session, version, ArchiveRoot::AllowNumberedCopy, cancel)
+            .await
+    }
+    async fn capture_with_root(
+        &self,
+        session: &mut ICloudReadSession,
+        version: u32,
+        policy: ArchiveRoot,
         cancel: &CancellationToken,
     ) -> Result<PackageSemanticIdentity> {
         if session.account_hash.as_deref()
@@ -351,13 +385,13 @@ impl ICloudNativeTrash {
         let root = self.before.name.clone();
         let token = cancel.clone();
         let semantic = tokio::task::spawn_blocking(move || {
-            crate::package_semantic::native_package_semantic_identity(
-                file.borrowed_file(),
-                &archive,
-                &root,
-                version,
-                &token,
-            )
+            let verify = match policy {
+                ArchiveRoot::Exact => crate::package_archive_semantic_identity_versioned,
+                ArchiveRoot::AllowNumberedCopy => {
+                    crate::package_semantic::native_package_semantic_identity
+                }
+            };
+            verify(file.borrowed_file(), &archive, &root, version, &token)
         })
         .await
         .map_err(|_| MutationError::Uncertain)??;

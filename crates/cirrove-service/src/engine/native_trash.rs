@@ -16,13 +16,13 @@ impl Engine {
             "native Trash account changed"
         );
         let account = input.expected_account_id.clone();
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::TrashNativeDocument,
             input.path.clone(),
             1,
             0,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())
@@ -47,13 +47,13 @@ impl Engine {
         operation: uuid::Uuid,
     ) -> Result<Job> {
         anyhow::ensure!(self.account.id == account, "native Trash account changed");
-        let handle = self.jobs.start(
+        let handle = self.jobs.try_start(
             JobKind::TrashNativeDocument,
             "Native document Trash".into(),
             1,
             0,
             &self.cancel,
-        );
+        )?;
         let initial = self
             .jobs
             .find(handle.id())

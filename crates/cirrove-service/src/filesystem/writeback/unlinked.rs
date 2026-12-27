@@ -48,12 +48,7 @@ impl Writeback {
     }
     pub fn publish_open(&self, inner: &Inner, handle: u64, file: OpenFile) -> Result<()> {
         let file = self.register_open(file)?;
-        inner
-            .files
-            .lock()
-            .map_err(|_| Errno::EIO)?
-            .insert(handle, file);
-        Ok(())
+        inner.insert_file_handle(handle, file)
     }
     pub fn read_source(&self, file: &OpenFile) -> Result<ReadSource> {
         let p = self.projection.lock().map_err(|_| Errno::EIO)?;
@@ -266,85 +261,106 @@ impl Writeback {
     /// Runs after the local namespace call, outside VFS directory locks. Both
     /// replacement streams and unlinked victims keep their original bytes.
     pub async fn preserve_unlinked(self: &Arc<Self>, engine: &Engine) -> Result<bool> {
-        let after = *self.preserving_cursor.lock().map_err(|_| Errno::EIO)?;
-        let records = self
-            .local(move |j| {
-                let mut records = Vec::new();
-                for r in j.unlinked_readers(after, 16)? {
-                    let object = j
-                        .namespace_for_operation(r.id)?
-                        .ok_or(JournalError::Corrupt)?;
-                    records.push((r.sequence, r.id, vec![object.id], false));
-                }
-                for (sequence, r) in j.replacement_readers(after, 16)? {
-                    records.push((sequence, r.id, vec![r.source, r.victim], true));
-                }
-                records.sort_by_key(|r| r.0);
-                records.truncate(16);
-                Ok(records)
-            })
-            .await?;
-        if records.is_empty() {
-            *self.preserving_cursor.lock().map_err(|_| Errno::EIO)? = 0;
-            return Ok(false);
-        }
-        self.refresh_projection().await?;
-        for (sequence, id, objects, replacement) in records {
-            *self.preserving_cursor.lock().map_err(|_| Errno::EIO)? = sequence;
-            if self
-                .maintenance_retries
-                .lock()
-                .map_err(|_| Errno::EIO)?
-                .get(&id)
-                .is_some_and(|(_, at)| *at > tokio::time::Instant::now())
-            {
-                continue;
-            }
-            let result = async {
-                for (index, object) in objects.into_iter().enumerate() {
-                    if !self
-                        .preserve_stream(engine, object, replacement && index == 0)
-                        .await?
-                    {
-                        return Ok(false);
+        let initial_after = *self.preserving_cursor.lock().map_err(|_| Errno::EIO)?;
+        for pass in 0..=usize::from(initial_after > 0) {
+            let after = if pass == 0 {
+                initial_after
+            } else {
+                *self.preserving_cursor.lock().map_err(|_| Errno::EIO)? = 0;
+                0
+            };
+            let (records, exhausted) = self
+                .local(move |j| {
+                    let mut records = Vec::new();
+                    for r in j.unlinked_readers(after, 17)? {
+                        let object = j
+                            .namespace_for_operation(r.id)?
+                            .ok_or(JournalError::Corrupt)?;
+                        records.push((r.sequence, r.id, vec![object.id], false));
                     }
-                }
-                self.local(move |j| {
-                    if replacement {
-                        j.release_replacement_readers(id)
-                    } else {
-                        j.release_unlinked_readers(id)
+                    for (sequence, r) in j.replacement_readers(after, 17)? {
+                        records.push((sequence, r.id, vec![r.source, r.victim], true));
                     }
+                    records.sort_by_key(|r| r.0);
+                    let exhausted = records.len() <= 16;
+                    records.truncate(16);
+                    Ok((records, exhausted))
                 })
                 .await?;
-                self.wake.notify_waiters();
-                engine.changed.notify_waiters();
-                Ok(true)
+            if records.is_empty() {
+                if after == 0 {
+                    return Ok(false);
+                }
+                continue;
             }
-            .await;
-            match result {
-                Ok(true) => {
-                    self.maintenance_retries
-                        .lock()
-                        .map_err(|_| Errno::EIO)?
-                        .remove(&id);
-                    return Ok(true);
+            self.refresh_projection().await?;
+            for (sequence, id, objects, replacement) in records {
+                if pass == 1 && sequence > initial_after {
+                    break;
                 }
-                Ok(false) => continue,
-                Err(error) => {
-                    let mut retries = self.maintenance_retries.lock().map_err(|_| Errno::EIO)?;
-                    let n = retries
-                        .get(&id)
-                        .map_or(1, |(n, _)| n.saturating_add(1).min(6));
-                    retries.insert(
-                        id,
-                        (
-                            n,
-                            tokio::time::Instant::now() + Duration::from_secs((1u64 << n).min(60)),
-                        ),
-                    );
-                    return Err(error);
+                *self.preserving_cursor.lock().map_err(|_| Errno::EIO)? = sequence;
+                if self
+                    .maintenance_retries
+                    .lock()
+                    .map_err(|_| Errno::EIO)?
+                    .get(&id)
+                    .is_some_and(|(_, at)| *at > tokio::time::Instant::now())
+                {
+                    continue;
                 }
+                let result = async {
+                    for (index, object) in objects.into_iter().enumerate() {
+                        if !self
+                            .preserve_stream(engine, object, replacement && index == 0)
+                            .await?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    self.local(move |j| {
+                        if replacement {
+                            j.release_replacement_readers(id)
+                        } else {
+                            j.release_unlinked_readers(id)
+                        }
+                    })
+                    .await?;
+                    self.wake.notify_waiters();
+                    engine.changed.notify_waiters();
+                    Ok(true)
+                }
+                .await;
+                match result {
+                    Ok(true) => {
+                        self.maintenance_retries
+                            .lock()
+                            .map_err(|_| Errno::EIO)?
+                            .remove(&id);
+                        return Ok(true);
+                    }
+                    Ok(false) => continue,
+                    Err(error) => {
+                        let mut retries =
+                            self.maintenance_retries.lock().map_err(|_| Errno::EIO)?;
+                        let n = retries
+                            .get(&id)
+                            .map_or(1, |(n, _)| n.saturating_add(1).min(6));
+                        retries.insert(
+                            id,
+                            (
+                                n,
+                                tokio::time::Instant::now()
+                                    + Duration::from_secs((1u64 << n).min(60)),
+                            ),
+                        );
+                        return Err(error);
+                    }
+                }
+            }
+            // Keep advancing while another batch remains ahead. Only a
+            // completed forward scan may revisit a newly prepared source.
+            if !exhausted {
+                break;
             }
         }
         Ok(false)

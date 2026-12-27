@@ -8,6 +8,7 @@ mod transport;
 mod upload;
 
 pub use instance::Instance;
+pub use mutation::validate_replacement;
 
 use async_trait::async_trait;
 use cirrove_core::{
@@ -38,6 +39,7 @@ pub struct NextcloudProvider {
     home: Url,
     budget: RequestBudget,
     cooldown: Mutex<Option<Instant>>,
+    prepared: Mutex<Option<mutation::Prepared>>,
     paths: Mutex<HashMap<String, PathHint>>,
 }
 
@@ -94,6 +96,7 @@ impl NextcloudProvider {
             home,
             budget: RequestBudget::default(),
             cooldown: Mutex::new(None),
+            prepared: Mutex::new(None),
             paths: Mutex::new(HashMap::new()),
         })
     }
@@ -138,6 +141,27 @@ impl NextcloudProvider {
             _ => Err(ProviderError::Protocol(
                 "Nextcloud stat does not match its path",
             )),
+        }
+    }
+
+    /// Verify the signed-in user's home independently of directory size.
+    /// A depth-zero stat also checks the exact origin, home href and row count.
+    pub async fn check_home(
+        &self,
+        scope: &Scope,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        self.check_scope(scope)?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                let root = self.stat(&[], true).await?;
+                if !root.collection || root.owner_id.as_deref() != Some(&self.user_id) {
+                    return Err(ProviderError::Permission);
+                }
+                Ok(())
+            } => result,
         }
     }
 
