@@ -61,6 +61,8 @@ struct Vault {
     fail_remove: AtomicBool,
     panic_after_remove: AtomicBool,
     cancel_on_save_count: AtomicU64,
+    pend_after_save_count: AtomicU64,
+    save_published: Notify,
     saves_seen: AtomicU64,
     cancel_token: Mutex<Option<CancellationToken>>,
 }
@@ -82,6 +84,11 @@ impl CredentialVault for Vault {
             .push(value.expose_secret().to_owned());
         self.values.lock().unwrap().insert(key.into(), value);
         let count = self.saves_seen.fetch_add(1, Ordering::SeqCst) + 1;
+        let pend_trigger = self.pend_after_save_count.load(Ordering::SeqCst);
+        if pend_trigger != 0 && count == pend_trigger {
+            self.save_published.notify_one();
+            std::future::pending::<()>().await;
+        }
         let trigger = self.cancel_on_save_count.load(Ordering::SeqCst);
         if trigger != 0
             && count == trigger
@@ -3625,8 +3632,9 @@ async fn allocated_icloud_style_stream_cancelled_before_first_poll_requires_veri
     provider
         .allocate_before_stream
         .store(true, Ordering::SeqCst);
-    // Opt provider into stream_is_mutation_free_before_poll too so only
-    // remote_step_executed protects the post-Allocate stream checkpoint.
+    // Even with stream_is_mutation_free_before_poll enabled on the provider,
+    // Allocate resets stream_pre_poll_unsent and marks remote_step_executed so
+    // the post-allocation Stream checkpoint stays protected.
     provider.stream.store(true, Ordering::SeqCst);
     let cancel = CancellationToken::new();
     // Save #1 is "alloc-prep", Save #2 is the post-allocation Stream checkpoint SECRET.
@@ -3635,14 +3643,26 @@ async fn allocated_icloud_style_stream_cancelled_before_first_poll_requires_veri
     *vault.cancel_token.lock().unwrap() = Some(cancel.clone());
     let j = journal(&temp.path().join("allocated-stream-cancel"), &probe);
     let id = enqueue(&j, "icloud-allocated.bin");
-    let worker = TransferWorker::new(j.clone(), provider, vault.clone(), cancel);
+    let worker = TransferWorker::new(j.clone(), provider.clone(), vault.clone(), cancel);
     let result = worker.run_once().await.unwrap().unwrap();
     assert_eq!(
         result.state,
         UploadState::VerifyRequired,
         "allocated remote slot must never be discarded as CreateNotSent on pre-poll cancel"
     );
+    assert_eq!(vault.saves_seen.load(Ordering::SeqCst), 2);
+    assert!(vault.cancel_token.lock().unwrap().is_none());
+    assert_eq!(provider.streams.load(Ordering::SeqCst), 0);
     assert_eq!(j.lock().unwrap().get(id).unwrap().session_key, Some(id));
+    assert_eq!(
+        vault
+            .values
+            .lock()
+            .unwrap()
+            .get(&format!("upload/{id}"))
+            .map(ExposeSecret::expose_secret),
+        Some(SECRET)
+    );
     assert_eq!(vault.values.lock().unwrap().len(), 1);
 }
 
@@ -3766,4 +3786,85 @@ async fn resumed_nested_stream_inspection_cancelled_before_first_poll_recovers_t
     );
     assert!(j.lock().unwrap().get(id).unwrap().session_key.is_none());
     assert!(vault.values.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_checkpoint_publication_cancelled_during_vault_readback_recovers_to_pending() {
+    for mode in ["direct", "prepared", "resumed"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (probe, provider, vault) = fixture();
+        let j = journal(&temp.path().join(format!("pub-cancel-{mode}")), &probe);
+        let id = enqueue(&j, &format!("{mode}-create.bin"));
+
+        let target_save = match mode {
+            "direct" => {
+                provider.stream.store(true, Ordering::SeqCst);
+                1
+            }
+            "prepared" => {
+                provider.prepare_once.store(true, Ordering::SeqCst);
+                provider.stream.store(true, Ordering::SeqCst);
+                provider
+                    .non_mutating_inspect_to_stream
+                    .store(true, Ordering::SeqCst);
+                2
+            }
+            "resumed" => {
+                provider.prepare_once.store(true, Ordering::SeqCst);
+                provider.fail_inspect_once.store(true, Ordering::SeqCst);
+                provider
+                    .reconciliation_uncertain
+                    .store(true, Ordering::SeqCst);
+                let first = TransferWorker::new(
+                    j.clone(),
+                    provider.clone(),
+                    vault.clone(),
+                    CancellationToken::new(),
+                );
+                assert_eq!(
+                    first.run_once().await.unwrap().unwrap().state,
+                    UploadState::VerifyRequired
+                );
+                provider
+                    .reconciliation_uncertain
+                    .store(false, Ordering::SeqCst);
+                provider.stream.store(true, Ordering::SeqCst);
+                provider
+                    .non_mutating_inspect_to_stream
+                    .store(true, Ordering::SeqCst);
+                j.lock().unwrap().request_retry(id).unwrap();
+                2
+            }
+            _ => unreachable!(),
+        };
+
+        vault
+            .pend_after_save_count
+            .store(target_save, Ordering::SeqCst);
+        let cancel = CancellationToken::new();
+        let worker = Arc::new(TransferWorker::new(
+            j.clone(),
+            provider.clone(),
+            vault.clone(),
+            cancel.clone(),
+        ));
+        let w = worker.clone();
+        let task = tokio::spawn(async move { w.run_once().await });
+        tokio::time::timeout(Duration::from_secs(3), vault.save_published.notified())
+            .await
+            .expect("vault did not publish stream checkpoint");
+        cancel.cancel();
+        let interrupted = task.await.unwrap().unwrap().unwrap();
+        assert_eq!(
+            interrupted.state,
+            UploadState::Pending,
+            "{mode}: cancellation during stream checkpoint readback produced {interrupted:?}"
+        );
+        assert_eq!(provider.streams.load(Ordering::SeqCst), 0);
+        assert!(j.lock().unwrap().get(id).unwrap().session_key.is_none());
+        assert!(
+            vault.values.lock().unwrap().is_empty(),
+            "{mode}: published stream checkpoint was not disposed"
+        );
+    }
 }

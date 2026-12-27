@@ -581,6 +581,12 @@ impl TransferWorker {
         let mut payload = None;
         loop {
             if self.cancel.is_cancelled() {
+                if matches!(step, UploadStep::Stream(_))
+                    && !remote_step_executed
+                    && stream_pre_poll_unsent
+                {
+                    return Err(UploadError::CreateNotSent(ProviderError::Cancelled).into());
+                }
                 return Err(UploadError::Uncertain.into());
             }
             step = match step {
@@ -746,42 +752,79 @@ impl TransferWorker {
                 }
                 UploadStep::Stream(checkpoint) => {
                     prepared_allowed = false;
-                    self.checkpoint(record, checkpoint.clone(), 0).await?;
-                    let file = self.local(move |j| j.payload(id)).await?;
                     let pre_poll_unsent = !remote_step_executed && stream_pre_poll_unsent;
                     stream_pre_poll_unsent = false;
-                    let mut dispatch = if pre_poll_unsent {
-                        CreateDispatch::Checking
-                    } else {
-                        CreateDispatch::Unknown
-                    };
-                    let result = self
-                        .remote(Duration::from_secs(900), async {
-                            dispatch = CreateDispatch::Unknown;
-                            self.provider
-                                .upload_stream_tracking_create(
-                                    &operation,
-                                    &request,
-                                    &checkpoint,
-                                    file,
-                                    &self.cancel,
-                                    &mut dispatch,
-                                )
-                                .await
-                        })
-                        .await;
-                    let next = match result {
-                        Err(TransferError::Provider(UploadError::Uncertain))
-                            if dispatch == CreateDispatch::Checking =>
+                    let next = if pre_poll_unsent {
+                        let file = self.local(move |j| j.payload(id)).await?;
+                        self.local(move |j| j.arm_unsent_stream_publication(id, attempt))
+                            .await?;
+                        if let Err(error) = self
+                            .credential(self.vault.save(&Self::vault_key(id), checkpoint.clone()))
+                            .await
                         {
-                            let reason = if self.cancel.is_cancelled() {
-                                ProviderError::Cancelled
-                            } else {
-                                ProviderError::Unavailable
+                            return match error {
+                                TransferError::Provider(UploadError::Uncertain)
+                                | TransferError::Vault => {
+                                    let reason = if self.cancel.is_cancelled() {
+                                        ProviderError::Cancelled
+                                    } else {
+                                        ProviderError::Unavailable
+                                    };
+                                    Err(UploadError::CreateNotSent(reason).into())
+                                }
+                                other => Err(other),
                             };
-                            return Err(UploadError::CreateNotSent(reason).into());
                         }
-                        other => other?,
+                        if self.cancel.is_cancelled() {
+                            return Err(UploadError::CreateNotSent(ProviderError::Cancelled).into());
+                        }
+                        self.local(move |j| j.commit_stream_session_before_poll(id, attempt, id))
+                            .await?;
+                        let mut dispatch = CreateDispatch::Checking;
+                        let result = self
+                            .remote(Duration::from_secs(900), async {
+                                dispatch = CreateDispatch::Unknown;
+                                self.provider
+                                    .upload_stream_tracking_create(
+                                        &operation,
+                                        &request,
+                                        &checkpoint,
+                                        file,
+                                        &self.cancel,
+                                        &mut dispatch,
+                                    )
+                                    .await
+                            })
+                            .await;
+                        match result {
+                            Err(TransferError::Provider(UploadError::Uncertain))
+                                if dispatch == CreateDispatch::Checking =>
+                            {
+                                let reason = if self.cancel.is_cancelled() {
+                                    ProviderError::Cancelled
+                                } else {
+                                    ProviderError::Unavailable
+                                };
+                                return Err(UploadError::CreateNotSent(reason).into());
+                            }
+                            other => other?,
+                        }
+                    } else {
+                        self.checkpoint(record, checkpoint.clone(), 0).await?;
+                        let file = self.local(move |j| j.payload(id)).await?;
+                        let mut dispatch = CreateDispatch::Unknown;
+                        self.remote(
+                            Duration::from_secs(900),
+                            self.provider.upload_stream_tracking_create(
+                                &operation,
+                                &request,
+                                &checkpoint,
+                                file,
+                                &self.cancel,
+                                &mut dispatch,
+                            ),
+                        )
+                        .await?
                     };
                     if !matches!(
                         next,

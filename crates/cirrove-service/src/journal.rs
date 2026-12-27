@@ -1175,8 +1175,10 @@ impl UploadJournal {
     // locally saved stream checkpoint. Recovery still requires is_fresh_create.
     pub(crate) fn unsent_create(&self, id: Uuid, attempt: Uuid) -> Result<UploadRecord> {
         let record = self.active_attempt(id, attempt)?;
-        if record.state != UploadState::Uploading
-            || !matches!(record.intent, UploadIntent::Create { .. })
+        if !matches!(
+            record.state,
+            UploadState::Uploading | UploadState::Verifying
+        ) || !matches!(record.intent, UploadIntent::Create { .. })
             || !record.representation.is_file_bytes()
             || record.session_key.is_some_and(|key| key != id)
             || record.transferred_bytes != 0
@@ -1186,6 +1188,27 @@ impl UploadJournal {
             return Err(JournalError::Stale);
         }
         Ok(record)
+    }
+    pub(crate) fn arm_unsent_stream_publication(&mut self, id: Uuid, attempt: Uuid) -> Result<()> {
+        let mut record = self.unsent_create(id, attempt)?;
+        record.session_key = None;
+        record.transferred_bytes = 0;
+        record.state = UploadState::Uploading;
+        record.unsent_checkpoint_cleanup = Some(UnsentCheckpointCleanup::Pending);
+        self.save(&record)
+    }
+    pub(crate) fn commit_stream_session_before_poll(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        key: Uuid,
+    ) -> Result<()> {
+        let mut record = self.unsent_create(id, attempt)?;
+        record.session_key = Some(key);
+        record.transferred_bytes = 0;
+        record.state = UploadState::Uploading;
+        record.unsent_checkpoint_cleanup = None;
+        self.save(&record)
     }
     #[cfg(test)]
     pub(crate) fn defer_unsent_create(
@@ -1233,6 +1256,7 @@ impl UploadJournal {
         if needs_vault_cleanup {
             // Retain Uploading + attempt while vault.remove runs so no second
             // worker can claim this operation before disposal finishes.
+            record.state = UploadState::Uploading;
             record.unsent_checkpoint_cleanup = Some(target);
             self.save(&record)?;
             Ok((target_state, true))

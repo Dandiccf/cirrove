@@ -15,8 +15,12 @@ use std::time::Duration;
 /// create or conditional namespace change is still in its read-only preflight
 /// phase. Workers clear it on the first poll and providers reset it before the
 /// first mutating request, even when the response might never arrive.
-/// Workers inspect this only after dropping the future on interruption.
-/// Crashes and providers without this signal always require verification.
+/// Workers inspect this after interruption drops an in-flight upload/begin
+/// future, and also after a completed read-only `inspect_upload_tracking_create`
+/// transition to `UploadStep::Stream` so pre-poll cancellation or checkpoint
+/// publication failure can still distinguish an unsent create.
+/// Crashes without persisted unsent cleanup ownership and providers without this
+/// signal always require verification.
 #[derive(Default, PartialEq, Eq)]
 pub enum CreateDispatch {
     #[default]
