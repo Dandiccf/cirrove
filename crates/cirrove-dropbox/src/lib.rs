@@ -529,6 +529,73 @@ struct DirectoryCursor {
     share_root: Option<String>,
 }
 
+fn dropbox_path_segments(path: &str) -> Result<Vec<&str>, ProviderError> {
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(relative) = path.strip_prefix('/') else {
+        return Err(ProviderError::Protocol("invalid Dropbox display path"));
+    };
+    if path.len() > MAX_PATH || path.chars().any(char::is_control) {
+        return Err(ProviderError::Protocol("invalid Dropbox display path"));
+    }
+    let segments: Vec<&str> = relative.split('/').collect();
+    if segments
+        .iter()
+        .any(|segment| matches!(*segment, "" | "." | ".."))
+    {
+        return Err(ProviderError::Protocol("invalid Dropbox display path"));
+    }
+    Ok(segments)
+}
+
+fn dropbox_browser_url(
+    prefix: Option<&str>,
+    relative: Option<(&str, &str, bool)>,
+) -> Result<String, ProviderError> {
+    let mut url = reqwest::Url::parse("https://www.dropbox.com/home")
+        .map_err(|_| ProviderError::Protocol("invalid Dropbox browser base"))?;
+    if let Some(prefix) = prefix {
+        let segments = dropbox_path_segments(prefix)?;
+        url.path_segments_mut()
+            .map_err(|_| ProviderError::Protocol("invalid Dropbox browser base"))?
+            .extend(segments);
+    }
+    if let Some((path, name, is_folder)) = relative {
+        if matches!(name, "" | "." | "..")
+            || name.len() > MAX_PATH
+            || name.contains(['/', '\0'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(ProviderError::Protocol("invalid Dropbox item name"));
+        }
+        let segments = dropbox_path_segments(path)?;
+        let Some((leaf, parents)) = segments.split_last() else {
+            return Err(ProviderError::Protocol("missing Dropbox item segment"));
+        };
+        if leaf.to_lowercase() != name.to_lowercase() {
+            return Err(ProviderError::Protocol("Dropbox display path mismatch"));
+        }
+        {
+            let mut target = url
+                .path_segments_mut()
+                .map_err(|_| ProviderError::Protocol("invalid Dropbox browser base"))?;
+            target.extend(parents.iter().copied());
+            if is_folder {
+                target.push(name);
+            }
+        }
+        if !is_folder {
+            url.query_pairs_mut().append_pair("preview", name);
+        }
+    }
+    let rendered = String::from(url);
+    if rendered.len() > 2048 {
+        return Err(ProviderError::Protocol("oversized Dropbox browser URL"));
+    }
+    Ok(rendered)
+}
+
 #[async_trait]
 impl ReadProvider for DropboxProvider {
     fn supports_same_parent_folder_rename(&self) -> bool {
@@ -541,6 +608,61 @@ impl ReadProvider for DropboxProvider {
 
     fn name_problem(&self, name: &str) -> Option<NameProblem> {
         name_problem(name)
+    }
+
+    async fn item_web_url(
+        &self,
+        scope: &Scope,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        self.check_scope(scope)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        if id == self.root_id() {
+            if self.mounted_share.is_none() {
+                return dropbox_browser_url(None, None).map(Some);
+            }
+            return tokio::select! { biased;
+                _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+                result = async {
+                    let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                    let share = self.mounted_carrier_share().await?.ok_or(ProviderError::Permission)?;
+                    self.list_entries("", None, false, false).await?;
+                    dropbox_browser_url(Some(&share.path), None).map(Some)
+                } => result,
+            };
+        }
+        valid_id(id)?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                let share = self.mounted_carrier_share().await?;
+                let entry = self.lookup(id).await?;
+                let item = entry.item();
+                if item.id != id {
+                    return Err(ProviderError::Protocol("Dropbox metadata ID mismatch"));
+                }
+                self.check_location(&item.sharing)?;
+                let Some(lower) = item.path_lower.as_deref() else {
+                    return Err(ProviderError::Protocol("missing Dropbox path"));
+                };
+                parent_path(Some(lower))?;
+                let path = item
+                    .path_display
+                    .as_deref()
+                    .filter(|display| parent_path(Some(display)).is_ok())
+                    .unwrap_or(lower);
+                let is_folder = matches!(entry, Entry::Folder { .. });
+                dropbox_browser_url(
+                    share.as_ref().map(|s| s.path.as_str()),
+                    Some((path, &item.name, is_folder)),
+                )
+                .map(Some)
+            } => result,
+        }
     }
 
     async fn node(

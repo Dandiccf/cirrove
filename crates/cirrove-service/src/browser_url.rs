@@ -171,13 +171,16 @@ pub fn validate_browser_url(provider: &str, server: Option<&str>, raw: &str) -> 
     trusted.then_some(url)
 }
 
-const GOOGLE_FORMAT_PREFIXES: [&str; 6] = [
+const GOOGLE_FORMAT_PREFIXES: [&str; 9] = [
     "cirrove_format_docx_",
     "cirrove_format_document_pdf_",
     "cirrove_format_odt_",
     "cirrove_format_xlsx_",
     "cirrove_format_spreadsheet_pdf_",
     "cirrove_format_ods_",
+    "cirrove_format_pptx_",
+    "cirrove_format_presentation_pdf_",
+    "cirrove_format_odp_",
 ];
 
 fn google_format_source(id: &str) -> Option<&str> {
@@ -186,7 +189,7 @@ fn google_format_source(id: &str) -> Option<&str> {
         .find_map(|prefix| id.strip_prefix(prefix))
 }
 
-/// The document behind a generated entry of a Google Docs or Sheets package.
+/// The document behind a generated entry of a Google Docs, Sheets or Slides package.
 ///
 /// Only a format folder spells out its source ID. An export or browser link
 /// carries a digest of it, so those two are followed through their parent: a

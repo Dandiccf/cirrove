@@ -536,24 +536,58 @@ async fn google_names_and_generated_entries_lead_to_the_source_item() {
     let export = format!("cirrove_export_docx_{digest}");
     let link = format!("cirrove_native_link_{digest}");
     let format = "cirrove_format_docx_doc_1-A";
+    let slide_digest = hex::encode(Sha256::digest(b"slide_3-B"));
+    let slide_export = format!("cirrove_export_pptx_{slide_digest}");
+    let slide_link = format!("cirrove_native_link_{slide_digest}");
+    let slide_format = "cirrove_format_pptx_slide_3-B";
+    let slide_pdf_format = "cirrove_format_presentation_pdf_slide_3-B";
+    let slide_odp_format = "cirrove_format_odp_slide_3-B";
 
     let f = Fixture::new("googledrive").await;
     let mut doc = folder("doc_1-A", "root", "Plan.gdoc");
     doc.package = true;
     let mut docx = folder(format, "doc_1-A", "DOCX");
     docx.package = true;
+    let mut deck = folder("slide_3-B", "root", "Deck.gslides");
+    deck.package = true;
+    let mut pptx = folder(slide_format, "slide_3-B", "PPTX");
+    pptx.package = true;
+    let mut slide_pdf = folder(slide_pdf_format, "slide_3-B", "PDF");
+    slide_pdf.package = true;
+    let mut odp = folder(slide_odp_format, "slide_3-B", "ODP");
+    odp.package = true;
     let pdf = file("pdf-2", "root", "Report [pdf-2].pdf");
     let photos = folder("photos", "root", "Photos");
-    f.list("drive", "root", &[doc.clone(), pdf.clone(), photos.clone()]);
+    f.list(
+        "drive",
+        "root",
+        &[doc.clone(), deck.clone(), pdf.clone(), photos.clone()],
+    );
     f.list(
         "drive",
         "doc_1-A",
         &[docx, file(&link, "doc_1-A", "Open in Google.url")],
     );
     f.list("drive", format, &[file(&export, format, "Document.docx")]);
+    f.list(
+        "drive",
+        "slide_3-B",
+        &[
+            pptx,
+            slide_pdf,
+            odp,
+            file(&slide_link, "slide_3-B", "Open in Google.url"),
+        ],
+    );
+    f.list(
+        "drive",
+        slide_format,
+        &[file(&slide_export, slide_format, "Presentation.pptx")],
+    );
     // Exact lookups know real items only, as the Drive API does.
     for real in [
         doc,
+        deck,
         pdf,
         photos,
         node("root", None, "My Drive", NodeKind::Folder),
@@ -562,6 +596,7 @@ async fn google_names_and_generated_entries_lead_to_the_source_item() {
     }
     let f = f.mounted().await;
     let document = "https://drive.google.com/open?id=doc_1-A";
+    let presentation = "https://drive.google.com/open?id=slide_3-B";
     for (path, url, item) in [
         (
             "Report [pdf-2].pdf",
@@ -577,6 +612,16 @@ async fn google_names_and_generated_entries_lead_to_the_source_item() {
         ("Plan.gdoc/DOCX", document, "doc_1-A"),
         ("Plan.gdoc/DOCX/Document.docx", document, "doc_1-A"),
         ("Plan.gdoc/Open in Google.url", document, "doc_1-A"),
+        ("Deck.gslides", presentation, "slide_3-B"),
+        ("Deck.gslides/PPTX", presentation, "slide_3-B"),
+        (
+            "Deck.gslides/PPTX/Presentation.pptx",
+            presentation,
+            "slide_3-B",
+        ),
+        ("Deck.gslides/PDF", presentation, "slide_3-B"),
+        ("Deck.gslides/ODP", presentation, "slide_3-B"),
+        ("Deck.gslides/Open in Google.url", presentation, "slide_3-B"),
     ] {
         assert_eq!(f.url(path).await, url, "{path:?}");
         assert_eq!(
