@@ -1,3 +1,4 @@
+use super::dav::{child as xml_child, property_ok};
 use super::{NextcloudProvider, ROOT_ID, dav::Entry, instance::valid_segment, valid_id};
 use async_trait::async_trait;
 use cirrove_core::mutation::{
@@ -9,16 +10,14 @@ use cirrove_core::{
     upload::CreateDispatch,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
-use roxmltree::{Document, Node as XmlNode};
+use roxmltree::Document;
 use std::time::Duration;
 
 const DAV: &str = "DAV:";
 const OC: &str = "http://owncloud.org/ns";
 const NC: &str = "http://nextcloud.org/ns";
 const MAX_TRASH_RESPONSE: usize = 8 * 1024 * 1024;
-const FOLDER_RELOCATION: &str = "Nextcloud WebDAV cannot check a folder ETag when moving it";
-const FOLDER_REMOVAL: &str = "Nextcloud WebDAV cannot delete a folder only if it is still empty";
-const TRASH_REQUIRED: &str = "Nextcloud Deleted files is required to remove a file";
+const TRASH_REQUIRED: &str = "Nextcloud Deleted files is required to remove an item";
 
 // One serial account worker. Only the matching request consumes this
 // short-lived read-only observation. No DAV path is a prepared item ID.
@@ -118,23 +117,14 @@ pub async fn validate_replacement(
 impl NextcloudProvider {
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
         self.check_scope(&request.scope)?;
-        match &request.intent {
-            MutationIntent::RemoveFolder { .. } => {
-                return Err(MutationError::Unsupported(FOLDER_REMOVAL));
-            }
-            MutationIntent::Relocate { before, .. } if before.kind == NodeKind::Folder => {
-                return Err(MutationError::Unsupported(FOLDER_RELOCATION));
-            }
-            MutationIntent::TrashNativeDocument { .. } => {
-                return Err(MutationError::Unsupported(
-                    "Nextcloud native document Trash",
-                ));
-            }
-            _ => {}
+        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
+            return Err(MutationError::Unsupported(
+                "Nextcloud native document Trash",
+            ));
         }
         request.validate()?;
         if let Some(before) = request.intent.before() {
-            if before.kind != NodeKind::File
+            if before.package
                 || !valid_id(&before.id)
                 || !valid_segment(&before.name)
                 || !before.parent_id.as_deref().is_some_and(valid_parent)
@@ -145,8 +135,10 @@ impl NextcloudProvider {
             {
                 return Err(MutationError::Invalid);
             }
-            if matches!(request.intent, MutationIntent::RemoveFile { .. })
-                && before.name.ends_with(".part")
+            if matches!(
+                request.intent,
+                MutationIntent::RemoveFile { .. } | MutationIntent::RemoveFolder { .. }
+            ) && before.name.ends_with(".part")
             {
                 return Err(MutationError::Unsupported(
                     "Nextcloud skips Deleted files for .part files",
@@ -203,7 +195,7 @@ impl NextcloudProvider {
         // storage moves can be implemented as copy followed by deletion.
         if !entry.in_personal_home(false) {
             return Err(MutationError::Unsupported(
-                "Nextcloud could not confirm a file in personal home storage",
+                "Nextcloud could not confirm an item in personal home storage",
             ));
         }
         let (_, path) = entry.path.split_last().ok_or(MutationError::Conflict)?;
@@ -320,22 +312,23 @@ impl NextcloudProvider {
             return Ok(MutationReceipt::Upsert(before.clone()));
         }
         let etag = before.etag.as_deref().ok_or(MutationError::Invalid)?;
+        let folder = source.collection;
         let response = self
             .namespace_request(
                 self.client
-                    .request(method(b"MOVE")?, self.file_url(&source.path, false)?)
+                    .request(method(b"MOVE")?, self.file_url(&source.path, folder)?)
                     .header(header::IF_MATCH, etag)
-                    .header("Destination", self.file_url(&path, false)?.as_str())
+                    .header("Destination", self.file_url(&path, folder)?.as_str())
                     .header("Overwrite", "F"),
                 StatusCode::CREATED,
                 dispatch,
             )
             .await?;
-        let observed = self.receipt_target(&path, parent, false, response).await?;
+        let observed = self.receipt_target(&path, parent, folder, response).await?;
         let node = observed.into_node(parent.into())?;
         // A follow-up PROPFIND can observe a different editor's upload;
         // never rebase pending journal saves onto that newer content.
-        if !same_version(before, &node) {
+        if !folder && !same_version(before, &node) {
             return Err(MutationError::Uncertain);
         }
         Ok(MutationReceipt::Upsert(node))
@@ -347,11 +340,16 @@ impl NextcloudProvider {
                 before,
                 parent,
                 name,
-            } => Ok(Action::Move {
-                source: self.mutation_source(before).await?,
-                path: self.namespace_target(parent, name, true).await?,
-            }),
-            MutationIntent::RemoveFile { before } => {
+            } => {
+                let source = self.mutation_source(before).await?;
+                let path = self.namespace_target(parent, name, true).await?;
+                // Compare whole components, excluding the new leaf name.
+                if source.collection && path[..path.len() - 1].starts_with(&source.path) {
+                    return Err(MutationError::Invalid);
+                }
+                Ok(Action::Move { source, path })
+            }
+            MutationIntent::RemoveFile { before } | MutationIntent::RemoveFolder { before } => {
                 let trash = self.instance.endpoint(&[
                     "remote.php",
                     "dav",
@@ -379,7 +377,7 @@ impl NextcloudProvider {
         }
     }
 
-    async fn remove_file(
+    async fn remove(
         &self,
         before: &Node,
         source: Entry,
@@ -387,9 +385,26 @@ impl NextcloudProvider {
         dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
         let etag = before.etag.as_deref().ok_or(MutationError::Invalid)?;
+        let url = self.file_url(&source.path, source.collection)?;
+        if source.collection {
+            // Do this even when the worker just prepared the operation. DAV
+            // DELETE is recursive, and preparation may have been cached.
+            let rows = self.propfind(&url, true).await.map_err(preflight)?;
+            let [root] = rows.as_slice() else {
+                return Err(MutationError::Conflict);
+            };
+            if !root.collection
+                || root.path != source.path
+                || root.id != source.id
+                || root.etag != source.etag
+                || !root.in_personal_home(false)
+            {
+                return Err(MutationError::Conflict);
+            }
+        }
         self.namespace_request(
             self.client
-                .delete(self.file_url(&source.path, false)?)
+                .delete(url)
                 .header(header::IF_MATCH, etag)
                 .header("X-NC-Skip-Trashbin", "false"),
             StatusCode::NO_CONTENT,
@@ -426,7 +441,14 @@ impl NextcloudProvider {
         if !multistatus.has_tag_name((DAV, "multistatus")) {
             return Err(MutationError::Uncertain);
         }
-        let original = removed.map(|(entry, size)| (entry.id.as_str(), entry.path.join("/"), size));
+        let original = removed.map(|(entry, size)| {
+            (
+                entry.id.as_str(),
+                entry.path.join("/"),
+                entry.collection,
+                size,
+            )
+        });
         let mut roots = 0;
         let mut matches = 0;
         for row in multistatus
@@ -437,21 +459,22 @@ impl NextcloudProvider {
                 .and_then(|element| element.text())
                 .ok_or(MutationError::Uncertain)?;
             let path = self.instance.href_path(href, trash)?;
-            let property = |name| trash_property(row, name);
+            let property = |name| property_ok(row, name);
             let Some(kind) = property((DAV, "resourcetype")) else {
                 continue;
             };
             let collection = xml_child(kind, (DAV, "collection")).is_some();
             if collection && path.is_empty() {
                 roots += 1;
-            } else if let Some((id, original_path, size)) = original.as_ref()
+            } else if let Some((id, original_path, folder, size)) = original.as_ref()
                 && path.len() == 1
-                && !collection
+                && collection == *folder
                 && property((OC, "fileid")).and_then(|value| value.text()) == Some(*id)
-                && property((OC, "size"))
-                    .and_then(|value| value.text())
-                    .and_then(|value| value.parse::<u64>().ok())
-                    == Some(*size)
+                && (collection
+                    || property((OC, "size"))
+                        .and_then(|value| value.text())
+                        .and_then(|value| value.parse::<u64>().ok())
+                        == Some(*size))
                 && property((NC, "trashbin-original-location"))
                     .and_then(|value| value.text())
                     .is_some_and(|value| value.strip_prefix('/').unwrap_or(value) == original_path)
@@ -466,29 +489,6 @@ impl NextcloudProvider {
     }
 }
 
-fn xml_child<'a, 'input>(
-    node: XmlNode<'a, 'input>,
-    name: (&str, &str),
-) -> Option<XmlNode<'a, 'input>> {
-    node.children().find(|child| child.has_tag_name(name))
-}
-
-fn trash_property<'a, 'input>(
-    row: XmlNode<'a, 'input>,
-    name: (&str, &str),
-) -> Option<XmlNode<'a, 'input>> {
-    row.children()
-        .filter(|node| node.has_tag_name((DAV, "propstat")))
-        .filter(|node| {
-            xml_child(*node, (DAV, "status"))
-                .and_then(|status| status.text())
-                .and_then(|status| status.split_ascii_whitespace().nth(1))
-                == Some("200")
-        })
-        .filter_map(|node| xml_child(node, (DAV, "prop")))
-        .find_map(|prop| xml_child(prop, name))
-}
-
 #[async_trait]
 impl MutationProvider for NextcloudProvider {
     fn deletion(&self) -> DeletionSupport {
@@ -499,7 +499,7 @@ impl MutationProvider for NextcloudProvider {
     }
 
     fn supports_empty_folder_removal(&self) -> bool {
-        false
+        true
     }
 
     // Read-only admission through the service's dyn MutationProvider.
@@ -584,8 +584,8 @@ impl MutationProvider for NextcloudProvider {
                     match (&request.intent, action) {
                         (MutationIntent::Relocate { before, parent, .. }, Action::Move { source, path }) =>
                             self.relocate(before, parent, source, path, dispatch).await?,
-                        (MutationIntent::RemoveFile { before }, Action::Remove { source, trash }) =>
-                            self.remove_file(before, source, trash, dispatch).await?,
+                        (MutationIntent::RemoveFile { before } | MutationIntent::RemoveFolder { before }, Action::Remove { source, trash }) =>
+                            self.remove(before, source, trash, dispatch).await?,
                         _ => return Err(MutationError::Invalid),
                     }
                 };
@@ -623,7 +623,7 @@ impl MutationProvider for NextcloudProvider {
     ) -> Result<MutationReconciliation> {
         self.check_mutation(request)?;
         let MutationIntent::Relocate { before, .. } = &request.intent else {
-            // Name-only folder observations and missing files cannot prove
+            // Name-only observations and missing files or folders cannot prove
             // which actor applied a mutation. Keep the operation for review.
             return Ok(MutationReconciliation::Indeterminate);
         };
@@ -634,7 +634,9 @@ impl MutationProvider for NextcloudProvider {
             }
             Err(error) => return Err(error.into()),
         };
-        if !same_version(before, &observed) {
+        // A collection ETag may change during MOVE. The exact ID, folder
+        // kind, new name and parent are checked by request.accepts below.
+        if before.kind == NodeKind::File && !same_version(before, &observed) {
             return Ok(MutationReconciliation::Conflict);
         }
         let receipt = MutationReceipt::Upsert(observed);
