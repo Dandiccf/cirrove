@@ -768,6 +768,20 @@ impl UploadJournal {
         parent: String,
         name: String,
     ) -> Result<MutationRecord> {
+        self.relocate_namespace_item_with_root(id, revision, parent, name, None)
+    }
+    /// As [`Self::relocate_namespace_item`], for a caller that knows the root of
+    /// the object's scope. The root is the one destination that is never captured
+    /// as a namespace object. It has no parent, so it cannot be below the source.
+    /// Any other uncaptured destination is still refused.
+    pub fn relocate_namespace_item_with_root(
+        &mut self,
+        id: Uuid,
+        revision: u64,
+        parent: String,
+        name: String,
+        trusted_scope_root: Option<&str>,
+    ) -> Result<MutationRecord> {
         let mut object = self.namespace_object(id)?;
         if object.native_archive.is_some() {
             return Err(JournalError::Intent);
@@ -797,7 +811,10 @@ impl UploadJournal {
                         }
                         let Some(folder) = self.namespace_by_local(&object.scope, &ancestor)?
                         else {
-                            if ancestor == parent {
+                            if ancestor == parent
+                                && (parent.is_empty()
+                                    || trusted_scope_root != Some(parent.as_str()))
+                            {
                                 return Err(JournalError::Intent);
                             }
                             break;

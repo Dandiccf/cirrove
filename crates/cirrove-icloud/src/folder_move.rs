@@ -24,15 +24,19 @@ enum SessionState {
 }
 
 enum Observation {
-    AtSource,
+    /// The folder still has its original name and parent, at this revision.
+    /// The revision may be newer than the captured one: adding a child advances
+    /// a folder's ETag without moving or renaming it. The observed value is the
+    /// precondition of the request, so a later change is still refused.
+    AtSource(String),
     AtDestination(Node),
     Conflict,
     Unknown,
 }
 
-/// A folder move is bound to its original account, ID, parent, name and ETag.
-/// Its descendants retain provider IDs; the FUSE ancestry route still needs
-/// separate validation before ordinary mounts can construct this adapter.
+/// A folder move is bound to its original account, ID, parent and name, and is
+/// conditional on the ETag observed immediately before the request. Descendants
+/// retain their provider IDs. The caller checks the destination's ancestry.
 pub struct ICloudFolderMove {
     scope: Scope,
     before: Node,
@@ -249,7 +253,6 @@ impl ICloudFolderMove {
             || entry.parent_id != parent
             || entry.display_name() != self.before.name
             || etag.is_empty()
-            || (at_source && self.before.etag.as_deref() != Some(etag.as_str()))
         {
             return Ok(Observation::Conflict);
         }
@@ -291,7 +294,7 @@ impl ICloudFolderMove {
             return Ok(Observation::Unknown);
         }
         if at_source {
-            return Ok(Observation::AtSource);
+            return Ok(Observation::AtSource(etag));
         }
         Ok(Observation::AtDestination(Node {
             id: self.before.id.clone(),
@@ -324,7 +327,7 @@ impl MutationProvider for ICloudFolderMove {
             return Err(MutationError::Uncertain);
         }
         match self.observe().await? {
-            Observation::AtSource => Ok(Some(self.before.id.clone())),
+            Observation::AtSource(_) => Ok(Some(self.before.id.clone())),
             Observation::AtDestination(_) | Observation::Conflict => Err(MutationError::Conflict),
             Observation::Unknown => Err(MutationError::Uncertain),
         }
@@ -357,18 +360,14 @@ impl MutationProvider for ICloudFolderMove {
         if cancel.is_cancelled() {
             return Err(MutationError::Uncertain);
         }
-        if !matches!(self.observe().await?, Observation::AtSource) {
+        let Observation::AtSource(etag) = self.observe().await? else {
             return Err(MutationError::Conflict);
-        }
+        };
         let accepted = {
             let mut state = self.session.lock().await;
             Self::active_session(&mut state)
                 .await?
-                .send_move(
-                    &self.before.id,
-                    self.before.etag.as_deref().ok_or(MutationError::Invalid)?,
-                    &self.destination.id,
-                )
+                .send_move(&self.before.id, &etag, &self.destination.id)
                 .await
                 .map_err(crate::mutation_error)?
         };
@@ -378,7 +377,7 @@ impl MutationProvider for ICloudFolderMove {
         match self.observe().await? {
             Observation::AtDestination(node) => Ok(MutationReceipt::Upsert(node)),
             Observation::Conflict => Err(MutationError::Conflict),
-            Observation::AtSource | Observation::Unknown => Err(MutationError::Uncertain),
+            Observation::AtSource(_) | Observation::Unknown => Err(MutationError::Uncertain),
         }
     }
 
@@ -392,7 +391,7 @@ impl MutationProvider for ICloudFolderMove {
             return Err(MutationError::Uncertain);
         }
         match self.observe().await? {
-            Observation::AtSource => Ok(MutationReconciliation::Uncommitted),
+            Observation::AtSource(_) => Ok(MutationReconciliation::Uncommitted),
             Observation::AtDestination(_) | Observation::Conflict => {
                 Ok(MutationReconciliation::Conflict)
             }
@@ -418,7 +417,7 @@ impl MutationProvider for ICloudFolderMove {
                 MutationReceipt::Upsert(node),
             )),
             Observation::Conflict => Ok(MutationReconciliation::Conflict),
-            Observation::AtSource | Observation::Unknown => {
+            Observation::AtSource(_) | Observation::Unknown => {
                 Ok(MutationReconciliation::Indeterminate)
             }
         }

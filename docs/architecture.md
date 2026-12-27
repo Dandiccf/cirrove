@@ -1015,7 +1015,8 @@ provider call. A change after the last check can still race dispatch.
 
 Experimental writable mounts now connect regular-file rename/move to this worker.
 Experimental FUSE also supports folder creation and dependent child destinations
-as described below. Folder rename and safe removal remain unimplemented. Personal
+as described below. Folder rename and move need a provider that declares support,
+which regular iCloud mounts now do. Safe removal remains unimplemented. Personal
 accounts, permissions changes and broader live concurrency still require coverage.
 
 ## Experimental local working files
@@ -1370,8 +1371,10 @@ Source planning for that resolved ordinary Remove checks indexed metadata first.
 If the item is not indexed yet, only its exact completed FileBytes predecessor,
 direct dependency and current unlinked owner/working-stream binding can supply
 the full source node. One metadata snapshot permits this leaf only when its
-scoped ID is absent from both presence tables and the explicit absence table;
-all non-root parents must still be indexed, ordinary folders rooted in the account.
+scoped ID is absent from both presence tables and the explicit absence table.
+Its non-root parents must be ordinary folders rooted in the account. Each is
+resolved from the index, or from this journal's own exact confirmed folder
+receipt where the index has not caught up with it yet.
 Present changed metadata, explicit absence and broken ancestry remain conflicts.
 Independent remote digest/revision verification still precedes the Trash request.
 Retry counters and newer local descriptor bytes do not change the sealed receipt.
@@ -1543,10 +1546,18 @@ back to local IDs. Initial edits of remotely created children reverse that trans
 before capturing provider metadata. Fully acknowledged folders can follow remote
 metadata through the existing handoff path without owning working bytes.
 
-Folder rename, cross-collection movement and `rmdir` are still outside this mounted
-implementation. In particular, listing a business folder as empty and conditionally
-calling Graph DELETE is not a proven empty-folder-only operation: its folder ETag
-does not cover descendant changes, and business folders do not expose a cTag.
+Folder rename and cross-parent moves within one collection are mounted only where
+the provider adapter declares support; every other provider refuses them with
+`EOPNOTSUPP`. Regular iCloud mounts declare it, with
+[synthetic evidence for that path](icloud-write-integration.md#ordinary-folder-rename-and-move-in-regular-mounts).
+A folder's destination must be captured by the journal. The one exception is the
+mount's own root in the same collection, which has no parent and is never captured.
+
+Cross-collection movement is still outside this mounted implementation, and so is
+`rmdir` through the regular-file path. In particular, listing a business folder as
+empty and conditionally calling Graph DELETE is not a proven empty-folder-only
+operation: its folder ETag does not cover descendant changes, and business folders
+do not expose a cTag.
 Do not implement folder removal by extending the regular-file deletion path.
 The existing namespace/history capacity limits, physical-fault checks and broader
 application/provider acceptance gates still apply.
