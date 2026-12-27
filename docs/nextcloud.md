@@ -81,9 +81,6 @@ revision at execution time. Rename, move or delete folders in Nextcloud itself.
 
 ### Validation limits
 
-Chunked new-file uploads have synthetic loopback and kernel-FUSE coverage and
-still require live Nextcloud validation.
-
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
 the switch from read-only to writable, and the switch back. A FUSE mount created
 folders, created and replaced an 8 MiB file, and moved it into a nested directory.
@@ -93,6 +90,16 @@ paused. An editor-style replacement uploaded exact bytes. When the server
 committed another edit before the open local editor saved, the server kept its
 version and the local version could be exported byte for byte. The server's
 Deleted files listed the removed test file.
+
+On 2026-12-27, a [second isolated Nextcloud 34.0.7 trial](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass)
+enrolled over HTTPS via Login Flow v2 (`Depth: 0` home check), uploaded a
+26,214,437-byte (~25 MiB) file through FUSE using chunked upload v2 (one staging
+`MKCOL`, three chunk `PUT` requests and one final `MOVE` with `Overwrite: F`
+returning `HTTP 201`), and matched the exact SHA-256 across an independent
+WebDAV download and a daemon restart. Mounted folder rename and `rmdir` returned
+`EOPNOTSUPP`, and `cirrove open-in-browser --print-only` returned verified
+`/f/<id>` URLs for files and folders. Resuming an interrupted multi-chunk
+transfer mid-flight remains covered by loopback and kernel-FUSE fixtures only.
 
 Before downgrading to a version that predates Nextcloud support, remove the
 connection in the newer version or switch to backed-up settings for the older

@@ -1145,3 +1145,66 @@ async fn mounted_child_upload_survives_a_concurrent_parent_relocation() {
     session.shutdown().await.unwrap();
     fixture.cloud.assert_rules_held();
 }
+
+/// Moving or trashing a direct child advances the enclosing folder's CloudDocs
+/// ETag on Apple's service (observed live on 2026-12-27 during Arm 3 cleanup).
+/// Removing a now-empty folder through the mount must observe the folder's
+/// current ETag, verify emptiness under it, and send that ETag to Trash rather
+/// than failing with `Conflict` against the pre-empty indexed ETag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE and loopback TLS; no Apple credentials"]
+async fn mounted_emptied_folder_removal_succeeds_after_child_unlink_or_move_bumps_folder_etag() {
+    let fixture = Fixture::new().await;
+    let (src_id, child_id, dst_id) = {
+        let mut state = fixture.cloud.state();
+        let src = state.folder(ROOT_ID, "src");
+        let child = state.folder(&src, "child");
+        let dst = state.folder(ROOT_ID, "dst");
+        let file = state.add(
+            "FILE::com.apple.CloudDocs::seeded-payload",
+            &child,
+            "payload.bin",
+            "FILE",
+        );
+        state.items.get_mut(&file).unwrap().body = b"seeded-bytes".to_vec();
+        (src, child, dst)
+    };
+    let session = fixture.mounted().await;
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        assert!(root.join("src/child/payload.bin").is_file());
+        assert!(root.join("dst").is_dir());
+    })
+    .await;
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::rename(root.join("src/child"), root.join("dst/child")).unwrap();
+    })
+    .await;
+    drained(&session).await;
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::remove_file(root.join("dst/child/payload.bin")).unwrap();
+    })
+    .await;
+    drained(&session).await;
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::remove_dir(root.join("dst/child")).unwrap();
+        std::fs::remove_dir(root.join("src")).unwrap();
+        std::fs::remove_dir(root.join("dst")).unwrap();
+    })
+    .await;
+    drained(&session).await;
+    {
+        let state = fixture.cloud.state();
+        for id in [src_id, child_id, dst_id] {
+            assert_eq!(
+                state.items[&id].parent,
+                "FOLDER::com.apple.CloudDocs::TRASH_ROOT"
+            );
+        }
+    }
+    session.shutdown().await.unwrap();
+    fixture.cloud.assert_rules_held();
+}

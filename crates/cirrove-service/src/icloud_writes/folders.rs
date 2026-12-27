@@ -187,10 +187,15 @@ impl ICloudWriteProvider {
                 // independent digest verification still precedes any request.
                 current.content_version = None;
                 expected.content_version = None;
-            } else if matches!(request.intent, MutationIntent::Relocate { .. }) {
-                // A folder's ETag also advances when a child is added, which
-                // neither moves nor renames it. The adapter observes the current
-                // revision and sends that one as its precondition.
+            } else if matches!(
+                request.intent,
+                MutationIntent::Relocate { .. } | MutationIntent::RemoveFolder { .. }
+            ) {
+                // A folder's ETag also advances when a child is added, moved out
+                // or trashed, which neither moves, renames nor populates an
+                // empty folder. The adapter observes the current revision (and,
+                // for removal, verifies emptiness under it) and sends that one
+                // as its precondition.
                 current.etag = None;
                 expected.etag = None;
             }
@@ -449,7 +454,9 @@ impl ICloudWriteProvider {
 
     /// Let uploads and moves already writing into a folder finish first.
     fn yield_to_writers(&self, operation: &str, request: &MutationRequest) -> MutationResult<()> {
-        let MutationIntent::Relocate { before, .. } = &request.intent else {
+        let (MutationIntent::Relocate { before, .. } | MutationIntent::RemoveFolder { before }) =
+            &request.intent
+        else {
             return Ok(());
         };
         let operation = self.mutation_operation(operation, request)?;

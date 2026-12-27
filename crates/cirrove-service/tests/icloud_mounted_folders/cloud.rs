@@ -23,6 +23,7 @@ use tokio_rustls::{
 };
 
 const ORIGIN: &str = "https://fixture.icloud-content.com";
+const TRASH_ROOT: &str = "FOLDER::com.apple.CloudDocs::TRASH_ROOT";
 const CERT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../cirrove-icloud/src/package_create/fixtures/server-cert.b64"
@@ -124,14 +125,22 @@ impl State {
             return json!({"drivewsid":ROOT_ID,"docwsid":"root","zone":"com.apple.CloudDocs",
                 "type":"FOLDER","name":"","parentId":"","etag":"root"});
         }
+        if id == TRASH_ROOT {
+            return json!({"drivewsid":TRASH_ROOT,"docwsid":"TRASH_ROOT","zone":"com.apple.CloudDocs",
+                "type":"FOLDER","name":"","parentId":"","etag":"trash"});
+        }
         let item = &self.items[id];
         let (name, extension) = match item.name.rsplit_once('.') {
             Some((name, extension)) if item.kind == "FILE" && !name.is_empty() => (name, extension),
             _ => (item.name.as_str(), ""),
         };
-        json!({"drivewsid":id,"docwsid":id.rsplit("::").next(),
+        let mut entry = json!({"drivewsid":id,"docwsid":id.rsplit("::").next(),
             "zone":id.split("::").nth(1),"type":item.kind,"name":name,"extension":extension,
-            "size":item.body.len(),"parentId":item.parent,"etag":self.etag(id)})
+            "size":item.body.len(),"parentId":item.parent,"etag":self.etag(id)});
+        if item.parent == TRASH_ROOT {
+            entry["restorePath"] = json!("/synthetic");
+        }
+        entry
     }
     fn listing(&self, id: &str) -> Value {
         let mut folder = self.entry(id);
@@ -153,10 +162,35 @@ impl State {
         match path {
             "/retrieveItemDetailsInFolders" => {
                 let id = request[0]["drivewsid"].as_str().unwrap();
-                if id != ROOT_ID && !self.items.contains_key(id) {
+                if !matches!(id, ROOT_ID | TRASH_ROOT) && !self.items.contains_key(id) {
                     return absent;
                 }
                 ok(json!([self.listing(id)]))
+            }
+            "/moveItemsToTrash" => {
+                let id = request["items"][0]["drivewsid"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                if !self.items.contains_key(&id) || self.items[&id].parent == TRASH_ROOT {
+                    return absent;
+                }
+                if request["items"][0]["etag"] != self.etag(&id) {
+                    return ok(json!({"items":[{"status":"ETAG_CONFLICT"}]}));
+                }
+                let current = self.items[&id].clone();
+                assert!(
+                    matches!(current.kind, "FOLDER" | "FILE") && !current.package,
+                    "a protected container or package reached Trash"
+                );
+                if current.kind == "FOLDER" {
+                    assert!(
+                        !self.items.values().any(|child| child.parent == id),
+                        "a non-empty folder reached Trash"
+                    );
+                }
+                self.relocate_elsewhere(&id, TRASH_ROOT, &current.name);
+                ok(json!({"items":[{"status":"OK"}]}))
             }
             "/retrieveItemDetails" => {
                 let id = request["items"][0]["drivewsid"].as_str().unwrap();
