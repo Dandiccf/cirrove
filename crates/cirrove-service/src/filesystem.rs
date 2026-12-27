@@ -1477,11 +1477,6 @@ impl Filesystem for CloudFs {
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }
-                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
-                    && parent.id.as_ref() != cirrove_dropbox::ROOT_ID
-                {
-                    return Err(Errno::EOPNOTSUPP);
-                }
                 if inner
                     .children(&parent)
                     .await
@@ -1737,13 +1732,6 @@ impl Filesystem for CloudFs {
                     .ok_or(Errno::ENOENT)?;
                 if !matches!(source.kind, NodeKind::File | NodeKind::Folder)
                     || source.target.is_some()
-                {
-                    return Err(Errno::EOPNOTSUPP);
-                }
-                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
-                    && parent.id == destination.id
-                    && source.name != newname
-                    && source.name.to_lowercase() == newname.to_lowercase()
                 {
                     return Err(Errno::EOPNOTSUPP);
                 }

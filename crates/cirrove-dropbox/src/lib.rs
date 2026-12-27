@@ -58,6 +58,22 @@ impl DropboxProvider {
         )
     }
 
+    /// Synthetic service fixtures can only target loopback and cannot supply credentials.
+    #[doc(hidden)]
+    pub fn loopback_fixture(account: String, port: u16) -> Result<Self, ProviderError> {
+        let endpoint = format!("http://127.0.0.1:{port}/2/files/");
+        Self::build(
+            account,
+            "31".into(),
+            Arc::new(cirrove_core::StaticToken(secrecy::SecretString::from(
+                "fixture",
+            ))),
+            &endpoint,
+            &endpoint,
+            &endpoint,
+        )
+    }
+
     fn build(
         account: String,
         collection: String,
@@ -197,7 +213,7 @@ impl DropboxProvider {
             }
             parent
         };
-        self.list_entries(path, page, false).await
+        self.list_entries(path, page, false, false).await
     }
 
     async fn list_entries(
@@ -205,6 +221,7 @@ impl DropboxProvider {
         path: &str,
         page: Option<&str>,
         recursive: bool,
+        include_non_downloadable: bool,
     ) -> Result<Listing, ProviderError> {
         let result: Listing = if let Some(page) = page {
             valid_token(page)?;
@@ -218,7 +235,7 @@ impl DropboxProvider {
                     "recursive": recursive,
                     "include_deleted": false,
                     "include_mounted_folders": false,
-                    "include_non_downloadable_files": false,
+                    "include_non_downloadable_files": include_non_downloadable,
                     "limit": PAGE_LIMIT,
                 }),
             )
@@ -514,6 +531,14 @@ struct DirectoryCursor {
 
 #[async_trait]
 impl ReadProvider for DropboxProvider {
+    fn supports_same_parent_folder_rename(&self) -> bool {
+        self.mounted_share.is_none()
+    }
+
+    fn supports_cross_parent_folder_move(&self) -> bool {
+        self.mounted_share.is_none()
+    }
+
     fn name_problem(&self, name: &str) -> Option<NameProblem> {
         name_problem(name)
     }

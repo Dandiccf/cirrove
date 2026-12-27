@@ -152,7 +152,7 @@ impl DropboxProvider {
                 _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
                 result = async {
                     let _permit = self.budget.acquire(Priority::Background, cancel).await?;
-                    self.list_entries("", page.as_deref(), true).await
+                    self.list_entries("", page.as_deref(), true, false).await
                 } => result?,
             };
             for entry in listing.entries {
