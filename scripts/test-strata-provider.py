@@ -46,7 +46,9 @@ class Daemon:
                 continue
             with client:
                 line = client.makefile("rb").readline()
-                verb, _, body = line.decode().strip().partition(" ")
+                if len(line) > 8192:
+                    continue
+                verb, _, body = line.decode("utf-8").strip().partition(" ")
                 body = json.loads(body) if body else None
                 self.requests.append((verb, body))
                 if verb == "capabilities":
@@ -225,6 +227,19 @@ class Protocol(unittest.TestCase):
             reply = self.ask("activate", paths=["/cloud/file"], action="open_in_browser")
         self.assertEqual(reply["message"], "Opened in the browser.")
         self.assertEqual(self.opened, [self.daemon.page["url"]])
+    def test_long_unicode_browser_requests_use_compact_utf8_within_daemon_limit(self):
+        self.daemon.browser = True
+        unicode_rel = "/".join(["äöüßÄÖÜ"] * 220) + "/Präsentation.gslides"
+        self.assertGreater(len(unicode_rel.encode("utf-8")), 3200)
+        self.assertLess(len(unicode_rel.encode("utf-8")), 3600)
+        selection = provider.browser_identity(self.daemon.accounts[0])
+        line = provider.request_line("item-web-url", {"selection": selection, "path": unicode_rel})
+        self.assertLess(len(line), 8192, "UTF-8 path expanded past daemon 8 KiB control line limit")
+        reply = self.ask("activate", paths=["/cloud/" + unicode_rel], action="open_in_browser")
+        self.assertEqual(reply["message"], "Opened in the browser.")
+        nautilus = load("nautilus_utf8", "packaging/nautilus/cirrove.py")
+        nautilus_reply = nautilus.request("item-web-url", {"selection": selection, "path": unicode_rel}, path=self.daemon.path)
+        self.assertEqual(nautilus_reply, self.daemon.page)
     def test_only_the_providers_own_pages_are_trusted(self):
         nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
         cloud = "https://cloud.example.test/base/"

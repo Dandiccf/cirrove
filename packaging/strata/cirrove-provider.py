@@ -20,7 +20,7 @@ BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 
 
 def request_line(verb, body):
-    line = verb + (" " + json.dumps(body, ensure_ascii=True) if body is not None else "")
+    line = verb + (" " + json.dumps(body, ensure_ascii=False) if body is not None else "")
     return (line + "\n").encode("utf-8")
 
 

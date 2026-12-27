@@ -149,6 +149,7 @@ struct Dav {
     fail_staging_propfind: Option<u16>,
     fail_dest_propfind_after_chunks: Option<u16>,
     throttle_next_root_propfind: bool,
+    fail_move_status: Option<u16>,
 }
 impl Dav {
     fn respond(
@@ -253,6 +254,9 @@ impl Dav {
                 return status(412);
             }
             assert_eq!(header("overwrite"), "F");
+            if let Some(code) = self.fail_move_status.take() {
+                return status(code);
+            }
             self.moves += 1;
             let data = self.chunks.values().cloned().collect::<String>();
             assert_eq!(data.len(), 10);
@@ -1195,4 +1199,53 @@ async fn worker_recovers_chunked_create_when_commit_sent_readback_fails_after_va
     assert_eq!(dav.puts, [1, 2, 3]);
     assert_eq!(dav.moves, 1);
     assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
+}
+
+#[tokio::test]
+async fn worker_recovers_chunked_create_after_temporary_lock_and_storage_refusal_on_move() {
+    use cirrove_service::transfers::TransferWorker;
+    for move_refusal in [423u16, 507u16] {
+        let f = Fixture::new().await;
+        f.dav.lock().unwrap().fail_move_status = Some(move_refusal);
+        let journal = Arc::new(Mutex::new(
+            UploadJournal::open(&f.dir.join("journal"), &f.account.id, 1024 * 1024).unwrap(),
+        ));
+        let req = f.request(false);
+        let id = journal
+            .lock()
+            .unwrap()
+            .enqueue(req.scope.clone(), req.intent.clone(), DATA.as_bytes())
+            .unwrap()
+            .id;
+        let worker = TransferWorker::new(
+            journal.clone(),
+            f.provider(),
+            f.vault.clone(),
+            CancellationToken::new(),
+        );
+
+        let first = worker.run_once().await.unwrap().unwrap();
+        assert_ne!(
+            first.state,
+            UploadState::Conflict,
+            "HTTP {move_refusal} on final MOVE caused immediate conflict"
+        );
+        assert_eq!(f.dav.lock().unwrap().moves, 0);
+        let original_transfer = f.dav.lock().unwrap().transfers.clone();
+        assert_eq!(original_transfer.len(), 1);
+
+        journal.lock().unwrap().request_retry(id).unwrap();
+        let second = worker.run_once().await.unwrap().unwrap();
+        assert_eq!(
+            second.state,
+            UploadState::Uploaded,
+            "HTTP {move_refusal} on final MOVE recovered to {:?} instead of Uploaded",
+            second.state
+        );
+        let dav = f.dav.lock().unwrap();
+        assert_eq!(dav.transfers, original_transfer, "HTTP {move_refusal}");
+        assert_eq!(dav.puts, [1, 2, 3], "HTTP {move_refusal}");
+        assert_eq!(dav.moves, 1, "HTTP {move_refusal}");
+        assert_eq!(dav.items["Dest/file%20name"].data.as_deref(), Some(DATA));
+    }
 }

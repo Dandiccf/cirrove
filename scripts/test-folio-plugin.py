@@ -96,7 +96,7 @@ class FolioCommands(SyntheticSocket):
     def test_bad_later_batch_discards_only_its_account(self):
         self.server.accounts.append(dict(ACCOUNT, account_id="second", label="Other", mount_path="/other"))
         prefix = ACCOUNT["mount_path"] + "/"
-        paths = [prefix + "first" + "雪" * 800, "/other/valid", prefix + "second" + "雪" * 800]
+        paths = [prefix + "first" + "雪" * 1600, "/other/valid", prefix + "second" + "雪" * 1600]
         for failure in ({"refusal": "unavailable"}, {"states": [{"path": "wrong"}]}, {"states": [None]}):
             with self.subTest(failure=failure):
                 self.server.fail_batch = failure
@@ -111,7 +111,7 @@ class FolioCommands(SyntheticSocket):
         self.assertEqual([d["path"] for d in result["decorations"]], paths)
 
     def test_oversized_single_path_fails_closed_for_its_account(self):
-        paths = [ACCOUNT["mount_path"] + "/" + name for name in ["valid", "雪" * 1500]]
+        paths = [ACCOUNT["mount_path"] + "/" + name for name in ["valid", "雪" * 2600]]
         result = self.client.handle(dict(version=1, id=1, method="query", paths=paths, background=False))
         self.assertLessEqual(max(self.server.line_sizes), 7680)
         self.assertEqual(result["decorations"], [])

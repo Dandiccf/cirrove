@@ -107,13 +107,23 @@ REMEMBERED = 512
 RECONNECT = [2.0, 5.0, 15.0, 60.0]
 
 
+def encode_request_line(verb, body=None):
+    """UTF-8 JSON line for the daemon socket; falls back only on lone surrogates."""
+    if body is None:
+        return (verb + "\n").encode("utf-8")
+    try:
+        return f"{verb} {json.dumps(body, ensure_ascii=False)}\n".encode("utf-8")
+    except UnicodeEncodeError:
+        return f"{verb} {json.dumps(body, ensure_ascii=True)}\n".encode("utf-8")
+
+
 def request(verb, body=None, path=None):
     """One exchange with the daemon: the verb, an optional JSON body, one reply."""
-    line = verb if body is None else f"{verb} {json.dumps(body)}"
+    payload = encode_request_line(verb, body)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         stream.settimeout(TIMEOUT)
         stream.connect(path or SOCKET)
-        stream.sendall((line + "\n").encode())
+        stream.sendall(payload)
         chunks = []
         while True:
             data = stream.recv(65536)
@@ -935,8 +945,8 @@ if Nautilus is not None:
     class _Request:
         """One line to the daemon and its reply, released when it is delivered."""
 
-        def __init__(self, line, on_reply, timeout=TIMEOUT):
-            self._line = line
+        def __init__(self, payload, on_reply, timeout=TIMEOUT):
+            self._payload = payload
             self._timeout = int(timeout)
             self._on_reply = on_reply
             self._received = bytearray()
@@ -961,7 +971,7 @@ if Nautilus is not None:
             try:
                 connection = client.connect_finish(result)
                 # A short line into a local socket: the kernel takes it whole.
-                connection.get_output_stream().write_all((self._line + "\n").encode(), None)
+                connection.get_output_stream().write_all(self._payload, None)
             except GLib.Error:
                 self._finish(None)
                 return
@@ -994,8 +1004,7 @@ if Nautilus is not None:
     def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
         """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
         for a daemon that did not answer, always from the main thread."""
-        line = verb if body is None else f"{verb} {json.dumps(body)}"
-        _Request(line, on_reply, timeout).start(path)
+        _Request(encode_request_line(verb, body), on_reply, timeout).start(path)
 
     def dialog_parent():
         app = Gio.Application.get_default()
@@ -1011,6 +1020,7 @@ if Nautilus is not None:
         mount = mounts.offline.get(label)
         if (mount is None or mount["provider"] not in BROWSER_PROVIDERS
                 or not hasattr(Gtk, "AlertDialog") or "\0" in relative
+                or any(0xD800 <= ord(c) <= 0xDFFF for c in relative)
                 or (relative and any(part in ("", ".", "..") for part in relative.split("/")))
                 or not mounts.opens_in_browser()):
             return None
