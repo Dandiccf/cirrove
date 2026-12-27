@@ -37,24 +37,52 @@ stored file version, byte range and size to keep cached revisions consistent.
 
 ## Supported write operations
 
-Cirrove uses its shared journal to create and replace ordinary files, create
-folders, move and rename regular files within personal storage, and send
-eligible files to Nextcloud Deleted files. The server checks whether the target
-already exists or the selected file revision has changed. Cirrove retains local
-bytes when an upload conflicts or its outcome is uncertain.
+With **Allow changes** enabled, Cirrove journals ordinary file saves, folder
+creation, renames, moves and removals. Check the transfer status after a
+local change. A server can refuse an operation after the mount has accepted it.
+Cirrove keeps local file bytes on conflict or when it cannot verify a save.
 
-Uploads stream in one conditional WebDAV request and remain subject to the
-server's upload limit. Cirrove verifies the saved revision and bytes before
-acknowledging the upload. The complete local edit is retained if the request
-is interrupted.
+### Uploads
 
-Moving and deleting files requires the server to identify them as personal
-home storage. These operations are unavailable for received shares, group
-folders and external mounts. Regular file deletion also requires the
-Nextcloud Deleted files app. Cirrove confirms a deletion only after it finds
-the matching file in Deleted files. The server controls retention and storage
-policy. Folder moves and recursive folder deletion are available in Nextcloud
-itself. [Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html)
+Files up to and including 10 MiB use a single conditional WebDAV PUT. Larger
+files use [Nextcloud chunked upload v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/chunking.html)
+with 10 MiB chunks and a maximum of 10,000 chunks. Server and proxy limits
+still apply to each request. After interruption Cirrove checks the names
+and sizes of the staged chunks and resumes from a verified contiguous prefix.
+If staging expired before the final MOVE, the worker can start a fresh upload.
+
+Before assembly, Cirrove rechecks the parent identity for a new file or the
+file ID and original ETag for a replacement. It verifies the assembled file
+by reading back the saved revision and comparing its SHA-256 digest. If a
+replacement response is lost, the original file ID and the saved bytes can
+establish success. A lost create response leaves a conflict because a matching
+name and contents cannot identify who created the file.
+
+### Folder operations and Deleted files
+
+Cirrove requests renames and moves to unoccupied names in personal home
+storage. It refuses to move a folder into its own subtree. Moves and removals
+require verified personal storage and exclude received shares, group folders
+and external mounts. Removal also requires [Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html).
+Cirrove checks the trashed item's ID, kind and original location, plus size
+for a file. A missing original alone cannot confirm deletion.
+
+Only empty folders qualify for removal. Cirrove lists the folder immediately
+before a conditional DELETE. These are separate requests. WebDAV DELETE can
+remove an entire tree, so a concurrent addition between the two requests can
+also be removed if the server accepts the condition. Avoid removing folders
+while other clients are changing them.
+
+### Validation limits
+
+Chunked saves, mounted folder moves and empty-folder removal have synthetic
+loopback coverage only. Server support for the requested preconditions varies.
+For example, the [DAV implementation bundled with Nextcloud 34](https://github.com/nextcloud/3rdparty/blob/stable34/sabre/dav/lib/DAV/Server.php#L1201-L1279)
+checks HTTP preconditions against the request source and reads ETags only
+for files. A server may reject a folder operation or evaluate a chunked MOVE
+against the staging file instead of the destination. Cirrove keeps the
+conditions in place and reports conflicts on HTTP 412. A preflight lookup
+cannot make the destination check atomic.
 
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
 the switch from read-only to writable, and the switch back. A FUSE mount created

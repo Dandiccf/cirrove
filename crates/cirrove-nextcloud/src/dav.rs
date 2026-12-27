@@ -204,7 +204,26 @@ pub(super) fn parse_multi_status(
     Ok(entries)
 }
 
-fn child<'a, 'input>(node: XmlNode<'a, 'input>, tag: (&str, &str)) -> Option<XmlNode<'a, 'input>> {
+pub(super) fn property_ok<'a, 'input>(
+    row: XmlNode<'a, 'input>,
+    name: (&str, &str),
+) -> Option<XmlNode<'a, 'input>> {
+    row.children()
+        .filter(|node| node.has_tag_name((DAV, "propstat")))
+        .filter(|node| {
+            child(*node, (DAV, "status"))
+                .and_then(|status| status.text())
+                .and_then(|status| status.split_ascii_whitespace().nth(1))
+                == Some("200")
+        })
+        .filter_map(|node| child(node, (DAV, "prop")))
+        .find_map(|prop| child(prop, name))
+}
+
+pub(super) fn child<'a, 'input>(
+    node: XmlNode<'a, 'input>,
+    tag: (&str, &str),
+) -> Option<XmlNode<'a, 'input>> {
     node.children().find(|child| child.has_tag_name(tag))
 }
 

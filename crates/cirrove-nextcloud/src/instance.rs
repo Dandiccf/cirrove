@@ -68,6 +68,15 @@ impl Instance {
         Ok(url)
     }
 
+    pub(crate) fn upload_url(
+        &self,
+        user: &str,
+        transfer: &str,
+        part: &str,
+    ) -> Result<Url, ProviderError> {
+        self.endpoint(&["remote.php", "dav", "uploads", user, transfer, part])
+    }
+
     /// Decode a DAV href without allowing URL parsing to normalize away a
     /// dot segment. Credentials are only ever sent to endpoints rebuilt from
     /// our configured origin and verified DAV home relative path.
