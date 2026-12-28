@@ -320,7 +320,7 @@ pub fn account_lock(directory: &Path) -> Result<File> {
     fs2::FileExt::try_lock_exclusive(&file).context("Cirrove account is still stopping")?;
     Ok(file)
 }
-pub(crate) fn account_operation(state: &Path, id: &str) -> Result<File> {
+pub(crate) fn account_operation(state: &Path, id: &str) -> Result<ConfigLock> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -330,7 +330,10 @@ pub(crate) fn account_operation(state: &Path, id: &str) -> Result<File> {
         .open(state.join(format!("operation-{id}.lock")))?;
     fs2::FileExt::try_lock_exclusive(&file)
         .context("another operation is changing this account")?;
-    Ok(file)
+    Ok(ConfigLock {
+        file,
+        pid: std::process::id(),
+    })
 }
 /// Why the browser did not start, in words the reader can act on.
 ///
@@ -975,7 +978,10 @@ pub async fn reauthenticate_icloud_with_session(
 }
 /// Check the exact settings snapshot under both locks before suspending a mount.
 /// Refuse a changed account before saving credentials or changing desired state.
-fn suspend_validated_account(state: &Path, original: &Account) -> Result<(File, DesiredState)> {
+fn suspend_validated_account(
+    state: &Path,
+    original: &Account,
+) -> Result<(ConfigLock, DesiredState)> {
     let operation = account_operation(state, &original.id)?;
     let lock = config_lock(state)?;
     let mut settings = Settings::load(state)?;
@@ -2980,7 +2986,7 @@ pub struct OfflineRecovery {
     journal: crate::journal::RecoveryJournal,
     state: PathBuf,
     mounts: Vec<PathBuf>,
-    _operation: File,
+    _operation: ConfigLock,
     _owner: File,
 }
 impl OfflineRecovery {
@@ -4463,8 +4469,7 @@ mod tests {
             loop {
                 match super::super::account_operation(state, id) {
                     Ok(lease) => {
-                        // Release inherited copies of this probe's description too.
-                        fs2::FileExt::unlock(&lease).expect("release test operation lease");
+                        // ConfigLock::drop unlocks inherited copies of this probe's description too.
                         drop(lease);
                         assert!(
                             std::time::Instant::now() <= deadline,
@@ -5286,6 +5291,23 @@ mod tests {
             "forget must succeed cleanly once keep-both copy is uploaded"
         );
         Ok(())
+    }
+
+    #[test]
+    fn account_operation_releases_immediately_even_when_open_description_is_retained() {
+        use std::os::fd::AsFd;
+        let temp = tempfile::tempdir().expect("fixture");
+        let state = temp.path().join("state");
+        private_dir(&state).expect("state");
+        let held = account_operation(&state, "00000000-0000-4000-8000-000000000001")
+            .expect("initial operation lock");
+        let _inherited_before_exec = held
+            .as_fd()
+            .try_clone_to_owned()
+            .expect("duplicate open file description");
+        drop(held);
+        account_operation(&state, "00000000-0000-4000-8000-000000000001")
+            .expect("dropping the guard must unlock flock even before a forked child execs");
     }
 
     mod reauth_manager_retained_coupling {
