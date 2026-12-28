@@ -33,7 +33,7 @@ items offline.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.6.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0).
+The commands below use the x86_64 packages from [Cirrove 0.7.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -47,15 +47,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.6.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.7.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. Folio can browse the mounted drives there by default. The
 optional [Folio integration](docs/folio.md) adds offline actions and file details.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.6.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.7.0-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
@@ -94,8 +94,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.6.0-1_amd64.deb \
-  ./cirrove-desktop_0.6.0-1_amd64.deb
+sudo apt install ./cirrove_0.7.0-1_amd64.deb \
+  ./cirrove-desktop_0.7.0-1_amd64.deb
 ```
 
 ### Fedora
@@ -116,11 +116,11 @@ for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
-sudo dnf install ./cirrove-0.6.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.6.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.7.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.7.0-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.6.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.7.0-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and

@@ -18,7 +18,7 @@ and what has been checked against a real account, and what has not, in
 **Arch:** `cirrove` contains the service and command line,
 `cirrove-desktop` the settings window, tray and Files extension, and the
 optional `cirrove-dolphin` package the KF6 plugins. The
-[0.6.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0) provides
+[0.7.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -195,7 +195,7 @@ is the first published snapshot with the native iCloud adapter. It is also in
 this does not guarantee arbitrary-document fidelity or general reliability.
 New iCloud accounts start read-only. For a fresh isolated read-only trial,
 verify and install the core package using the
-[0.6.0 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0).
+[0.7.0 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0).
 Use an isolated test system. Create new private directories for state,
 socket and mount with mode `0700`. Substitute their absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -1402,8 +1402,8 @@ writable connection this can delete them in the cloud.
 
 ## Supported versions
 
-The current regular release is [0.6.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0).
-Its predecessor [0.5.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.5.1)
+The current regular release is [0.7.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0).
+Its predecessor [0.6.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.6.0)
 is also supported during this release cycle. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
@@ -1413,5 +1413,5 @@ The supported-release policy is the latest regular release and the one before
 it for one release cycle. Canary releases do not change that policy.
 The [distribution policy](distribution.md#supported-versions) covers x86_64
 on Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and current Arch.
-The 0.6.0, 0.5.1 and 0.5.0 RPMs were built on Fedora 42. See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
+The 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were built on Fedora 42. See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
 and [compatibility matrix](compatibility.md) for the versions and workflows tested.
