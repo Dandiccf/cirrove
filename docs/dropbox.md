@@ -73,9 +73,13 @@ Dropbox cannot atomically check the source's old location or revision on a
 move. Cirrove checks the source first and validates the returned item. For
 folders, the journal uses a tag derived from the parent ID and exact name to
 detect location changes during preflight. Dropbox supplies no folder revision.
-Loopback tests through a Linux FUSE mount cover nested creation, upload,
-case-only renames and moving a folder with a child. These operations still
-need live Dropbox validation.
+On 2026-12-28, an [isolated live trial on a second Dropbox home account](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-4--isolated-dropbox-home-cirrove-connect-dropbox---write-access-pass)
+created a three-level nested folder tree via ID-bound root staging, created and
+atomically replaced a file (`147,461` bytes), pinned it offline across a daemon
+restart, performed two-step case-only renames on both a file (`report.txt` to
+`Report.txt`) and a folder (`notes` to `Notes`), renamed and moved the populated
+folder across parents, confirmed `EOPNOTSUPP` on `rmdir`, and resolved verified
+`https://www.dropbox.com/...` URLs through `cirrove open-in-browser --print-only`.
 
 The adapter lists directories by stable Dropbox item ID and binds file reads
 to a specific revision. Dropbox notifications wake a fresh scan. The scheduled

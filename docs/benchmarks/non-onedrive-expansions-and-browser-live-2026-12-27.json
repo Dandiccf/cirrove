@@ -128,9 +128,20 @@
       "cleanup_clean": true
     },
     "arm_4_dropbox_home": {
-      "status": "pending_interactive_oauth",
-      "note": "First interactive connect-dropbox browser prompt timed out after 30 minutes without user interaction; ready to run as soon as the user approves Dropbox OAuth in the browser."
+      "status": "pass",
+      "second_independent_account_indexed_items": 992,
+      "id_bound_nested_mkdir": true,
+      "file_create_and_replace_sha256": "92712166b7412cd847ea81f0b5c83c9135b247605053fbbf9d1bcd6a306aa81e",
+      "offline_pin_created": true,
+      "case_only_file_rename": true,
+      "case_only_folder_rename": true,
+      "populated_folder_rename_and_cross_parent_move": true,
+      "folder_rmdir_eopnotsupp": true,
+      "open_in_browser_file_shape": "https://www.dropbox.com/home/...",
+      "open_in_browser_folder_shape": "https://www.dropbox.com/home/...",
+      "remount_relocated_folder_and_pin_verified": true,
+      "cleanup_clean": true
     }
   },
-  "status": "arms_1_to_3_passed_arm_4_pending_oauth"
+  "status": "passed"
 }
