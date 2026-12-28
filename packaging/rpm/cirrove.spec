@@ -12,7 +12,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        1.0.0~dev
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -145,6 +145,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Mon Dec 28 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.7.0-1
+- Add Open in Browser across CLI and file managers, Google Slides (.gslides) exports, mounted folder rename/move for Google Drive, Dropbox and iCloud Drive, Dropbox nested mkdir and case-only renames, Nextcloud chunked upload v2 (> 10 MiB), Omarchy panel update controls, and cross-provider journal/recovery hardening.
+
 * Sat Dec 26 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.6.0-1
 - Automatically restart idle service after updates, fix SNI NewStatus(s) signal and iCloud 2FA dialog spinner/progress, harden OAuth loopback callbacks, openat2 disposal and XDG_STATE_HOME systemd routing, and validate live OneDrive Personal conflict recovery.
 

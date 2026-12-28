@@ -5,6 +5,37 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-28
+
+- **Open in Browser:** Open any mounted cloud file or folder on its provider's
+  website from **Open in Browser** in Folio, GNOME Files, KDE Dolphin and
+  Strata, or with `cirrove open-in-browser` (`--print-only` prints the verified
+  HTTPS address without launching a browser). Works for OneDrive, Google Drive,
+  Nextcloud and Dropbox, preserves existing sharing permissions, and never
+  generates uncached Google exports.
+- **Google Drive:** Google Slides presentations now appear as read-only
+  `.gslides` export packages (`PPTX`, `PDF`, `ODP` and `Open in Google.url`),
+  and writable Google Drive mounts support renaming and moving ordinary folders
+  across parents while preserving raw Drive titles.
+- **Dropbox:** Writable Dropbox home drives now support nested folder creation
+  (`mkdir -p`), two-step case-only file and folder renames (such as `report.txt`
+  to `Report.txt`), and mounted ordinary-folder rename and cross-parent move.
+- **Nextcloud:** New files larger than `10 MiB` now upload through Nextcloud
+  chunked upload v2 (`10 MiB` chunks with pre-assembly recovery across temporary
+  locks and throttling). File replacements stay on conditional WebDAV `PUT`, and
+  folder `MOVE`/`DELETE` remain refused where SabreDAV rejects `If-Match` on
+  collections.
+- **iCloud Drive & root moves:** Writable iCloud mounts now support ordinary
+  folder rename, cross-parent move and combined move+rename, including moving
+  nested folders back into the mounted drive root and trashing emptied folders
+  immediately after removing or moving their children.
+- **Omarchy panel, updates & recovery hardening:** The native Omarchy bar panel
+  now displays available updates, launches package updates directly and aligns
+  its header version badge. Public signed Ubuntu 24.04 APT (`N`/`N-1` retention)
+  and offline Fedora COPR (`--enable-net off`) channels are live, and
+  cross-provider journal, WAL snapshot, lease-fenced post-update restart and
+  UTF-8 file-manager IPC paths have been hardened.
+
 ## 0.6.0 — 2026-12-26
 
 - Package updates now switch to the newly installed version automatically when

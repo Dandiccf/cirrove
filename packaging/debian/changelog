@@ -1,9 +1,10 @@
-cirrove (1.0.0~dev-1) unstable; urgency=medium
+cirrove (0.7.0-1) unstable; urgency=medium
 
-  * Development build from the tree. scripts/build-deb-package.sh rewrites
-    this version with the commit it builds.
+  * Add Open in Browser across the CLI, Folio, GNOME Files, KDE Dolphin and Strata for OneDrive, Google Drive, Nextcloud and Dropbox without changing sharing permissions or generating cold Google exports.
+  * Add read-only Google Slides (.gslides) export packages and mounted ordinary-folder rename and cross-parent move for Google Drive, Dropbox (including ID-bound nested mkdir and case-only renames) and iCloud Drive (including moves back into the drive root), plus resumable Nextcloud chunked upload v2 for files over 10 MiB.
+  * Add update badge and installation action in the native Omarchy bar panel, harden post-update lease fencing, journal and WAL recovery across all five providers, and verify signed Ubuntu 24.04 APT and offline Fedora COPR update channels.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Sat, 26 Dec 2026 23:50:00 +0100
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Mon, 28 Dec 2026 12:55:00 +0100
 
 cirrove (0.6.0-1) unstable; urgency=medium
 
