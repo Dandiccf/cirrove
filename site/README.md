@@ -1,37 +1,32 @@
-# Cirrove OAuth website draft
+# Cirrove public website and OAuth policy pages (`cirrove.org`)
 
-This directory is the reviewable, static draft for Cirrove's Google OAuth
-homepage, privacy-policy, removal and terms URLs. It is deliberately not deployed. Every page
-contains a visible draft banner and `noindex`; the privacy page still contains
-operator placeholders.
+This directory contains the static public website and Google OAuth disclosure
+pages served at <https://cirrove.org/> (with `cirrove.com` redirecting via HTTP
+301 to `https://cirrove.org/`):
 
-Preview it from the repository root:
+- [`index.html`](index.html) — Product overview, USPs, provider capability matrix,
+  Arch / Ubuntu 24.04 APT / Fedora COPR installation hub, desktop integration
+  overview, Google Drive scope explanation, and FAQ.
+- [`privacy.html`](privacy.html) — Public privacy policy and Google API Services
+  Limited Use disclosures (`https://cirrove.org/privacy.html`).
+- [`remove-data.html`](remove-data.html) — Four-step local data, desktop keyring
+  and Google OAuth revocation guide (`https://cirrove.org/remove-data.html`).
+- [`terms.html`](terms.html) — Terms of use (`https://cirrove.org/terms.html`).
+- [`CNAME`](CNAME) — Operator-controlled custom domain (`cirrove.org`).
+
+Preview locally from the repository root:
 
 ```sh
 python3 -m http.server 8000 --directory site
 ```
 
-Then open <http://127.0.0.1:8000/>. Run the content and link check with:
+Validate all links, required Google user-data disclosures, absence of draft
+banners / `noindex` / placeholders, and custom domain configuration with:
 
 ```sh
-python3 scripts/check-oauth-site.py
+python3 scripts/check-oauth-site.py --release
 ```
 
-Before publication, the operator must:
-
-1. choose a public domain they control and verify its DNS-level Domain property
-   in Google Search Console with an owner of the Google Cloud project;
-2. replace `[OPERATOR LEGAL NAME]`, `[CONTACT EMAIL]`, `[POSTAL ADDRESS IF
-   REQUIRED]`, and `[EFFECTIVE DATE]` with approved public information;
-3. complete a legal and policy review of the retention and removal wording;
-4. add `site/CNAME` containing the verified custom domain, with no scheme or path;
-5. remove the draft banners and `noindex` directives; and
-6. run `python3 scripts/check-oauth-site.py --release`, which intentionally
-   fails until those draft controls and placeholders are gone.
-
-The homepage, privacy-policy and terms URLs entered in Google Auth Platform must
-use that verified domain. Do not deploy this directory to the repository's
-default GitHub Pages subdomain and claim that the domain is operator-controlled.
-After the release check passes, the manually dispatched `OAuth site` workflow
-deploys only this directory to GitHub Pages. It never publishes on an ordinary
-push, so an internal draft cannot become public merely by merging it.
+Deployment to GitHub Pages runs through the manually dispatched
+[`.github/workflows/oauth-site.yml`](../.github/workflows/oauth-site.yml)
+workflow after `check-oauth-site.py --release` passes on `main`.

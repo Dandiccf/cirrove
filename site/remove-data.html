@@ -3,37 +3,39 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex, nofollow">
-    <meta name="description" content="Remove Cirrove local data, credentials and Google account access.">
+    <meta name="description" content="Step-by-step instructions to remove Cirrove local data, desktop keyring credentials and Google account authorization.">
     <title>Remove your data — Cirrove</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
+    <script src="assets/site.js" defer></script>
   </head>
   <body>
-    <div class="draft-banner" role="status">
-      Internal review draft — do not publish or use for Google verification.
+    <div class="site-header-wrap">
+      <header class="site-header">
+        <div class="brand-group">
+          <a class="brand" href="index.html" aria-label="Cirrove home">
+            <img src="assets/cirrove.svg" alt="" width="38" height="38">
+            <span>Cirrove</span>
+          </a>
+        </div>
+        <nav aria-label="Primary navigation">
+          <a href="index.html">Overview</a>
+          <a href="privacy.html">Privacy</a>
+          <a aria-current="page" href="remove-data.html">Remove data</a>
+          <a href="terms.html">Terms</a>
+          <a class="nav-cta" href="https://github.com/Dandiccf/cirrove">Source code ↗</a>
+        </nav>
+      </header>
     </div>
-    <header class="site-header">
-      <a class="brand" href="index.html" aria-label="Cirrove home">
-        <img src="assets/cirrove.svg" alt="" width="44" height="44">
-        <span>Cirrove</span>
-      </a>
-      <nav aria-label="Primary navigation">
-        <a href="index.html">Overview</a>
-        <a href="privacy.html">Privacy</a>
-        <a aria-current="page" href="remove-data.html">Remove data</a>
-        <a href="terms.html">Terms</a>
-        <a href="https://github.com/Dandiccf/cirrove">Source code</a>
-      </nav>
-    </header>
 
     <main class="document">
       <header class="document-header">
-        <p class="eyebrow">Your control</p>
+        <p class="eyebrow">Your Control</p>
         <h1>Remove Cirrove data and Google access</h1>
         <p class="lede">
-          Local connection data, keyring credentials and Google's authorization
-          are separate. Complete each applicable step below.
+          Local connection data, desktop keyring credentials and Google's account
+          authorization are intentionally separate. Complete each applicable step
+          below to remove everything cleanly.
         </p>
       </header>
 
@@ -43,14 +45,19 @@
           <div>
             <h2>Remove the connection</h2>
             <p>
-              In Cirrove, select the connection and choose <strong>Remove</strong>.
-              From a terminal, the equivalent command is:
+              In the Cirrove desktop window, select the connection and choose
+              <strong>Remove</strong>. From a terminal, run:
             </p>
-            <pre><code>cirrove forget &lt;name&gt;</code></pre>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code>cirrove forget &lt;name&gt;</code></pre>
+            </div>
             <p>
-              Cirrove stops the connection and places its local state under the
-              removed-data area for one hour so an accidental removal is
-              recoverable. This does not delete files from Google Drive.
+              Cirrove unmounts the drive, stops background refresh, and moves
+              its local state into the removed-data staging area for one hour so
+              an accidental removal remains recoverable. If unsent local edits
+              remain, Cirrove warns and refuses until you export or resolve them.
+              This step does not delete files from Google Drive.
             </p>
           </div>
         </li>
@@ -58,12 +65,19 @@
           <div class="step-number">2</div>
           <div>
             <h2>Discard the removed local data</h2>
-            <p>Review the space in use, then permanently discard data only for connections already removed:</p>
-            <pre><code>cirrove local-data
-cirrove local-data --discard-removed</code></pre>
             <p>
-              This removes Cirrove's local index, cached content and retained
-              working data for those removed connections.
+              Inspect the local storage summary, then permanently delete the
+              set-aside local state for removed connections:
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code>cirrove local-data
+cirrove local-data --discard-removed</code></pre>
+            </div>
+            <p>
+              This permanently removes Cirrove's local SQLite metadata index,
+              cached file bytes, offline pins and retained working files for
+              those removed connections.
             </p>
           </div>
         </li>
@@ -72,10 +86,11 @@ cirrove local-data --discard-removed</code></pre>
           <div>
             <h2>Delete the local sign-in grant</h2>
             <p>
-              Open your desktop's password and keyring manager. Find credentials
-              labelled <strong>Cirrove</strong> for the removed connection and
-              delete them. Removing or uninstalling the app does not perform this
-              keyring step automatically.
+              Open your desktop's password and keyring manager (such as GNOME
+              Passwords and Keys / Seahorse or KDE KWalletManager). Locate
+              credentials labelled <strong>Cirrove</strong> for the removed
+              connection and delete them. Removing or uninstalling the package
+              does not delete desktop keyring items automatically.
             </p>
           </div>
         </li>
@@ -86,26 +101,33 @@ cirrove local-data --discard-removed</code></pre>
             <p>
               Open your
               <a href="https://myaccount.google.com/connections">Google Account's third-party connections</a>,
-              select Cirrove and remove its access. This invalidates the Google-side
-              authorization independently of the local cleanup.
+              select <strong>Cirrove</strong> and choose <strong>Delete all connections you have with Cirrove</strong>.
+              This immediately invalidates Google-side OAuth tokens independently
+              of local cleanup on your Linux computer.
             </p>
           </div>
         </li>
       </ol>
 
       <aside class="warning" aria-label="Cloud deletion warning">
-        <strong>Do not delete through the mounted drive to clean up Cirrove.</strong>
-        When changes are allowed, deleting items inside the mounted folder moves
-        those items to Google Drive's trash. Use the steps above for local cleanup.
+        <strong>Do not delete files inside a mounted drive to clean up local disk space.</strong>
+        When <strong>Allow changes</strong> is enabled on a mounted connection,
+        deleting files or folders inside the mount moves those items to your
+        cloud provider's trash. Always use the four steps above for local
+        cleanup.
       </aside>
 
       <section>
         <h2>Uninstalling packages</h2>
         <p>
-          Uninstalling removes Cirrove's installed program files. It does not by
-          itself remove connections, local state, cached content, pending changes,
-          keyring grants or Google's authorization. Perform the removal sequence
-          first if you want those items removed too.
+          Uninstalling <code>cirrove</code>, <code>cirrove-desktop</code> or
+          <code>cirrove-dolphin</code> with <code>pacman</code>, <code>apt</code>
+          or <code>dnf</code> removes Cirrove's program binaries and desktop
+          integration files. By design, package removal does not touch user home
+          directories, cached files, pending local edits, keyring grants or
+          cloud-side OAuth consent. Complete the four steps above before or
+          after uninstalling if you want all local state and cloud grants
+          removed as well.
         </p>
       </section>
 
@@ -115,20 +137,25 @@ cirrove local-data --discard-removed</code></pre>
           Read the complete
           <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/user-guide.md#removing-cirrove">Cirrove user guide</a>
           or open a
-          <a href="https://github.com/Dandiccf/cirrove/issues">public support issue</a>
-          after removing private file names and account details. For private
-          requests, contact <span class="placeholder">[CONTACT EMAIL]</span>.
+          <a href="https://github.com/Dandiccf/cirrove/issues">public support issue on GitHub</a>
+          after redacting private file names and account details. For private
+          data-removal or privacy inquiries, email
+          <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a>.
         </p>
       </section>
     </main>
 
     <footer>
-      <div><strong>Cirrove</strong><p>Local data and access removal guide.</p></div>
+      <div>
+        <strong>Cirrove</strong>
+        <p>Local data and cloud access removal guide.</p>
+      </div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
         <a href="privacy.html">Privacy policy</a>
         <a href="terms.html">Terms</a>
         <a href="https://github.com/Dandiccf/cirrove">Source code</a>
+        <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a>
       </div>
     </footer>
   </body>

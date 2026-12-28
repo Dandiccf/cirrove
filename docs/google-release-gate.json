@@ -101,9 +101,10 @@
       "summary": "A reviewed homepage, privacy policy, removal page and terms URL are public on an operator-controlled verified domain.",
       "status": "open",
       "blocks_release": true,
-      "next_action": "Supply the operator domain, legal identity, public contact, any required address and policy approval; publish the site and run scripts/check-oauth-site.py --release.",
+      "next_action": "Verify cirrove.org domain ownership in Google Search Console via Cloudflare DNS TXT and configure https://cirrove.org branding URLs in Google Auth Platform.",
       "evidence": [
         "site/README.md",
+        "site/CNAME",
         "docs/google-oauth-verification-prep.md"
       ]
     },

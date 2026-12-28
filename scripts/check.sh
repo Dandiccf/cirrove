@@ -121,7 +121,7 @@ python=$(command -v /usr/bin/python3 || command -v python3)
 "$python" scripts/test-folio-plugin.py
 "$python" scripts/test-omarchy-plugin.py
 "$python" scripts/test-file-manager-docs.py
-"$python" scripts/check-oauth-site.py
+"$python" scripts/check-oauth-site.py --release
 "$python" scripts/google-release-gate.py
 scripts/check-dolphin.sh
 "$python" scripts/test-icon-geometry.py
