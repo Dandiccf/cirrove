@@ -227,7 +227,7 @@ impl Writeback {
             .map_err(|_| Errno::EIO)?
             .publish_batch(batch)
     }
-    pub(super) async fn refresh_projection(&self) -> Result<bool> {
+    pub(in crate::filesystem) async fn refresh_projection(&self) -> Result<bool> {
         let journal = self.journal.clone();
         let projection = self.projection.clone();
         tokio::task::spawn_blocking(move || {

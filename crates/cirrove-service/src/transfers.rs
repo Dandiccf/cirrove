@@ -677,20 +677,56 @@ impl TransferWorker {
                     if commit_steps > 4 {
                         return Err(UploadError::Invalid.into());
                     }
-                    self.checkpoint(record, checkpoint.clone(), request.size)
-                        .await?;
-                    let next = self
-                        .remote(
-                            self.provider.commit_timeout(&request),
-                            self.provider.commit_upload_for_operation(
-                                &operation,
-                                &request,
-                                &checkpoint,
-                                &self.cancel,
-                            ),
-                        )
+                    let fallback = self
+                        .provider
+                        .unpolled_commit_checkpoint(&request, &checkpoint);
+                    if let Err(error) = self
+                        .checkpoint(record, checkpoint.clone(), request.size)
                         .await
-                        .inspect_err(|e| observe(ReplacementStage::Commit, e))?;
+                    {
+                        if let Some(resumable) = fallback {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.vault.save(&Self::vault_key(id), resumable),
+                            )
+                            .await;
+                        }
+                        return Err(error);
+                    }
+                    let mut commit_dispatch = if fallback.is_some() {
+                        CreateDispatch::Checking
+                    } else {
+                        CreateDispatch::Unknown
+                    };
+                    let result = self
+                        .remote(self.provider.commit_timeout(&request), async {
+                            commit_dispatch = if fallback.is_some() {
+                                CreateDispatch::Checking
+                            } else {
+                                CreateDispatch::Unknown
+                            };
+                            self.provider
+                                .commit_upload_tracking_create(
+                                    &operation,
+                                    &request,
+                                    &checkpoint,
+                                    &self.cancel,
+                                    &mut commit_dispatch,
+                                )
+                                .await
+                        })
+                        .await;
+                    if result.is_err()
+                        && commit_dispatch == CreateDispatch::Checking
+                        && let Some(resumable) = fallback
+                    {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            self.vault.save(&Self::vault_key(id), resumable),
+                        )
+                        .await;
+                    }
+                    let next = result.inspect_err(|e| observe(ReplacementStage::Commit, e))?;
                     if !matches!(
                         next,
                         UploadStep::Commit(_)

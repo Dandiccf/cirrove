@@ -82,6 +82,14 @@ if [[ $fast != --fast ]]; then
     cargo test -p cirrove-service --lib --locked journal::package_replacement::worker_transport::fuse_https:: -- --ignored --test-threads=1
     cargo test -p cirrove-service --test google_drive --locked real_ \
       -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test google_slides_and_folders --locked real_ \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test dropbox_folders_and_case_rename --locked real_ \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test nextcloud_chunked_and_folders --locked real_ \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test icloud_mounted_folders --locked mounted_ \
+      -- --ignored --test-threads=1
     cargo test -p cirrove-service --lib --locked filesystem::capacity::real_ \
       -- --ignored --test-threads=1 --skip real_writable_namespace_retires_and_stays_bounded
     MALLOC_ARENA_MAX=1 \

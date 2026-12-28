@@ -39,6 +39,32 @@ use std::{
 /// The name a database is pooled under, or `None` for one that must never be
 /// shared. Every `:memory:` open is a different database and the tests depend
 /// on that isolation, so an in-memory store keeps its connection to itself.
+pub struct NodeSnapshot<'a> {
+    tx: rusqlite::Transaction<'a>,
+}
+
+impl NodeSnapshot<'_> {
+    pub fn node(&self, scope: &Scope, id: &str) -> Result<Option<Node>> {
+        Store::node_on(&self.tx, scope, id)
+    }
+
+    pub fn never_observed(&self, scope: &Scope, id: &str, root: &str) -> Result<bool> {
+        if id.is_empty() || root.is_empty() || id == root {
+            return Ok(false);
+        }
+        let key = Store::key(scope)?;
+        let indexed: bool = self.tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM nodes WHERE scope=?1 AND id=?2
+                UNION ALL SELECT 1 FROM observed WHERE scope=?1 AND id=?2
+                UNION ALL SELECT 1 FROM observed_absent WHERE scope=?1 AND id=?2)",
+            params![key, id],
+            |row| row.get(0),
+        )?;
+        Ok(!indexed)
+    }
+}
+
 fn pool_key(path: &Path) -> Option<PathBuf> {
     let name = path.to_string_lossy();
     if name == ":memory:" || name.starts_with("file::memory:") || name.contains("mode=memory") {
@@ -860,6 +886,17 @@ impl Store {
     ) -> Result<Option<Vec<Node>>> {
         self.node_chain_to_root_impl(scope, item, root, None)
     }
+    /// Execute bounded local metadata lookups against one pinned SQLite WAL
+    /// read snapshot so multi-hop ancestry validation never stitches together
+    /// two distinct committed metadata states.
+    pub fn with_node_snapshot<T>(&self, read: impl FnOnce(&NodeSnapshot<'_>) -> T) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?;
+        let _: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM feeds)", [], |r| r.get(0))?;
+        let snapshot = NodeSnapshot { tx };
+        let out = read(&snapshot);
+        snapshot.tx.commit()?;
+        Ok(out)
+    }
     /// Resolve indexed ancestry with a supplied leaf only when that exact
     /// scoped item has no indexed presence or absence. The leaf is an ancestry
     /// hint, not proof of a completed write or provider content. Callers must
@@ -972,6 +1009,29 @@ impl Store {
         let node = directories::child_on(&tx, scope, parent, name, require_snapshot)?;
         tx.commit()?;
         Ok(node)
+    }
+    /// Fetch all cached entries in `(scope, parent)` that match `name`, plus
+    /// any sparse `extra_ids` bound by a writable overlay, within one read
+    /// transaction and without decoding unrelated directory siblings.
+    pub fn children_for_overlay(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        extra_ids: &[String],
+        require_snapshot: bool,
+    ) -> Result<Option<Vec<Node>>> {
+        let tx = self.db.unchecked_transaction()?;
+        let nodes = directories::children_for_overlay_on(
+            &tx,
+            scope,
+            parent,
+            name,
+            extra_ids,
+            require_snapshot,
+        )?;
+        tx.commit()?;
+        Ok(nodes)
     }
     /// Consume a known directory through a fallible iterator in one consistent
     /// read transaction. Unknown directories return None without calling consume.

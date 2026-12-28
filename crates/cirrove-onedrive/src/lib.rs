@@ -27,6 +27,33 @@ use std::{
 };
 use tokio::{sync::Mutex, time::Instant};
 
+/// Whether this is a OneDrive or SharePoint page a browser may be sent to.
+/// A pre-authenticated download address is refused even on a trusted host.
+pub fn is_browser_url(url: &Url) -> bool {
+    let subdomain = |host: &str, domain: &str| {
+        host.strip_suffix(domain)
+            .is_some_and(|tenant| tenant.len() > 1 && tenant.ends_with('.'))
+    };
+    let trusted_host = url.host_str().is_some_and(|host| {
+        matches!(host, "onedrive.live.com" | "1drv.ms")
+            || ["onedrive.live.com", "sharepoint.com", "sharepoint-df.com"]
+                .iter()
+                .any(|domain| subdomain(host, domain))
+    });
+    trusted_host
+        && url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && !url
+            .path()
+            .to_ascii_lowercase()
+            .ends_with("/_layouts/15/download.aspx")
+        && !url
+            .query_pairs()
+            .any(|(key, _)| ["tempauth", "access_token"].contains(&&*key.to_ascii_lowercase()))
+}
+
 /// A named SharePoint Online site, never a request origin.
 #[derive(Clone, Debug)]
 pub struct SharePointSite {
@@ -907,6 +934,38 @@ impl ReadProvider for OneDrive {
         .unwrap_or(Err(ProviderError::Unavailable))
     }
 
+    /// One metadata read. `createLink` would grant access and is never used.
+    async fn item_web_url(
+        &self,
+        scope: &Scope,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Located {
+            id: String,
+            web_url: Option<String>,
+        }
+        if scope.account != self.account || scope.provider != "onedrive" {
+            return Err(ProviderError::Protocol("provider/account mismatch"));
+        }
+        let mut url = self.resource_url(&["drives", &scope.collection, "items", id])?;
+        url.set_query(Some("$select=id,webUrl"));
+        let item: Located = self.resource_at(url, cancel).await?;
+        if item.id != id {
+            return Err(ProviderError::Protocol(
+                "item response identity does not match request",
+            ));
+        }
+        item.web_url
+            .filter(|raw| Url::parse(raw).is_ok_and(|url| is_browser_url(&url)))
+            .map(Some)
+            .ok_or(ProviderError::Protocol(
+                "Graph item has no trusted browser address",
+            ))
+    }
+
     fn name_problem(&self, name: &str) -> Option<cirrove_core::NameProblem> {
         naming::name_problem(name)
     }
@@ -1356,6 +1415,84 @@ mod tests {
         }
         socket.write_all(response.as_bytes()).await.unwrap();
         request
+    }
+
+    #[tokio::test]
+    async fn browser_url_is_one_read_of_the_selected_item() {
+        for url in [
+            "https://contoso.sharepoint.com/sites/Team/Shared%20Documents/Q%201.docx",
+            "https://contoso-my.sharepoint.com/personal/me/Documents/a.txt",
+            "https://contoso.sharepoint-df.com/sites/Team/a.txt",
+            "https://onedrive.live.com/?cid=1&id=2",
+            "https://1drv.ms/w/c/1/2",
+        ] {
+            let body = serde_json::json!({"id":"file","webUrl":url}).to_string();
+            let (endpoint, request) = server(200, &body, "").await;
+            let reply = provider(endpoint)
+                .item_web_url(&scope(), "file", &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(reply.as_deref(), Some(url));
+            let request = request.await.unwrap();
+            assert!(
+                request.starts_with("GET /v1.0/drives/drive/items/file?$select=id,webUrl HTTP/1.1"),
+                "{request}"
+            );
+            assert!(!request.contains("createLink"));
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_url_refuses_other_items_origins_credentials_and_downloads() {
+        for body in [
+            serde_json::json!({"id":"other","webUrl":"https://contoso.sharepoint.com/a"}),
+            serde_json::json!({"id":"file"}),
+            serde_json::json!({"id":"file","webUrl":""}),
+            serde_json::json!({"id":"file","webUrl":"http://contoso.sharepoint.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://me:pw@contoso.sharepoint.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://me@contoso.sharepoint.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://contoso.sharepoint.com:8443/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://sharepoint.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://contoso.sharepoint.com.example.test/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://evilsharepoint.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://notonedrive.live.com/a"}),
+            serde_json::json!({"id":"file","webUrl":"https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=1"}),
+            serde_json::json!({"id":"file","webUrl":"https://contoso.sharepoint.com/a?tempauth=secret"}),
+            serde_json::json!({"id":"file","webUrl":"javascript:alert(1)"}),
+            serde_json::json!({"id":"file","@microsoft.graph.downloadUrl":"https://contoso.sharepoint.com/a"}),
+        ] {
+            let (endpoint, request) = server(200, &body.to_string(), "").await;
+            let reply = provider(endpoint)
+                .item_web_url(&scope(), "file", &CancellationToken::new())
+                .await;
+            assert!(
+                matches!(reply, Err(ProviderError::Protocol(_))),
+                "{body}: {reply:?}"
+            );
+            request.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_url_rejects_a_foreign_scope_without_a_request() {
+        let graph = provider(Url::parse("http://127.0.0.1:9/v1.0/").unwrap());
+        for foreign in [
+            Scope {
+                account: "other".into(),
+                ..scope()
+            },
+            Scope {
+                provider: "googledrive".into(),
+                ..scope()
+            },
+        ] {
+            assert!(matches!(
+                graph
+                    .item_web_url(&foreign, "file", &CancellationToken::new())
+                    .await,
+                Err(ProviderError::Protocol("provider/account mismatch"))
+            ));
+        }
     }
 
     #[tokio::test]

@@ -25,7 +25,7 @@ enum SessionState {
 }
 
 enum Observation {
-    AtParentEmpty,
+    AtParentEmpty(String),
     InTrash,
     Conflict,
     Unknown,
@@ -181,19 +181,20 @@ impl ICloudFolderTrash {
                 || entry.kind != "FOLDER"
                 || entry.parent_id != parent
                 || entry.display_name() != self.before.name
-                || entry.etag != self.before.etag.as_deref().unwrap_or_default()
+                || entry.etag.is_empty()
                 || siblings.iter().any(|other| {
                     other.drivewsid != self.before.id && other.display_name() == self.before.name
                 })
             {
                 return Ok(Observation::Conflict);
             }
+            let observed_etag = entry.etag.clone();
             let children = session
                 .list_folder(&self.before.id)
                 .await
                 .map_err(crate::mutation_error)?;
             return Ok(if children.is_empty() {
-                Observation::AtParentEmpty
+                Observation::AtParentEmpty(observed_etag)
             } else {
                 Observation::Conflict
             });
@@ -249,7 +250,7 @@ impl MutationProvider for ICloudFolderTrash {
             return Err(MutationError::Uncertain);
         }
         match self.observe().await? {
-            Observation::AtParentEmpty => Ok(Some(self.before.id.clone())),
+            Observation::AtParentEmpty(_) => Ok(Some(self.before.id.clone())),
             Observation::InTrash | Observation::Conflict => Err(MutationError::Conflict),
             Observation::Unknown => Err(MutationError::Uncertain),
         }
@@ -278,23 +279,23 @@ impl MutationProvider for ICloudFolderTrash {
         if cancel.is_cancelled() {
             return Err(MutationError::Uncertain);
         }
-        if !matches!(self.observe().await?, Observation::AtParentEmpty) {
+        let Observation::AtParentEmpty(observed_etag) = self.observe().await? else {
             return Err(MutationError::Conflict);
-        }
+        };
         let accepted = {
             let mut state = self.session.lock().await;
             let session = Self::active_session(&mut state).await?;
-            let etag = self.before.etag.as_deref().ok_or(MutationError::Invalid)?;
+            let _ = self.before.etag.as_deref().ok_or(MutationError::Invalid)?;
             #[cfg(feature = "write-probe")]
             if self.discard_response.swap(false, Ordering::AcqRel) {
                 session
-                    .send_trash_without_receipt(&self.before.id, etag)
+                    .send_trash_without_receipt(&self.before.id, &observed_etag)
                     .await
                     .map_err(crate::mutation_error)?;
                 return Err(MutationError::Uncertain);
             }
             session
-                .send_trash(&self.before.id, etag)
+                .send_trash(&self.before.id, &observed_etag)
                 .await
                 .map_err(crate::mutation_error)?
         };
@@ -334,7 +335,7 @@ impl MutationProvider for ICloudFolderTrash {
                     item: self.before.id.clone(),
                 }))
             }
-            Ok(Observation::AtParentEmpty | Observation::Unknown)
+            Ok(Observation::AtParentEmpty(_) | Observation::Unknown)
             | Err(MutationError::Uncertain) => Ok(MutationReconciliation::Indeterminate),
             Ok(Observation::Conflict) | Err(MutationError::Conflict) => {
                 Ok(MutationReconciliation::Conflict)

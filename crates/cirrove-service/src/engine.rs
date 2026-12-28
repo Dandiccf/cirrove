@@ -1705,6 +1705,10 @@ impl Engine {
     pub fn directory_freshness(&self) -> crate::DirectoryFreshness {
         self.activity.status()
     }
+    #[cfg(test)]
+    pub(crate) fn active_directory_parents(&self) -> Vec<String> {
+        self.activity.parents()
+    }
     async fn refresh_active_directories(self: Arc<Self>) {
         while let Some(job) = self.activity.next(&self.cancel).await {
             let key = match serde_json::to_string(&(&job.scope, &job.parent)) {

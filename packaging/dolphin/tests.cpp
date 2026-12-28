@@ -84,5 +84,51 @@ int main() {
               body.value(QStringLiteral("path")) == QLatin1String("folder") &&
               body.value(QStringLiteral("recursive")).toBool(),
           "folder actions preserve account, path and recursion");
+
+  struct Address {
+    const char *provider;
+    const char *url;
+    const char *server;
+    bool trusted;
+  };
+  for (const auto &item : {
+           Address{"onedrive", "https://contoso.sharepoint.com/a%20b?web=1", "",
+                   true},
+           Address{"onedrive", "https://1drv.ms/f/a", "", true},
+           Address{"googledrive", "https://drive.google.com/open?id=a", "",
+                   true},
+           Address{"dropbox", "https://www.dropbox.com/home/a", "", true},
+           Address{"nextcloud", "https://localhost:8443/base/f/42",
+                   "https://localhost:8443/base/", true},
+           Address{"onedrive", "", "", false},
+           Address{"onedrive", "http://contoso.sharepoint.com/a", "", false},
+           Address{"onedrive", "https://u@contoso.sharepoint.com/a", "", false},
+           Address{"onedrive", "https://contoso.sharepoint.com:8443/a", "",
+                   false},
+           Address{"onedrive", "https://a.test/contoso.sharepoint.com/", "",
+                   false},
+           Address{"onedrive", "https://a.test?.sharepoint.com/a", "", false},
+           Address{"onedrive", "https://a.test\\.sharepoint.com/a", "", false},
+           Address{"onedrive", "https://.sharepoint.com/a", "", false},
+           Address{"onedrive", "https://contoso.sharepoint.com/a b", "", false},
+           Address{"onedrive", "file:///etc/passwd", "", false},
+           Address{"googledrive", "https://contoso.sharepoint.com/a", "",
+                   false},
+           Address{"icloud", "https://www.icloud.com/a", "", false},
+           Address{"nextcloud", "https://a.test/f/42", "", false},
+           Address{"nextcloud", "https://a.test/based/f/42",
+                   "https://a.test/base/", false},
+           Address{"nextcloud", "https://a.test/base/%2E./f/42",
+                   "https://a.test/base/", false},
+           Address{"nextcloud", "https://a.test/base.evil/",
+                   "https://a.test/base", false},
+       }) {
+    const auto found = trustedBrowserUrl(QString::fromLatin1(item.url),
+                                         QString::fromLatin1(item.provider),
+                                         QString::fromLatin1(item.server));
+    require(found.has_value() == item.trusted, item.url);
+    require(!found || found->toEncoded() == item.url,
+            "the browser must get exactly the checked address");
+  }
   return 0;
 }

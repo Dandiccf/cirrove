@@ -563,6 +563,15 @@ impl MetadataProvider for ICloudDrive {
 
 #[async_trait]
 impl ReadProvider for ICloudDrive {
+    // Ordinary CloudDocs folders relocate through the durable write router.
+    // App containers, libraries and documents projected as packages stay
+    // refused by the package guards of the mount, router and adapters.
+    fn supports_same_parent_folder_rename(&self) -> bool {
+        true
+    }
+    fn supports_cross_parent_folder_move(&self) -> bool {
+        true
+    }
     async fn resolve_native_archive(
         &self,
         scope: &Scope,
@@ -844,6 +853,20 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn icloud_advertises_ordinary_folder_rename_and_move() {
+        let scope = Scope {
+            account: uuid::Uuid::new_v4().to_string(),
+            provider: PROVIDER_ID.into(),
+            collection: COLLECTION.into(),
+        };
+        let drive =
+            ICloudDrive::on_demand_from_live_session(scope, ICloudReadSession::new().unwrap())
+                .unwrap();
+        assert!(drive.supports_same_parent_folder_rename());
+        assert!(drive.supports_cross_parent_folder_move());
+    }
 
     #[test]
     fn icloud_package_revision_retry_is_explicit_and_keeps_existing_fetch_deadline() {

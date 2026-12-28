@@ -609,3 +609,136 @@ async fn resolve_parent_inspection_marks_checking_while_nested_stream_inspection
     );
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn chunk_threshold_and_legacy_stream_recovery_are_distinct() {
+    let (provider, scope, task) = fixture(vec![]).await;
+    let mut req = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "large".into(),
+        },
+        b"",
+    );
+    let cancel = CancellationToken::new();
+    for size in [0, 10 * 1024 * 1024] {
+        req.size = size;
+        prepared(&provider, &req).await;
+    }
+    req.size += 1;
+    let step = provider.begin_upload(&req, &cancel).await.unwrap();
+    assert!(
+        matches!(step, UploadStep::Allocate(_)),
+        "large upload returned {step:?}"
+    );
+    for version in [1, 2] {
+        let old = SecretString::from(
+            serde_json::json!({"version":version,"request":req,"phase":"Stream"}).to_string(),
+        );
+        assert!(matches!(
+            provider.inspect_upload(&req, &old, &cancel).await,
+            Err(UploadError::Conflict)
+        ));
+    }
+    req.size = 10 * 1024 * 1024 * 10000u64 + 1;
+    assert!(matches!(
+        provider.begin_upload(&req, &cancel).await,
+        Err(UploadError::Unsupported(_))
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn chunk_preflight_tracks_unsent_create_and_refuses_stale_replace() {
+    let (provider, scope, task) = fixture(vec![
+        exchange("SEARCH", SEARCH, 503, "", ""),
+        dav(
+            "SEARCH",
+            SEARCH,
+            None,
+            multistatus(&[row(OLD, "75", "", "changed", 4)]),
+        ),
+        dav(
+            "PROPFIND",
+            OLD,
+            Some("0"),
+            multistatus(&[row(OLD, "75", "", "changed", 4)]),
+        ),
+    ])
+    .await;
+    let provider = provider.with_test_chunk_size(3);
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        scope,
+        UploadIntent::Create {
+            parent: "75".into(),
+            name: "new".into(),
+        },
+        b"data",
+    );
+    let mut dispatch = CreateDispatch::Unknown;
+    let result = provider
+        .begin_upload_tracking_create("op", &req, &cancel, &mut dispatch)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(UploadError::CreateNotSent(ProviderError::Unavailable))
+        ),
+        "preflight returned {result:?}"
+    );
+    assert!(dispatch == CreateDispatch::Checking);
+    req.intent = UploadIntent::Replace {
+        item: "75".into(),
+        expected_etag: "\"rev1\"".into(),
+    };
+    let UploadStep::Stream(cp) = provider.begin_upload(&req, &cancel).await.unwrap() else {
+        panic!("large Nextcloud replacement must select conditional PUT stream");
+    };
+    assert!(matches!(
+        provider
+            .upload_stream(&req, &cp, payload(b"data"), &cancel)
+            .await,
+        Err(UploadError::Conflict)
+    ));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn v3_rejects_altered_chunk_geometry_and_stream_downgrade() {
+    let (provider, scope, task) = fixture(vec![]).await;
+    let provider = provider.with_test_chunk_size(4);
+    let req = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "big".into(),
+        },
+        b"123456789",
+    );
+    let cancel = CancellationToken::new();
+    let UploadStep::Allocate(cp) = provider.begin_upload(&req, &cancel).await.unwrap() else {
+        panic!("expected allocation")
+    };
+    let mut value: serde_json::Value = serde_json::from_str(cp.expose_secret()).unwrap();
+    value["phase"]["Allocate"]["chunk_size"] = 3.into();
+    let changed = SecretString::from(value.to_string());
+    assert!(
+        matches!(
+            provider.inspect_upload(&req, &changed, &cancel).await,
+            Err(UploadError::CheckpointInvalid)
+        ),
+        "changed chunk size was accepted"
+    );
+    value["phase"] = "Stream".into();
+    let changed = SecretString::from(value.to_string());
+    assert!(
+        matches!(
+            provider.inspect_upload(&req, &changed, &cancel).await,
+            Err(UploadError::CheckpointInvalid)
+        ),
+        "large v3 stream was accepted"
+    );
+    task.await.unwrap();
+}

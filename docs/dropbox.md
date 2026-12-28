@@ -46,17 +46,40 @@ and conditional revision checks for replacements. File deletion targets the
 saved item ID and revision. Files removed through ordinary deletion can be
 recovered from Dropbox Deleted Files under the account's retention policy.
 
-You can create folders at the root of your Dropbox home drive. Dropbox's
-folder creation endpoint takes a pathname and cannot bind the request to a
-parent folder ID. Cirrove refuses nested folder creation before it enters
-the journal because another folder could take over the same path.
+With **Allow changes** on a home drive, you can create nested folders, rename
+files and folders (including changes in capitalization), and move them between
+folders in the same home. Separately connected shared folders stay read-only.
+The mount still refuses folder removal because Dropbox deletes folders
+recursively. Use Dropbox directly to delete a folder.
 
-Dropbox moves target the stable item ID and refuse an occupied destination.
-Dropbox's move API offers no atomic precondition for the old location or
-revision. Cirrove checks the source first and validates the returned item.
-Dropbox rejects case-only renames. Dropbox's folder-delete endpoint is
-recursive, so the mount refuses folder removal. Use Dropbox directly when
-you intentionally want to delete a folder.
+For a nested creation, Cirrove checks the parent ID and destination, creates
+an empty `.cirrove-mkdir-…` folder at the home root, then moves it using the IDs
+of both the new folder and its destination parent. This prevents creation
+under a different folder that took over the parent's old path. A case-only
+rename such as `report.txt` to `Report.txt` uses a temporary `.cirrove-case-…`
+name in the same folder. Both moves target the same item ID and refuse name
+collisions.
+
+Other clients can see these temporary names. If Dropbox rejects the second
+step of a capitalization rename, Cirrove tries to restore the original
+spelling. Because Dropbox deletes folders recursively and cannot make an
+emptiness check atomic with folder deletion, Cirrove never deletes a rejected
+`.cirrove-mkdir-…` staging folder automatically; delete unused staging folders
+in Dropbox directly. After a lost reply, Cirrove can confirm a rename by item
+ID, but a matching path alone cannot confirm a folder creation. Check Dropbox
+and the journal before retrying.
+
+Dropbox cannot atomically check the source's old location or revision on a
+move. Cirrove checks the source first and validates the returned item. For
+folders, the journal uses a tag derived from the parent ID and exact name to
+detect location changes during preflight. Dropbox supplies no folder revision.
+On 2026-12-28, an [isolated live trial on a second Dropbox home account](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-4--isolated-dropbox-home-cirrove-connect-dropbox---write-access-pass)
+created a three-level nested folder tree via ID-bound root staging, created and
+atomically replaced a file (`147,461` bytes), pinned it offline across a daemon
+restart, performed two-step case-only renames on both a file (`report.txt` to
+`Report.txt`) and a folder (`notes` to `Notes`), renamed and moved the populated
+folder across parents, confirmed `EOPNOTSUPP` on `rmdir`, and resolved verified
+`https://www.dropbox.com/...` URLs through `cirrove open-in-browser --print-only`.
 
 The adapter lists directories by stable Dropbox item ID and binds file reads
 to a specific revision. Dropbox notifications wake a fresh scan. The scheduled

@@ -24,6 +24,16 @@ mod pending_ownership_tests;
 #[cfg(test)]
 mod pending_tests;
 
+/// Wrapping keys live in the desktop Secret Service. Only a `test-support`
+/// build can bind a synthetic account to different keys.
+fn wrapping_keys(_account: &str) -> Arc<dyn CredentialVault> {
+    #[cfg(feature = "test-support")]
+    if let Some(keys) = crate::synthetic_account::keys(_account) {
+        return keys;
+    }
+    Arc::new(DesktopVault)
+}
+
 /// An iCloud-only vault. Older direct keyring snapshots remain readable until
 /// the next foreground re-sign-in; no background migration exposes a grant.
 pub struct SealedSessionVault {
@@ -825,12 +835,14 @@ impl SealedFolderCheckpointVault {
 #[async_trait]
 impl CredentialVault for SealedFolderCheckpointVault {
     async fn load(&self, key: &str) -> Result<Option<SecretString>> {
-        self.operation(key)?.load_with(key, &DesktopVault).await
+        self.operation(key)?
+            .load_with(key, wrapping_keys(&self.account_id).as_ref())
+            .await
     }
 
     async fn save(&self, key: &str, value: SecretString) -> Result<()> {
         self.operation(key)?
-            .save_with(key, value, &DesktopVault)
+            .save_with(key, value, wrapping_keys(&self.account_id).as_ref())
             .await
     }
 
@@ -842,15 +854,22 @@ impl CredentialVault for SealedFolderCheckpointVault {
 #[async_trait]
 impl CredentialVault for SealedSessionVault {
     async fn load(&self, credential_id: &str) -> Result<Option<SecretString>> {
-        self.load_with(credential_id, &DesktopVault).await
+        self.load_with(credential_id, wrapping_keys(&self.account_id).as_ref())
+            .await
     }
 
     async fn save(&self, credential_id: &str, value: SecretString) -> Result<()> {
-        self.save_with(credential_id, value, &DesktopVault).await
+        self.save_with(
+            credential_id,
+            value,
+            wrapping_keys(&self.account_id).as_ref(),
+        )
+        .await
     }
 
     async fn remove(&self, credential_id: &str) -> Result<()> {
-        self.remove_with(credential_id, &DesktopVault).await
+        self.remove_with(credential_id, wrapping_keys(&self.account_id).as_ref())
+            .await
     }
 }
 impl SealedSessionVault {

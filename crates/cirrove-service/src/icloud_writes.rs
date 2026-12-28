@@ -107,6 +107,18 @@ impl ICloudWriteProvider {
         })
     }
 
+    /// Downstream synthetic mounts open the account's real journal, metadata and
+    /// checkpoint context, then use the ordinary constructor unchanged.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn open_for_synthetic_account(
+        engine: &crate::engine::Engine,
+        state: &std::path::Path,
+    ) -> anyhow::Result<(Self, Arc<Mutex<UploadJournal>>)> {
+        let context = WriteContext::open(engine, state).await?;
+        Ok((Self::new(&engine.account, &context)?, context.journal()))
+    }
+
     // Bind loopback only after the normal native factory has validated the
     // account, journal, parent, private staging and any captured checkpoint.
     #[cfg(all(test, feature = "icloud-write-probe"))]
@@ -162,13 +174,42 @@ impl ICloudWriteProvider {
         Ok(id)
     }
 
+    /// Resolve the folder an upload writes into. Our own relocation of it may be
+    /// running: it either yields to this upload at once or finishes shortly.
+    /// Waiting here keeps the two from deferring to each other repeatedly.
     async fn parent(&self, id: &str) -> Result<Node> {
-        self.parent_excluding(id, None).await
+        for _ in 0..100 {
+            let (folder, moving) = self.resolve_folder(id, None, None).await?;
+            if !moving {
+                return Ok(folder);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err(UploadError::Uncertain)
     }
 
-    async fn parent_excluding(&self, id: &str, excluded: Option<String>) -> Result<Node> {
+    /// Resolve a folder for the namespace operation `own`. `excluded` may not be
+    /// the folder or any of its ancestors.
+    async fn parent_excluding(
+        &self,
+        id: &str,
+        excluded: Option<String>,
+        own: Option<Uuid>,
+    ) -> Result<Node> {
+        match self.resolve_folder(id, excluded, own).await? {
+            (_, true) => Err(UploadError::Uncertain),
+            (folder, false) => Ok(folder),
+        }
+    }
+
+    async fn resolve_folder(
+        &self,
+        id: &str,
+        excluded: Option<String>,
+        own: Option<Uuid>,
+    ) -> Result<(Node, bool)> {
         if id == ROOT_ID {
-            return Ok(Node {
+            let root = Node {
                 id: ROOT_ID.into(),
                 parent_id: None,
                 name: "iCloud Drive".into(),
@@ -179,68 +220,22 @@ impl ICloudWriteProvider {
                 content_version: None,
                 target: None,
                 package: false,
-            });
+            };
+            return Ok((root, false));
         }
         let (metadata, scope, id) = (self.metadata.clone(), self.scope.clone(), id.to_owned());
         let journal = self.journal.clone();
         tokio::task::spawn_blocking(move || {
-            let store = Store::open(&metadata).map_err(|_| UploadError::Uncertain)?;
-            let chain = match store
-                .node_chain_to_root(&scope, &id, ROOT_ID)
-                .map_err(|_| UploadError::Uncertain)?
+            let chain = ancestry::folder_chain(&metadata, &journal, &scope, &id, own)?;
+            if chain
+                .nodes
+                .iter()
+                .any(|node| excluded.as_deref() == Some(node.id.as_str()))
             {
-                Some(chain) => chain,
-                None => {
-                    // Mkdir's confirmed receipt can unblock its child before
-                    // the read feed indexes the new parent. Only that exact
-                    // current scoped creation may supply the missing leaf;
-                    // indexed changes/absence and all ancestors still win.
-                    let confirmed = {
-                        let journal = journal.lock().map_err(|_| UploadError::Uncertain)?;
-                        let object = journal
-                            .namespace_by_remote(&scope, &id)
-                            .map_err(|_| UploadError::Uncertain)?
-                            .filter(|o| !o.unlinked && !o.follows_remote)
-                            .ok_or(UploadError::Conflict)?;
-                        let latest = object.latest.ok_or(UploadError::Conflict)?;
-                        let record = journal
-                            .mutation(latest)
-                            .map_err(|_| UploadError::Conflict)?;
-                        let Some(MutationReceipt::Upsert(node)) = record.receipt.as_ref() else {
-                            return Err(UploadError::Conflict);
-                        };
-                        if record.state != crate::journal::MutationState::Applied
-                            || record.request.scope != scope
-                            || !matches!(
-                                record.request.intent,
-                                cirrove_core::mutation::MutationIntent::CreateFolder { .. }
-                            )
-                            || !record
-                                .request
-                                .accepts(record.receipt.as_ref().ok_or(UploadError::Conflict)?)
-                            || node.id != id
-                            || object.remote.as_ref() != Some(node)
-                            || object.remote_sequence != record.sequence
-                        {
-                            return Err(UploadError::Conflict);
-                        }
-                        node.clone()
-                    };
-                    store
-                        .node_chain_to_root_with_unindexed_leaf(&scope, &confirmed, ROOT_ID)
-                        .map_err(|_| UploadError::Uncertain)?
-                        .ok_or(UploadError::Conflict)?
-                }
-            };
-            if chain.iter().any(|node| {
-                node.kind != NodeKind::Folder
-                    || node.package
-                    || node.target.is_some()
-                    || excluded.as_deref() == Some(node.id.as_str())
-            }) {
                 return Err(UploadError::Invalid);
             }
-            chain.into_iter().next().ok_or(UploadError::Conflict)
+            let folder = chain.nodes.into_iter().next();
+            Ok((folder.ok_or(UploadError::Conflict)?, chain.moving))
         })
         .await
         .map_err(|_| UploadError::Uncertain)?
@@ -267,7 +262,7 @@ impl ICloudWriteProvider {
         if checkpoint.expose_secret().len() > 32 * 1024 {
             return Err(UploadError::CheckpointInvalid);
         }
-        let saved: CreateEnvelope = serde_json::from_str(checkpoint.expose_secret())
+        let mut saved: CreateEnvelope = serde_json::from_str(checkpoint.expose_secret())
             .map_err(|_| UploadError::CheckpointInvalid)?;
         let UploadIntent::Create { parent, .. } = &request.intent else {
             return Err(UploadError::Invalid);
@@ -279,6 +274,14 @@ impl ICloudWriteProvider {
         {
             return Err(UploadError::CheckpointInvalid);
         }
+        let sequence = self
+            .journal
+            .lock()
+            .map_err(|_| UploadError::Uncertain)?
+            .get(id)
+            .map_err(|_| UploadError::Invalid)?
+            .sequence;
+        saved.parent = self.follow(sequence, &saved.parent)?;
         let adapter = self.create(&saved.parent)?;
         Ok((saved, adapter))
     }
@@ -635,6 +638,7 @@ impl UploadProvider for ICloudWriteProvider {
     }
 }
 
+mod ancestry;
 mod folders;
 mod native_trash;
 mod packages;
@@ -693,7 +697,7 @@ mod tests {
         }
     }
 
-    fn enqueue(p: &ICloudWriteProvider, parent: &str) -> (String, UploadRequest) {
+    pub(super) fn enqueue(p: &ICloudWriteProvider, parent: &str) -> (String, UploadRequest) {
         let row = p
             .journal
             .lock()
@@ -719,7 +723,7 @@ mod tests {
         )
     }
 
-    fn confirmed_unindexed_directory(p: &ICloudWriteProvider) -> (Uuid, Node) {
+    pub(super) fn confirmed_unindexed_directory(p: &ICloudWriteProvider) -> (Uuid, Node) {
         confirmed_unindexed_directory_at(p, ROOT_ID)
     }
 
@@ -912,39 +916,6 @@ mod tests {
             assert_eq!(changed, 1);
             assert!(p.parent(&parent.id).await.is_err());
         }
-    }
-
-    #[tokio::test]
-    async fn confirmed_mkdir_parent_rejects_later_queued_rename() {
-        let (_temp, p) = fixture();
-        let (owner, parent) = confirmed_unindexed_directory(&p);
-        assert_eq!(
-            p.parent(&parent.id)
-                .await
-                .expect("mkdir authority before rename"),
-            parent
-        );
-        {
-            let mut journal = p.journal.lock().expect("journal lock");
-            let object = journal.namespace_object(owner).expect("directory owner");
-            let rename = journal
-                .relocate_namespace_item(
-                    owner,
-                    object.revision,
-                    ROOT_ID.into(),
-                    "Renamed parent".into(),
-                )
-                .expect("queue later rename");
-            assert_eq!(rename.state, crate::journal::MutationState::Pending);
-            assert_eq!(
-                journal
-                    .namespace_object(owner)
-                    .expect("renamed owner")
-                    .latest,
-                Some(rename.id)
-            );
-        }
-        assert!(p.parent(&parent.id).await.is_err());
     }
 
     #[tokio::test]

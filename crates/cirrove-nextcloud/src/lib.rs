@@ -40,6 +40,8 @@ pub struct NextcloudProvider {
     budget: RequestBudget,
     cooldown: Mutex<Option<Instant>>,
     prepared: Mutex<Option<mutation::Prepared>>,
+    #[cfg(any(test, feature = "test-support"))]
+    test_chunk_size: Option<u32>,
     paths: Mutex<HashMap<String, PathHint>>,
 }
 
@@ -97,8 +99,18 @@ impl NextcloudProvider {
             budget: RequestBudget::default(),
             cooldown: Mutex::new(None),
             prepared: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            test_chunk_size: None,
             paths: Mutex::new(HashMap::new()),
         })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_test_chunk_size(mut self, bytes: u32) -> Self {
+        assert!((1..=10 * 1024 * 1024).contains(&bytes));
+        self.test_chunk_size = Some(bytes);
+        self
     }
 
     fn check_scope(&self, scope: &Scope) -> Result<(), ProviderError> {

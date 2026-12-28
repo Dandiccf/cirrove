@@ -149,6 +149,98 @@ pub(super) fn child_on(
     ))
 }
 
+pub(super) fn children_for_overlay_on(
+    db: &Connection,
+    scope: &Scope,
+    parent: &str,
+    name: &str,
+    extra_ids: &[String],
+    require_snapshot: bool,
+) -> Result<Option<Vec<Node>>> {
+    let key = Store::key(scope)?;
+    let Some((sql, revision)) = read_source(db, &key, parent, require_snapshot)? else {
+        return Ok(None);
+    };
+    let query = sql
+        .replace("e.parent=?2", "e.parent=?2 AND e.name=?4")
+        .replace(
+            "json_extract(n.body,'$.parent_id')=?2",
+            "json_extract(n.body,'$.parent_id')=?2 AND json_extract(n.body,'$.name')=?4",
+        )
+        .replace(
+            "json_extract(o.body,'$.parent_id')=?2",
+            "json_extract(o.body,'$.parent_id')=?2 AND json_extract(o.body,'$.name')=?4",
+        )
+        .replace("ORDER BY name,id", "ORDER BY id");
+    let mut seen = std::collections::HashSet::new();
+    let mut nodes = Vec::new();
+    {
+        let mut stmt = db.prepare(&query)?;
+        let rows = stmt.query_map(params![&key, parent, revision, name], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for row in rows {
+            let node: Node = serde_json::from_str(&row?)?;
+            seen.insert(node.id.clone());
+            nodes.push(node);
+        }
+    }
+    if !extra_ids.is_empty() {
+        if let Some(rev) = revision {
+            let mut stmt = db.prepare(
+                "SELECT e.body FROM directory_entries e
+                    WHERE e.scope=?1 AND e.parent=?2 AND e.id=?4
+                    AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.scope=e.scope AND o.id=e.id AND +o.source_revision>?3)
+                    AND NOT EXISTS(SELECT 1 FROM observed_absent a WHERE a.scope=e.scope AND a.id=e.id AND a.source_revision>?3)
+                 UNION ALL SELECT o.body FROM observed o
+                    WHERE o.scope=?1 AND o.id=?4 AND json_extract(o.body,'$.parent_id')=?2 AND +o.source_revision>?3
+                    AND NOT EXISTS(SELECT 1 FROM observed_absent a WHERE a.scope=o.scope AND a.id=o.id AND a.source_revision>?3)
+                 LIMIT 1",
+            )?;
+            for id in extra_ids {
+                if seen.contains(id) {
+                    continue;
+                }
+                if let Some(body) = stmt
+                    .query_row(params![&key, parent, rev, id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()?
+                {
+                    let node: Node = serde_json::from_str(&body)?;
+                    seen.insert(node.id.clone());
+                    nodes.push(node);
+                }
+            }
+        } else {
+            let mut stmt = db.prepare(
+                "SELECT n.body FROM nodes n
+                    WHERE n.scope=?1 AND n.id=?3 AND json_extract(n.body,'$.parent_id')=?2
+                    AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.scope=n.scope AND o.id=n.id)
+                    AND NOT EXISTS(SELECT 1 FROM observed_absent a WHERE a.scope=n.scope AND a.id=n.id)
+                 UNION ALL SELECT o.body FROM observed o
+                    WHERE o.scope=?1 AND o.id=?3 AND json_extract(o.body,'$.parent_id')=?2
+                 LIMIT 1",
+            )?;
+            for id in extra_ids {
+                if seen.contains(id) {
+                    continue;
+                }
+                if let Some(body) = stmt
+                    .query_row(params![&key, parent, id], |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    let node: Node = serde_json::from_str(&body)?;
+                    seen.insert(node.id.clone());
+                    nodes.push(node);
+                }
+            }
+        }
+        nodes.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    }
+    Ok(Some(nodes))
+}
+
 fn name_query(sql: &str) -> String {
     // Restrict each arm of the same visibility query. An outer WHERE wrapper
     // uses the name indexes but sorts matching identities in a temporary table;

@@ -212,6 +212,13 @@ impl DirectoryActivity {
         }
         status
     }
+    #[cfg(test)]
+    pub fn parents(&self) -> Vec<String> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state.entries.keys().map(|(_, p)| p.clone()).collect()
+    }
 }
 
 #[cfg(test)]

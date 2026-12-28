@@ -283,16 +283,42 @@ adds the same badges and right-click offline action; the column and properties
 section remain specific to Files. Everything is also in the Cirrove window and
 the `cirrove` command, described below.
 
+**Opening an item in the browser (development builds).** Right-click one file
+or folder in Files, Dolphin, Folio or Strata and choose **Open in Browser**.
+In a terminal, name the item by its path:
+
+```sh
+cirrove open-in-browser ~/Cloud/Work/Documents/report.docx
+cirrove open-in-browser --print-only ~/Cloud/Work/Documents/report.docx
+```
+
+The second command prints the address without opening it. Cirrove looks up the
+item in the connected account, so this also works in linked libraries and after
+you rename or move something. It opens the item's own page. It does not create
+a sharing link or change who has access, and the browser may ask you to sign in.
+Folio and Strata need their Cirrove integration.
+
+- An item that has not reached the cloud has no page yet. Cirrove says so; try
+  again after the upload.
+- OneDrive needs a connection and a valid sign-in for each lookup.
+- Nextcloud uses the server's short `/f/` address. A server without rewritten
+  addresses may answer that the page does not exist.
+- Dropbox opens the selected folder or file preview under `www.dropbox.com/home`,
+  including mounted shared folders. iCloud Drive does not offer the action.
+
 **OneNote notebooks are read-only.** A notebook is a folder in OneDrive, and
 what is inside it are section files that only OneNote knows how to write. You
 can open the folder, read the sections and copy them out. Changing anything
 inside a notebook is refused, because a file manager or a text editor saving
 over a section would damage the notebook rather than edit it.
 
-**Renaming, moving, creating and deleting** files and creating or deleting
-folders works as in any folder, except that Cirrove cannot rename or move
-OneDrive folders (rename or move OneDrive folders in the browser and wait for
-Cirrove to refresh). Deleting sends the item to the cloud's own recycle bin, not to your
+**Renaming, moving, creating and deleting** files and creating folders works as
+in any folder on a writable drive. Writable Google Drive, Dropbox home and
+iCloud Drive mounts also rename and move ordinary folders within the same drive,
+while OneDrive and Nextcloud mounts refuse folder rename and move (rename or
+move folders there in the browser and wait for Cirrove to refresh). Empty
+folders can be removed on OneDrive and Google Drive; Dropbox and Nextcloud
+refuse folder removal. Deleting sends an item to the cloud's own recycle bin, not to your
 desktop's wastebasket -- Cirrove refuses a `.Trash` folder in the drive's root
 rather than pretend it has one. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 

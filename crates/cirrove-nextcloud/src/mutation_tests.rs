@@ -193,7 +193,7 @@ async fn remove_requires_conditional_delete_and_exact_trash_identity() {
 }
 
 #[tokio::test]
-async fn disabled_trash_fails_before_deletion_and_directory_writes_are_refused() {
+async fn disabled_trash_fails_before_deletion() {
     let (provider, scope, task) =
         fixture(vec![dav("PROPFIND", TRASH, Some("0"), multistatus(&[]))]).await;
     let cancel = CancellationToken::new();
@@ -204,27 +204,6 @@ async fn disabled_trash_fails_before_deletion_and_directory_writes_are_refused()
         },
     );
     assert!(provider.mutate(&removal, &cancel).await.is_err());
-    assert!(!provider.supports_empty_folder_removal());
-    let mut folder = before_file();
-    folder.kind = NodeKind::Folder;
-    folder.name = "Folder".into();
-    for intent in [
-        MutationIntent::RemoveFolder {
-            before: folder.clone(),
-        },
-        MutationIntent::Relocate {
-            before: folder,
-            parent: ROOT_ID.into(),
-            name: "New folder".into(),
-        },
-    ] {
-        assert!(matches!(
-            provider
-                .mutate(&request(scope.clone(), intent), &cancel)
-                .await,
-            Err(MutationError::Unsupported(_))
-        ));
-    }
     task.await.unwrap();
 }
 
@@ -600,4 +579,53 @@ async fn unsent_move_and_delete_return_create_not_sent_before_dispatch() {
         assert!(dispatch == CreateDispatch::Checking);
         task.await.unwrap();
     }
+}
+
+fn before_folder() -> Node {
+    Node {
+        kind: NodeKind::Folder,
+        name: "Folder".into(),
+        size: 0,
+        ..before_file()
+    }
+}
+
+#[tokio::test]
+async fn folder_move_and_rmdir_remain_gated_without_server_collection_preconditions() {
+    use cirrove_core::ReadProvider;
+    let (provider, scope, task) = fixture(vec![]).await;
+    let cancel = CancellationToken::new();
+    assert!(!provider.supports_empty_folder_removal());
+    assert!(!provider.supports_same_parent_folder_rename());
+    assert!(!provider.supports_cross_parent_folder_move());
+    for intent in [
+        MutationIntent::RemoveFolder {
+            before: before_folder(),
+        },
+        MutationIntent::Relocate {
+            before: before_folder(),
+            parent: ROOT_ID.into(),
+            name: "Renamed".into(),
+        },
+        MutationIntent::Relocate {
+            before: before_folder(),
+            parent: "76".into(),
+            name: "Moved".into(),
+        },
+    ] {
+        let req = request(scope.clone(), intent);
+        assert!(matches!(
+            provider.prepare_mutation(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+        assert!(matches!(
+            provider.mutate(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+        assert!(matches!(
+            provider.reconcile_mutation(&req, &cancel).await,
+            Err(MutationError::Unsupported(_))
+        ));
+    }
+    task.await.unwrap();
 }

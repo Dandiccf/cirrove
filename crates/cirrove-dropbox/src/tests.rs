@@ -869,3 +869,117 @@ async fn continuation_cycles_are_bounded_in_walks_and_foreground_pages() {
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn item_web_url_encodes_home_and_mounted_share_paths_without_creating_links() {
+    let carrier = json!({
+        ".tag": "folder",
+        "id": "id:mount",
+        "name": "Team Share",
+        "path_lower": "/team share",
+        "path_display": "/Team Share",
+        "shared_folder_id": "99",
+        "sharing_info": {"shared_folder_id": "99", "read_only": true}
+    });
+    let (provider, scope, task) = fixture(vec![
+        rpc(
+            "get_metadata",
+            json!({"path": "id:folder"}),
+            json!({
+                ".tag": "folder",
+                "id": "id:folder",
+                "name": "2026 #1",
+                "path_lower": "/projects/2026 #1",
+                "path_display": "/Projects/2026 #1"
+            }),
+        ),
+        rpc(
+            "get_metadata",
+            json!({"path": "id:file"}),
+            json!({
+                ".tag": "file",
+                "id": "id:file",
+                "name": "Q&A?.pdf",
+                "path_lower": "/projects/2026 #1/q&a?.pdf",
+                "path_display": "/Projects/2026 #1/Q&A?.pdf",
+                "rev": "0102030405060708",
+                "size": 4,
+                "server_modified": "2026-01-02T03:04:05Z"
+            }),
+        ),
+        rpc("get_metadata", json!({"path": "id:mount"}), carrier.clone()),
+        rpc(
+            "list_folder",
+            json!({"path": ""}),
+            listing("c1", false, vec![]),
+        )
+        .for_namespace("99"),
+        rpc("get_metadata", json!({"path": "id:mount"}), carrier),
+        rpc(
+            "get_metadata",
+            json!({"path": "id:shared-file"}),
+            json!({
+                ".tag": "file",
+                "id": "id:shared-file",
+                "name": "Plan.md",
+                "path_lower": "/notes/plan.md",
+                "path_display": "/Notes/Plan.md",
+                "rev": "0102030405060709",
+                "size": 12,
+                "server_modified": "2026-01-02T03:04:05Z",
+                "parent_shared_folder_id": "99",
+                "sharing_info": {"parent_shared_folder_id": "99", "read_only": true}
+            }),
+        )
+        .for_namespace("99"),
+    ])
+    .await;
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        provider
+            .item_web_url(&scope, ROOT_ID, &cancel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://www.dropbox.com/home")
+    );
+    assert_eq!(
+        provider
+            .item_web_url(&scope, "id:folder", &cancel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://www.dropbox.com/home/Projects/2026%20%231")
+    );
+    assert_eq!(
+        provider
+            .item_web_url(&scope, "id:file", &cancel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://www.dropbox.com/home/Projects/2026%20%231?preview=Q%26A%3F.pdf")
+    );
+
+    let shared = provider.bind_share("99".into(), "id:mount".into()).unwrap();
+    let shared_scope = Scope {
+        collection: "99".into(),
+        ..scope
+    };
+    assert_eq!(
+        shared
+            .item_web_url(&shared_scope, "id:mount", &cancel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://www.dropbox.com/home/Team%20Share")
+    );
+    assert_eq!(
+        shared
+            .item_web_url(&shared_scope, "id:shared-file", &cancel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://www.dropbox.com/home/Team%20Share/Notes?preview=Plan.md")
+    );
+    task.await.unwrap();
+}

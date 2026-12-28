@@ -1,0 +1,147 @@
+{
+  "question": "Do the four non-OneDrive cloud expansions (Nextcloud Chunked Upload v2 > 10 MiB, Google Slides .gslides packages and mounted folder rename/move, iCloud mounted ordinary-folder rename/move including root return, and Dropbox ID-bound nested mkdir, case-only rename and mounted folder rename/move) and #117 Open in browser behave as specified against real servers and live accounts in isolated Btrfs workspaces?",
+  "kind": "Pre-registered, explicitly authorized bounded live validation across an isolated Podman Nextcloud 34.0.7 server, two Google My Drive accounts (personal and Workspace), one iCloud Drive account, and one live Dropbox home account.",
+  "authorization": "The owner explicitly asked to hold the v1.0.0 tag until the four non-OneDrive providers and #117 Open in browser are expanded, reviewed, and live-tested in isolated Btrfs workspaces (Podman Nextcloud 34, configured Google/Workspace/iCloud accounts, and live Dropbox browser sign-in). Every mutation is strictly confined to a fresh UUID-named disposable test folder per account.",
+  "registered_before_run": true,
+  "registered_at": "2026-12-27T20:40:00+00:00",
+  "active_window": false,
+  "source_revision_initial": "115fc2cb",
+  "binaries_initial": {
+    "cirrove_sha256": "13850f0ca9c71ccc2ddabbc271316c321ac8c6ba6c927f3c75692dfda54a794f",
+    "cirroved_sha256": "f88a86bd2bff9d7975d816c549bb649fc6fdf0013f5f0fc24dc566c173566fbf"
+  },
+  "binaries_after_arm3_folder_trash_fix": {
+    "cirrove_sha256": "4a23f8e16f1d4d243fce22be30a4089991b36de3f75804f8006b9e8fc5632267",
+    "cirroved_sha256": "0d542cd3d742349c52a0da8aacb842968138258358e2ebd79bbb04de82c4e91d"
+  },
+  "environment": {
+    "workspace": "/var/tmp/cirrove-live-20261227",
+    "tmpdir": "/var/tmp/cirrove-live-20261227/tmp",
+    "sqlite_tmpdir": "/var/tmp/cirrove-live-20261227/tmp",
+    "filesystem_findmnt": "btrfs",
+    "host_production_service_untouched_during_trials": true
+  },
+  "registered_payloads": {
+    "nc_chunked_25m": {
+      "bytes": 26214437,
+      "sha256": "033341d8813b3bff373ee12064d69b78d5488f82e84815f40c0a7f7564e523cc"
+    },
+    "nc_replace_local": {
+      "bytes": 4096,
+      "sha256": "ad81247d8475b541c2cf5be3803231a652fdfa91c99e199f866b9c50acc15b36"
+    },
+    "nc_conflict_local": {
+      "bytes": 128,
+      "sha256": "b664b45d46c1abf1cc8a6cfbf9cd9174f134414829cb3eeefb4c58b1f05d0061"
+    },
+    "nc_conflict_remote": {
+      "bytes": 128,
+      "sha256": "fdb105642683a41cd839ccde2e9861193b40d4c68e8b567cfc256fd76a0d5f79"
+    },
+    "google_acct_a_file": {
+      "bytes": 65537,
+      "sha256": "65700470e30ee79c1f8f4962e73112fc9077ca088bfc817996f5ba901d910dae"
+    },
+    "google_acct_b_file": {
+      "bytes": 65537,
+      "sha256": "5f33180ece607dccb9d916280f1e8db3e54929f01d0a27d0e9595e0049563fe3"
+    },
+    "icloud_folder_file": {
+      "bytes": 32771,
+      "sha256": "8c15353b6e6469caf9e0213d596936329fb10505388063bb83db05cca053f687"
+    },
+    "dropbox_initial_file": {
+      "bytes": 131079,
+      "sha256": "16d8bcf8fc299e822445b36a2fdf13bc05f28ee7a81b7a856f3095804e97435b"
+    },
+    "dropbox_replaced_file": {
+      "bytes": 147461,
+      "sha256": "92712166b7412cd847ea81f0b5c83c9135b247605053fbbf9d1bcd6a306aa81e"
+    }
+  },
+  "results": {
+    "arm_1_nextcloud_34_podman": {
+      "status": "pass",
+      "nextcloud_version": "34.0.7.2",
+      "login_flow_v2_and_depth0_check_home": true,
+      "chunked_25m_webdav_verified": true,
+      "chunked_25m_bytes": 26214437,
+      "chunked_25m_sha256": "033341d8813b3bff373ee12064d69b78d5488f82e84815f40c0a7f7564e523cc",
+      "apache_chunked_evidence": {
+        "mkcol_uploads": 1,
+        "put_chunks": 3,
+        "move_201": 1,
+        "move_412": 0
+      },
+      "open_in_browser_file_and_folder_verified": true,
+      "folder_rename_eopnotsupp": true,
+      "folder_rmdir_eopnotsupp": true,
+      "conditional_put_replace_move_and_trashbin_verified": true,
+      "competing_remote_edit_preserved_and_conflict_exported_sha256": "b664b45d46c1abf1cc8a6cfbf9cd9174f134414829cb3eeefb4c58b1f05d0061",
+      "remount_chunked_25m_readback_verified": true,
+      "keyring_and_container_cleaned": true
+    },
+    "arm_2_google_drive_personal_and_workspace": {
+      "status": "pass",
+      "account_a_personal": {
+        "populated_folder_rename_and_move_sha256": "65700470e30ee79c1f8f4962e73112fc9077ca088bfc817996f5ba901d910dae",
+        "pure_move_raw_title_preserved": true,
+        "open_in_browser_file_shape": "https://drive.google.com/open/...",
+        "open_in_browser_folder_shape": "https://drive.google.com/drive/folders/...",
+        "cleanup_clean": true
+      },
+      "account_b_workspace": {
+        "populated_folder_rename_and_move_sha256": "5f33180ece607dccb9d916280f1e8db3e54929f01d0a27d0e9595e0049563fe3",
+        "pure_move_raw_title_preserved": true,
+        "open_in_browser_file_shape": "https://drive.google.com/open/...",
+        "open_in_browser_folder_shape": "https://drive.google.com/drive/folders/...",
+        "gslides": {
+          "children": ["ODP", "Open in Google.url", "PDF", "PPTX"],
+          "open_in_browser_shape": "https://drive.google.com/open/...",
+          "open_in_browser_zero_cold_export": true,
+          "rename_eopnotsupp": true,
+          "pptx": {
+            "bytes": 32110,
+            "sha256": "20fd66963988bbcaeedb4cdbc02fdf5c6d418c8a91a4346f2d62ddab89d9f308"
+          },
+          "pdf": {
+            "bytes": 1307,
+            "sha256": "fe94c3d91c17e59443141aa70cafbf99640a60ddd8945816d7746a8b9be2409b"
+          },
+          "odp": {
+            "bytes": 11553,
+            "sha256": "e62192887bea3b044724fa50ae71206c21a4e1c9549bb347e807260ba7192bed"
+          }
+        },
+        "cleanup_clean": true
+      }
+    },
+    "arm_3_icloud_drive": {
+      "status": "pass_after_code_fix",
+      "defect_found_and_fixed": "In Arm 3 Run 1, all eight folder creation, upload, same-parent rename, cross-parent move, move-into-root (inode == 1), move-out-of-root, open-in-browser refusal and post-restart readback checks passed, but final cleanup rmdir immediately after unlinking the child file failed with MutationState::Conflict (stuck_changes = 1). Real Apple CloudDocs advances a parent folder's ETag when a child is trashed or moved out, just as when a child is added. Reproduced RED in mounted_emptied_folder_removal_succeeds_after_child_unlink_or_move_bumps_folder_etag, updated ICloudFolderTrash and ICloudWriteProvider to capture the folder's live ETag before verifying children.is_empty() and send that ETag to Trash (while yielding to active writers), verified GREEN across 385 tests, and passed Arm 3 Run 2 end-to-end including cleaning up Run 1's empty folders.",
+      "same_parent_folder_rename": true,
+      "cross_parent_folder_move_and_rename": true,
+      "move_nested_folder_into_drive_root": true,
+      "move_folder_out_of_drive_root": true,
+      "open_in_browser_unsupported_refusal_verified": true,
+      "remount_relocated_folder_and_payload_sha256": "8c15353b6e6469caf9e0213d596936329fb10505388063bb83db05cca053f687",
+      "cleanup_clean": true
+    },
+    "arm_4_dropbox_home": {
+      "status": "pass",
+      "second_independent_account_indexed_items": 992,
+      "id_bound_nested_mkdir": true,
+      "file_create_and_replace_sha256": "92712166b7412cd847ea81f0b5c83c9135b247605053fbbf9d1bcd6a306aa81e",
+      "offline_pin_created": true,
+      "case_only_file_rename": true,
+      "case_only_folder_rename": true,
+      "populated_folder_rename_and_cross_parent_move": true,
+      "folder_rmdir_eopnotsupp": true,
+      "open_in_browser_file_shape": "https://www.dropbox.com/home/...",
+      "open_in_browser_folder_shape": "https://www.dropbox.com/home/...",
+      "remount_relocated_folder_and_pin_verified": true,
+      "cleanup_clean": true
+    }
+  },
+  "status": "passed"
+}

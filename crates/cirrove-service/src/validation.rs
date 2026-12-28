@@ -296,7 +296,7 @@ fn read_only_account(state: &Path, label: &str) -> Result<accounts::Account> {
         .find(|a| a.label == label)
         .context("unknown account")
 }
-fn test_account(state: &Path, label: &str) -> Result<(accounts::Account, File)> {
+fn test_account(state: &Path, label: &str) -> Result<(accounts::Account, accounts::ConfigLock)> {
     // Match update_enabled's lock order. Keep the selection stable until
     // we own the account, then release settings before any provider work.
     let _settings = accounts::config_lock(state)?;

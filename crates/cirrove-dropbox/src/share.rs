@@ -96,8 +96,14 @@ impl DropboxProvider {
     }
 
     pub(super) async fn check_mounted_carrier(&self) -> Result<(), ProviderError> {
+        self.mounted_carrier_share().await.map(|_| ())
+    }
+
+    pub(super) async fn mounted_carrier_share(
+        &self,
+    ) -> Result<Option<MountedShare>, ProviderError> {
         let Some(binding) = &self.mounted_share else {
-            return Ok(());
+            return Ok(None);
         };
         let entry: Entry = self
             .rpc_in_namespace(
@@ -110,14 +116,14 @@ impl DropboxProvider {
                 ProviderError::NotFound => ProviderError::Permission,
                 other => other,
             })?;
-        if entry.item().id != binding.mount_id
-            || entry
-                .mounted_share()?
-                .is_none_or(|share| share.namespace != self.scope.collection)
-        {
+        if entry.item().id != binding.mount_id {
             return Err(ProviderError::Permission);
         }
-        Ok(())
+        let share = entry.mounted_share()?.ok_or(ProviderError::Permission)?;
+        if share.namespace != self.scope.collection {
+            return Err(ProviderError::Permission);
+        }
+        Ok(Some(share))
     }
 
     /// Verify both the carrier in the original home and the selected API root.
@@ -152,7 +158,7 @@ impl DropboxProvider {
                 _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
                 result = async {
                     let _permit = self.budget.acquire(Priority::Background, cancel).await?;
-                    self.list_entries("", page.as_deref(), true).await
+                    self.list_entries("", page.as_deref(), true, false).await
                 } => result?,
             };
             for entry in listing.entries {

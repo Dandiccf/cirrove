@@ -9,6 +9,10 @@ pub(super) fn combined(request: &MutationRequest) -> bool {
         if before.parent_id.as_deref() != Some(parent) && &before.name != name)
 }
 
+pub(in crate::icloud_writes) fn temporary_name(operation: Uuid) -> String {
+    format!(".cirrove-move-{operation}")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
@@ -31,7 +35,7 @@ struct Relocation {
 }
 impl Relocation {
     fn temporary(&self) -> String {
-        format!(".cirrove-move-{}", self.operation)
+        temporary_name(self.operation)
     }
     fn original(&self) -> MutationResult<&Node> {
         self.request.intent.before().ok_or(MutationError::Invalid)
@@ -185,7 +189,7 @@ impl ICloudWriteProvider {
         if value.expose_secret().len() > 32 * 1024 {
             return Err(MutationError::Invalid);
         }
-        let saved: Relocation =
+        let mut saved: Relocation =
             serde_json::from_str(value.expose_secret()).map_err(|_| MutationError::Invalid)?;
         if saved.operation != operation
             || saved.request != *request
@@ -194,6 +198,7 @@ impl ICloudWriteProvider {
         {
             return Err(MutationError::Invalid);
         }
+        saved.destination = self.follow_destination(operation, &saved.destination)?;
         self.validate_relocation(&saved)?;
         Ok(Some(saved))
     }
@@ -230,7 +235,7 @@ impl ICloudWriteProvider {
                     return Err(MutationError::Invalid);
                 };
                 let destination = self
-                    .parent_excluding(parent, Some(before.id.clone()))
+                    .parent_excluding(parent, Some(before.id.clone()), Some(operation))
                     .await
                     .map_err(local_error)?;
                 let mut saved = Relocation {

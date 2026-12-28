@@ -1,6 +1,7 @@
 //! Linux user service and account coordination.
 pub mod accounts;
 mod activity;
+pub mod browser_url;
 pub use activity::DirectoryFreshness;
 pub mod content;
 pub mod diagnostics;
@@ -1403,13 +1404,23 @@ async fn request<B: Serialize, R: for<'a> Deserialize<'a>>(
     body: Option<B>,
     what: &str,
 ) -> Result<R> {
+    request_within(socket, verb, body, what, EXCHANGE_TIMEOUT).await
+}
+/// For the few verbs whose answer needs the provider and so may take longer.
+async fn request_within<B: Serialize, R: for<'a> Deserialize<'a>>(
+    socket: &Path,
+    verb: &str,
+    body: Option<B>,
+    what: &str,
+    deadline: Duration,
+) -> Result<R> {
     let mut line = verb.to_owned();
     if let Some(body) = body {
         line.push(' ');
         line.push_str(&serde_json::to_string(&body)?);
     }
     line.push('\n');
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(deadline, async {
         let mut stream = UnixStream::connect(socket)
             .await
             .context("Cirrove service is not reachable")?;
@@ -1610,6 +1621,7 @@ impl Capabilities {
                 ("native-stage-abandonment".to_string(), 1),
                 ("import-native-package-account-binding".to_string(), 1),
                 ("item-access".to_string(), 1),
+                (browser_url::CAPABILITY.to_string(), 1),
                 ("delete-checked".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
@@ -1802,6 +1814,10 @@ pub async fn serve_managed(
                         }
                         if verb=="item-access" {
                             let reply=item_access::handle(body,manager.as_deref()).await;
+                            return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb==browser_url::CAPABILITY {
+                            let reply=browser_url::handle(body,manager.as_deref()).await;
                             return write_reply(&mut stream,&reply).await;
                         }
                         if verb=="delete-checked" {

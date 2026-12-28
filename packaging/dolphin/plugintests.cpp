@@ -6,6 +6,7 @@
 #include <KPluginMetaData>
 #include <QAction>
 #include <QApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEventLoop>
 #include <QJsonArray>
@@ -20,8 +21,19 @@
 #include <QTimer>
 #include <QWidget>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <sys/stat.h>
+
+// Stands in for the browser, so that no test ever starts one.
+class Browser final : public QObject {
+  Q_OBJECT
+public:
+  QList<QUrl> opened;
+public Q_SLOTS:
+  void open(const QUrl &url) { opened.append(url); }
+};
 
 namespace {
 void require(bool condition, const char *message) {
@@ -30,21 +42,16 @@ void require(bool condition, const char *message) {
     std::exit(1);
   }
 }
-// Exercise the loaded action through a private socket. A refusal must end
-// the request, even if a daemon does not understand the selected-mount verb.
-void checkAction(KAbstractFileItemActionPlugin *plugin,
-                 const QJsonArray &accounts, bool direct,
-                 const QJsonObject &expected = {},
-                 const QStringList &paths = {"/cloud/team/item"},
-                 bool cachedOnly = false, bool stop = false) {
+// Answer the plugin through a private socket until the returned thread stops.
+QThread *serve(QList<QByteArray> &requests,
+               std::function<QJsonObject(const QByteArray &)> answer) {
   const auto endpoint =
       qEnvironmentVariable("XDG_RUNTIME_DIR") + "/cirrove/control.sock";
-  QSemaphore ready;
-  QList<QByteArray> requests;
-  auto *server = QThread::create([&] {
+  auto ready = std::make_shared<QSemaphore>();
+  auto *server = QThread::create([&requests, answer, endpoint, ready] {
     QLocalServer listener;
     require(listener.listen(endpoint), "cannot start synthetic service");
-    ready.release();
+    ready->release();
     while (!QThread::currentThread()->isInterruptionRequested()) {
       if (!listener.waitForNewConnection(20))
         continue;
@@ -54,26 +61,44 @@ void checkAction(KAbstractFileItemActionPlugin *plugin,
               "missing plugin request");
       const auto line = client->readLine().trimmed();
       requests.append(line);
-      QJsonObject reply;
-      if (line == "status") {
-        reply = {{"accounts", accounts}};
-      } else if (line.startsWith("paths-selected ")) {
-        const QJsonObject state{{"path", "item"},
-                                {"cached_only", cachedOnly},
-                                {"kind", direct ? "file" : "folder"},
-                                {"pinned", direct ? "direct" : ""}};
-        reply = {{"states", QJsonArray{state}}};
-      } else {
-        reply = {{"refusal", "unsupported"}};
-      }
-      client->write(QJsonDocument(reply).toJson(QJsonDocument::Compact));
+      client->write(QJsonDocument(answer(line)).toJson(QJsonDocument::Compact));
       require(client->waitForBytesWritten(1000),
               "failed to send synthetic response");
       client->disconnectFromServer();
     }
   });
   server->start();
-  require(ready.tryAcquire(1, 2000), "synthetic service did not start");
+  require(ready->tryAcquire(1, 2000), "synthetic service did not start");
+  return server;
+}
+
+void stopServing(QThread *server) {
+  server->requestInterruption();
+  require(server->wait(2000), "synthetic service did not stop");
+  delete server;
+}
+
+// Exercise the loaded action through a private socket. A refusal must end
+// the request, even if a daemon does not understand the selected-mount verb.
+void checkAction(KAbstractFileItemActionPlugin *plugin,
+                 const QJsonArray &accounts, bool direct,
+                 const QJsonObject &expected = {},
+                 const QStringList &paths = {"/cloud/team/item"},
+                 bool cachedOnly = false, bool stop = false) {
+  QList<QByteArray> requests;
+  auto *server = serve(requests, [&](const QByteArray &line) -> QJsonObject {
+    if (line == "status")
+      return {{"accounts", accounts}};
+    if (line == "capabilities")
+      return {{"capabilities", QJsonObject{{"paths-selected", 1}}}};
+    if (!line.startsWith("paths-selected "))
+      return {{"refusal", "unsupported"}};
+    const QJsonObject state{{"path", "item"},
+                            {"cached_only", cachedOnly},
+                            {"kind", direct ? "file" : "folder"},
+                            {"pinned", direct ? "direct" : ""}};
+    return {{"states", QJsonArray{state}}};
+  });
   QWidget parent;
   KFileItemList items;
   for (const auto &path : paths) {
@@ -97,14 +122,16 @@ void checkAction(KAbstractFileItemActionPlugin *plugin,
       loop.exec();
     require(refused, "the selected request refusal must be surfaced");
   }
-  server->requestInterruption();
-  require(server->wait(2000), "synthetic service did not stop");
-  delete server;
+  stopServing(server);
   if (expected.isEmpty()) {
     require(actions.isEmpty() && requests.size() == 1,
             "unsafe mount must not offer actions or query paths");
     return;
   }
+  // Only a provider with a web page costs the capability question.
+  require(requests.removeAll("capabilities") ==
+              (expected["provider"] == "icloud" ? 0 : 1),
+          "one local capability question for a supported item");
   require(requests.size() == 3 && requests[0] == "status" &&
               requests[1].startsWith("paths-selected "),
           "exactly one mutation, without fallback");
@@ -185,6 +212,133 @@ void checkSelection(KAbstractFileItemActionPlugin *plugin) {
   account["recovery_only"] = true;
   checkAction(plugin, {parent, account}, false);
 }
+void checkBrowser(KAbstractFileItemActionPlugin *plugin) {
+  Browser browser;
+  QDesktopServices::setUrlHandler("https", &browser, "open");
+  QJsonObject account{{"label", "Team"},        {"account_id", "two"},
+                      {"provider", "onedrive"}, {"drive_id", "drive"},
+                      {"root_id", "root"},      {"mount_path", "/cloud/team"},
+                      {"mounted", true},        {"recovery_only", false}};
+  const QString name = QString::fromUtf8("Q1 \xc3\xbc%20.docx");
+  const QString page = "https://contoso.sharepoint.com/a%20b";
+  struct Case {
+    const char *provider;
+    int capability;
+    QStringList names;
+    QJsonObject reply;
+    int actions;
+    QString failure;
+  };
+  const QString failed = "could not open this item";
+  const QJsonObject good{{"url", page}};
+  for (const auto &test : {
+           Case{"onedrive", 1, {name}, good, 1, {}},
+           Case{"onedrive",
+                1,
+                {name},
+                {{"refusal", "private detail"}, {"code", "pending_upload"}},
+                1,
+                "not been uploaded"},
+           Case{"onedrive",
+                1,
+                {name},
+                {{"refusal", "private detail"}, {"code", "not_found"}},
+                1,
+                failed},
+           Case{"onedrive",
+                1,
+                {name},
+                {{"url", page}, {"refusal", "private detail"}},
+                1,
+                failed},
+           Case{"onedrive",
+                1,
+                {name},
+                {{"url", "https://attacker.example.test/"}},
+                1,
+                failed},
+           Case{"googledrive", 1, {name}, good, 1, failed},
+           Case{"nextcloud",
+                1,
+                {name},
+                {{"url", "https://cloud.example.test/f/42"},
+                 {"server", "https://cloud.example.test/"}},
+                1,
+                {}},
+           Case{"onedrive", 0, {name}, good, 0, {}},
+           Case{"icloud", 1, {name}, good, 0, {}},
+           Case{"onedrive", 1, {name, "other"}, good, 0, {}},
+       }) {
+    account["provider"] = test.provider;
+    browser.opened.clear();
+    QList<QByteArray> requests;
+    auto *server = serve(requests, [&](const QByteArray &line) -> QJsonObject {
+      if (line == "status")
+        return {{"accounts", QJsonArray{account}}};
+      if (line == "capabilities")
+        return {
+            {"capabilities", QJsonObject{{"item-web-url", test.capability}}}};
+      if (line.startsWith("item-web-url "))
+        return test.reply;
+      // Not indexed yet: no offline action, but the reason is one click away.
+      return {{"refusal", "unknown path"}};
+    });
+    QWidget parent;
+    KFileItemList items;
+    for (const auto &item : test.names)
+      items.append(KFileItem(QUrl::fromLocalFile("/cloud/team/" + item),
+                             "text/plain", S_IFREG));
+    const auto actions =
+        plugin->actions(KFileItemListProperties(items), &parent);
+    require(actions.size() == test.actions, "wrong browser actions");
+    if (!test.actions) {
+      stopServing(server);
+      continue;
+    }
+    require(actions.first()->text().remove('&') == "Open in Browser",
+            "the browser action is missing");
+    QEventLoop loop;
+    QString message;
+    QObject::connect(plugin, &KAbstractFileItemActionPlugin::error, &loop,
+                     [&](const QString &text) { message = text; });
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+      if (!message.isEmpty() || !browser.opened.isEmpty())
+        loop.quit();
+    });
+    poll.start(5);
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    actions.first()->trigger();
+    loop.exec();
+    stopServing(server);
+    const QByteArray verb("item-web-url ");
+    require(requests.last().startsWith(verb),
+            "the item page was not asked for");
+    const QJsonObject body{
+        {"path", name},
+        {"selection", QJsonObject{{"label", "Team"},
+                                  {"account", "two"},
+                                  {"provider", test.provider},
+                                  {"drive", "drive"},
+                                  {"root", "root"},
+                                  {"mount", "/cloud/team"}}}};
+    require(
+        QJsonDocument::fromJson(requests.last().mid(verb.size())).object() ==
+            body,
+        "the page request must name the selected mount and item");
+    if (test.failure.isEmpty()) {
+      require(message.isEmpty() && browser.opened.size() == 1 &&
+                  browser.opened.first().toString(QUrl::FullyEncoded) ==
+                      test.reply["url"].toString(),
+              "the verified page was not opened");
+    } else {
+      require(browser.opened.isEmpty() && message.contains(test.failure),
+              "a refusal must be reported and open nothing");
+    }
+  }
+  QDesktopServices::unsetUrlHandler("https");
+}
+
 void checkOverlay(QPluginLoader &loader) {
   QLocalServer listener;
   require(listener.listen(qEnvironmentVariable("XDG_RUNTIME_DIR") +
@@ -279,6 +433,8 @@ int main(int argc, char **argv) {
           "private runtime directory required");
   qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
   qputenv("QT_QPA_PLATFORM", "offscreen");
+  // An installed Cirrove catalogue must not translate the expected strings.
+  qputenv("LANGUAGE", "en");
   QApplication application(argc, argv);
   require(argc == 3, "expected the action and overlay plugin paths");
 
@@ -300,8 +456,11 @@ int main(int argc, char **argv) {
                      ->create<KAbstractFileItemActionPlugin>(&application);
   require(plugin, "cannot instantiate the file action");
   checkSelection(plugin);
+  checkBrowser(plugin);
 
   QPluginLoader overlayLoader(QString::fromLocal8Bit(argv[2]));
   checkOverlay(overlayLoader);
   return 0;
 }
+
+#include "plugintests.moc"

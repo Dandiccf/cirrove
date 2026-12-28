@@ -51,6 +51,8 @@ pub(crate) struct WriteControl {
 enum VisiblePathLookup {
     Cached,
     Normal,
+    Browser,
+    BrowserCached,
     Pin,
     Unpin,
 }
@@ -195,6 +197,68 @@ impl WriteControl {
             .await
     }
 
+    /// Resolve the visible path to an item the provider knows. None means the
+    /// item exists only in this mount because its first upload or an atomic
+    /// editor replacement is still awaiting remote confirmation.
+    pub(crate) async fn resolve_remote_path(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        self.resolve_remote_path_mode(engine, path, false).await
+    }
+
+    pub(crate) async fn resolve_remote_path_cached(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        self.resolve_remote_path_mode(engine, path, true).await
+    }
+
+    async fn resolve_remote_path_mode(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        cached: bool,
+    ) -> std::io::Result<Option<(Scope, Node)>> {
+        self.writer
+            .refresh_projection()
+            .await
+            .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+        let lookup = if cached {
+            VisiblePathLookup::BrowserCached
+        } else {
+            VisiblePathLookup::Browser
+        };
+        let mut remote_coordinates = false;
+        let (scope, mut node) = self
+            .resolve_path_with_origin(engine, path, lookup, None, &mut remote_coordinates)
+            .await?;
+        match self
+            .writer
+            .browser_remote_identity(
+                scope.clone(),
+                node.id.clone(),
+                node.parent_id.clone(),
+                remote_coordinates,
+            )
+            .await
+        {
+            Ok(None) => Ok(None),
+            Ok(Some((id, parent))) => {
+                node.id = id;
+                node.parent_id = parent;
+                Ok(Some((scope, node)))
+            }
+            Err(Errno::ENOENT) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "remote item not found",
+            )),
+            Err(error) => Err(std::io::Error::from_raw_os_error(error.code())),
+        }
+    }
+
     pub(crate) async fn resolve_unpin_path(
         &self,
         engine: &Arc<Engine>,
@@ -218,9 +282,25 @@ impl WriteControl {
         engine: &Arc<Engine>,
         path: &str,
         lookup: VisiblePathLookup,
-        mut links: Option<&mut crate::item_access::ShortcutRoute>,
+        links: Option<&mut crate::item_access::ShortcutRoute>,
     ) -> std::io::Result<(Scope, Node)> {
-        let cached = lookup == VisiblePathLookup::Cached;
+        let mut remote_coordinates = false;
+        self.resolve_path_with_origin(engine, path, lookup, links, &mut remote_coordinates)
+            .await
+    }
+
+    async fn resolve_path_with_origin(
+        &self,
+        engine: &Arc<Engine>,
+        path: &str,
+        lookup: VisiblePathLookup,
+        mut links: Option<&mut crate::item_access::ShortcutRoute>,
+        remote_coordinates: &mut bool,
+    ) -> std::io::Result<(Scope, Node)> {
+        let cached = matches!(
+            lookup,
+            VisiblePathLookup::Cached | VisiblePathLookup::BrowserCached
+        );
         if cached
             && (path.len() > 16384
                 || path.starts_with('/')
@@ -238,6 +318,7 @@ impl WriteControl {
             .status_node(&scope, &engine.account.root_id, cached)
             .await
             .map_err(unavailable)?;
+        let mut in_package = node.package;
         let mut parents = Vec::new();
         for name in path.split('/').filter(|part| !part.is_empty()) {
             if let Some(target) = node.target.clone() {
@@ -246,41 +327,159 @@ impl WriteControl {
                     route.hops.push((scope.clone(), node.clone()));
                 }
                 scope = engine.scope(&target.collection);
-                node = engine
-                    .status_node(&scope, &target.item, cached)
-                    .await
-                    .map_err(unavailable)?;
+                let (local, retained) =
+                    self.writer
+                        .reference_view(&scope, &target.item)
+                        .map_err(|error| {
+                            if error == Errno::ENOENT {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "remote item not found",
+                                )
+                            } else {
+                                std::io::Error::from_raw_os_error(error.code())
+                            }
+                        })?;
+                if let Some(local_id) = local {
+                    if let Some(local_node) = self
+                        .writer
+                        .node(&scope, &local_id)
+                        .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    {
+                        node = local_node;
+                    } else {
+                        node = engine
+                            .status_node(&scope, &target.item, cached)
+                            .await
+                            .map_err(unavailable)?;
+                        node.id = local_id;
+                    }
+                } else if target.kind == Some(NodeKind::Folder) && retained {
+                    node = match engine.status_node(&scope, &target.item, cached).await {
+                        Ok(found) => found,
+                        Err(_) => Node {
+                            id: target.item.clone(),
+                            parent_id: None,
+                            name: node.name.clone(),
+                            kind: NodeKind::Folder,
+                            size: 0,
+                            etag: None,
+                            content_version: None,
+                            modified_unix: 0,
+                            target: None,
+                            package: false,
+                        },
+                    };
+                } else {
+                    node = engine
+                        .status_node(&scope, &target.item, cached)
+                        .await
+                        .map_err(unavailable)?;
+                }
                 crate::engine::check_link_target(&node)?;
+                in_package = node.package;
             }
             if !parents.is_empty()
                 && let Some(route) = &mut links
             {
                 route.folders.push((scope.clone(), node.clone()));
             }
-            crate::engine::remember_parent(&mut parents, &scope, &node);
             let parent = node.id.clone();
             let provider_parent = self
                 .writer
                 .directory_identity(&scope, &parent)
                 .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
-            let children = match provider_parent {
-                Some(provider_parent) => engine
-                    .status_children(&scope, &provider_parent, cached)
-                    .await
-                    .map_err(unavailable)?,
-                None => Vec::new(),
+            if parents.len() <= 128 {
+                parents.push((
+                    scope.collection.clone(),
+                    provider_parent.clone().unwrap_or_else(|| parent.clone()),
+                ));
+            }
+            node = if matches!(
+                lookup,
+                VisiblePathLookup::Browser | VisiblePathLookup::BrowserCached
+            ) {
+                let candidates = match provider_parent {
+                    Some(provider_parent) => {
+                        if lookup == VisiblePathLookup::BrowserCached {
+                            let extra_ids = self
+                                .writer
+                                .overlay_remote_ids(&scope)
+                                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+                            engine
+                                .cached_overlay_children(&scope, &provider_parent, name, extra_ids)
+                                .await
+                                .map_err(unavailable)?
+                        } else if in_package {
+                            engine
+                                .browser_children(&scope, &provider_parent, true)
+                                .await
+                                .map_err(|err| {
+                                    if err
+                                        .downcast_ref::<std::io::Error>()
+                                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                                    {
+                                        std::io::Error::new(
+                                            std::io::ErrorKind::NotFound,
+                                            "generated export is not cached",
+                                        )
+                                    } else {
+                                        unavailable(err)
+                                    }
+                                })?
+                        } else {
+                            let extra_ids = self
+                                .writer
+                                .overlay_remote_ids(&scope)
+                                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?;
+                            match engine
+                                .try_cached_overlay_children(
+                                    &scope,
+                                    &provider_parent,
+                                    name,
+                                    extra_ids,
+                                    engine.provider.unknown_directories_require_fetch(),
+                                )
+                                .await
+                                .map_err(unavailable)?
+                            {
+                                Some(candidates) => candidates,
+                                None => engine
+                                    .status_children(&scope, &provider_parent, false)
+                                    .await
+                                    .map_err(unavailable)?,
+                            }
+                        }
+                    }
+                    None => Vec::new(),
+                };
+                self.writer
+                    .overlay_child(&scope, &parent, name, candidates)
+                    .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    .ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
+                    })?
+            } else {
+                let children = match provider_parent {
+                    Some(provider_parent) => engine
+                        .status_children(&scope, &provider_parent, cached)
+                        .await
+                        .map_err(unavailable)?,
+                    None => Vec::new(),
+                };
+                self.writer
+                    .overlay(&scope, &parent, children)
+                    .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
+                    .into_iter()
+                    .find(|child| child.name == name)
+                    .ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
+                    })?
             };
-            node = self
-                .writer
-                .overlay(&scope, &parent, children)
-                .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?
-                .into_iter()
-                .find(|child| child.name == name)
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "remote item not found")
-                })?;
+            in_package |= node.package;
         }
         if let Some(target) = node.target.clone() {
+            *remote_coordinates = true;
             crate::engine::check_shortcut(&parents, &target)?;
             if let Some(route) = &mut links {
                 route.selected = true;
@@ -314,7 +513,10 @@ impl WriteControl {
                     .await
                     .map_err(unavailable)?;
             }
-        } else if let Some(item) = self
+        } else if !matches!(
+            lookup,
+            VisiblePathLookup::Browser | VisiblePathLookup::BrowserCached
+        ) && let Some(item) = self
             .writer
             .remote_identity(&scope, &node.id)
             .map_err(|error| std::io::Error::from_raw_os_error(error.code()))?

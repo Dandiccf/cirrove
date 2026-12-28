@@ -14,6 +14,19 @@ It cannot compare that selection with the account at menu opening.
 The service must support `pin-selected` and `unpin-selected`. A refusal
 does not trigger a retry with a label alone.
 
+Development builds also add **Open in Browser** for one file or folder in a
+OneDrive, Google Drive, Nextcloud or Dropbox mount. The command sends
+`item-web-url` with the selected mount and path. The service resolves the item,
+including one renamed or moved here, and returns the address of its page. The
+plugin checks that the address belongs to that provider, or to the configured
+Nextcloud server, and passes it to the default browser. It creates no sharing
+link and changes no permissions. Folio reports an item that is still waiting
+for its first upload, and any other refusal, in its own notice.
+
+The action appears while the service reports the `item-web-url` capability. Run
+the installer once more after updating from a plugin without it. iCloud mounts
+do not get the entry.
+
 ## Install the plugin
 
 Use the running Cirrove daemon and Python 3. From the Cirrove checkout, with at
@@ -29,7 +42,7 @@ by default). It only changes these plugin files. Rerun the installer and reload
 Folio after adding a connection or changing its mount path. The manifest limits
 the menu entries to the recorded mount paths. The plugin checks the current
 daemon before offering the actions.
-Both menu entries can be present for one selection. Cirrove validates each
+Both offline entries can be present for one selection. Cirrove validates each
 request and only removes a direct pin. For inherited availability, use the
 folder where the pin was set. Press **F5** to refresh a cached detail row.
 
@@ -54,7 +67,8 @@ OneDrive could be read. A successful sample can come from the local cache.
 
 Folio 0.8.7 loaded the installed plugin. A cached availability row was verified
 for a file on each of the four mounts. The automated test exercises pin and
-unpin against an isolated socket fixture.
+unpin against an isolated socket fixture. **Open in Browser** has been tested
+only against that fixture and a stand-in browser command, not in Folio itself.
 
 OneDrive's primary metadata feed reported `invalid Graph metadata` while a linked
 library continued to refresh. A read-only replay on 20 December 2026 identified

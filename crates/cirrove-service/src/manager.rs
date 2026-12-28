@@ -1598,6 +1598,108 @@ impl Manager {
         engine.apply_unpin_request(request).await
     }
 
+    /// The engine behind a browser selection, if that mount is still the one
+    /// the person sees and can reach its provider.
+    async fn browser_mount(
+        &self,
+        request: &crate::browser_url::ItemWebUrlRequest,
+    ) -> std::result::Result<Arc<Engine>, crate::browser_url::Refusal> {
+        use crate::browser_url::Refusal;
+        if self.recovery_only
+            || self.status.read().await.iter().any(|row| {
+                row.mounted && row.recovery_only && row.account_id == request.selection.account
+            })
+        {
+            return Err(Refusal::RecoveryOnly);
+        }
+        let selected = async {
+            let engine = self.engine(&request.selection.label).await?;
+            Self::check_connection(&engine, &request.selection)?;
+            self.check_selected_mount(&engine, &request.path).await?;
+            anyhow::Ok(engine)
+        };
+        selected.await.map_err(|_| Refusal::MountChanged)
+    }
+
+    async fn browser_item(
+        engine: &Arc<Engine>,
+        writer: Option<&crate::filesystem::WriteControl>,
+        path: &str,
+    ) -> std::result::Result<(cirrove_core::Scope, cirrove_core::Node), crate::browser_url::Refusal>
+    {
+        use crate::browser_url::{Refusal, resolution_refusal};
+        if let Some(writer) = writer {
+            return writer
+                .resolve_remote_path(engine, path)
+                .await
+                .map_err(|error| resolution_refusal(&error.into()))?
+                .ok_or(Refusal::PendingUpload);
+        }
+        engine
+            .resolve_browser_path(path)
+            .await
+            .map_err(|error| resolution_refusal(&error))
+    }
+
+    async fn browser_item_cached(
+        engine: &Arc<Engine>,
+        writer: Option<&crate::filesystem::WriteControl>,
+        path: &str,
+    ) -> std::result::Result<(cirrove_core::Scope, cirrove_core::Node), crate::browser_url::Refusal>
+    {
+        use crate::browser_url::{Refusal, resolution_refusal};
+        if let Some(writer) = writer {
+            return writer
+                .resolve_remote_path_cached(engine, path)
+                .await
+                .map_err(|error| resolution_refusal(&error.into()))?
+                .ok_or(Refusal::PendingUpload);
+        }
+        engine
+            .resolve_cached_browser_path(path)
+            .await
+            .map_err(|error| resolution_refusal(&error))
+    }
+
+    /// Find the provider page of one selected item. Reads metadata only.
+    pub(crate) async fn item_web_url(
+        &self,
+        request: &crate::browser_url::ItemWebUrlRequest,
+    ) -> std::result::Result<crate::browser_url::ItemWebUrlReply, crate::browser_url::Refusal> {
+        use crate::browser_url::Refusal;
+        let engine = self.browser_mount(request).await?;
+        let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
+            return Err(Refusal::MountChanged);
+        }
+        if !crate::browser_url::PROVIDERS.contains(&engine.provider.provider_id()) {
+            return Err(Refusal::UnsupportedProvider);
+        }
+        let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
+        let reply = crate::browser_url::item_url(&engine, &scope, &node).await?;
+
+        // Resolution and the lookup both wait on the network. Re-resolve from
+        // local/indexed metadata: a vanished or newly pending path reports its
+        // typed refusal (`NotFound`, `PendingUpload`, `Unavailable`), while a
+        // mount swap or reassignment to another item reports `MountChanged`.
+        let current = self.browser_mount(request).await?;
+        let same_mode = match self.writers.read().await.get(&engine.account.id) {
+            Some(control) => writer.is_some() && control.belongs_to(&engine),
+            None => writer.is_none(),
+        };
+        if !Arc::ptr_eq(&current, &engine) || !same_mode {
+            return Err(Refusal::MountChanged);
+        }
+        if !request.path.is_empty() {
+            let (now, again) =
+                Self::browser_item_cached(&engine, writer.as_ref(), &request.path).await?;
+            if now != scope || again.id != node.id {
+                return Err(Refusal::MountChanged);
+            }
+        }
+        Ok(reply)
+    }
+
     pub(crate) async fn item_access(
         &self,
         request: &crate::item_access::ItemAccessRequest,

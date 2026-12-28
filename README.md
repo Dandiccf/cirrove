@@ -24,7 +24,7 @@ items offline.
 | Service | Drive scope and support | Setup |
 | --- | --- | --- |
 | **OneDrive** | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
-| **Google Drive** | Ordinary-file writes in My Drive and selected Shared Drives. Google Docs and Sheets appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
+| **Google Drive** | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Google Docs, Sheets, and Slides appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
 | **iCloud Drive** | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | [iCloud Drive](docs/user-guide.md#icloud-development-preview) |
 | **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. Connect mounted shares separately with read-only access. | [Dropbox](docs/dropbox.md) |
 | **Nextcloud** | Your own or hosted server. Read home files and opt in to ordinary-file writes. | [Nextcloud](docs/nextcloud.md) |

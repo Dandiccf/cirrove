@@ -37,24 +37,49 @@ stored file version, byte range and size to keep cached revisions consistent.
 
 ## Supported write operations
 
-Cirrove uses its shared journal to create and replace ordinary files, create
-folders, move and rename regular files within personal storage, and send
-eligible files to Nextcloud Deleted files. The server checks whether the target
-already exists or the selected file revision has changed. Cirrove retains local
-bytes when an upload conflicts or its outcome is uncertain.
+With **Allow changes** enabled, Cirrove journals ordinary file creation and
+replacement, folder creation, regular-file renames and moves, and regular-file
+removals to Deleted files. Check the transfer status after a local change. A
+server can refuse an operation after the mount has accepted it. Cirrove keeps
+local file bytes on conflict or when it cannot verify a save.
 
-Uploads stream in one conditional WebDAV request and remain subject to the
-server's upload limit. Cirrove verifies the saved revision and bytes before
-acknowledging the upload. The complete local edit is retained if the request
-is interrupted.
+### Uploads
 
-Moving and deleting files requires the server to identify them as personal
-home storage. These operations are unavailable for received shares, group
-folders and external mounts. Regular file deletion also requires the
-Nextcloud Deleted files app. Cirrove confirms a deletion only after it finds
-the matching file in Deleted files. The server controls retention and storage
-policy. Folder moves and recursive folder deletion are available in Nextcloud
-itself. [Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html)
+New files up to and including 10 MiB and all file replacements use a single
+conditional WebDAV PUT (`If-None-Match: *` for a new file, `If-Match` with the
+expected ETag for a replacement). New files larger than 10 MiB use
+[Nextcloud chunked upload v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/chunking.html)
+with 10 MiB chunks and a maximum of 10,000 chunks, committing the assembled
+`.file` with `Overwrite: F`. Replacements stay on single-request conditional
+PUT because Nextcloud's SabreDAV server evaluates `If-Match` on a chunked
+assembly `MOVE` against the staging source rather than the destination file.
+Server and proxy limits still apply to each request. After interruption Cirrove
+checks the names and sizes of the staged chunks (including padded or unpadded
+part numbers and `.target`) and resumes from a verified contiguous prefix. If
+staging expired before the final MOVE, the worker can start a fresh upload.
+
+Before assembly, Cirrove rechecks the parent identity for a new file and
+verifies the assembled file by reading back the saved revision and comparing its
+SHA-256 digest. A lost create response leaves a conflict because a matching name
+and contents cannot identify who created the file.
+
+### File moves, Deleted files and folder boundaries
+
+Cirrove requests regular-file renames and moves to unoccupied names in personal
+home storage, sending `If-Match` and `Overwrite: F`. Moves and removals require
+verified personal storage and exclude received shares, group folders and
+external mounts. Regular-file removal also requires
+[Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html).
+Cirrove checks the trashed file's ID, size and original location; a missing
+original alone cannot confirm deletion.
+
+Folder rename, folder move and folder removal remain refused on Nextcloud
+mounts. Nextcloud's bundled SabreDAV server reads ETags only for `IFile`
+resources and rejects `If-Match` on collections with `HTTP 412`, so path-based
+WebDAV collection `MOVE` and `DELETE` cannot bind a folder's identity or
+revision at execution time. Rename, move or delete folders in Nextcloud itself.
+
+### Validation limits
 
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
 the switch from read-only to writable, and the switch back. A FUSE mount created
@@ -65,6 +90,16 @@ paused. An editor-style replacement uploaded exact bytes. When the server
 committed another edit before the open local editor saved, the server kept its
 version and the local version could be exported byte for byte. The server's
 Deleted files listed the removed test file.
+
+On 2026-12-27, a [second isolated Nextcloud 34.0.7 trial](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass)
+enrolled over HTTPS via Login Flow v2 (`Depth: 0` home check), uploaded a
+26,214,437-byte (~25 MiB) file through FUSE using chunked upload v2 (one staging
+`MKCOL`, three chunk `PUT` requests and one final `MOVE` with `Overwrite: F`
+returning `HTTP 201`), and matched the exact SHA-256 across an independent
+WebDAV download and a daemon restart. Mounted folder rename and `rmdir` returned
+`EOPNOTSUPP`, and `cirrove open-in-browser --print-only` returned verified
+`/f/<id>` URLs for files and folders. Resuming an interrupted multi-chunk
+transfer mid-flight remains covered by loopback and kernel-FUSE fixtures only.
 
 Before downgrading to a version that predates Nextcloud support, remove the
 connection in the newer version or switch to backed-up settings for the older

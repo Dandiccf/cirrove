@@ -1477,11 +1477,6 @@ impl Filesystem for CloudFs {
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }
-                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
-                    && parent.id.as_ref() != cirrove_dropbox::ROOT_ID
-                {
-                    return Err(Errno::EOPNOTSUPP);
-                }
                 if inner
                     .children(&parent)
                     .await
@@ -1740,16 +1735,8 @@ impl Filesystem for CloudFs {
                 {
                     return Err(Errno::EOPNOTSUPP);
                 }
-                if parent.scope.provider == cirrove_dropbox::PROVIDER_ID
-                    && parent.id == destination.id
-                    && source.name != newname
-                    && source.name.to_lowercase() == newname.to_lowercase()
-                {
-                    return Err(Errno::EOPNOTSUPP);
-                }
-                // A native document is displayed as a file, but relocation still
-                // needs a typed package operation rather than a folder mutation.
-                if source.package && parent.scope.provider == "icloud" {
+                // Package roots cannot be relocated as ordinary files or folders.
+                if source.package {
                     return Err(Errno::EOPNOTSUPP);
                 }
                 if source.kind == NodeKind::Folder {
