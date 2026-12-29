@@ -99,11 +99,13 @@
     {
       "id": "public-oauth-site",
       "summary": "A reviewed homepage, privacy policy, removal page and terms URL are public on an operator-controlled verified domain.",
-      "status": "open",
+      "status": "closed",
       "blocks_release": true,
-      "next_action": "Verify cirrove.org domain ownership in Google Search Console via Cloudflare DNS TXT and configure https://cirrove.org branding URLs in Google Auth Platform.",
       "evidence": [
-        "site/README.md",
+        "site/index.html",
+        "site/privacy.html",
+        "site/remove-data.html",
+        "site/terms.html",
         "site/CNAME",
         "docs/google-oauth-verification-prep.md"
       ]
@@ -113,7 +115,7 @@
       "summary": "Google has approved the public branding and restricted Drive scopes for users outside the test list.",
       "status": "open",
       "blocks_release": true,
-      "next_action": "After the public site is configured, record the end-to-end demonstration, submit verification and retain Google's decision without exposing account or credential data.",
+      "next_action": "Google Brand Verification for cirrove.org is approved and published; the end-to-end demonstration video and restricted-scope data-access verification request were submitted on 2026-12-29 and await Google's Trust & Safety review decision.",
       "evidence": [
         "docs/google-oauth-verification-prep.md",
         "docs/benchmarks/google-release-closure-audit.json"

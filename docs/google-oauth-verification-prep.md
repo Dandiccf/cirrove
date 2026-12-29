@@ -1,24 +1,22 @@
 # Google OAuth verification preparation
 
-This is an internal preparation note, **not** a published privacy policy or a
-claim of Google approval. The Cirrove Cloud app is currently External/Testing;
-the [dated console audit](benchmarks/google-oauth-release-preflight.json) records
-the missing public branding and the scope mismatch. Do not submit or publish the
-app until the operator has supplied and approved the public identity, domain and
-policy text.
+This note tracks Cirrove's Google OAuth verification preparation and submission
+state; it is **not** a claim that Google has approved restricted Drive scopes yet.
+The [dated console audit](benchmarks/google-oauth-release-preflight.json) and
+[2026-09-23 closure audit](benchmarks/google-release-closure-audit.json) record
+the earlier preflight state and scope declaration update.
 
-The repository now contains a locally renderable internal website draft in
-[`site/`](../site/README.md): a product homepage, Google-data privacy policy and
-step-by-step data-removal page. `scripts/check-oauth-site.py` checks its local
-links and required disclosures. The draft remains deliberately unpublishable:
-every page carries a visible warning and `noindex`, and operator identity,
-contact, address and effective-date placeholders remain. The stricter
-`scripts/check-oauth-site.py --release` gate fails until those controls and
-placeholders have been resolved.
-The [2026-09-23 closure audit](benchmarks/google-release-closure-audit.json)
-records the current Cloud scope/branding state, packaged built-in OAuth result
-and anonymized Shared Drive role inventory so those remaining gates are not
-inferred from older setup notes.
+On 2026-12-29, the operator-owned domain `cirrove.org` was verified in Google
+Search Console, the production static site in [`site/`](../site/README.md)
+(`https://cirrove.org/`, `https://cirrove.org/privacy.html`,
+`https://cirrove.org/remove-data.html`, `https://cirrove.org/terms.html`) was
+deployed over HTTPS and passes `scripts/check-oauth-site.py --release`, Google
+Auth Platform Brand Verification was approved and published, and the
+restricted-scope Data Access Verification request (`drive.readonly` and `drive`,
+category *Drive sync client*) was submitted with an end-to-end English
+demonstration video against the dedicated `Cirrove Test` Shared Drive.
+Restricted-scope approval and any CASA applicability determination remain
+pending Google's Trust & Safety review.
 
 Google's [verification requirements](https://support.google.com/cloud/answer/13464321)
 call for a homepage on a verified domain, a linked privacy policy explaining
@@ -158,17 +156,11 @@ whether a user-requested offline pin meets that condition, especially for
 Shared Drive content owned by an organization, needs explicit review. The
 published text must not claim a resolved policy interpretation on this record.
 
-## Inputs still required
+## Remaining review gates
 
-- The existing GitHub repository page is not an owned, DNS-verifiable homepage
-  domain for Google's production review. The operator chose to keep the
-  homepage and privacy wording as an internal draft for now. A later GitHub
-  Pages site could host them under an operator-owned custom domain, after the
-  Cloud project owner verifies that domain through Search Console. See
-  [Google's domain verification guidance](https://support.google.com/cloud/answer/13804266).
-- An operator-controlled public domain and verified Search Console ownership.
-- The operator's public identity/contact and approved homepage, privacy-policy
-  and terms wording, including accurate local retention and removal behavior.
-- Approval for any Cloud Console configuration changes and the final
-  verification submission. The source and live preview evidence do not grant
-  those approvals or substitute for Google's review.
+- Google Trust & Safety review decision on the submitted `drive.readonly` and
+  `drive` restricted-scope verification request (submitted 2026-12-29),
+  including Google's determination on whether an external CASA assessment
+  applies to Cirrove's zero-server local desktop architecture.
+- Clean-package Google sign-in verification after restricted-scope approval,
+  tracked in [`google-release-gate.json`](google-release-gate.json).

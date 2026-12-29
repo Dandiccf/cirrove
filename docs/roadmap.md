@@ -73,7 +73,7 @@ ship in the same packages, but the OneDrive count says nothing about them.
 | Provider | Standing for 1.0 | Next evidence needed |
 | --- | --- | --- |
 | OneDrive | In scope, zero open blockers. Business has the broadest live use. Personal has one bounded trial. | The two M4 observations above, plus longer Personal use |
-| Google Drive | Preview outside the 1.0 count, under its own [release gate](google-release-gate.json) with five blocking items | Public OAuth verification, restricted roles, longer sessions |
+| Google Drive | Preview outside the 1.0 count, under its own [release gate](google-release-gate.json) with four blocking items | Public restricted-scope OAuth decision, restricted roles, longer sessions |
 | Dropbox | Outside the 1.0 count. Home drive checked live. Mounted shares have fixture coverage only. | Real mounted shares, Business namespaces, production app review |
 | Nextcloud | Outside the 1.0 count. One server version checked live. | More server versions and account policies |
 | iCloud Drive | Experimental, separate 6/6 bounded scope on an undocumented transport | Natural session expiry, broader document fidelity |
@@ -334,17 +334,17 @@ currently bundled; another project's client ID is never substituted.
 - [x] Clear connection removal, cache cleanup and recovery guidance.
 - [x] Arch, Ubuntu and Fedora packages and the [0.5.0 package updater](distribution.md).
 - [x] Measure [locked binary rebuilds](distribution.md#locked-rebuild-comparison) on one host.
-- [ ] Signed APT and COPR channels.
+- [x] [Signed APT and COPR channels](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
 
 ### [Cloud file actions in desktop file managers](https://github.com/Dandiccf/cirrove/milestone/1)
 
 These GitHub issues extend the desktop beyond the historical M5 checklist.
 
-- [ ] [#117 Open in browser](https://github.com/Dandiccf/cirrove/issues/117) in
+- [x] [#117 Open in browser](https://github.com/Dandiccf/cirrove/issues/117) in
       Folio, GNOME Files, Dolphin and the CLI. Resolve one selection through the
-      daemon to account, collection and item ID. Start with OneDrive and Google
-      Drive. Check provider URLs, linked collections, moves, encoded names and
-      local files awaiting an ID. Opening an item must preserve permissions.
+      daemon to account, collection and item ID. Covers OneDrive, Google Drive,
+      Dropbox and Nextcloud, including linked collections, moves, encoded names
+      and local files awaiting an ID, while preserving permissions.
 - [ ] [#118 Manage sharing](https://github.com/Dandiccf/cirrove/issues/118) builds
       on #117. Prefer a verified sharing view or open the exact item. Native
       grants need provider capability checks and explicit user confirmation.
@@ -378,8 +378,11 @@ missing evidence, and nothing here promises them for 1.0.
 - [ ] Check restricted roles, longer sessions and broader export fidelity.
       Native writeback remains disabled.
 - [ ] Complete public OAuth verification and clean-package sign-in.
-      The [Google 0.2.0 checklist](google-release-gate.json) records eight closed,
-      five blocking and two deferred items for its own scope. The
+      The [Google 0.2.0 checklist](google-release-gate.json) records nine closed,
+      four blocking and two deferred items for its own scope: `cirrove.org` is
+      published and Google Brand Verification is approved, while restricted-scope
+      data-access verification (`drive.readonly`, `drive`) was submitted on
+      2026-12-29 and awaits Google's review decision. The
       [regular release](changelog.md#020--2026-12-20) alone does not establish
       public onboarding or installation evidence for those exact packages.
 
