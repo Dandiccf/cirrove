@@ -5,6 +5,32 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-29
+
+- **Manage cloud file sharing:** Choose **Manage Sharing…** in GNOME Files, KDE
+  Dolphin, Folio and Strata, or run `cirrove share` (`--status`, `--status --json`,
+  `--dialog`, `--print-only`, `--create-link`) to inspect sharing capabilities,
+  open verified cloud sharing pages, or create explicitly confirmed view/edit
+  sharing links on writable OneDrive (anyone or organization scope, optional
+  future UTC `YYYY-MM-DD` expiration) and Google Drive (`anyone` links without
+  materializing cold exports) mounts. Nextcloud (`/f/<id>`) and Dropbox provide
+  verified browser sharing handoffs without unguarded path-based grant creation,
+  and two-phase revision, mount, active-edit and replacement fences protect
+  against sharing stale or locally dirty content.
+- **Built-in Microsoft OneDrive sign-in:** Connect personal OneDrive accounts
+  and administrator-approved work or school tenants directly using Cirrove's
+  built-in public Microsoft Entra desktop registration (`cirrove.org`, default
+  authority `common`) without registering your own Entra application.
+  Organizations that restrict external applications can still supply their own
+  **Application (client) ID (optional)** and **Tenant (optional)** in the
+  window or `--client-id` and `--tenant` on `cirrove connect` (as well as
+  `CIRROVE_MICROSOFT_CLIENT_ID` for custom builds).
+- **Public documentation, privacy disclosures & localization:** Launched
+  `https://cirrove.org/` with Cirrove's public Google user-data privacy policy,
+  four-step data-removal guide and terms, completed German localization for
+  cloud sharing and Microsoft sign-in, and aligned standalone dialog capability
+  checks and browser URL refusal reporting.
+
 ## 0.7.0 — 2026-12-28
 
 - **Open in Browser:** Open any mounted cloud file or folder on its provider's

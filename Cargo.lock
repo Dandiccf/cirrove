@@ -326,14 +326,14 @@ dependencies = [
 
 [[package]]
 name = "cirrove-allocator"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "cirrove-auth"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-core"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-desktop"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "cirrove-auth",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-dropbox"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-googledrive"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-icloud"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-nextcloud"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "cirrove-core",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-onedrive"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-service"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "cirrove-store"
-version = "1.0.0-dev"
+version = "0.8.0"
 dependencies = [
  "cirrove-core",
  "rusqlite",
