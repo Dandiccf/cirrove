@@ -74,6 +74,17 @@ impl DropboxProvider {
         )
     }
 
+    /// Synthetic mounted shared-folder fixture targeting loopback only.
+    #[doc(hidden)]
+    pub fn loopback_mounted_share_fixture(
+        account: String,
+        port: u16,
+        namespace: String,
+        mount_id: String,
+    ) -> Result<Self, ProviderError> {
+        Self::loopback_fixture(account, port)?.bind_share(namespace, mount_id)
+    }
+
     fn build(
         account: String,
         collection: String,
@@ -596,6 +607,15 @@ fn dropbox_browser_url(
     Ok(rendered)
 }
 
+fn map_dropbox_url_error(err: ProviderError) -> cirrove_core::sharing::ShareError {
+    match err {
+        ProviderError::Protocol("oversized Dropbox browser URL") => {
+            cirrove_core::sharing::ShareError::UntrustedUrl
+        }
+        other => other.into(),
+    }
+}
+
 #[async_trait]
 impl ReadProvider for DropboxProvider {
     fn supports_same_parent_folder_rename(&self) -> bool {
@@ -665,6 +685,17 @@ impl ReadProvider for DropboxProvider {
         }
     }
 
+    async fn root_sharing_url(
+        &self,
+        scope: &Scope,
+        root_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, cirrove_core::sharing::ShareError> {
+        self.item_web_url(scope, root_id, cancel)
+            .await
+            .map_err(map_dropbox_url_error)
+    }
+
     async fn item_sharing(
         &self,
         scope: &Scope,
@@ -681,7 +712,8 @@ impl ReadProvider for DropboxProvider {
         if id == self.root_id() {
             let url = self
                 .item_web_url(scope, id, cancel)
-                .await?
+                .await
+                .map_err(map_dropbox_url_error)?
                 .ok_or(cirrove_core::sharing::ShareError::UnsupportedProvider)?;
             return Ok(cirrove_core::sharing::ProviderSharingInquiry {
                 item_name: "Dropbox".into(),
@@ -719,12 +751,7 @@ impl ReadProvider for DropboxProvider {
                     share.as_ref().map(|s| s.path.as_str()),
                     Some((path, &item.name, is_folder)),
                 )
-                .map_err(|err| match err {
-                    ProviderError::Protocol("oversized Dropbox browser URL") => {
-                        cirrove_core::sharing::ShareError::UntrustedUrl
-                    }
-                    other => other.into(),
-                })?;
+                .map_err(map_dropbox_url_error)?;
                 Ok(cirrove_core::sharing::ProviderSharingInquiry {
                     item_name: item.name.clone(),
                     url: Some(url),

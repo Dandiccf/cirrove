@@ -900,11 +900,12 @@ class ItemAccess(unittest.TestCase):
 
         with patch.object(ext, "Nautilus"), \
                 patch.object(ext, "_", lambda message: message), \
-                patch.object(ext, "request", return_value=dict(capabilities={"item-sharing": 1})), \
+                patch.object(ext, "request", return_value=dict(capabilities={"item-sharing": 1, "create-share-link": 1})), \
                 patch.object(ext, "present_sharing_dialog") as present, \
                 patch.object(ext, "request_async") as send:
             mounts = ext.Mounts()
             mounts.adopt(dict(accounts=[row]))
+            self.assertTrue(mounts.creates_share_links())
             item = ext.sharing_item(mounts, [(Mock(), "work", "team/Report.docx", False)])
             item.connect.call_args.args[1](item)
             verb, body, done = send.call_args.args
@@ -921,7 +922,14 @@ class ItemAccess(unittest.TestCase):
                 },
             }
             done(reply)
+            # L5: capability must be refreshed asynchronously after item-sharing completes
+            # rather than reusing menu-time mounts._capabilities!
+            present.assert_not_called()
+            cap_verb, cap_body, cap_done = send.call_args.args
+            self.assertEqual((cap_verb, cap_body), ("capabilities", None))
+            cap_done({"capabilities": {"item-sharing": 1}})
             present.assert_called_once()
+            self.assertIs(present.call_args.kwargs.get("can_create"), False)
 
     @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
     def test_access_menu_only_reads_on_activation_and_rechecks_the_selection(self):

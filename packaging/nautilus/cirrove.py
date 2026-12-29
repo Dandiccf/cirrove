@@ -1639,13 +1639,24 @@ if Nautilus is not None:
             if parsed is None:
                 failed(reply.get("code") if isinstance(reply, dict) else None)
                 return
-            present_sharing_dialog(
-                label,
-                mount,
-                relative,
-                parsed,
-                can_create=mounts.creates_share_links(),
-            )
+            if parsed.get("native") is None:
+                present_sharing_dialog(label, mount, relative, parsed, can_create=False)
+                return
+
+            def checked_capabilities(caps_reply):
+                if isinstance(caps_reply, dict):
+                    caps = caps_reply.get("capabilities")
+                    if isinstance(caps, dict):
+                        mounts._capabilities = caps
+                present_sharing_dialog(
+                    label,
+                    mount,
+                    relative,
+                    parsed,
+                    can_create=supports_capability(caps_reply, "create-share-link", 1),
+                )
+
+            request_async("capabilities", None, checked_capabilities, timeout=TIMEOUT)
 
         def activate(_item):
             if mounts.offline.get(label) != mount:

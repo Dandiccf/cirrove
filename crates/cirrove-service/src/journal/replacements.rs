@@ -352,17 +352,19 @@ impl UploadJournal {
                 let Some(remote) = object.remote else {
                     return Ok(None);
                 };
-                let working_dirty = match object.working_file {
-                    Some(wf_id) => self.working_file(wf_id)?.dirty,
-                    None => false,
+                let clean_rev = if !object.follows_remote
+                    && let Some(wf_id) = object.working_file
+                {
+                    let clean = !self.working_file(wf_id)?.dirty
+                        && !self.pending_content_upload(scope, &remote.id)?
+                        && !self.pin_binding_pending(scope, &remote.id)?
+                        && (object.node.id == remote.id
+                            || (!self.pending_content_upload(scope, &object.node.id)?
+                                && !self.pin_binding_pending(scope, &object.node.id)?));
+                    clean.then_some((remote.etag, remote.content_version))
+                } else {
+                    None
                 };
-                let clean = !working_dirty
-                    && !self.pending_content_upload(scope, &remote.id)?
-                    && !self.pin_binding_pending(scope, &remote.id)?
-                    && (object.node.id == remote.id
-                        || (!self.pending_content_upload(scope, &object.node.id)?
-                            && !self.pin_binding_pending(scope, &object.node.id)?));
-                let clean_rev = clean.then_some((remote.etag, remote.content_version));
                 (remote.id, clean_rev)
             }
             None => (item.to_owned(), None),

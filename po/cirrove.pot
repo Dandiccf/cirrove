@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cirrove\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 17:29+0100\n"
+"POT-Creation-Date: 2026-12-29 18:12+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -883,7 +883,7 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:3268
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:3272
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:3479
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2419
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2430
 msgid "Cancel"
 msgstr ""
 
@@ -1044,7 +1044,7 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:3351
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/saved_native_imports.rs:234
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1561
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1795
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1806
 msgid "Close"
 msgstr ""
 
@@ -1261,7 +1261,7 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:1444
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:352
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1384
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:335
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:333
 msgid "Access"
 msgstr ""
 
@@ -1755,7 +1755,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2710
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:846
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2232
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2243
 msgid ""
 "OneDrive reports a pending content update. Wait for it to finish before "
 "deleting this file permanently."
@@ -1763,41 +1763,41 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2715
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:848
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2234
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2245
 msgid "Resolve local changes to this file before deleting it permanently."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2721
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2236
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2247
 msgid ""
 "Cirrove does not permanently delete checked-out OneDrive files. Nothing was "
 "deleted."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2727
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2238
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2249
 msgid "The OneDrive retention policy prevents deletion. Nothing was deleted."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2733
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2240
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2251
 msgid "Could not check the OneDrive retention policy. Nothing was deleted."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2739
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2242
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2253
 msgid "SharePoint reports no delete right for this file. Nothing was deleted."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2748
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2245
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2256
 msgid ""
 "Update the service before permanently deleting OneDrive files. Nothing was "
 "deleted."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2766
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2247
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2258
 msgid ""
 "Could not verify a direct OneDrive write role and a writable file. Nothing "
 "was deleted."
@@ -1820,14 +1820,14 @@ msgid ""
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2807
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2342
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2420
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2353
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2431
 msgid "Delete permanently"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2819
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2227
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2331
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2238
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2342
 msgid ""
 "The OneDrive role check is no longer valid. Select the files again. Nothing "
 "was deleted."
@@ -1855,7 +1855,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui.rs:2909
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:910
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:661
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:674
 msgid "Keep offline"
 msgstr ""
 
@@ -2151,43 +2151,43 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:52
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1368
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:322
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:320
 msgid "People in your organization"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:53
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1368
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:323
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:321
 msgid "Anyone with the link"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:59
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1380
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:332
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:330
 msgid "Can view"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:60
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1380
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:332
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:330
 msgid "Can edit"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:67
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:536
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:148
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:146
 msgid "Anyone with this link will be able to view this item."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:70
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:534
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:147
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:145
 msgid "Anyone with this link will be able to edit this item."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:73
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:532
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:143
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:141
 msgid ""
 "People signed in to your organization will be able to view this item with "
 "this link."
@@ -2195,7 +2195,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:76
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:530
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:141
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:139
 msgid ""
 "People signed in to your organization will be able to edit this item with "
 "this link."
@@ -2215,7 +2215,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:93
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:397
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:161
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:159
 msgid ""
 "Sharing links apply to a specific file or folder. Open this drive in the "
 "browser to view or manage drive-level access."
@@ -2223,7 +2223,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:96
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:399
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:165
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:163
 msgid ""
 "Allow changes is off for this connection. Turn on Allow changes in Cirrove "
 "to create sharing links here, or open this item in the browser."
@@ -2231,7 +2231,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:99
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:401
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:170
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:168
 msgid ""
 "Nextcloud's sharing API addresses items by path rather than immutable file "
 "ID, so Cirrove does not create Nextcloud sharing links directly. Open this "
@@ -2240,7 +2240,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:102
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:403
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:176
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:174
 msgid ""
 "Creating Dropbox shared links requires the Dropbox sharing.write permission, "
 "which Cirrove does not request by default so existing read and file-write "
@@ -2250,7 +2250,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:105
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:405
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:183
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:181
 msgid ""
 "OneNote notebooks and cloud packages cannot be shared with a link here. Open "
 "this item in the browser to manage notebook sharing."
@@ -2258,7 +2258,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:108
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:407
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:188
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:186
 msgid ""
 "Shortcuts cannot be shared directly. Open this item in the browser to manage "
 "sharing on its target."
@@ -2266,7 +2266,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:111
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:409
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:192
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:190
 msgid ""
 "This account does not have permission to change sharing for this item. Open "
 "it in the browser to view current access."
@@ -2275,7 +2275,7 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:117
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:412
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1360
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:198
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:196
 msgid ""
 "Sharing links cannot be created here. Open this item in the browser to "
 "manage sharing."
@@ -2283,78 +2283,78 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:126
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:418
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:205
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:203
 msgid "The sharing request is not valid."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:127
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:420
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:208
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:206
 msgid "This Cirrove service manages no accounts."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:128
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:422
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:211
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:209
 msgid "This drive is mounted for recovery only."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:130
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:424
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:214
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:212
 msgid "The drive or selection changed. Select the item again."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:133
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:426
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1586
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:114
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:217
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:112
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:215
 msgid ""
 "This item has not been uploaded to the cloud yet. Try again after the upload."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:136
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:428
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:221
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:219
 msgid "This provider does not support cloud sharing links in Cirrove."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:138
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:430
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:225
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:223
 msgid "The item was not found in the cloud."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:140
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:432
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:228
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:226
 msgid "Sign in to this account again to manage sharing."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:143
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:434
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:231
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:229
 msgid "This account does not have permission to change sharing for this item."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:146
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:781
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:436
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:235
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:233
 msgid "Sharing link creation is restricted by provider or server policy."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:149
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:438
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:239
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:237
 msgid ""
 "Turn on Allow changes on this connection before creating a sharing link."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:152
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:440
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:243
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:241
 msgid ""
 "This item changed since sharing options were loaded. Reopen sharing and try "
 "again."
@@ -2362,13 +2362,13 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:155
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:442
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:247
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:245
 msgid "The provider returned an address that could not be verified."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:158
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:444
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:251
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:249
 msgid ""
 "Cirrove could not confirm whether the sharing link was created; check the "
 "item's sharing settings in the browser before trying again."
@@ -2376,7 +2376,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:161
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:446
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:256
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:254
 msgid "Sharing could not be checked with the provider. Try again."
 msgstr ""
 
@@ -2384,7 +2384,7 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:190
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:838
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:448
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:258
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:256
 msgid "Cirrove could not create the sharing link."
 msgstr ""
 
@@ -2397,16 +2397,16 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:177
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1511
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1630
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:488
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:593
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:486
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:591
 msgid "The selected path is too long for a Cirrove sharing request."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:180
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1356
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1542
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:307
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:520
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:305
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:518
 msgid "This Cirrove service cannot manage cloud sharing. Update Cirrove first."
 msgstr ""
 
@@ -2414,17 +2414,17 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:188
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:564
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1535
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:109
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:510
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:541
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:602
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:675
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:107
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:508
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:539
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:600
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:688
 msgid "Cirrove service is not reachable"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:253
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1296
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:274
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:272
 msgid "Manage Sharing"
 msgstr ""
 
@@ -2446,7 +2446,7 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:326
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1336
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:293
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:291
 msgid "Open Sharing in Browser"
 msgstr ""
 
@@ -2460,19 +2460,19 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:351
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1372
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:326
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:324
 msgid "Audience"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:354
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1394
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:341
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:339
 msgid "Expiration date (YYYY-MM-DD)"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:385
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1477
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:385
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:383
 msgid "Create Sharing Link"
 msgstr ""
 
@@ -2482,13 +2482,13 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:424
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1437
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:403
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:401
 msgid "Copy Link"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:425
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1438
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:405
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:403
 msgid "Open Link"
 msgstr ""
 
@@ -2500,8 +2500,8 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:773
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:371
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1398
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:350
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:471
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:348
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:469
 msgid "An expiration date is required by server policy."
 msgstr ""
 
@@ -2513,15 +2513,15 @@ msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:663
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1404
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:351
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:349
 msgid "Optional future UTC date in YYYY-MM-DD format."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:730
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:863
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1347
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:299
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:449
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:297
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:447
 msgid "Could not open the browser."
 msgstr ""
 
@@ -2532,7 +2532,7 @@ msgid "Choose an expiration date within {} days."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/crates/cirrove-desktop/src/ui/share.rs:784
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:473
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:471
 msgid "Enter a valid future UTC expiration date as YYYY-MM-DD."
 msgstr ""
 
@@ -2634,8 +2634,8 @@ msgstr ""
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:449
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1340
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1634
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:259
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:617
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:257
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:615
 msgid "Cirrove could not open sharing for this item."
 msgstr ""
 
@@ -2724,7 +2724,7 @@ msgid "An edit link lists this account. Access through the link is unverified."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:747
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1771
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1782
 msgid ""
 "A previous attempt to create a file in this folder failed with a permission "
 "error. Check unresolved saves before trying again."
@@ -2735,7 +2735,7 @@ msgid "Folder: Add right unknown. Sharing roles alone cannot confirm creation."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:752
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1765
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1776
 msgid ""
 "SharePoint returned no list item for this root. Check the destination "
 "subfolder separately."
@@ -2925,124 +2925,124 @@ msgid ""
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:906
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:655
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:668
 msgid "Stop keeping offline"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:908
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:657
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:670
 msgid "Keep folder offline"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:908
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:659
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:672
 msgid "Keep folders offline"
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1588
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:127
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:125
 msgid "Cirrove could not open this item in the browser."
 msgstr ""
 
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1612
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:97
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:95
 msgid "Open in Browser"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1660
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:586
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1671
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:584
 msgid "Manage Sharing…"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1690
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1701
 msgid "Could not verify OneDrive access. Select the item again."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1715
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1726
 #, python-brace-format
 msgid "OneDrive access for {}"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1763
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1774
 msgid "Current folder: Add right unknown. Rename unverified."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1767
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1778
 msgid "Current folder: SharePoint reports add rights. Rename unverified."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1769
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1780
 msgid "Current folder: No Add right reported. Cirrove blocks the file rename."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1799
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1810
 msgid "Check group access"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1802
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1813
 msgid "Check current folder"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1828
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:1839
 msgid "Check OneDrive access…"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2080
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2091
 msgid "Whether the file is kept offline"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2166
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:693
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2177
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:706
 msgid "Keep current version offline"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2213
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2224
 msgid "Check access before permanent deletion…"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2214
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2225
 msgid "Delete permanently (no recycle bin)"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2261
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2272
 msgid ""
 "The selection includes the same OneDrive file more than once. Select it only "
 "once. Nothing was deleted."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2287
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2298
 msgid ""
 "OneDrive connection restarted. Select the files again. Nothing was deleted."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2308
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2321
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2328
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2319
 #: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2332
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2339
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2343
 msgid "Permanent deletion stopped. Check which files remain."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2351
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2362
 msgid "Delete the selected files permanently?"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2355
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2366
 msgid "These files will bypass the recycle bin and cannot be recovered."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2358
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/nautilus/cirrove.py:2369
 #, python-brace-format
 msgid "{} ({} selected)"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:152
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:150
 msgid "No expiration date."
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:154
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:152
 msgid "Expires on"
 msgstr ""
 
-#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:682
+#: /home/dandiccf/.t3/worktrees/cirrove/t3-3ee1d836-413c34c2864a8964/packaging/dolphin/actionplugin.cpp:695
 msgid "Cirrove could not change offline availability"
 msgstr ""

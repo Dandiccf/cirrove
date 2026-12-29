@@ -70,10 +70,8 @@ public:
                                       parentWidget));
         }
         if (supportsCapability(*reply, QStringLiteral("item-sharing"))) {
-          const bool canCreateLinks = supportsCapability(
-              *reply, QStringLiteral("create-share-link"));
           result.append(sharingAction(identity, selection.first().relative,
-                                      canCreateLinks, parentWidget));
+                                      parentWidget));
         }
       }
     }
@@ -581,12 +579,12 @@ private:
   }
 
   QAction *sharingAction(const QJsonObject &identity, const QString &relative,
-                         bool canCreateLinks, QWidget *parentWidget) {
+                         QWidget *parentWidget) {
     auto *action =
         new QAction(icon(), i18n("Manage Sharing…"), parentWidget);
     QPointer<QWidget> liveParent(parentWidget);
     connect(action, &QAction::triggered, this,
-            [this, identity, relative, canCreateLinks, liveParent] {
+            [this, identity, relative, liveParent] {
               const QJsonObject body{{QStringLiteral("selection"), identity},
                                      {QStringLiteral("path"), relative}};
               if (!controlRequestFits(QStringLiteral("item-sharing"), body)) {
@@ -596,7 +594,7 @@ private:
               }
               requestAsync(
                   this, QStringLiteral("item-sharing"), body,
-                  [this, identity, relative, canCreateLinks,
+                  [this, identity, relative,
                    liveParent](std::optional<QJsonObject> response) {
                     if (!response) {
                       Q_EMIT error(i18n("Cirrove service is not reachable"));
@@ -617,8 +615,23 @@ private:
                           i18n("Cirrove could not open sharing for this item."));
                       return;
                     }
-                    presentSharingDialog(identity, relative, *parsed,
-                                         canCreateLinks, liveParent.data());
+                    if (!parsed->native.has_value()) {
+                      presentSharingDialog(identity, relative, *parsed, false,
+                                           liveParent.data());
+                      return;
+                    }
+                    requestAsync(
+                        this, QStringLiteral("capabilities"), {},
+                        [this, identity, relative, inquiry = *parsed,
+                         liveParent](std::optional<QJsonObject> capsReply) {
+                          const bool canCreate =
+                              capsReply.has_value() &&
+                              supportsCapability(
+                                  *capsReply,
+                                  QStringLiteral("create-share-link"));
+                          presentSharingDialog(identity, relative, inquiry,
+                                               canCreate, liveParent.data());
+                        });
                   },
                   9000);
             });

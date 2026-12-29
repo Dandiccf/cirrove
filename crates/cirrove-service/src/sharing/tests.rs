@@ -771,7 +771,8 @@ async fn google_generated_export_paths_share_the_source_document_without_cold_ex
     docx.content_version = Some("google-format-docx:9".into());
     let mut exported = file(&export, format, "Document.docx");
     exported.etag = None;
-    exported.content_version = Some("google-export-docx:9:deadbeef".into());
+    let body_digest = hex::encode(Sha256::digest(b"exported-docx-v9"));
+    exported.content_version = Some(format!("google-export-docx:9:{body_digest}"));
     f.list("drive", "root", &[doc]);
     f.list("drive", "doc_1-A", &[docx]);
     f.list("drive", format, &[exported]);
@@ -1179,8 +1180,8 @@ async fn cached_google_export_child_rejects_stale_source_version() {
     docx.content_version = Some("google-format-docx:7".into());
     let mut exported = file(&export, format, "Document.docx");
     exported.etag = None;
-    exported.content_version = Some("google-export-docx:9:deadbeef".into());
-    exported.content_version = Some("google-export-docx:7:deadbeef".into());
+    let body_digest = hex::encode(Sha256::digest(b"exported-docx-v7"));
+    exported.content_version = Some(format!("google-export-docx:7:{body_digest}"));
     f.list("drive", "root", &[doc]);
     f.list("drive", "doc_1-A", &[docx]);
     f.list("drive", format, &[exported]);
@@ -1840,9 +1841,12 @@ async fn create_share_link_and_restart_quiescence_are_mutually_exclusive() {
 async fn cached_google_export_and_format_nodes_require_present_matching_versions() {
     use sha2::{Digest, Sha256};
     let digest = hex::encode(Sha256::digest(b"doc_1-A"));
+    let body_digest = hex::encode(Sha256::digest(b"exported-docx-body"));
     let export = format!("cirrove_export_docx_{digest}");
     let format = "cirrove_format_docx_doc_1-A";
-    let link_id = "cirrove_native_link_doc_1-A";
+    let link_id = format!("cirrove_native_link_{digest}");
+    let valid_exp_cv = format!("google-export-docx:9:{body_digest}");
+    let stale_exp_cv = format!("google-export-docx:8:{body_digest}");
 
     // Case 1: Missing content_version on cached export child must be rejected with ItemChanged!
     // Case 2: Stale export child ("8") while format & package are "9" -> ItemChanged!
@@ -1861,7 +1865,7 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
             "stale-export-version",
             "9",
             "9",
-            Some("google-export-docx:8:deadbeef"),
+            Some(stale_exp_cv.as_str()),
             "Plan.gdoc/DOCX/Document.docx",
             Some(Refusal::ItemChanged),
         ),
@@ -1869,7 +1873,7 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
             "stale-format-version",
             "9",
             "8",
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
             "Plan.gdoc/DOCX/Document.docx",
             Some(Refusal::ItemChanged),
         ),
@@ -1877,7 +1881,7 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
             "stale-package-on-url-link",
             "8",
             "9",
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
             "Plan.gdoc/Open in Google Docs.url",
             Some(Refusal::ItemChanged),
         ),
@@ -1885,7 +1889,7 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
             "valid-url-link",
             "9",
             "9",
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
             "Plan.gdoc/Open in Google Docs.url",
             None,
         ),
@@ -1902,7 +1906,7 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
         let mut exported = file(&export, format, "Document.docx");
         exported.etag = None;
         exported.content_version = exp_cv.map(str::to_owned);
-        let mut url_link = file(link_id, "doc_1-A", "Open in Google Docs.url");
+        let mut url_link = file(&link_id, "doc_1-A", "Open in Google Docs.url");
         url_link.etag = None;
         url_link.content_version = Some("google-native-link:v1".into());
         f.list("drive", "root", &[doc]);
@@ -2095,18 +2099,28 @@ async fn acknowledged_save_with_readonly_viewer_lease_uses_confirmed_remote_revi
 async fn google_representation_syntax_requires_exact_format_and_etag_content_version_agreement() {
     use sha2::{Digest, Sha256};
     let digest = hex::encode(Sha256::digest(b"doc_1-A"));
+    let wrong_source_digest = hex::encode(Sha256::digest(b"other_doc"));
+    let body_digest = hex::encode(Sha256::digest(b"exported-docx-v9"));
     let export = format!("cirrove_export_docx_{digest}");
+    let wrong_export = format!("cirrove_export_docx_{wrong_source_digest}");
     let format = "cirrove_format_docx_doc_1-A";
+    let valid_link = format!("cirrove_native_link_{digest}");
+    let wrong_link = format!("cirrove_native_link_{wrong_source_digest}");
+    let valid_exp_cv = format!("google-export-docx:9:{body_digest}");
+    let wrong_fmt_exp_cv = format!("google-export-xlsx:9:{body_digest}");
+    let stale_exp_cv = format!("google-export-docx:8:{body_digest}");
 
-    for (label, pkg_etag, pkg_cv, fmt_etag, fmt_cv, exp_etag, exp_cv, path) in [
+    for (label, pkg_etag, pkg_cv, fmt_etag, fmt_cv, exp_id, exp_etag, exp_cv, lnk_id, path) in [
         (
             "package-conflicting-etag-vs-content-version",
             Some("google-version:9"),
             Some("google-native-document:8"),
             None,
             Some("google-format-docx:9"),
+            export.as_str(),
             None,
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
+            valid_link.as_str(),
             "Plan.gdoc",
         ),
         (
@@ -2115,8 +2129,10 @@ async fn google_representation_syntax_requires_exact_format_and_etag_content_ver
             Some("google-native-bogus:9"),
             None,
             Some("google-format-docx:9"),
+            export.as_str(),
             None,
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
+            valid_link.as_str(),
             "Plan.gdoc",
         ),
         (
@@ -2125,8 +2141,34 @@ async fn google_representation_syntax_requires_exact_format_and_etag_content_ver
             Some("google-native-document:9"),
             None,
             Some("google-format-docx:9"),
+            export.as_str(),
             None,
-            Some("google-export-xlsx:9:deadbeef"),
+            Some(wrong_fmt_exp_cv.as_str()),
+            valid_link.as_str(),
+            "Plan.gdoc/DOCX/Document.docx",
+        ),
+        (
+            "export-short-non-sha256-digest",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            export.as_str(),
+            None,
+            Some("google-export-docx:9:deadbeef"),
+            valid_link.as_str(),
+            "Plan.gdoc/DOCX/Document.docx",
+        ),
+        (
+            "export-mismatched-source-sha256",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            wrong_export.as_str(),
+            None,
+            Some(valid_exp_cv.as_str()),
+            valid_link.as_str(),
             "Plan.gdoc/DOCX/Document.docx",
         ),
         (
@@ -2135,8 +2177,10 @@ async fn google_representation_syntax_requires_exact_format_and_etag_content_ver
             Some("google-native-document:9"),
             None,
             Some("google-format-docx:9"),
+            export.as_str(),
             Some("google-version:9"),
-            Some("google-export-docx:8:deadbeef"),
+            Some(stale_exp_cv.as_str()),
+            valid_link.as_str(),
             "Plan.gdoc/DOCX/Document.docx",
         ),
         (
@@ -2145,9 +2189,35 @@ async fn google_representation_syntax_requires_exact_format_and_etag_content_ver
             Some("google-native-document:9"),
             None,
             Some("google-format-xlsx:9"),
+            export.as_str(),
             None,
-            Some("google-export-docx:9:deadbeef"),
+            Some(valid_exp_cv.as_str()),
+            valid_link.as_str(),
             "Plan.gdoc/DOCX",
+        ),
+        (
+            "native-link-unhashed-id",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            export.as_str(),
+            None,
+            Some(valid_exp_cv.as_str()),
+            "cirrove_native_link_doc_1-A",
+            "Plan.gdoc/Open in Google Docs.url",
+        ),
+        (
+            "native-link-mismatched-source-sha256",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            export.as_str(),
+            None,
+            Some(valid_exp_cv.as_str()),
+            wrong_link.as_str(),
+            "Plan.gdoc/Open in Google Docs.url",
         ),
     ] {
         let f = SharingFixture::new("googledrive", AccessMode::ReadWrite).await;
@@ -2159,11 +2229,14 @@ async fn google_representation_syntax_requires_exact_format_and_etag_content_ver
         docx.package = true;
         docx.etag = fmt_etag.map(str::to_owned);
         docx.content_version = fmt_cv.map(str::to_owned);
-        let mut exported = file(&export, format, "Document.docx");
+        let mut exported = file(exp_id, format, "Document.docx");
         exported.etag = exp_etag.map(str::to_owned);
         exported.content_version = exp_cv.map(str::to_owned);
+        let mut url_link = file(lnk_id, "doc_1-A", "Open in Google Docs.url");
+        url_link.etag = None;
+        url_link.content_version = Some("google-native-link:v1".into());
         f.list("drive", "root", &[doc]);
-        f.list("drive", "doc_1-A", &[docx]);
+        f.list("drive", "doc_1-A", &[docx, url_link]);
         f.list("drive", format, &[exported]);
         f.set_sharing(
             "drive",
@@ -2346,4 +2419,491 @@ async fn failed_projection_publication_aborts_sharing_fence_with_unavailable_and
         "failed projection catch-up at pre-POST fence must abort with Unavailable: {reply:?}"
     );
     assert!(f.provider.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn retired_follows_remote_alias_uses_fresh_indexed_revision_after_external_cloud_edit() {
+    for (provider, etag_a, cv_a, etag_b, cv_b, rev_b, etag_c, cv_c, rev_c, page_url, share_url) in [
+        (
+            "onedrive",
+            Some("etag-A"),
+            None,
+            Some("etag-B"),
+            None,
+            "etag-B",
+            Some("etag-C"),
+            None,
+            "etag-C",
+            "https://contoso.sharepoint.com/sites/a/Report.docx",
+            "https://1drv.ms/w/s!RetiredThenEditedC",
+        ),
+        (
+            "googledrive",
+            Some("google-version:10"),
+            Some("google-revision:rev-10"),
+            Some("google-version:11"),
+            Some("google-revision:rev-11"),
+            "11",
+            Some("google-version:12"),
+            Some("google-revision:rev-12"),
+            "12",
+            "https://drive.google.com/file/d/item-1/view",
+            "https://drive.google.com/file/d/item-1/view",
+        ),
+    ] {
+        let f = SharingFixture::new(provider, AccessMode::ReadWrite).await;
+        let mut node_a = file("item-1", "root", "Report.docx");
+        node_a.etag = etag_a.map(str::to_owned);
+        node_a.content_version = cv_a.map(str::to_owned);
+        f.list("drive", "root", std::slice::from_ref(&node_a));
+
+        let f = f.mounted_writable(|_, _| {}).await;
+        let mut remote_b = node_a.clone();
+        remote_b.size = 13;
+        remote_b.etag = etag_b.map(str::to_owned);
+        remote_b.content_version = cv_b.map(str::to_owned);
+
+        // 1. Save A -> acknowledge B -> retire working copy (follows_remote = true).
+        {
+            let mut journal = f.journal.as_ref().unwrap().lock().unwrap();
+            let wf = journal
+                .create_working(f.scope(), node_a.clone(), false, &b"hello"[..])
+                .unwrap();
+            journal.write_working(wf.id, 0, b"updated-bytes").unwrap();
+            let sealed = journal.seal_working(wf.id).unwrap().unwrap();
+            let claimed = journal.claim_next().unwrap().unwrap();
+            assert_eq!(claimed.id, sealed.id);
+            journal
+                .acknowledge(claimed.id, claimed.attempt.unwrap(), remote_b.clone())
+                .unwrap();
+            let obj = journal
+                .namespace_by_local(&f.scope(), "item-1")
+                .unwrap()
+                .unwrap();
+            assert!(!obj.follows_remote && obj.working_file.is_some());
+            let retired = journal
+                .handoff_namespace(obj.id, obj.revision, remote_b)
+                .unwrap();
+            assert!(retired.follows_remote && retired.working_file.is_none());
+        }
+
+        // 2. External cloud edit advances index and remote metadata from B -> C.
+        let mut node_c = node_a.clone();
+        node_c.size = 21;
+        node_c.etag = etag_c.map(str::to_owned);
+        node_c.content_version = cv_c.map(str::to_owned);
+        f.list("drive", "root", std::slice::from_ref(&node_c));
+
+        let confirmed_c = ShareConfirmation {
+            collection: "drive".into(),
+            item_id: "item-1".into(),
+            revision: Some(rev_c.into()),
+            kind: ShareTargetKind::File,
+        };
+        f.set_sharing(
+            "drive",
+            "item-1",
+            ProviderSharingInquiry {
+                item_name: "Report.docx".into(),
+                url: Some(page_url.into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: confirmed_c.clone(),
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: false,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some(share_url),
+        );
+
+        // Stale retired revision B must be rejected with ItemChanged!
+        let stale_b = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: "Report.docx".into(),
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "item-1".into(),
+                    revision: Some(rev_b.into()),
+                    kind: ShareTargetKind::File,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(
+            stale_b.code,
+            Some(Refusal::ItemChanged),
+            "{provider}: stale retired revision {rev_b} must be rejected: {stale_b:?}"
+        );
+        assert!(f.provider.created.lock().unwrap().is_empty());
+
+        // Fresh indexed revision C must succeed and never be shadowed by retired alias B!
+        let fresh_c = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: "Report.docx".into(),
+                confirmation: confirmed_c,
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(
+            fresh_c.code, None,
+            "{provider}: retired follows_remote alias must not shadow fresh indexed revision {rev_c}: {fresh_c:?}"
+        );
+        assert_eq!(fresh_c.url.as_deref(), Some(share_url));
+    }
+}
+
+#[tokio::test]
+async fn onedrive_ctag_fallback_and_missing_local_revision_enforce_pre_post_fence() {
+    // 1. cTag-only OneDrive item confirmed at ctag-A whose local index updates to ctag-B
+    // during prepare_share_link must be caught by the pre-POST fence with zero POSTs!
+    let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+    let mut ctag_a = file("item-1", "root", "Report.docx");
+    ctag_a.etag = None;
+    ctag_a.content_version = Some("ctag-A".into());
+    f.list("drive", "root", std::slice::from_ref(&ctag_a));
+
+    let confirmation_a = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("ctag-A".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation_a.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!CtagFence"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+
+    let prep_gate = Arc::new(tokio::sync::Notify::new());
+    *f.provider.prepare_release.lock().unwrap() = Some(prep_gate.clone());
+    let manager = f.manager.clone().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "Report.docx".into(),
+        confirmation: confirmation_a.clone(),
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+    let task = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager)).await
+        }
+    });
+    f.provider.prepare_entered.notified().await;
+
+    let mut ctag_b = ctag_a.clone();
+    ctag_b.content_version = Some("ctag-B".into());
+    f.list("drive", "root", std::slice::from_ref(&ctag_b));
+
+    *f.provider.prepare_release.lock().unwrap() = None;
+    prep_gate.notify_one();
+    let raced_reply = task.await.unwrap();
+    assert_eq!(
+        raced_reply.code,
+        Some(Refusal::ItemChanged),
+        "cTag-only OneDrive item diverging during prepare_share_link must fail pre-POST fence: {raced_reply:?}"
+    );
+    assert!(
+        f.provider.created.lock().unwrap().is_empty(),
+        "cTag divergence at pre-POST fence must dispatch zero POSTs"
+    );
+
+    // 2. Missing local revision metadata (etag: None, content_version: None) must be rejected!
+    let mut no_rev = ctag_a.clone();
+    no_rev.content_version = None;
+    f.list("drive", "root", std::slice::from_ref(&no_rev));
+    let missing_rev_reply = f
+        .create_link(&CreateShareLinkRequest {
+            selection: f.selection(),
+            path: "Report.docx".into(),
+            confirmation: confirmation_a,
+            audience: ShareAudience::Anyone,
+            access: ShareAccess::View,
+            expires_on: None,
+        })
+        .await;
+    assert_eq!(
+        missing_rev_reply.code,
+        Some(Refusal::ItemChanged),
+        "OneDrive node lacking both eTag and cTag must be rejected as ItemChanged"
+    );
+    assert!(f.provider.created.lock().unwrap().is_empty());
+
+    // 3. Matching cTag-only revision succeeds cleanly.
+    f.list("drive", "root", std::slice::from_ref(&ctag_b));
+    let confirmation_b = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("ctag-B".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation_b.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!CtagMatched"),
+    );
+    let ok_ctag = f
+        .create_link(&CreateShareLinkRequest {
+            selection: f.selection(),
+            path: "Report.docx".into(),
+            confirmation: confirmation_b,
+            audience: ShareAudience::Anyone,
+            access: ShareAccess::View,
+            expires_on: None,
+        })
+        .await;
+    assert_eq!(ok_ctag.code, None);
+    assert_eq!(
+        ok_ctag.url.as_deref(),
+        Some("https://1drv.ms/w/s!CtagMatched")
+    );
+}
+
+#[tokio::test]
+async fn mount_root_inquire_sharing_preserves_untrusted_url_refusal_on_onedrive_and_dropbox() {
+    // 1. Real OneDrive adapter mounted at root returning untrusted/malformed Graph webUrl -> UntrustedUrl!
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for bad_url in [
+                "https://evil.example.test/drive-root",
+                " https://contoso-my.sharepoint.com/ ",
+            ] {
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let payload = serde_json::json!({
+                    "id": "root",
+                    "webUrl": bad_url,
+                })
+                .to_string();
+                let wire = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                stream.write_all(wire.as_bytes()).await.unwrap();
+            }
+        });
+
+        let graph = Arc::new(
+            cirrove_onedrive::OneDrive::synthetic_loopback("od-root-acc".into(), &base).unwrap(),
+        );
+        let account = Account {
+            id: "od-root-acc".into(),
+            label: "work".into(),
+            registration: AppRegistration::Microsoft {
+                client_id: "fixture".into(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: WORK_TENANT.into(),
+                subject: "synthetic".into(),
+                username: "test@example.invalid".into(),
+                graph_user_id: "synthetic".into(),
+                display_name: "Fixture".into(),
+            },
+            credential_id: "fixture".into(),
+            access: AccessMode::ReadOnly,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive".into(),
+                name: "Work Drive".into(),
+                drive_type: "business".into(),
+                web_url: String::new(),
+            },
+            root_id: "root".into(),
+            mount_path: temp.path().join("mount"),
+            enabled: false,
+            poll_seconds: 3600,
+            cache_bytes: 8 * 1024 * 1024,
+        };
+        let engine = Engine::new(account, graph, temp.path().join("state"))
+            .await
+            .unwrap();
+        let mut root = node("root", None, "Work Drive", NodeKind::Folder);
+        root.etag = Some("etag-root".into());
+        cirrove_store::Store::open(&engine.db)
+            .unwrap()
+            .observe_node(&engine.scope("drive"), &root)
+            .unwrap();
+        let selection = SelectedMountRequest {
+            label: engine.account.label.clone(),
+            account: engine.account.id.clone(),
+            provider: "onedrive".into(),
+            drive: "drive".into(),
+            root: "root".into(),
+            mount: engine.account.mount_path.clone(),
+        };
+        let manager = Manager::with_test_mount(engine, None).await;
+        for _ in 0..2 {
+            let req = ItemSharingRequest {
+                selection: selection.clone(),
+                path: String::new(),
+            };
+            let reply =
+                handle_item_sharing(&serde_json::to_string(&req).unwrap(), Some(&manager)).await;
+            assert_eq!(
+                reply.code,
+                Some(Refusal::UntrustedUrl),
+                "OneDrive mount-root untrusted/malformed webUrl must return UntrustedUrl, got {reply:?}"
+            );
+            assert!(reply.url.is_none());
+        }
+        server.await.unwrap();
+    }
+
+    // 2. Real mounted Dropbox shared-folder adapter whose root URL exceeds 2,048 bytes -> UntrustedUrl!
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let long_lower = format!("/{}", "a".repeat(2040));
+            let long_display = format!("/{}", "A".repeat(2040));
+            for reply_body in [
+                serde_json::json!({
+                    ".tag": "folder",
+                    "id": "id:mount",
+                    "name": "Huge Share",
+                    "path_lower": long_lower,
+                    "path_display": long_display,
+                    "shared_folder_id": "99",
+                    "sharing_info": {"shared_folder_id": "99", "read_only": true}
+                }),
+                serde_json::json!({
+                    "entries": [],
+                    "cursor": "c1",
+                    "has_more": false
+                }),
+            ] {
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let payload = reply_body.to_string();
+                let wire = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                stream.write_all(wire.as_bytes()).await.unwrap();
+            }
+        });
+
+        let dropbox = Arc::new(
+            cirrove_dropbox::DropboxProvider::loopback_mounted_share_fixture(
+                "dbx-root-acc".into(),
+                port,
+                "99".into(),
+                "id:mount".into(),
+            )
+            .unwrap(),
+        );
+        let account = Account {
+            id: "dbx-root-acc".into(),
+            label: "team-dbx".into(),
+            registration: AppRegistration::Dropbox {
+                client_id: "fixture".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "synthetic".into(),
+                username: "test@example.invalid".into(),
+                graph_user_id: "synthetic".into(),
+                display_name: "Fixture".into(),
+            },
+            credential_id: "fixture".into(),
+            access: AccessMode::ReadOnly,
+            drive: cirrove_core::CollectionInfo {
+                id: "99".into(),
+                name: "Huge Share".into(),
+                drive_type: "shared".into(),
+                web_url: String::new(),
+            },
+            root_id: "id:mount".into(),
+            mount_path: temp.path().join("mount"),
+            enabled: false,
+            poll_seconds: 3600,
+            cache_bytes: 8 * 1024 * 1024,
+        };
+        let engine = Engine::new(account, dropbox, temp.path().join("state"))
+            .await
+            .unwrap();
+        let mut root = node("id:mount", None, "Huge Share", NodeKind::Folder);
+        root.etag = None;
+        cirrove_store::Store::open(&engine.db)
+            .unwrap()
+            .observe_node(&engine.scope("99"), &root)
+            .unwrap();
+        let selection = SelectedMountRequest {
+            label: engine.account.label.clone(),
+            account: engine.account.id.clone(),
+            provider: "dropbox".into(),
+            drive: "99".into(),
+            root: "id:mount".into(),
+            mount: engine.account.mount_path.clone(),
+        };
+        let manager = Manager::with_test_mount(engine, None).await;
+        let req = ItemSharingRequest {
+            selection,
+            path: String::new(),
+        };
+        let reply =
+            handle_item_sharing(&serde_json::to_string(&req).unwrap(), Some(&manager)).await;
+        assert_eq!(
+            reply.code,
+            Some(Refusal::UntrustedUrl),
+            "oversized mounted Dropbox share root URL must return UntrustedUrl, got {reply:?}"
+        );
+        assert!(reply.url.is_none());
+        server.await.unwrap();
+    }
 }

@@ -991,6 +991,36 @@ impl ReadProvider for OneDrive {
             ))
     }
 
+    async fn root_sharing_url(
+        &self,
+        scope: &Scope,
+        root_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, cirrove_core::sharing::ShareError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Located {
+            id: String,
+            web_url: Option<String>,
+        }
+        if scope.account != self.account || scope.provider != PROVIDER_ID {
+            return Err(ProviderError::Protocol("provider/account mismatch").into());
+        }
+        let mut url = self.resource_url(&["drives", &scope.collection, "items", root_id])?;
+        url.set_query(Some("$select=id,webUrl"));
+        let item: Located = self.resource_at(url, cancel).await?;
+        if item.id != root_id {
+            return Err(
+                ProviderError::Protocol("item response identity does not match request").into(),
+            );
+        }
+        item.web_url
+            .as_deref()
+            .and_then(parse_sharing_url)
+            .map(|url| Some(String::from(url)))
+            .ok_or(cirrove_core::sharing::ShareError::UntrustedUrl)
+    }
+
     async fn item_sharing(
         &self,
         scope: &Scope,

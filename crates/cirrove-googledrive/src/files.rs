@@ -753,6 +753,147 @@ fn derived_representation_id(prefix: &str, source_id: &str) -> String {
     )
 }
 
+/// Extract the Google document source ID from a generated format folder ID
+/// (`cirrove_format_<fmt>_<source_id>`).
+pub fn format_source_id(folder_id: &str) -> Option<&str> {
+    NativeFormat::from_folder_id(folder_id).map(|(_, source_id)| source_id)
+}
+
+/// Producer identity for the generated `.url` browser link inside a native
+/// Google document package (`cirrove_native_link_<sha256(source_id)>`).
+pub fn derived_native_link_id(source_id: &str) -> String {
+    derived_representation_id(NATIVE_LINK_PREFIX, source_id)
+}
+
+/// Validate a locally cached Google package, format folder, export child,
+/// native `.url` link, or ordinary item against an expected numeric Drive
+/// `version` using the exact producer identities and representation syntax.
+pub fn matches_cached_sharing_version(node: &Node, target_id: &str, expected: &str) -> bool {
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_sha256_lower_hex = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if valid_id(target_id).is_err() || target_id.starts_with("cirrove_") || !is_digits(expected) {
+        return false;
+    }
+    if node.id.starts_with("cirrove_export_") {
+        if node.package || node.kind != NodeKind::File || node.etag.is_some() {
+            return false;
+        }
+        let Some(format) = NativeFormat::ALL
+            .into_iter()
+            .find(|format| node.id.starts_with(format.export_id_prefix()))
+        else {
+            return false;
+        };
+        if node.id != derived_representation_id(format.export_id_prefix(), target_id) {
+            return false;
+        }
+        let expected_parent = format!("{}{target_id}", format.folder_id_prefix());
+        if node.parent_id.as_deref() != Some(expected_parent.as_str()) {
+            return false;
+        }
+        let Some(rest) = node
+            .content_version
+            .as_deref()
+            .and_then(|cv| cv.strip_prefix(format.export_version_prefix()))
+        else {
+            return false;
+        };
+        let Some((ver, digest)) = rest.split_once(':') else {
+            return false;
+        };
+        return is_digits(ver) && ver == expected && is_sha256_lower_hex(digest);
+    }
+    if node.id.starts_with("cirrove_format_") {
+        if !node.package
+            || node.kind != NodeKind::Folder
+            || node.etag.is_some()
+            || node.parent_id.as_deref() != Some(target_id)
+        {
+            return false;
+        }
+        let Some((format, source_id)) = NativeFormat::from_folder_id(&node.id) else {
+            return false;
+        };
+        if source_id != target_id {
+            return false;
+        }
+        let Some(ver) = node
+            .content_version
+            .as_deref()
+            .and_then(|cv| cv.strip_prefix(format.folder_version_prefix()))
+        else {
+            return false;
+        };
+        return is_digits(ver) && ver == expected;
+    }
+    if node.id.starts_with(NATIVE_LINK_PREFIX) {
+        return !node.package
+            && node.kind == NodeKind::File
+            && node.etag.is_none()
+            && node.parent_id.as_deref() == Some(target_id)
+            && node.id == derived_representation_id(NATIVE_LINK_PREFIX, target_id)
+            && node.content_version.as_deref() == Some("google-native-link:v1");
+    }
+    if node.id != target_id || node.id.starts_with("cirrove_") {
+        return false;
+    }
+    if node.package {
+        if node.kind != NodeKind::Folder {
+            return false;
+        }
+        let Some(ver_e) = node
+            .etag
+            .as_deref()
+            .and_then(|tag| tag.strip_prefix("google-version:"))
+        else {
+            return false;
+        };
+        let Some(cv) = node.content_version.as_deref() else {
+            return false;
+        };
+        let Some(ver_c) = [
+            NativeKind::Document,
+            NativeKind::Spreadsheet,
+            NativeKind::Presentation,
+        ]
+        .into_iter()
+        .find_map(|kind| cv.strip_prefix(kind.version_prefix())) else {
+            return false;
+        };
+        return is_digits(ver_e) && is_digits(ver_c) && ver_e == expected && ver_c == expected;
+    }
+
+    let mut saw_matching_version = false;
+    if let Some(tag) = node.etag.as_deref() {
+        let Some(ver_e) = tag.strip_prefix("google-version:") else {
+            return false;
+        };
+        if !is_digits(ver_e) || ver_e != expected {
+            return false;
+        }
+        saw_matching_version = true;
+    }
+    if let Some(cv) = node.content_version.as_deref() {
+        if let Some(ver_c) = cv.strip_prefix("google-version:") {
+            if !is_digits(ver_c) || ver_c != expected {
+                return false;
+            }
+            saw_matching_version = true;
+        } else if let Some(rev) = cv.strip_prefix("google-revision:") {
+            if !saw_matching_version || rev.is_empty() || rev.chars().any(char::is_control) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    saw_matching_version
+}
+
 fn native_parent_version(parent: &Node, kind: NativeKind) -> Result<&str, ProviderError> {
     valid_id(&parent.id)?;
     if parent.kind != NodeKind::Folder || !parent.package || parent.target.is_some() {

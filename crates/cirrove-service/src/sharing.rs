@@ -284,74 +284,8 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
     trusted.then_some(url)
 }
 
-struct GoogleFormatSpec {
-    folder_id_prefix: &'static str,
-    folder_version_prefix: &'static str,
-    export_id_prefix: &'static str,
-    export_version_prefix: &'static str,
-}
-
-const GOOGLE_FORMATS: [GoogleFormatSpec; 9] = [
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_docx_",
-        folder_version_prefix: "google-format-docx:",
-        export_id_prefix: "cirrove_export_docx_",
-        export_version_prefix: "google-export-docx:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_document_pdf_",
-        folder_version_prefix: "google-format-document-pdf:",
-        export_id_prefix: "cirrove_export_document_pdf_",
-        export_version_prefix: "google-export-document-pdf:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_odt_",
-        folder_version_prefix: "google-format-odt:",
-        export_id_prefix: "cirrove_export_odt_",
-        export_version_prefix: "google-export-odt:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_xlsx_",
-        folder_version_prefix: "google-format-xlsx:",
-        export_id_prefix: "cirrove_export_xlsx_",
-        export_version_prefix: "google-export-xlsx:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_spreadsheet_pdf_",
-        folder_version_prefix: "google-format-spreadsheet-pdf:",
-        export_id_prefix: "cirrove_export_spreadsheet_pdf_",
-        export_version_prefix: "google-export-spreadsheet-pdf:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_ods_",
-        folder_version_prefix: "google-format-ods:",
-        export_id_prefix: "cirrove_export_ods_",
-        export_version_prefix: "google-export-ods:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_pptx_",
-        folder_version_prefix: "google-format-pptx:",
-        export_id_prefix: "cirrove_export_pptx_",
-        export_version_prefix: "google-export-pptx:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_presentation_pdf_",
-        folder_version_prefix: "google-format-presentation-pdf:",
-        export_id_prefix: "cirrove_export_presentation_pdf_",
-        export_version_prefix: "google-export-presentation-pdf:",
-    },
-    GoogleFormatSpec {
-        folder_id_prefix: "cirrove_format_odp_",
-        folder_version_prefix: "google-format-odp:",
-        export_id_prefix: "cirrove_export_odp_",
-        export_version_prefix: "google-export-odp:",
-    },
-];
-
 fn google_format_source(id: &str) -> Option<&str> {
-    GOOGLE_FORMATS
-        .iter()
-        .find_map(|spec| id.strip_prefix(spec.folder_id_prefix))
+    cirrove_googledrive::format_source_id(id)
 }
 
 pub(crate) fn google_source_id(node: &Node) -> Result<&str, Refusal> {
@@ -400,143 +334,6 @@ pub(crate) fn resolved_target_kind(
     }
 }
 
-fn is_ascii_digits(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_lower_hex(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn google_node_matches_version(node: &Node, target_id: &str, expected: &str) -> bool {
-    if !is_ascii_digits(expected) {
-        return false;
-    }
-    if node.id.starts_with("cirrove_export_") {
-        if node.package || node.kind != NodeKind::File || node.etag.is_some() {
-            return false;
-        }
-        let Some(spec) = GOOGLE_FORMATS
-            .iter()
-            .find(|spec| node.id.starts_with(spec.export_id_prefix))
-        else {
-            return false;
-        };
-        let Some(id_hex) = node.id.strip_prefix(spec.export_id_prefix) else {
-            return false;
-        };
-        if id_hex.len() != 64 || !is_lower_hex(id_hex) {
-            return false;
-        }
-        let expected_parent = format!("{}{target_id}", spec.folder_id_prefix);
-        if node.parent_id.as_deref() != Some(expected_parent.as_str()) {
-            return false;
-        }
-        let Some(rest) = node
-            .content_version
-            .as_deref()
-            .and_then(|cv| cv.strip_prefix(spec.export_version_prefix))
-        else {
-            return false;
-        };
-        let Some((ver, digest)) = rest.split_once(':') else {
-            return false;
-        };
-        return is_ascii_digits(ver) && ver == expected && is_lower_hex(digest);
-    }
-    if node.id.starts_with("cirrove_format_") {
-        if !node.package
-            || node.kind != NodeKind::Folder
-            || node.etag.is_some()
-            || node.parent_id.as_deref() != Some(target_id)
-        {
-            return false;
-        }
-        let Some(spec) = GOOGLE_FORMATS
-            .iter()
-            .find(|spec| node.id.strip_prefix(spec.folder_id_prefix) == Some(target_id))
-        else {
-            return false;
-        };
-        let Some(ver) = node
-            .content_version
-            .as_deref()
-            .and_then(|cv| cv.strip_prefix(spec.folder_version_prefix))
-        else {
-            return false;
-        };
-        return is_ascii_digits(ver) && ver == expected;
-    }
-    if let Some(suffix) = node.id.strip_prefix("cirrove_native_link_") {
-        return !suffix.is_empty()
-            && !node.package
-            && node.kind == NodeKind::File
-            && node.etag.is_none()
-            && node.parent_id.as_deref() == Some(target_id)
-            && node.content_version.as_deref() == Some("google-native-link:v1");
-    }
-    if node.id != target_id || node.id.starts_with("cirrove_") {
-        return false;
-    }
-    if node.package {
-        if node.kind != NodeKind::Folder {
-            return false;
-        }
-        let Some(ver_e) = node
-            .etag
-            .as_deref()
-            .and_then(|tag| tag.strip_prefix("google-version:"))
-        else {
-            return false;
-        };
-        let Some(cv) = node.content_version.as_deref() else {
-            return false;
-        };
-        let Some(ver_c) = [
-            "google-native-document:",
-            "google-native-spreadsheet:",
-            "google-native-presentation:",
-        ]
-        .into_iter()
-        .find_map(|prefix| cv.strip_prefix(prefix)) else {
-            return false;
-        };
-        return is_ascii_digits(ver_e)
-            && is_ascii_digits(ver_c)
-            && ver_e == expected
-            && ver_c == expected;
-    }
-
-    let mut saw_matching_version = false;
-    if let Some(tag) = node.etag.as_deref() {
-        let Some(ver_e) = tag.strip_prefix("google-version:") else {
-            return false;
-        };
-        if !is_ascii_digits(ver_e) || ver_e != expected {
-            return false;
-        }
-        saw_matching_version = true;
-    }
-    if let Some(cv) = node.content_version.as_deref() {
-        if let Some(ver_c) = cv.strip_prefix("google-version:") {
-            if !is_ascii_digits(ver_c) || ver_c != expected {
-                return false;
-            }
-            saw_matching_version = true;
-        } else if let Some(rev) = cv.strip_prefix("google-revision:") {
-            if !saw_matching_version || rev.is_empty() || rev.chars().any(char::is_control) {
-                return false;
-            }
-        } else {
-            return false;
-        }
-    }
-    saw_matching_version
-}
-
 /// Compare the locally indexed/projected revision with `confirmation.revision`,
 /// including looking up the cached enclosing Google package node (and format
 /// folder) without waking cold package exports.
@@ -559,7 +356,7 @@ pub(crate) async fn check_local_revision(
     }
     match engine.provider.provider_id() {
         "googledrive" => {
-            if !google_node_matches_version(node, target_id, expected) {
+            if !cirrove_googledrive::matches_cached_sharing_version(node, target_id, expected) {
                 return false;
             }
             if node.id != target_id {
@@ -570,7 +367,11 @@ pub(crate) async fn check_local_revision(
                         return false;
                     };
                     if !parent_node.id.starts_with("cirrove_format_")
-                        || !google_node_matches_version(&parent_node, target_id, expected)
+                        || !cirrove_googledrive::matches_cached_sharing_version(
+                            &parent_node,
+                            target_id,
+                            expected,
+                        )
                     {
                         return false;
                     }
@@ -579,14 +380,29 @@ pub(crate) async fn check_local_revision(
                     return false;
                 };
                 return source_node.package
-                    && google_node_matches_version(&source_node, target_id, expected);
+                    && cirrove_googledrive::matches_cached_sharing_version(
+                        &source_node,
+                        target_id,
+                        expected,
+                    );
             }
             true
         }
-        "onedrive" | "nextcloud" => match node.etag.as_deref() {
-            Some(local_etag) => local_etag == expected,
-            None => true,
-        },
+        "onedrive" => node
+            .etag
+            .as_deref()
+            .filter(|tag| !tag.is_empty())
+            .or_else(|| {
+                node.content_version
+                    .as_deref()
+                    .filter(|tag| !tag.is_empty())
+            })
+            .is_some_and(|local_rev| local_rev == expected),
+        "nextcloud" => node
+            .etag
+            .as_deref()
+            .filter(|tag| !tag.is_empty())
+            .is_some_and(|local_etag| local_etag == expected),
         _ => true,
     }
 }
@@ -607,6 +423,57 @@ async fn bounded<T>(lookup: impl Future<Output = Result<T, ShareError>>) -> Resu
     bounded_within(PROVIDER_DEADLINE, Refusal::Unavailable, lookup).await
 }
 
+async fn root_sharing_url(
+    engine: &Engine,
+    scope: &Scope,
+    node: &Node,
+    server: Option<&str>,
+) -> Result<Url, Refusal> {
+    let account = &engine.account;
+    let provider = engine.provider.provider_id();
+    let item = resolved_target_id(provider, node)?;
+    let known = bounded(
+        engine
+            .provider
+            .root_sharing_url(scope, item, &engine.cancel),
+    )
+    .await?;
+    let raw_url = match (known, provider) {
+        (Some(url), _) => url,
+        (None, "googledrive") => {
+            if !account.drive.web_url.is_empty() {
+                account.drive.web_url.clone()
+            } else {
+                let confirmed = bounded(async {
+                    engine
+                        .provider
+                        .node(scope, item, &engine.cancel)
+                        .await
+                        .map_err(ShareError::from)
+                })
+                .await?;
+                if confirmed.id != item {
+                    return Err(Refusal::Unavailable);
+                }
+                if confirmed.kind == NodeKind::Folder && !confirmed.package {
+                    format!("https://drive.google.com/drive/folders/{item}")
+                } else {
+                    format!("https://drive.google.com/open?id={item}")
+                }
+            }
+        }
+        (None, "nextcloud") => {
+            let instance = configured_server(account).ok_or(Refusal::UntrustedUrl)?;
+            let url = instance
+                .endpoint(&["apps", "files", ""])
+                .map_err(|_| Refusal::UntrustedUrl)?;
+            String::from(url)
+        }
+        (None, _) => return Err(Refusal::UnsupportedProvider),
+    };
+    validate_sharing_url(provider, server, &raw_url).ok_or(Refusal::UntrustedUrl)
+}
+
 pub(crate) async fn inquire_sharing(
     engine: &Engine,
     scope: &Scope,
@@ -621,10 +488,7 @@ pub(crate) async fn inquire_sharing(
     let is_root =
         at_mount_root || (node.id == account.root_id && scope.collection == account.drive.id);
     if is_root {
-        let web = browser_url::item_url(engine, scope, node).await?;
-        let raw_url = web.url.ok_or(Refusal::UntrustedUrl)?;
-        let checked = validate_sharing_url(provider, server.as_deref(), &raw_url)
-            .ok_or(Refusal::UntrustedUrl)?;
+        let checked = root_sharing_url(engine, scope, node, server.as_deref()).await?;
         let drive_name = if !account.drive.name.is_empty() {
             account.drive.name.clone()
         } else {

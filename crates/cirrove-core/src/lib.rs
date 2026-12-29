@@ -432,6 +432,18 @@ pub trait ReadProvider: MetadataProvider {
     }
 
     /// Inspect current sharing metadata and native link capabilities for `id`.
+    /// Read-only lookup of a mount root's browser/sharing page URL, preserving
+    /// `ShareError::UntrustedUrl` when a provider returns an untrusted,
+    /// malformed, or oversized root address.
+    async fn root_sharing_url(
+        &self,
+        scope: &Scope,
+        root_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, sharing::ShareError> {
+        Ok(self.item_web_url(scope, root_id, cancel).await?)
+    }
+
     /// Read-only: must never create sharing links or mutate grants.
     async fn item_sharing(
         &self,

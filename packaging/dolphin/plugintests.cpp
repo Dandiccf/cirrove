@@ -566,6 +566,69 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
 
   dialog->close();
 
+  // L5: Withdrawing create-share-link capability WHILE item-sharing is in
+  // flight (after actions() built the menu with create-share-link: 1) must
+  // refresh capabilities before presenting the dialog and suppress Create!
+  capabilitiesReply = QJsonObject{
+      {"capabilities",
+       QJsonObject{{"item-sharing", 1}, {"create-share-link", 1}}}};
+  bool withdrawDuringInquiry = true;
+  stopServing(server);
+  server = serve(requests, [&](const QByteArray &line) -> QJsonObject {
+    if (line == "status")
+      return {{"accounts", QJsonArray{account}}};
+    if (line == "capabilities")
+      return capabilitiesReply;
+    if (line.startsWith("item-sharing ")) {
+      if (withdrawDuringInquiry) {
+        capabilitiesReply =
+            QJsonObject{{"capabilities", QJsonObject{{"item-sharing", 1}}}};
+      }
+      return sharingReply;
+    }
+    if (line.startsWith("create-share-link "))
+      return createReply;
+    return {{"refusal", "unknown path"}};
+  });
+
+  const auto inflightActions =
+      plugin->actions(KFileItemListProperties(items), &parent);
+  QAction *inflightManage = nullptr;
+  for (auto *act : inflightActions) {
+    if (act->text().remove('&') == QStringLiteral("Manage Sharing…"))
+      inflightManage = act;
+  }
+  require(inflightManage != nullptr,
+          "Manage Sharing… action must be created while both capabilities are 1");
+  QDialog *inflightDialog = nullptr;
+  {
+    QEventLoop openLoop;
+    QTimer openPoll;
+    QObject::connect(&openPoll, &QTimer::timeout, &openLoop, [&] {
+      for (auto *w : QApplication::topLevelWidgets()) {
+        if (auto *d = qobject_cast<QDialog *>(w); d && d->isVisible()) {
+          inflightDialog = d;
+          openLoop.quit();
+          return;
+        }
+      }
+    });
+    openPoll.start(10);
+    QTimer::singleShot(2000, &openLoop, &QEventLoop::quit);
+    inflightManage->trigger();
+    openLoop.exec();
+    openPoll.stop();
+  }
+  require(inflightDialog != nullptr,
+          "Manage Sharing QDialog must open after mid-inquiry capability refresh");
+  require(inflightDialog->findChild<QPushButton *>(
+              QStringLiteral("openBrowserButton")) != nullptr &&
+              inflightDialog->findChild<QPushButton *>(
+                  QStringLiteral("createShareLinkButton")) == nullptr,
+          "create-share-link withdrawn during item-sharing inquiry must suppress Create button at dialog open");
+  inflightDialog->close();
+  withdrawDuringInquiry = false;
+
   // Opening Manage Sharing when daemon advertises item-sharing: 1 without
   // create-share-link must suppress native create controls while keeping browser handoff.
   const auto browseOnlyActions =
