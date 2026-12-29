@@ -196,6 +196,7 @@ fn localized_client_error(err: &anyhow::Error, creating: bool) -> String {
 struct LoadedSharing {
     request: ItemSharingRequest,
     reply: ItemSharingReply,
+    can_create_links: bool,
 }
 
 pub struct ShareWindow {
@@ -582,7 +583,22 @@ impl ShareWindow {
                     let status = cirrove_service::status(&socket).await?;
                     let (_, request) = sharing::select_mounted_path(&status, &target_path)?;
                     let reply = sharing::item_sharing(&socket, &request).await?;
-                    anyhow::Ok(LoadedSharing { request, reply })
+                    let can_create_links = if reply.native.is_some() {
+                        cirrove_service::capabilities(&socket)
+                            .await
+                            .is_ok_and(|caps| {
+                                caps.capabilities
+                                    .get(sharing::CREATE_SHARE_LINK_CAPABILITY)
+                                    .is_some_and(|v| *v >= 1)
+                            })
+                    } else {
+                        false
+                    };
+                    anyhow::Ok(LoadedSharing {
+                        request,
+                        reply,
+                        can_create_links,
+                    })
                 })
                 .await;
             let Some(ui) = weak.upgrade() else {
@@ -624,7 +640,12 @@ impl ShareWindow {
             .set_sensitive(loaded.reply.url.is_some());
         self.item_group.set_visible(true);
 
-        if let Some(native) = loaded.reply.native.clone() {
+        if let Some(native) = loaded
+            .reply
+            .native
+            .clone()
+            .filter(|_| loaded.can_create_links)
+        {
             let audience_strings: Vec<String> = native
                 .audiences
                 .iter()
@@ -677,10 +698,17 @@ impl ShareWindow {
             *self.loaded.borrow_mut() = Some(loaded);
             self.update_summary();
         } else {
-            let text = localized_restriction_text(
-                loaded.reply.restriction_code,
-                loaded.reply.restriction.as_deref(),
-            );
+            let text = if loaded.reply.native.is_some() && !loaded.can_create_links {
+                localized_client_error(
+                    &anyhow::Error::new(ShareClientError::CapabilityUnavailable),
+                    false,
+                )
+            } else {
+                localized_restriction_text(
+                    loaded.reply.restriction_code,
+                    loaded.reply.restriction.as_deref(),
+                )
+            };
             self.restriction_label.set_text(&text);
             self.restriction_group.set_visible(true);
             self.native_group.set_visible(false);

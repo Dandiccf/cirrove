@@ -345,7 +345,7 @@ These GitHub issues extend the desktop beyond the historical M5 checklist.
       daemon to account, collection and item ID. Covers OneDrive, Google Drive,
       Dropbox and Nextcloud, including linked collections, moves, encoded names
       and local files awaiting an ID, while preserving permissions.
-- [ ] [#118 Manage sharing](https://github.com/Dandiccf/cirrove/issues/118) builds
+- [x] [#118 Manage sharing](https://github.com/Dandiccf/cirrove/issues/118) builds
       on #117. Prefer a verified sharing view or open the exact item. Native
       grants need provider capability checks and explicit user confirmation.
 
