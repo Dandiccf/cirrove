@@ -1,9 +1,10 @@
-cirrove (1.0.0~dev-1) unstable; urgency=medium
+cirrove (0.8.0-1) unstable; urgency=medium
 
-  * Development build from the tree. scripts/build-deb-package.sh rewrites
-    this version with the commit it builds.
+  * Add Manage Sharing across GNOME Files, KDE Dolphin, Folio, Strata, Cirrove's native Manage Sharing window and cirrove share: create explicitly confirmed view/edit sharing links on writable OneDrive (organization or anyone, optional UTC expiration) and Google Drive (anyone, zero cold exports) connections with two-phase local/remote revision and lease fencing, or open verified browser sharing pages on Nextcloud (/f/<id>) and Dropbox.
+  * Add Cirrove's built-in Microsoft Entra public desktop registration (cirrove.org, authority common) so personal OneDrive accounts and administrator-approved work or school tenants can sign in without creating an app registration, while keeping optional --client-id and --tenant overrides (and CIRROVE_MICROSOFT_CLIENT_ID build-time configuration) for restricted organizations.
+  * Launch cirrove.org with production Google OAuth privacy, data-removal and terms pages, complete German localization for cloud sharing and Microsoft sign-in, and harden standalone dialog capability checks and browser URL refusal reporting.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Mon, 28 Dec 2026 14:50:00 +0100
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Tue, 29 Dec 2026 20:55:00 +0100
 
 cirrove (0.7.0-1) unstable; urgency=medium
 
