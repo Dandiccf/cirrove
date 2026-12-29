@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="How the Cirrove Linux desktop application accesses, uses, stores and shares Google user data.">
+    <meta name="description" content="Comprehensive Privacy Policy explaining how the Cirrove Linux desktop application and cirrove.org website access, use, store, protect and delete Google user data and personal information.">
     <title>Privacy policy — Cirrove</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
@@ -32,156 +32,362 @@
         <p class="eyebrow">Privacy Policy</p>
         <h1>Privacy policy</h1>
         <p class="lede">
-          This page explains how the Cirrove Linux desktop application accesses,
-          uses, stores and shares Google user data and other connected cloud
-          account information.
+          This Privacy Policy describes in detail how the Cirrove Linux desktop
+          application ("Cirrove") and its public project website at
+          <code>https://cirrove.org</code> access, collect, use, store, protect,
+          share, retain and delete user data — including Google user data
+          accessed via Google OAuth 2.0 and Google Drive APIs.
         </p>
         <dl class="policy-meta">
-          <div><dt>Operator</dt><dd>Christian Dandachi</dd></div>
-          <div><dt>Contact</dt><dd><a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a></dd></div>
-          <div><dt>Location</dt><dd>Vienna, Austria (non-commercial open-source project)</dd></div>
-          <div><dt>Effective date</dt><dd>29 December 2026</dd></div>
+          <div><dt>Operator &amp; Data Controller</dt><dd>Christian Dandachi</dd></div>
+          <div><dt>Privacy &amp; Data Protection Contact</dt><dd><a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a></dd></div>
+          <div><dt>Location &amp; Jurisdiction</dt><dd>Vienna, Austria (European Union)</dd></div>
+          <div><dt>Effective Date &amp; Last Updated</dt><dd>29 December 2026</dd></div>
         </dl>
       </header>
 
       <section id="scope">
-        <h2>1. Scope</h2>
+        <h2>1. Scope and local-first software architecture</h2>
         <p>
-          This policy covers Cirrove's handling of data through its Google Drive
-          connection and its public project website at
-          <code>https://cirrove.org</code>. Cirrove is open-source software
-          installed and executed locally on your Linux computer. Its source code
-          is public under the Apache License 2.0, and the application
-          communicates directly with Google's APIs rather than sending your
-          Drive content through a Cirrove-operated server.
+          This Privacy Policy applies to: (a) the Cirrove open-source Linux
+          service, command-line interface and desktop integration packages
+          (<code>cirrove</code>, <code>cirrove-desktop</code>, and
+          <code>cirrove-dolphin</code>), and (b) the informational project
+          website hosted at <code>https://cirrove.org</code> (and redirected
+          from <code>cirrove.com</code>).
+        </p>
+        <p>
+          Cirrove is open-source client software licensed under the Apache
+          License, Version 2.0. Unlike hosted cloud aggregators or SaaS sync
+          gateways, Cirrove runs exclusively on your own Linux computer under
+          your local operating-system user account. Cirrove does not operate a
+          cloud service, relay server, proxy backend, user database or telemetry
+          endpoint. When you connect a cloud drive, network requests travel
+          directly over encrypted HTTPS between your Linux computer and the API
+          endpoints of the cloud provider you selected (such as Google,
+          Microsoft, Dropbox, Apple, or your own Nextcloud server). Neither the
+          developer of Cirrove nor any Cirrove-operated server ever receives,
+          processes, inspects or stores your OAuth tokens, account credentials,
+          directory listings or file contents.
         </p>
       </section>
 
       <section id="data-accessed">
         <h2>2. Google data Cirrove accesses</h2>
-        <p>After you approve Google sign-in, Cirrove can receive:</p>
+        <p>
+          Cirrove accesses Google user data only when you explicitly initiate a
+          Google Drive connection and grant consent on Google's official OAuth
+          2.0 authorization screen in your web browser. Depending on the access
+          mode you select before signing in, Cirrove requests the following
+          specific OAuth scopes and receives the corresponding categories of
+          Google user data:
+        </p>
         <ul>
-          <li>your Google account identifier, display name, profile image and email address (via <code>openid</code>, <code>email</code> and <code>profile</code>);</li>
-          <li>the names and identifiers of My Drive and Shared Drives available to your account;</li>
-          <li>file and folder metadata in the collection you select, such as names, MIME types, parents, sizes, modification times, sharing capabilities and provider versions;</li>
-          <li>file content that you open through the mounted filesystem or ask Cirrove to keep offline; and</li>
-          <li>when <strong>Allow changes</strong> is enabled, ordinary-file content and folder metadata needed to create, replace, rename, move or trash items in the selected collection.</li>
+          <li>
+            <strong>Account identity and profile scopes (<code>openid</code>, <code>email</code>, <code>profile</code>):</strong>
+            After you authorize sign-in, Cirrove retrieves your unique Google
+            account subject identifier (<code>sub</code>), primary email
+            address, display name and optional profile picture URL from Google's
+            OpenID Connect userinfo endpoint. This binds the OAuth token to the
+            exact account you authenticated and labels the mounted drive clearly
+            in the Cirrove window, system tray and CLI status output.
+          </li>
+          <li>
+            <strong>Read-only Google Drive scope (<code>https://www.googleapis.com/auth/drive.readonly</code>) — default mode:</strong>
+            Every new Cirrove connection defaults to read-only mode. With
+            <code>drive.readonly</code>, Cirrove lists the names and identifiers
+            of your My Drive and any Shared Drives available to your account so
+            you can pick one single collection to mount. Within that selected
+            collection, Cirrove reads file and folder metadata (item IDs, file
+            names, parent folder IDs, MIME types, byte sizes, SHA-256 or MD5
+            checksums, modification timestamps, revision identifiers and
+            read/write capability flags), downloads file bytes on demand when a
+            local application opens a file or when you pin an item for offline
+            use, and exports native Google Docs, Sheets and Slides as read-only
+            export packages (such as DOCX, XLSX, PPTX, PDF and OpenDocument
+            formats).
+          </li>
+          <li>
+            <strong>Full Google Drive scope (<code>https://www.googleapis.com/auth/drive</code>) — opt-in "Allow changes" mode only:</strong>
+            Cirrove requests the <code>drive</code> scope only when you
+            explicitly enable the <strong>Allow changes</strong> toggle for a
+            connection. Because a mounted Linux POSIX/FUSE filesystem allows
+            standard desktop applications, editors and file managers to open,
+            edit, save, atomically replace, rename, move across directories and
+            move to trash pre-existing files and folders in your drive —
+            including files that were not originally created by Cirrove — the
+            narrower per-file <code>drive.file</code> scope cannot fulfill
+            mounted filesystem operations on existing Drive collections. Even
+            when Google's OAuth grant covers Drive, Cirrove scopes each mounted
+            connection strictly to the single My Drive or Shared Drive you
+            selected, and keeps native Google Docs, Sheets and Slides packages
+            read-only so collaborative native documents are never overwritten.
+          </li>
         </ul>
         <p>
-          A read-only connection asks for the Google Drive read-only scope
-          (<code>https://www.googleapis.com/auth/drive.readonly</code>). A
-          connection with <strong>Allow changes</strong> asks for the full Drive
-          scope (<code>https://www.googleapis.com/auth/drive</code>) because a
-          mounted Linux filesystem must be able to read, update, rename, move
-          and trash existing ordinary files and folders that were not originally
-          created by Cirrove. Each Cirrove connection mounts only the specific
-          My Drive or Shared Drive you select.
+          Before opening your browser for Google consent, Cirrove displays an
+          in-application data disclosure explaining which scopes will be
+          requested, where local caches and credentials are stored on your
+          computer, and how to remove them.
+        </p>
+      </section>
+
+      <section id="other-providers">
+        <h2>3. Data accessed when connecting other optional cloud providers</h2>
+        <p>
+          If you optionally connect Microsoft OneDrive or SharePoint, Dropbox,
+          Nextcloud or iCloud Drive, Cirrove similarly accesses only the account
+          identifier, collection metadata and on-demand file contents required
+          to mount the specific drive you choose, and transmits edits back to
+          that provider only when you explicitly enable
+          <strong>Allow changes</strong> on that connection. Each provider
+          connection maintains an isolated SQLite metadata index, cache
+          namespace, writeback journal and keyring credential entry on your
+          local machine; data from one connected account is never mixed with or
+          transmitted to any other provider.
         </p>
       </section>
 
       <section id="use">
-        <h2>3. How Cirrove uses Google data</h2>
-        <p>Cirrove uses Google user data solely to provide the user-facing Linux filesystem features you choose:</p>
+        <h2>4. How Cirrove uses Google data</h2>
+        <p>
+          Cirrove processes Google user data locally on your Linux device solely
+          to deliver the user-initiated filesystem functionality you configure:
+        </p>
         <ul>
-          <li>identify the connected Google account and display its status in the desktop interface and CLI;</li>
-          <li>present the selected My Drive or Shared Drive as local folders and files;</li>
-          <li>download file content on demand when opened by local applications or pinned for offline availability;</li>
-          <li>export native Google Docs, Sheets and Slides as read-only local export packages (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>);</li>
-          <li>open the provider's web view in your local browser when you explicitly invoke <strong>Open in Browser</strong>; and</li>
-          <li>upload ordinary-file creates, replacements, folder moves and trash operations back to Google when you explicitly enable <strong>Allow changes</strong>.</li>
+          <li>authenticating your Google session and displaying connection health, transfer progress and account identity in Cirrove's local desktop window, tray widget and CLI;</li>
+          <li>indexing directory structures and file metadata in a local SQLite database so standard Linux file managers (GNOME Files, KDE Dolphin, Folio, Strata) and terminal tools can browse directories instantaneously without downloading every file;</li>
+          <li>streaming file content bytes over HTTPS when a local program reads a mounted file, or pre-fetching bytes into local storage when you explicitly mark a file or folder to keep available offline;</li>
+          <li>presenting native Google Docs, Google Sheets and Google Slides presentations as read-only virtual export directories (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>) containing standard office/PDF exports and a browser shortcut;</li>
+          <li>resolving and opening the official <code>drive.google.com</code> or <code>docs.google.com</code> web URL in your local browser when you invoke <strong>Open in Browser</strong>, without changing sharing permissions; and</li>
+          <li>queuing, conflict-checking (via Drive ETag / revision preconditions) and uploading user-initiated ordinary-file creations, content saves, renames, folder moves and Drive trash operations when <strong>Allow changes</strong> is enabled.</li>
         </ul>
         <p>
-          Cirrove does not use Google user data for advertising, sale, data
-          brokering, creditworthines decisions, profiling, or training
-          artificial-intelligence or machine-learning models.
+          <strong>Strict prohibitions on use:</strong> Cirrove never uses Google
+          user data — or any other user data — for serving advertisements,
+          personalized marketing, profiling, data brokering, selling or
+          licensing data, creditworthiness or lending determinations, background
+          surveillance, or training, fine-tuning or evaluating general-purpose
+          or specialized artificial-intelligence or machine-learning models. No
+          human at Cirrove ever reads or has technical access to your Google
+          Drive data.
         </p>
+      </section>
+
+      <section id="limited-use">
+        <h2>5. Google API Services User Data Policy &amp; Limited Use compliance</h2>
+        <p>
+          Cirrove's use and transfer to any other app of information received
+          from Google APIs will adhere to the
+          <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+          including the Limited Use requirements, as well as the
+          <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google Workspace API User Data and Developer Policy</a>.
+        </p>
+        <p>In accordance with Google's Limited Use requirements:</p>
+        <ul>
+          <li>Cirrove limits its use of Google user data strictly to providing and improving the user-facing local Linux cloud-filesystem features visible to and requested by the authenticated user.</li>
+          <li>Cirrove does not transfer Google user data to third parties except as necessary to communicate directly with Google's own APIs at the user's direction, or where explicitly required by applicable law on the user's own device.</li>
+          <li>Cirrove never uses or transfers Google user data for serving ads, including retargeting, personalized or interest-based advertising.</li>
+          <li>Cirrove prevents humans other than the authenticated device user from reading Google user data, because all data remains locally on the user's own Linux computer and never reaches any operator infrastructure.</li>
+        </ul>
       </section>
 
       <section id="storage">
-        <h2>4. Local storage and retention</h2>
+        <h2>6. Local storage and retention</h2>
         <p>
-          Connection settings, account identifiers, file names and metadata are
-          stored in Cirrove's private local state directory on your computer
-          (<code>$XDG_STATE_HOME/cirrove</code>, mode <code>0700</code> /
-          <code>0600</code>). Downloaded content is held in a size-bounded local
-          cache and evicted automatically as space is needed. Files and folders
-          you choose to keep offline remain pinned locally until you release the
-          pin or remove the connection. Sign-in credentials and active upload
-          session checkpoints are stored in your desktop keyring via the Secret
-          Service API.
+          All runtime state created by Cirrove resides locally on your Linux
+          computer under your user state directory
+          (<code>$XDG_STATE_HOME/cirrove</code>, defaulting to
+          <code>~/.local/state/cirrove</code>) and your Secret Service
+          <code>desktop keyring</code>:
         </p>
-        <p>
-          Removing a connection stops its mount and sets its local data aside for
-          one hour so an accidental removal can be recovered. You can discard
-          that removed data immediately using the command documented in the
-          <a href="remove-data.html">data-removal guide</a>. Uninstalling
-          Cirrove's system packages alone does not delete local state or keyring
-          credentials.
-        </p>
+        <ul>
+          <li>
+            <strong>Credentials in the desktop keyring:</strong> OAuth 2.0
+            refresh tokens, short-lived access tokens and active resumable
+            upload session URLs are stored exclusively in your Linux
+            <code>desktop keyring</code> (such as GNOME Keyring or KDE KWallet)
+            via the D-Bus Secret Service API. They are never written in plain
+            text to Cirrove's JSON configuration files or logs.
+          </li>
+          <li>
+            <strong>Local metadata index:</strong> Account connection settings
+            and SQLite Write-Ahead Logging (WAL) metadata databases are created
+            with restrictive Unix permissions (<code>0700</code> directories and
+            <code>0600</code> database, <code>-wal</code> and <code>-shm</code>
+            files) readable only by your local Unix user account. Metadata is
+            retained locally while the connection remains configured so incremental
+            change tokens can refresh your view efficiently.
+          </li>
+          <li>
+            <strong>Bounded on-demand cache and offline pins:</strong> File
+            bytes fetched on demand are stored in a size-bounded local disk
+            cache keyed by provider revision/hash and automatically evicted on a
+            least-recently-used basis when cache capacity is needed or when
+            remote file versions change. Files or folders that you explicitly
+            pin for offline availability remain stored locally until you unpin
+            them (via your file manager or <code>cirrove unpin</code>) or remove
+            the connection.
+          </li>
+          <li>
+            <strong>Writeback journal and conflict recovery:</strong> On
+            writable connections, pending uploads and unapplied conflict copies
+            are retained in Cirrove's local journal until Google acknowledges
+            the upload receipt or until you explicitly export or discard a
+            conflicted save.
+          </li>
+          <li>
+            <strong>Removed-connection retention window:</strong> When you
+            remove a connection via the desktop window or
+            <code>cirrove forget &lt;label&gt;</code>, Cirrove immediately
+            unmounts the filesystem and moves its local database and cache into
+            a quarantined <code>removed/</code> subdirectory for a one-hour
+            grace period to protect against accidental clicks, after which you
+            can permanently purge it at any moment using
+            <code>cirrove local-data --discard-removed</code>. Uninstalling
+            system packages via <code>apt</code>, <code>dnf</code> or
+            <code>pacman</code> does not automatically delete user home-directory
+            state or keyring items.
+          </li>
+        </ul>
       </section>
 
       <section id="sharing">
-        <h2>5. Sharing and transfers</h2>
+        <h2>7. Sharing and transfers</h2>
         <p>
-          Cirrove transmits API requests and user-directed file changes directly
-          between your computer and Google over encrypted HTTPS connections to
-          provide the connected-drive feature. Cirrove does not operate a cloud
-          service that receives your Google Drive files, does not collect
-          analytics or telemetry from the desktop app, and does not sell or
-          transfer Google user data to third parties, advertising platforms or
-          data brokers. Files exposed through a mounted folder on your computer
-          can be read by local processes running under your operating-system
-          account permissions.
+          Cirrove sends authenticated API requests and user-initiated file
+          mutations directly from your computer to Google's API servers over
+          HTTPS to perform the actions you request. Cirrove does not operate a
+          cloud service that receives your Google Drive files, does not embed
+          third-party analytics SDKs or crash-reporting cloud services in the
+          application, and never sells, rents, discloses or transfers Google
+          user data to third parties, advertisers or data brokers.
         </p>
         <p>
-          Cirrove's use and transfer of information received from Google APIs
-          adheres to the
-          <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google Workspace API User Data and Developer Policy</a>
-          and the
-          <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
-          including the Limited Use requirements.
+          Once mounted as a local FUSE folder on your Linux computer, files
+          within that mount point are accessible to local applications running
+          under your own Unix user account (Cirrove does not enable FUSE
+          <code>allow_other</code>). If you run <code>cirrove diagnose</code> to
+          troubleshoot an issue, Cirrove generates a redacted archive on your
+          local disk only; nothing is uploaded anywhere unless you personally
+          choose to share part of that local file in a support report.
+        </p>
+      </section>
+
+      <section id="website">
+        <h2>8. Website visits, hosting logs and cookies (`cirrove.org`)</h2>
+        <p>
+          The public website at <code>https://cirrove.org</code> is a static,
+          documentation-only HTML/CSS/JS site. We do not use analytics cookies,
+          advertising cookies, fingerprinting scripts, tracking pixels or
+          behavioral monitoring on <code>cirrove.org</code>.
+        </p>
+        <p>
+          Static web pages on <code>cirrove.org</code> are served via GitHub
+          Pages (GitHub, Inc.), with authoritative DNS and domain forwarding
+          from <code>cirrove.com</code> provided by Cloudflare, Inc. When your
+          browser requests a web page from <code>cirrove.org</code>, GitHub
+          Pages and Cloudflare process standard network transport metadata (such
+          as your IP address, TLS handshake parameters, HTTP request path and
+          <code>User-Agent</code> header) transiently in order to deliver the
+          HTTPS response and defend against denial-of-service attacks, subject
+          to <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's Privacy Statement</a>
+          and <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's Privacy Policy</a>.
+          If you send an email to <code>privacy@cirrove.org</code>,
+          <code>contact@cirrove.org</code> or <code>security@cirrove.org</code>,
+          Cloudflare Email Routing forwards your message over TLS to the
+          operator's mailbox solely so we can respond to your inquiry.
         </p>
       </section>
 
       <section id="security">
-        <h2>6. Security</h2>
+        <h2>9. Data security and technical safeguards</h2>
         <p>
-          Cirrove enforces TLS for all Google API and media endpoints. OAuth
-          refresh/access tokens and resumable-upload session URLs are kept in the
-          desktop keyring rather than plain configuration files. Access tokens,
-          signed download URLs, cursor URLs, raw provider responses and file
-          contents are redacted from Cirrove's service logs and diagnostic
-          bundles.
+          Cirrove applies defense-in-depth engineering controls to protect
+          connected cloud accounts and local data:
         </p>
-        <p>
-          Local metadata databases, writeback journals and cached file bytes rely
-          on your Linux user account permissions and underlying disk security.
-          Cirrove does not add a separate encryption layer on top of cached local
-          files; enable full-disk encryption (such as LUKS) if your threat model
-          requires encryption at rest.
-        </p>
+        <ul>
+          <li><strong>Transport encryption:</strong> All Google OAuth, OpenID Connect and Drive v3 API calls require HTTPS/TLS with certificate verification; plain-HTTP OAuth or API endpoints are rejected, and HTTP <code>Referer</code> headers are stripped on signed download redirects.</li>
+          <li><strong>OAuth PKCE &amp; loopback isolation:</strong> Desktop browser sign-in uses OAuth 2.0 Authorization Code flow with Proof Key for Code Exchange (PKCE, SHA-256) and cryptographic state verification bound to an ephemeral local loopback listener (<code>127.0.0.1</code> / <code>[::1]</code>).</li>
+          <li><strong>Credential &amp; log isolation:</strong> Tokens and upload session credentials reside in the <code>desktop keyring</code>. Cirrove redacts bearer tokens, refresh tokens, cursor URLs, signed media URLs and raw provider response bodies from service logs and diagnostic output.</li>
+          <li><strong>Supply-chain provenance:</strong> Official release binaries are built on ephemeral GitHub-hosted runners and attested with cryptographic GitHub OIDC Sigstore SLSA v1 provenance bundles, signed Ed25519 APT repository metadata, or network-isolated Fedora COPR builds.</li>
+          <li><strong>At-rest protection on your machine:</strong> Local SQLite indexes and cached file blocks are restricted to your Unix user (<code>0700</code>/<code>0600</code>). Because Cirrove presents plain POSIX file bytes to local Linux applications, we recommend enabling operating-system full-disk encryption (such as LUKS2) to protect cached and pinned files at rest against physical device theft.</li>
+        </ul>
       </section>
 
       <section id="control">
-        <h2>7. Your controls</h2>
+        <h2>10. Your controls: how to delete local data and revoke Google access</h2>
         <p>
-          You can switch a connection to read-only at any time, unpin offline
-          files, remove a connection and permanently discard its local cache and
-          index, delete Cirrove's keyring grant, and revoke Cirrove's access in
-          your Google Account settings. Our step-by-step
-          <a href="remove-data.html">data-removal guide</a> walks through the
-          complete sequence. Removing local data on your computer does not delete
-          files from Google Drive.
+          You have complete, immediate control over your data at all times
+          without needing to contact us. Because local state, keyring tokens and
+          Google-side OAuth authorization are separate layers, complete the
+          following four steps (also detailed in our
+          <a href="remove-data.html">data-removal guide</a>) to remove all local
+          data and revoke cloud permissions completely:
+        </p>
+        <ol>
+          <li><strong>Unmount and remove the connection:</strong> Select <strong>Remove</strong> in the Cirrove desktop window or run <code>cirrove forget &lt;connection-name&gt;</code>. Removing a local connection does not delete files from your Google Drive.</li>
+          <li><strong>Permanently delete local metadata and cached bytes:</strong> Run <code>cirrove local-data --discard-removed</code> to immediately erase the set-aside SQLite index, on-demand cache, offline pins and local journal files from your disk.</li>
+          <li><strong>Delete the credential from your desktop keyring:</strong> Open your desktop password manager (GNOME Passwords and Keys / Seahorse or KDE KWalletManager), locate entries labelled <strong>Cirrove</strong>, and delete them.</li>
+          <li><strong>Revoke Google OAuth authorization:</strong> Visit your <a href="https://myaccount.google.com/connections">Google Account Third-Party Connections</a> page, select <strong>Cirrove</strong>, and click <strong>Delete all connections you have with Cirrove</strong> to immediately invalidate all OAuth grants on Google's servers.</li>
+        </ol>
+      </section>
+
+      <section id="gdpr">
+        <h2>11. European Economic Area (GDPR) legal bases and user rights</h2>
+        <p>
+          For users in the European Economic Area (EEA), Switzerland and the
+          United Kingdom, the data controller for the <code>cirrove.org</code>
+          website and any direct email correspondence you send to us is
+          Christian Dandachi (Vienna, Austria). For data processed locally on
+          your own computer by the Cirrove desktop software, processing occurs
+          solely on your device at your explicit initiation and under your direct
+          control (Art. 6(1)(a) GDPR consent via OAuth authorization and Art.
+          6(1)(b) GDPR performance of user-requested software functionality).
+          Responding to support or privacy emails you send us is based on Art.
+          6(1)(b) and Art. 6(1)(f) GDPR.
+        </p>
+        <p>
+          Under the General Data Protection Regulation (GDPR), you have the
+          right of access (Art. 15), rectification (Art. 16), erasure (Art. 17),
+          restriction of processing (Art. 18), data portability (Art. 20),
+          objection (Art. 21), and the right to withdraw consent at any time
+          without affecting the lawfulness of prior processing (Art. 7(3)). To
+          exercise these rights regarding any correspondence held by us, email
+          <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a>. You also
+          have the right to lodge a complaint with your local data protection
+          supervisory authority, including the Austrian Data Protection
+          Authority (<em>Österreichische Datenschutzbehörde</em>, Barichgasse
+          40–42, 1030 Vienna, Austria, <a href="https://www.dsb.gv.at">dsb.gv.at</a>).
+        </p>
+      </section>
+
+      <section id="children">
+        <h2>12. Children's privacy</h2>
+        <p>
+          Cirrove and <code>cirrove.org</code> are technical software tools not
+          directed to children under the age of 16, and we do not knowingly
+          collect personal information from children. If you believe a minor has
+          sent personal data to our contact email addresses, please contact
+          <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a> so we can
+          promptly delete that correspondence.
         </p>
       </section>
 
       <section id="changes">
-        <h2>8. Changes and contact</h2>
+        <h2>13. Changes to this policy and contact details</h2>
         <p>
-          We update this policy whenever Cirrove's data handling changes and
-          record the effective date at the top of this page. For privacy
-          questions or requests, contact Christian Dandachi at
-          <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a>.
+          We update this Privacy Policy whenever Cirrove's features, OAuth scope
+          usage or data-handling practices change, and publish the updated text
+          at <a href="https://cirrove.org/privacy.html">https://cirrove.org/privacy.html</a>
+          with a revised effective date at the top of the document. Every change
+          is tracked publicly in our Git repository history.
+        </p>
+        <p>
+          For any questions, requests or concerns about this Privacy Policy or
+          Cirrove's handling of Google user data, contact Christian Dandachi at
+          <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a> (or
+          <a href="mailto:contact@cirrove.org">contact@cirrove.org</a>).
         </p>
       </section>
     </main>
@@ -189,12 +395,13 @@
     <footer>
       <div>
         <strong>Cirrove</strong>
-        <p>Apache-2.0 open-source cloud filesystem for Linux · Operated by Christian Dandachi</p>
+        <p>Apache-2.0 open-source cloud filesystem for Linux · Operated by Christian Dandachi (Vienna, Austria)</p>
       </div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
+        <a href="https://cirrove.org/privacy.html">Privacy policy</a>
         <a href="remove-data.html">Remove data</a>
-        <a href="terms.html">Terms</a>
+        <a href="https://cirrove.org/terms.html">Terms</a>
         <a href="https://github.com/Dandiccf/cirrove">Source code</a>
         <a href="mailto:privacy@cirrove.org">privacy@cirrove.org</a>
       </div>
