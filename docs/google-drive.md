@@ -129,17 +129,19 @@ Native document writeback, arbitrary-document export fidelity, push webhooks, re
 transport and large-library/long-session acceptance are not claimed.
 There is no service-account or another client's credential import.
 
-The current Cirrove Google Cloud OAuth app is still limited to test users. A
+The Cirrove Google Cloud OAuth app has verified domain ownership and approved,
+published Google Auth Platform branding for `https://cirrove.org/`
+([privacy policy](https://cirrove.org/privacy.html),
+[data removal](https://cirrove.org/remove-data.html),
+[terms](https://cirrove.org/terms.html)). The earlier
 [release-closure audit](benchmarks/google-release-closure-audit.json) records the
-console state and its 2026-09-23 correction: both `drive` and `drive.readonly` are
-now saved in the restricted-scope declaration. Public branding still has no
-operator-controlled homepage, privacy-policy or terms URL and no authorized
-domain. Publishing for general users requires completing that public app identity
-and Google's scope verification; the bounded live tests above do not close that
-release gate.
+2026-09-23 scope update saving both `drive` and `drive.readonly`. On 2026-12-29,
+the end-to-end demonstration video and restricted-scope data-access verification
+request were submitted to Google Trust & Safety and await Google's review
+decision; until Google approves the restricted Drive scopes, unverified-app
+warnings and the unverified-user cap still apply.
 The [verification preparation note](google-oauth-verification-prep.md) records
-the scope justification, demonstration sequence and missing operator inputs;
-it is not a submitted or approved Google application.
+the scope justification, demonstration sequence and submission status.
 
 A bounded [native import probe](benchmarks/google-native-import-live.json) could
 replace the contents of one test Doc and Sheet and export the expected small
