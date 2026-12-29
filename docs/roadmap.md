@@ -271,8 +271,15 @@ rights remain open.
 - [x] Own app registration, visible account/tenant/drive selection and reauthentication.
 - [x] Real Microsoft consent and refresh with an [operator registration](onedrive-setup.md) and a [reauthentication trial](benchmarks/revoked-grant-and-reauthentication.json).
 
-A shared Cirrove registration is optional future deployment work. It is not
-currently bundled; another project's client ID is never substituted.
+Cirrove bundles its own public Microsoft Entra desktop registration
+(`801c6e3b-330d-4798-bf3d-2cd04f7c683e`, verified publisher domain `cirrove.org`,
+default authority `common`) for personal OneDrive accounts and
+administrator-approved work or school tenants, while retaining optional
+`--client-id` and `--tenant` overrides (and build-time
+`CIRROVE_MICROSOFT_CLIENT_ID`). Another project's client ID is never
+substituted. External workforce tenants that block unapproved third-party apps
+or require Microsoft Partner Network (MPN) verified-publisher attestation still
+need tenant administrator approval or a tenant-specific app registration.
 
 ## 2 — Persistent metadata service
 

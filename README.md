@@ -158,6 +158,13 @@ For a source or developer installation, see the
   availability badges where their Cirrove extensions are installed.
 - **Browse from Folio on Omarchy.** Open your drives in Folio's Cloud location.
   The optional [Folio integration](docs/folio.md) adds offline actions and file details.
+- **Open in Browser and Manage Sharing.** Open mounted OneDrive, Google Drive,
+  Dropbox, or Nextcloud items on their provider's website without changing
+  permissions, or choose **Manage Sharing…** to create confirmed sharing links
+  on writable OneDrive and Google Drive connections (and open verified sharing
+  views on Nextcloud and Dropbox) — across GNOME Files, KDE Dolphin, Folio,
+  Strata, Cirrove's Manage Sharing window, and the CLI (`cirrove open-in-browser`,
+  `cirrove share`).
 - **Save ordinary files on a writable connection.** Opt in to writes, save in
   your editor, and follow uploads and conflicts in Cirrove. A local journal
   retains pending edits and recovery data through interruptions.
@@ -167,9 +174,13 @@ show which workflows have been checked on real accounts and in synthetic tests.
 
 ## Connecting your own accounts
 
-- **OneDrive** uses your own Microsoft Entra desktop app registration. See the
-  [personal-account setup guide](docs/microsoft-developer-setup.md) if you need
-  a development directory.
+- **OneDrive** includes Cirrove's built-in Microsoft desktop registration
+  (`cirrove.org`) for personal OneDrive accounts and administrator-approved
+  work or school tenants. You can also supply your own Microsoft Entra
+  application ID (**Application (client) ID (optional)** / `--client-id`) when
+  your organization requires a tenant-specific registration; see
+  [OneDrive setup](docs/onedrive-setup.md) and the
+  [personal-account developer setup guide](docs/microsoft-developer-setup.md).
 - **Google Drive** uses the bundled app for approved testers. Choose
   **Use another Google OAuth app** in Cirrove to use your own Desktop app client.
 - **iCloud Drive** starts with a read-only connection.

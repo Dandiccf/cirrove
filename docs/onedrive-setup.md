@@ -1,21 +1,61 @@
-# OneDrive preview setup
+# OneDrive setup
 
-Cirrove currently requires your own Microsoft app registration. No project-wide
-registration is bundled, and Cirrove does not reuse another cloud client's identity
-or credentials. The first connection described here requests **read-only** access.
-The current preview also has explicit writable connections; see the
-[user guide](user-guide.md#connecting-a-drive) for the **Allow changes** setting.
+Cirrove includes a built-in public Microsoft Entra desktop registration
+(`801c6e3b-330d-4798-bf3d-2cd04f7c683e`, verified publisher domain
+`cirrove.org`, default authority `common`) and never reuses another cloud
+client's identity or credentials. Personal OneDrive accounts and work or school
+tenants where user consent is allowed — or where an administrator approves
+access — can sign in directly without creating an app registration.
+
+Organizations that restrict third-party applications (or require Microsoft
+Partner Network publisher verification or a tenant-internal registration) can
+enter their own Microsoft Entra **Application (client) ID (optional)** and
+**Tenant (optional)** in the Cirrove window, or pass `--client-id` and
+`--tenant` to `cirrove connect`. Custom builds can also replace the compiled
+default via `CIRROVE_MICROSOFT_CLIENT_ID`.
+
+The first connection described below requests **read-only** access. Cirrove also
+supports explicit writable connections; see the
+[user guide](user-guide.md#connecting-a-drive) for **Allow changes**.
 
 The [regular release](https://github.com/Dandiccf/cirrove/releases/latest)
 provides packages and installation commands. For an existing installation, see
 [Installing](user-guide.md#installing).
 
-Starting with a personal Microsoft account and no development directory? Follow
-[Personal Microsoft development setup](microsoft-developer-setup.md) first. It covers
-Azure signup, the initial Entra directory, costs, registration and both private/work
-connections. The shorter steps below assume you already have a suitable directory.
+## Connect with Cirrove's built-in Microsoft sign-in
 
-## Register the desktop application
+In the **Cirrove** desktop window, click **+** (or **Connect a drive**), keep
+**Provider** set to **OneDrive**, enter a **Name**, leave **Application (client)
+ID (optional)** blank, and click **Sign in with Microsoft**.
+
+From a source build or terminal (requires Linux, a working desktop Secret
+Service keyring, `xdg-open`, `/dev/fuse` and `fusermount3`; on Arch the runtime
+helper is provided by `fuse3`, and the kernel must advertise
+`FUSE_DIRECT_IO_ALLOW_MMAP` for application memory-mapping support):
+
+```sh
+cargo build --workspace --locked
+./target/debug/cirrove keyring-check
+./target/debug/cirrove connect \
+  --label onedrive \
+  --mount-path "$HOME/Cloud/Cirrove-OneDrive"
+```
+
+The browser opens Microsoft's account selector. After sign-in, Cirrove shows the
+verified user and tenant, followed by drive choices with their types and web
+addresses. Choose your OneDrive or SharePoint library. The connection is saved
+only after that drive's root is verified.
+
+## Optional: Register your own Microsoft Entra desktop application
+
+If your work or school tenant blocks external applications or you want a
+dedicated development registration, register your own public desktop client in
+Microsoft Entra. Starting with a personal Microsoft account and no development
+directory? Follow
+[Personal Microsoft development setup](microsoft-developer-setup.md) first; it
+covers Azure signup, the initial Entra directory, costs, registration and both
+private/work connections. The shorter steps below assume you already have a
+suitable directory.
 
 1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/), choose
    your tenant, then **Entra ID → App registrations → New registration**. Name it
@@ -39,36 +79,28 @@ connections. The shorter steps below assume you already have a suitable director
    matching a localhost redirect.
    See the [redirect rules](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url).
 5. Under **API permissions**, add Microsoft Graph **delegated** permissions
-   `User.Read` and `Files.Read.All`. The latter includes files accessible to the
-   signed-in user, which is needed for linked SharePoint libraries. Cirrove also
-   requests `openid`, `profile` and `offline_access` during consent. Your tenant's
-   policy may require an administrator to approve consent. See the
+   `User.Read` and `Files.Read.All` (plus `Files.ReadWrite.All` if you plan to
+   use **Allow changes** / `--write-access`). `Files.Read.All` includes files
+   accessible to the signed-in user, which is needed for linked SharePoint
+   libraries. Cirrove also requests `openid`, `profile` and `offline_access`
+   during consent. Your tenant's policy may require an administrator to approve
+   consent. See the
    [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference#filesreadall).
 
 This is a public desktop client using authorization code flow with PKCE. Do not
 create a client secret, enable implicit grants, or add application-wide permissions.
 
-## Build and sign in
-
-Requires Linux, a working desktop Secret Service keyring, `xdg-open`, `/dev/fuse`
-and `fusermount3`. On Arch the runtime helper is provided by `fuse3`. The kernel must
-advertise `FUSE_DIRECT_IO_ALLOW_MMAP` for application memory-mapping support. Build
-with the pinned Rust toolchain:
+Pass your custom registration on the CLI with `--client-id` and `--tenant` (or
+enter them in **Application (client) ID (optional)** and **Tenant (optional)**
+in the Cirrove window):
 
 ```sh
-cargo build --workspace --locked
-./target/debug/cirrove keyring-check
 ./target/debug/cirrove connect \
   --label work-onedrive \
   --client-id YOUR_APPLICATION_ID \
   --tenant YOUR_TENANT_ID \
-  --mount-path "$HOME/Cloud/Cirrove-OneDrive"
+  --mount-path "$HOME/Cloud/Cirrove-Work"
 ```
-
-The browser opens Microsoft's account selector. After sign-in, the terminal shows
-the verified user and tenant, followed by drive choices with their types and web
-addresses. Choose your actual Documents/OneDrive drive. The connection is saved
-only after that drive's root is verified. The login command then exits.
 
 ### Choose a library by SharePoint site
 

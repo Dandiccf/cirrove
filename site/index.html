@@ -105,12 +105,15 @@
           </div>
 
           <div class="terminal-card" aria-label="Example CLI workflow">
-            <pre><code><span class="term-comment"># Keep a project folder available offline for travel</span>
+            <pre><code><span class="term-comment"># 1-click Microsoft OneDrive sign-in (or pass custom --client-id)</span>
+<span class="term-prompt">$</span> cirrove connect --label onedrive --mount-path ~/Cloud/OneDrive
+
+<span class="term-comment"># Keep a project folder available offline for travel</span>
 <span class="term-prompt">$</span> cirrove pin google --path "Architecture/Q4-Specs"
 <span class="term-ok">Pinned 48 files (142.6 MiB) in local cache</span>
 
-<span class="term-comment"># Open any mounted file or folder on its cloud website</span>
-<span class="term-prompt">$</span> cirrove open-in-browser ~/Cloud/Google/Specs/Deck.gslides</code></pre>
+<span class="term-comment"># Open in browser or manage cloud sharing links</span>
+<span class="term-prompt">$</span> cirrove share ~/Cloud/OneDrive/Specs/Proposal.docx --dialog</code></pre>
           </div>
         </div>
       </section>
@@ -236,9 +239,11 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              OneDrive for Business, OneDrive Personal, and linked SharePoint
-              document libraries. Permission-aware ordinary-file writes, folder
-              moves, recoverable Recycle Bin deletion, and
+              Built-in 1-click Microsoft sign-in (<code>cirrove.org</code>) for
+              OneDrive Personal and admin-approved Business or SharePoint
+              tenants — plus optional custom Entra client ID &amp; tenant
+              overrides. Permission-aware ordinary-file writes, file moves,
+              confirmed link sharing, Recycle Bin deletion, and
               <code>cirrove item-access</code> role inspection.
             </p>
           </article>
@@ -303,7 +308,7 @@
                 <th>Collections</th>
                 <th>Opt-in Ordinary File Writes</th>
                 <th>Mounted Folder Rename / Move</th>
-                <th>Open in Browser</th>
+                <th>Browser &amp; Sharing</th>
                 <th>Provider Notes</th>
               </tr>
             </thead>
@@ -312,16 +317,16 @@
                 <td><strong>OneDrive</strong></td>
                 <td>Personal, Business, SharePoint libraries</td>
                 <td>Create, replace, rename, move, Recycle Bin</td>
-                <td>Supported (role-checked)</td>
-                <td>Supported</td>
-                <td>Permanent delete requires verified direct Write/Owner role.</td>
+                <td>Refused on FUSE (file moves role-checked)</td>
+                <td>Open in Browser + confirmed view/edit links (org or anyone, optional expiry)</td>
+                <td>Built-in <code>cirrove.org</code> sign-in (or custom Entra ID); direct Write/Owner check for permanent delete.</td>
               </tr>
               <tr>
                 <td><strong>Google Drive</strong></td>
                 <td>My Drive, selected Shared Drives</td>
                 <td>Create, replace, rename, move, Drive trash</td>
                 <td>Supported (raw titles preserved)</td>
-                <td>Supported (zero cold exports)</td>
+                <td>Open in Browser + confirmed anyone view/edit links (zero cold exports)</td>
                 <td>Native Docs, Sheets &amp; Slides stay read-only export packages.</td>
               </tr>
               <tr>
@@ -329,7 +334,7 @@
                 <td>Personal home (writable), shared folders (read-only)</td>
                 <td>Create, replace, case-only rename, move, delete</td>
                 <td>Supported (incl. nested <code>mkdir -p</code>)</td>
-                <td>Supported</td>
+                <td>Open in Browser + verified browser sharing handoff</td>
                 <td>Folder deletion stays disabled through FUSE for safety.</td>
               </tr>
               <tr>
@@ -337,7 +342,7 @@
                 <td>Personal home over HTTPS</td>
                 <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, Trashbin</td>
                 <td>Refused (SabreDAV collection ETag limit)</td>
-                <td>Supported (<code>/f/&lt;id&gt;</code>)</td>
+                <td>Open in Browser + verified <code>/f/&lt;id&gt;</code> browser sharing handoff</td>
                 <td>App password sign-in via Nextcloud Login Flow v2.</td>
               </tr>
               <tr>
@@ -478,8 +483,8 @@ cirrove update</code></pre>
           <p class="eyebrow">Desktop Integration</p>
           <h2 id="desktop-heading">First-class citizen in every Linux file manager</h2>
           <p>
-            Control offline pins, inspect sync state, and jump straight to a
-            file's cloud web view without leaving your file manager.
+            Control offline pins, inspect sync state, open cloud web views, and
+            manage cloud sharing links without leaving your file manager.
           </p>
         </div>
 
@@ -487,10 +492,11 @@ cirrove update</code></pre>
           <article class="desktop-card">
             <h3>GNOME Files (Nautilus) &amp; GTK4 / libadwaita</h3>
             <p>
-              Clean GTK4 / libadwaita settings window, keyboard-accessible
-              dialogs, StatusNotifierItem system tray, and a Nautilus extension
-              offering sync badges, <strong>Keep offline</strong>, and
-              <strong>Open in Browser</strong>.
+              Clean GTK4 / libadwaita settings and Manage Sharing windows,
+              keyboard-accessible dialogs, StatusNotifierItem system tray, and a
+              Nautilus extension offering sync badges,
+              <strong>Keep offline</strong>, <strong>Open in Browser</strong>,
+              and <strong>Manage Sharing…</strong>.
             </p>
           </article>
 
@@ -500,26 +506,32 @@ cirrove update</code></pre>
               Dedicated <code>cirrove-dolphin</code> package providing native
               <code>KOverlayIconPlugin</code> status emblems and
               <code>KAbstractFileItemActionPlugin</code> context-menu actions
-              over Cirrove's local UNIX control socket.
+              (<strong>Keep offline</strong>, <strong>Open in Browser</strong>,
+              and Qt6 <strong>Manage Sharing…</strong>) over Cirrove's UNIX
+              control socket.
             </p>
           </article>
 
           <article class="desktop-card">
-            <h3>Omarchy Bar Panel &amp; Folio</h3>
+            <h3>Omarchy Bar Panel, Folio &amp; Strata</h3>
             <p>
               Native Quickshell bar widget following live Omarchy theme tokens —
               showing per-drive readiness, active transfers, and one-click
-              package updates — alongside rich Folio and Strata cloud actions.
+              package updates — alongside Folio and Strata actions for pins,
+              <strong>Open in Browser</strong>, and
+              <strong>Manage Sharing…</strong>.
             </p>
           </article>
 
           <article class="desktop-card">
-            <h3>Open in Browser Everywhere</h3>
+            <h3>Open in Browser &amp; Manage Sharing</h3>
             <p>
-              Right-click any mounted OneDrive, Google Drive, Dropbox, or
-              Nextcloud item and choose <strong>Open in Browser</strong> (or run
-              <code>cirrove open-in-browser</code>) without altering sharing
-              permissions or triggering cold cloud exports.
+              Right-click any mounted item or run
+              <code>cirrove open-in-browser</code> and
+              <code>cirrove share</code>: create confirmed sharing links on
+              writable OneDrive and Google Drive mounts (with zero cold exports)
+              or hand off cleanly to verified Nextcloud <code>/f/&lt;id&gt;</code>
+              and Dropbox sharing pages in your browser.
             </p>
           </article>
         </div>
@@ -598,6 +610,24 @@ cirrove update</code></pre>
                 are streamed on demand when an application reads a file. Unpinned
                 cached bytes live in a size-bounded cache and are evicted
                 automatically when space is needed.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Do I need to register my own OAuth app to connect OneDrive or Dropbox?</summary>
+            <div class="faq-body">
+              <p>
+                No for everyday use. Cirrove includes a built-in public Microsoft
+                Entra desktop registration (<code>cirrove.org</code>) that works
+                out of the box for personal OneDrive accounts and for work or
+                school tenants where an administrator approves access — while
+                still letting restricted organizations supply their own
+                <strong>Application (client) ID (optional)</strong> and
+                <strong>Tenant (optional)</strong>. Dropbox uses Cirrove's
+                built-in PKCE app, Nextcloud uses your server's Login Flow v2,
+                and Google Drive accepts either Cirrove's desktop app (while
+                public scope review completes) or your own Desktop OAuth JSON.
               </p>
             </div>
           </details>

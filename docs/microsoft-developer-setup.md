@@ -1,5 +1,11 @@
 # Personal Microsoft development setup for Cirrove
 
+> **Note:** Cirrove includes a built-in public Microsoft Entra registration
+> (`cirrove.org`) that works directly for personal OneDrive accounts and
+> administrator-approved work or school tenants; see
+> [OneDrive setup](onedrive-setup.md). Follow this guide only if you want your
+> own personally managed Entra directory and custom `--client-id` registration.
+
 Use this guide to create a Microsoft identity and an Entra directory that you manage
 personally, register Cirrove there, and connect your existing OneDrive accounts.
 The registration can belong to your personal project while the files belong to
