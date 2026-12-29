@@ -39,6 +39,8 @@ class Handler(socketserver.StreamRequestHandler):
                 reply = self.server.fail_batch
         elif verb == "item-web-url":
             reply = self.server.page
+        elif verb == "item-sharing":
+            reply = self.server.sharing_page
         elif verb in MUTATIONS:
             reply = self.server.response
         else:
@@ -60,6 +62,7 @@ class SyntheticSocket(unittest.TestCase):
         self.server.fail_batch = None
         self.server.response = {"accepted": True}
         self.server.page = {"url": "https://contoso.sharepoint.com/a%20b"}
+        self.server.sharing_page = {"item_name": "a b", "url": "https://1drv.ms/w/s!Share1"}
         self.server.state = {"kind": "file", "item": "fictional-id", "can_pin": True,
                              "pinned": "inherited", "resident": 1, "size": 2}
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -194,6 +197,49 @@ class FolioCommands(SyntheticSocket):
         self.assertIn("error", open_item())
         self.assertNotIn("item-web-url", [verb for verb, _ in self.server.requests])
 
+    def test_manage_sharing_polls_launches_dialog_and_falls_back_to_browser(self):
+        def poll():
+            self.client.invalidate()
+            return self.folio.run(self.client, "poll")["actions"]
+        self.assertNotIn("manage-sharing", poll())
+        self.server.capabilities["item-sharing"] = 1
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
+            self.server.accounts = [{**ACCOUNT, "provider": name}]
+            self.assertIn("manage-sharing", poll(), name)
+        self.server.accounts = [{**ACCOUNT, "provider": "icloud"}]
+        self.assertNotIn("manage-sharing", poll())
+        self.server.accounts = [ACCOUNT]
+
+        dialogs, opened = [], []
+        path = ACCOUNT["mount_path"] + "/Q1 ü%20.docx"
+        res = self.folio.run(
+            self.client, "manage-sharing", path,
+            launch=lambda url: opened.append(url) or True,
+            launch_dialog=lambda addr, p: dialogs.append((addr, p)) or True,
+        )
+        self.assertEqual(res, {"notice": "Opened sharing options in Cirrove."})
+        self.assertEqual(dialogs, [(str(self.address), path)])
+        self.assertEqual(opened, [])
+
+        # Fallback when headless or cirrove-desktop absent:
+        res_fb = self.folio.run(
+            self.client, "manage-sharing", path,
+            launch=lambda url: opened.append(url) or True,
+            launch_dialog=lambda _addr, _p: False,
+        )
+        self.assertEqual(res_fb, {"notice": "Opened sharing in the browser."})
+        self.assertEqual(opened, ["https://1drv.ms/w/s!Share1"])
+        self.assertEqual(self.server.requests[-1], ("item-sharing", {"selection": IDENTITY, "path": "Q1 ü%20.docx"}))
+
+        self.server.sharing_page = {"url": "https://attacker.example.test/x"}
+        bad = self.folio.run(
+            self.client, "manage-sharing", path,
+            launch=lambda url: opened.append(url) or True,
+            launch_dialog=lambda _addr, _p: False,
+        )
+        self.assertIn("error", bad)
+        self.assertEqual(len(opened), 1)
+
 
 class FolioPlugin(SyntheticSocket):
     def setUp(self):
@@ -282,6 +328,19 @@ class FolioPlugin(SyntheticSocket):
         self.install()
         self.assertNotIn("open-in-browser", [item["id"] for item in
                                              json.loads((self.plugin / "manifest.json").read_text())["actions"]])
+
+    def test_installed_manage_sharing_action_is_translated_and_scoped(self):
+        self.server.capabilities["item-sharing"] = 1
+        entry, = [item for item in self.manifest["actions"] if item["id"] == "manage-sharing"]
+        self.assertEqual((entry["label"], entry["single"]), ("Manage Sharing…", True))
+        german = json.loads((ROOT / "packaging/folio/de.json").read_text())
+        self.assertEqual(german["Manage Sharing…"], "Freigabe verwalten…")
+        for msg in ("Opened sharing options in Cirrove.", "Opened sharing in the browser.",
+                    "Cirrove could not open sharing for this item.",
+                    "Cirrove cannot manage sharing for items on this drive.",
+                    "The selected path is too long for a Cirrove sharing request.",
+                    "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again."):
+            self.assertTrue(german.get(msg), msg)
 
     def test_update_and_remove_preserve_user_edits(self):
         self.server.accounts = [{**ACCOUNT, "mount_path": "/fixtures/renamed"}]

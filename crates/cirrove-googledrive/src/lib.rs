@@ -1,6 +1,9 @@
 //! Google Drive adapter for selected My Drive or shared-drive collections.
 mod feed;
 mod files;
+mod sharing;
+#[cfg(test)]
+mod sharing_tests;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -176,12 +179,15 @@ impl GoogleDrive {
         }
         Ok(())
     }
-    fn accepts_file(&self, file: &files::File) -> bool {
+    fn accepts_drive_id(&self, drive_id: Option<&str>) -> bool {
         if self.shared_drive {
-            file.drive_id.as_deref() == Some(self.collection.as_str())
+            drive_id == Some(self.collection.as_str())
         } else {
-            file.drive_id.is_none()
+            drive_id.is_none()
         }
+    }
+    fn accepts_file(&self, file: &files::File) -> bool {
+        self.accepts_drive_id(file.drive_id.as_deref())
     }
     fn shared_drive_query(&self, url: &mut Url) {
         if self.shared_drive {

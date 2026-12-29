@@ -1507,4 +1507,26 @@ impl ReadProvider for GoogleDrive {
             } => result,
         }
     }
+
+    async fn item_sharing(
+        &self,
+        scope: &Scope,
+        id: &str,
+        _tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
+    {
+        self.inquire_item_sharing(scope, id, cancel).await
+    }
+
+    async fn prepare_share_link(
+        &self,
+        scope: &Scope,
+        _tenant: &str,
+        params: &cirrove_core::sharing::ShareLinkParams,
+        cancel: &CancellationToken,
+    ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
+    {
+        self.prepare_item_share_link(scope, params, cancel).await
+    }
 }

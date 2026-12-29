@@ -79,6 +79,20 @@ resources and rejects `If-Match` on collections with `HTTP 412`, so path-based
 WebDAV collection `MOVE` and `DELETE` cannot bind a folder's identity or
 revision at execution time. Rename, move or delete folders in Nextcloud itself.
 
+### Public link sharing
+
+**Manage Sharing…** (in Files, Dolphin, Folio and Strata, or
+`cirrove-desktop --share`) and `cirrove share` verify the item's `oc:fileid`
+with a Depth-0 WebDAV `PROPFIND` and resolve its verified `/f/<fileid>` page on
+the configured Nextcloud server. Because Nextcloud's OCS Share API v1
+(`/ocs/v2.php/apps/files_sharing/api/v1/shares`) addresses target items only by
+mutable server path (`path=/…`) without an `oc:fileid` or `If-Match`
+precondition, concurrent moves and path reuse could attach a public link to a
+different file; Cirrove therefore refuses direct Nextcloud link creation
+(`create-share-link` returns `policy_restricted`), explains the path-only API
+boundary, and opens `/f/<fileid>` in the browser so sharing is managed safely on
+Nextcloud itself.
+
 ### Validation limits
 
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
@@ -99,7 +113,9 @@ returning `HTTP 201`), and matched the exact SHA-256 across an independent
 WebDAV download and a daemon restart. Mounted folder rename and `rmdir` returned
 `EOPNOTSUPP`, and `cirrove open-in-browser --print-only` returned verified
 `/f/<id>` URLs for files and folders. Resuming an interrupted multi-chunk
-transfer mid-flight remains covered by loopback and kernel-FUSE fixtures only.
+transfer mid-flight and `item-sharing` `/f/<fileid>` browser handoff (with
+direct OCS path-only link creation refused) remain covered by loopback and
+socket fixtures only.
 
 Before downgrading to a version that predates Nextcloud support, remove the
 connection in the newer version or switch to backed-up settings for the older

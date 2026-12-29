@@ -146,6 +146,9 @@ impl WriteControl {
     pub(crate) fn belongs_to(&self, engine: &Arc<Engine>) -> bool {
         Arc::ptr_eq(&self.inner.engine, engine)
     }
+    pub(crate) fn same_writer(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.writer, &other.writer)
+    }
     pub(crate) fn with_provider(
         mut self,
         provider: Arc<dyn cirrove_core::mutation::MutationProvider>,
@@ -214,6 +217,39 @@ impl WriteControl {
         path: &str,
     ) -> std::io::Result<Option<(Scope, Node)>> {
         self.resolve_remote_path_mode(engine, path, true).await
+    }
+
+    pub(crate) async fn active_or_pending_write(
+        &self,
+        scope: Scope,
+        remote_item: String,
+        visible_item: String,
+    ) -> std::io::Result<(bool, u64)> {
+        self.writer
+            .active_or_pending_write(scope, remote_item, visible_item)
+            .await
+            .map_err(|error| std::io::Error::from_raw_os_error(error.code()))
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) async fn register_test_open_handle(
+        &self,
+        node: Node,
+        flags: i32,
+    ) -> Arc<dyn Send + Sync> {
+        let root = self.inner.view(1).unwrap();
+        let view = self.inner.insert(&root, node.clone()).await.unwrap();
+        self.writer
+            .register_open(OpenFile {
+                view,
+                node,
+                flags,
+                _lease: None,
+                remote_reads: tokio_util::task::TaskTracker::new(),
+                native_snapshot: std::sync::OnceLock::new(),
+            })
+            .unwrap()
     }
 
     async fn resolve_remote_path_mode(

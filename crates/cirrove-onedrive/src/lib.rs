@@ -10,6 +10,9 @@ pub mod read_probe;
 mod read_sessions;
 #[cfg(test)]
 mod retention_tests;
+mod sharing;
+#[cfg(test)]
+mod sharing_tests;
 pub use read_sessions::{ReadCountersSnapshot, ReadSessionValidationReport};
 mod upload;
 use async_trait::async_trait;
@@ -52,6 +55,11 @@ pub fn is_browser_url(url: &Url) -> bool {
         && !url
             .query_pairs()
             .any(|(key, _)| ["tempauth", "access_token"].contains(&&*key.to_ascii_lowercase()))
+}
+
+/// Whether a sharing link or page returned by Graph may be opened or copied.
+pub fn is_sharing_url(url: &Url) -> bool {
+    is_browser_url(url)
 }
 
 /// A named SharePoint Online site, never a request origin.
@@ -964,6 +972,29 @@ impl ReadProvider for OneDrive {
             .ok_or(ProviderError::Protocol(
                 "Graph item has no trusted browser address",
             ))
+    }
+
+    async fn item_sharing(
+        &self,
+        scope: &Scope,
+        id: &str,
+        tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
+    {
+        self.inquire_item_sharing(scope, id, tenant, cancel).await
+    }
+
+    async fn prepare_share_link(
+        &self,
+        scope: &Scope,
+        tenant: &str,
+        params: &cirrove_core::sharing::ShareLinkParams,
+        cancel: &CancellationToken,
+    ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
+    {
+        self.prepare_item_share_link(scope, tenant, params, cancel)
+            .await
     }
 
     fn name_problem(&self, name: &str) -> Option<cirrove_core::NameProblem> {

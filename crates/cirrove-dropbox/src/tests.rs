@@ -983,3 +983,58 @@ async fn item_web_url_encodes_home_and_mounted_share_paths_without_creating_link
     );
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn dropbox_sharing_reports_sharing_write_scope_restriction_and_refuses_link_creation() {
+    use cirrove_core::sharing::{
+        ShareAccess, ShareAudience, ShareConfirmation, ShareError, ShareLinkParams, ShareTargetKind,
+    };
+    let (provider, scope, task) = fixture(vec![rpc(
+        "get_metadata",
+        json!({"path": "id:file"}),
+        json!({
+            ".tag": "file",
+            "id": "id:file",
+            "name": "Notes.txt",
+            "path_lower": "/docs/notes.txt",
+            "path_display": "/Docs/Notes.txt",
+            "rev": "0102030405060708",
+            "size": 4,
+            "server_modified": "2026-01-02T03:04:05Z"
+        }),
+    )])
+    .await;
+    let cancel = CancellationToken::new();
+    let inquiry = provider
+        .item_sharing(&scope, "id:file", "", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(inquiry.item_name, "Notes.txt");
+    assert_eq!(
+        inquiry.url.as_deref(),
+        Some("https://www.dropbox.com/home/Docs?preview=Notes.txt")
+    );
+    assert!(inquiry.native.is_none());
+    assert!(inquiry.restriction.unwrap().contains("sharing.write"));
+
+    let refused = provider
+        .create_share_link(
+            &scope,
+            "",
+            &ShareLinkParams {
+                confirmation: ShareConfirmation {
+                    collection: scope.collection.clone(),
+                    item_id: "id:file".into(),
+                    revision: Some("0102030405060708".into()),
+                    kind: ShareTargetKind::File,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            },
+            &cancel,
+        )
+        .await;
+    assert!(matches!(refused, Err(ShareError::PolicyRestricted)));
+    task.await.unwrap();
+}

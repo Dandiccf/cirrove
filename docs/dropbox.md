@@ -104,6 +104,18 @@ A second writable mount then committed a newer version while the first
 held an unsaved edit. Dropbox retained the newer version. Cirrove kept
 the other version byte-for-byte in the conflict journal.
 
+## Browser and sharing actions
+
+**Open in Browser**, **Manage Sharing…** (in Files, Dolphin, Folio and Strata,
+or `cirrove-desktop --share`) and `cirrove share` resolve the verified
+`https://www.dropbox.com/…` page for a file or folder that has already reached
+Dropbox. Cirrove intentionally omits Dropbox's `sharing.write` OAuth permission
+from its default sign-in scopes so read-only and `files.content.write`
+connections do not request sharing-mutation rights. **Manage Sharing…** and
+`cirrove share --status` explain this scope boundary and offer opening the item
+in the browser instead of creating a link directly (`create-share-link` is
+refused; covered by synthetic provider and control-socket fixtures).
+
 ## App registration for Cirrove maintainers
 
 Cirrove includes the public app identifier. The OAuth flow uses PKCE and stores

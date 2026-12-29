@@ -6,15 +6,21 @@
 #include <KPluginMetaData>
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
+#include <QComboBox>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPluginLoader>
+#include <QPushButton>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
@@ -339,6 +345,166 @@ void checkBrowser(KAbstractFileItemActionPlugin *plugin) {
   QDesktopServices::unsetUrlHandler("https");
 }
 
+void checkSharing(KAbstractFileItemActionPlugin *plugin) {
+  Browser browser;
+  QDesktopServices::setUrlHandler("https", &browser, "open");
+  QJsonObject account{{"label", "Team"},        {"account_id", "two"},
+                      {"provider", "onedrive"}, {"drive_id", "drive"},
+                      {"root_id", "root"},      {"mount_path", "/cloud/team"},
+                      {"mounted", true},        {"recovery_only", false}};
+  const QString expires =
+      QDate::currentDate().addDays(7).toString(Qt::ISODate);
+  QJsonObject sharingReply{
+      {"item_name", "Budget.xlsx"},
+      {"url", "https://contoso.sharepoint.com/sites/team/Budget.xlsx"},
+      {"native",
+       QJsonObject{
+           {"confirmation",
+            QJsonObject{{"collection", "drive"},
+                        {"item_id", "item-77"},
+                        {"revision", "\"etag-77\""},
+                        {"kind", "file"}}},
+           {"audiences", QJsonArray{"organization", "anyone"}},
+           {"access_levels", QJsonArray{"view", "edit"}},
+           {"supports_expiration", true},
+           {"expiration_required", false}}}};
+  QJsonObject createReply{{"url", "https://1drv.ms/x/s!CreatedInDolphin"}};
+
+  QList<QByteArray> requests;
+  auto *server = serve(requests, [&](const QByteArray &line) -> QJsonObject {
+    if (line == "status")
+      return {{"accounts", QJsonArray{account}}};
+    if (line == "capabilities")
+      return {{"capabilities",
+               QJsonObject{{"item-sharing", 1}, {"create-share-link", 1}}}};
+    if (line.startsWith("item-sharing "))
+      return sharingReply;
+    if (line.startsWith("create-share-link "))
+      return createReply;
+    return {{"refusal", "unknown path"}};
+  });
+
+  QWidget parent;
+  KFileItemList items{KFileItem(
+      QUrl::fromLocalFile("/cloud/team/Budget.xlsx"), "text/plain", S_IFREG)};
+  const auto actions =
+      plugin->actions(KFileItemListProperties(items), &parent);
+  QAction *manageAction = nullptr;
+  for (auto *act : actions) {
+    if (act->text().remove('&') == QStringLiteral("Manage Sharing…"))
+      manageAction = act;
+  }
+  require(manageAction != nullptr, "Manage Sharing… action must be offered");
+
+  QEventLoop loop;
+  QDialog *dialog = nullptr;
+  QTimer poll;
+  QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+    for (auto *w : QApplication::topLevelWidgets()) {
+      if (auto *d = qobject_cast<QDialog *>(w); d && d->isVisible()) {
+        dialog = d;
+        loop.quit();
+        return;
+      }
+    }
+  });
+  poll.start(10);
+  QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+  manageAction->trigger();
+  loop.exec();
+  poll.stop();
+  require(dialog != nullptr, "Manage Sharing QDialog must open");
+
+  auto *audienceBox = dialog->findChild<QComboBox *>(QStringLiteral("audienceCombo"));
+  auto *accessBox = dialog->findChild<QComboBox *>(QStringLiteral("accessCombo"));
+  auto *expireEdit = dialog->findChild<QLineEdit *>(QStringLiteral("expirationEdit"));
+  auto *createBtn = dialog->findChild<QPushButton *>(QStringLiteral("createShareLinkButton"));
+  auto *openBrowserBtn = dialog->findChild<QPushButton *>(QStringLiteral("openBrowserButton"));
+  require(audienceBox && accessBox && expireEdit && createBtn && openBrowserBtn,
+          "Manage Sharing QDialog controls must exist");
+
+  openBrowserBtn->click();
+  require(browser.opened.size() == 1 &&
+              browser.opened.first().toString(QUrl::FullyEncoded) ==
+                  "https://contoso.sharepoint.com/sites/team/Budget.xlsx",
+          "Open in Browser button must open verified sharing page");
+
+  audienceBox->setCurrentIndex(1);
+  accessBox->setCurrentIndex(1);
+  expireEdit->setText(expires);
+
+  auto *createdEdit = dialog->findChild<QLineEdit *>(QStringLiteral("createdLinkEdit"));
+  auto *copyBtn = dialog->findChild<QPushButton *>(QStringLiteral("copyLinkButton"));
+  auto *openLinkBtn = dialog->findChild<QPushButton *>(QStringLiteral("openLinkButton"));
+  require(createdEdit && copyBtn && openLinkBtn,
+          "Created link widgets must exist");
+
+  QEventLoop createLoop;
+  QTimer createPoll;
+  QObject::connect(&createPoll, &QTimer::timeout, &createLoop, [&] {
+    if (!createdEdit->text().isEmpty())
+      createLoop.quit();
+  });
+  createPoll.start(10);
+  QTimer::singleShot(2000, &createLoop, &QEventLoop::quit);
+  createBtn->click();
+  createLoop.exec();
+  createPoll.stop();
+
+  require(createdEdit->text() ==
+              QLatin1String("https://1drv.ms/x/s!CreatedInDolphin"),
+          "created 1drv.ms link must be verified and displayed");
+  copyBtn->click();
+  require(QGuiApplication::clipboard()->text() ==
+              QLatin1String("https://1drv.ms/x/s!CreatedInDolphin"),
+          "Copy Link must copy the verified link");
+  openLinkBtn->click();
+  require(browser.opened.last().toString(QUrl::FullyEncoded) ==
+              "https://1drv.ms/x/s!CreatedInDolphin",
+          "Open Link must open the verified created link");
+
+  const QByteArray createVerb("create-share-link ");
+  require(requests.last().startsWith(createVerb),
+          "create-share-link request must be sent");
+  const auto sent =
+      QJsonDocument::fromJson(requests.last().mid(createVerb.size())).object();
+  require(sent["audience"].toString() == QLatin1String("anyone") &&
+              sent["access"].toString() == QLatin1String("edit") &&
+              sent["expires_on"].toString() == expires &&
+              sent["confirmation"].toObject()["item_id"].toString() ==
+                  QLatin1String("item-77"),
+          "create-share-link payload must match selected controls and confirmation");
+
+  auto *createdSummary =
+      dialog->findChild<QLabel *>(QStringLiteral("createdSummaryLabel"));
+  require(createdSummary &&
+              createdSummary->text().contains(QLatin1String("edit")),
+          "created link block must display immutable submitted grant summary");
+
+  // Changing an option clears the created link immediately, and a failed retry keeps it cleared.
+  accessBox->setCurrentIndex(0);
+  require(createdEdit->text().isEmpty() && !createdEdit->isVisible(),
+          "changing grant options must immediately clear and hide previous link");
+
+  createReply = QJsonObject{
+      {"code", "uncertain"},
+      {"refusal",
+       "Cirrove could not confirm whether the sharing link was created; check "
+       "the item's sharing settings in the browser before trying again"}};
+  createBtn->click();
+  {
+    QEventLoop waitLoop;
+    QTimer::singleShot(80, &waitLoop, &QEventLoop::quit);
+    waitLoop.exec();
+  }
+  require(createdEdit->text().isEmpty() && !createdEdit->isVisible(),
+          "failed retry must keep previous sharing link cleared");
+
+  dialog->close();
+  stopServing(server);
+  QDesktopServices::unsetUrlHandler("https");
+}
+
 void checkOverlay(QPluginLoader &loader) {
   QLocalServer listener;
   require(listener.listen(qEnvironmentVariable("XDG_RUNTIME_DIR") +
@@ -457,6 +623,7 @@ int main(int argc, char **argv) {
   require(plugin, "cannot instantiate the file action");
   checkSelection(plugin);
   checkBrowser(plugin);
+  checkSharing(plugin);
 
   QPluginLoader overlayLoader(QString::fromLocal8Bit(argv[2]));
   checkOverlay(overlayLoader);

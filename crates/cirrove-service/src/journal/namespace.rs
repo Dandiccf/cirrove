@@ -671,6 +671,47 @@ impl UploadJournal {
         Ok(false)
     }
 
+    /// Whether an existing cloud item has unsealed dirty bytes or an incomplete
+    /// content upload generation queued in `uploads`. Pure namespace relocations
+    /// in `mutations` do not count as pending content uploads.
+    pub(crate) fn pending_content_upload(&self, scope: &Scope, item: &str) -> Result<bool> {
+        if scope.account != self.account {
+            return Err(JournalError::Account);
+        }
+        let queued: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM write_resources r
+                JOIN uploads u ON u.id=r.id
+                JOIN write_queue q ON q.id=u.id
+                WHERE r.resource=?1 AND q.complete=0
+            )",
+            [mutations::item_key(scope, item)?],
+            |row| row.get(0),
+        )?;
+        if queued {
+            return Ok(true);
+        }
+        let Some(object) = self.namespace_by_remote(scope, item)? else {
+            return Ok(false);
+        };
+        if let Some(id) = object.working_file
+            && self.working_file(id)?.dirty
+        {
+            return Ok(true);
+        }
+        let object_upload: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM namespace_operations no
+                JOIN uploads u ON u.id=no.operation
+                JOIN write_queue q ON q.id=u.id
+                WHERE no.object=?1 AND q.complete=0
+            )",
+            [object.id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(object_upload)
+    }
+
     /// Establish local identity for a file without reading or reserving its bytes.
     /// The caller obtains version-checked metadata, outside the journal lock.
     pub fn observe_namespace_file(&mut self, scope: Scope, node: Node) -> Result<NamespaceObject> {

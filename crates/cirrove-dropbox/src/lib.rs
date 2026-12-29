@@ -665,6 +665,79 @@ impl ReadProvider for DropboxProvider {
         }
     }
 
+    async fn item_sharing(
+        &self,
+        scope: &Scope,
+        id: &str,
+        _tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
+    {
+        const DROPBOX_RESTRICTION: &str = "Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.";
+        self.check_scope(scope)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled.into());
+        }
+        if id == self.root_id() {
+            let url = self
+                .item_web_url(scope, id, cancel)
+                .await?
+                .ok_or(cirrove_core::sharing::ShareError::UnsupportedProvider)?;
+            return Ok(cirrove_core::sharing::ProviderSharingInquiry {
+                item_name: "Dropbox".into(),
+                url: Some(url),
+                native: None,
+                restriction: Some(DROPBOX_RESTRICTION.into()),
+            });
+        }
+        valid_id(id)?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
+            result = async {
+                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                let share = self.mounted_carrier_share().await?;
+                let entry = self.lookup(id).await?;
+                let item = entry.item();
+                if item.id != id {
+                    return Err(ProviderError::Protocol("Dropbox metadata ID mismatch").into());
+                }
+                self.check_location(&item.sharing)?;
+                let Some(lower) = item.path_lower.as_deref() else {
+                    return Err(ProviderError::Protocol("missing Dropbox path").into());
+                };
+                parent_path(Some(lower))?;
+                let path = item
+                    .path_display
+                    .as_deref()
+                    .filter(|display| parent_path(Some(display)).is_ok())
+                    .unwrap_or(lower);
+                let is_folder = matches!(entry, Entry::Folder { .. });
+                let url = dropbox_browser_url(
+                    share.as_ref().map(|s| s.path.as_str()),
+                    Some((path, &item.name, is_folder)),
+                )?;
+                Ok(cirrove_core::sharing::ProviderSharingInquiry {
+                    item_name: item.name.clone(),
+                    url: Some(url),
+                    native: None,
+                    restriction: Some(DROPBOX_RESTRICTION.into()),
+                })
+            } => result,
+        }
+    }
+
+    async fn prepare_share_link(
+        &self,
+        scope: &Scope,
+        _tenant: &str,
+        _params: &cirrove_core::sharing::ShareLinkParams,
+        _cancel: &CancellationToken,
+    ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
+    {
+        self.check_scope(scope)?;
+        Err(cirrove_core::sharing::ShareError::PolicyRestricted)
+    }
+
     async fn node(
         &self,
         scope: &Scope,

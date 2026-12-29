@@ -15,6 +15,8 @@
 namespace CirroveDolphin {
 namespace {
 
+constexpr qsizetype MaxControlRequestBytes = 8192;
+
 QByteArray requestLine(const QString &verb, const QJsonObject &body) {
   QByteArray line = verb.toUtf8();
   if (!body.isEmpty()) {
@@ -39,11 +41,16 @@ public:
   AsyncRequest(QObject *owner, const QString &verb, const QJsonObject &body,
                ReplyHandler handler, int timeoutMs)
       : QObject(owner), handler_(std::move(handler)) {
+    const auto line = requestLine(verb, body);
+    if (line.size() > MaxControlRequestBytes) {
+      QTimer::singleShot(0, this, [this] { finish(std::nullopt); });
+      return;
+    }
     timer_.setSingleShot(true);
     timer_.setInterval(timeoutMs);
     connect(&timer_, &QTimer::timeout, this, [this] { finish(std::nullopt); });
-    connect(&socket_, &QLocalSocket::connected, this, [this, verb, body] {
-      socket_.write(requestLine(verb, body));
+    connect(&socket_, &QLocalSocket::connected, this, [this, line] {
+      socket_.write(line);
       socket_.flush();
     });
     connect(&socket_, &QLocalSocket::readyRead, this,
@@ -272,14 +279,185 @@ std::optional<QUrl> trustedBrowserUrl(const QString &raw,
   return url;
 }
 
+std::optional<QUrl> trustedSharingUrl(const QString &raw,
+                                      const QString &provider,
+                                      const QString &server) {
+  return trustedBrowserUrl(raw, provider, server);
+}
+
+std::optional<SharingInquiry> parseSharingReply(const QJsonObject &reply,
+                                                const QString &provider) {
+  if (reply.contains(QStringLiteral("refusal"))) {
+    return std::nullopt;
+  }
+  const auto server = reply.value(QStringLiteral("server")).toString();
+  const auto url = trustedSharingUrl(
+      reply.value(QStringLiteral("url")).toString(), provider, server);
+  if (!url) {
+    return std::nullopt;
+  }
+  SharingInquiry inquiry;
+  inquiry.itemName = reply.value(QStringLiteral("item_name")).toString();
+  inquiry.pageUrl = *url;
+  inquiry.server = server;
+  inquiry.restriction = reply.value(QStringLiteral("restriction")).toString();
+
+  if (reply.contains(QStringLiteral("native")) &&
+      !reply.value(QStringLiteral("native")).isNull()) {
+    if (!reply.value(QStringLiteral("native")).isObject()) {
+      return std::nullopt;
+    }
+    const auto nativeObj = reply.value(QStringLiteral("native")).toObject();
+    if (!nativeObj.value(QStringLiteral("confirmation")).isObject() ||
+        !nativeObj.value(QStringLiteral("audiences")).isArray() ||
+        !nativeObj.value(QStringLiteral("access_levels")).isArray() ||
+        !nativeObj.value(QStringLiteral("supports_expiration")).isBool() ||
+        !nativeObj.value(QStringLiteral("expiration_required")).isBool()) {
+      return std::nullopt;
+    }
+    const auto conf =
+        nativeObj.value(QStringLiteral("confirmation")).toObject();
+    const auto kind = conf.value(QStringLiteral("kind")).toString();
+    if (conf.value(QStringLiteral("collection")).toString().isEmpty() ||
+        conf.value(QStringLiteral("item_id")).toString().isEmpty() ||
+        (kind != QLatin1String("file") && kind != QLatin1String("folder") &&
+         kind != QLatin1String("package"))) {
+      return std::nullopt;
+    }
+    NativeSharingOptions native;
+    native.confirmation = conf;
+    for (const auto val :
+         nativeObj.value(QStringLiteral("audiences")).toArray()) {
+      const auto aud = val.toString();
+      if (aud != QLatin1String("organization") &&
+          aud != QLatin1String("anyone")) {
+        return std::nullopt;
+      }
+      native.audiences.append(aud);
+    }
+    for (const auto val :
+         nativeObj.value(QStringLiteral("access_levels")).toArray()) {
+      const auto acc = val.toString();
+      if (acc != QLatin1String("view") && acc != QLatin1String("edit")) {
+        return std::nullopt;
+      }
+      native.accessLevels.append(acc);
+    }
+    if (native.audiences.isEmpty() || native.accessLevels.isEmpty()) {
+      return std::nullopt;
+    }
+    native.supportsExpiration =
+        nativeObj.value(QStringLiteral("supports_expiration")).toBool();
+    native.expirationRequired =
+        nativeObj.value(QStringLiteral("expiration_required")).toBool();
+    if (nativeObj.contains(QStringLiteral("max_expiration_days")) &&
+        !nativeObj.value(QStringLiteral("max_expiration_days")).isNull()) {
+      const int maxDays =
+          nativeObj.value(QStringLiteral("max_expiration_days")).toInt(-1);
+      if (maxDays <= 0) {
+        return std::nullopt;
+      }
+      native.maxExpirationDays = maxDays;
+    }
+    inquiry.native = std::move(native);
+  }
+  return inquiry;
+}
+
+std::optional<QString> validateShareExpiration(const QString &raw,
+                                               bool supportsExpiration,
+                                               bool required,
+                                               std::optional<int> maxDays,
+                                               const QDate &today,
+                                               QString *normalized) {
+  const auto trimmed = raw.trimmed();
+  if (trimmed.isEmpty()) {
+    if (normalized) {
+      normalized->clear();
+    }
+    if (required) {
+      return QStringLiteral("required");
+    }
+    return std::nullopt;
+  }
+  if (!supportsExpiration) {
+    return QStringLiteral("unsupported");
+  }
+  if (trimmed.size() != 10 || trimmed.at(4) != QLatin1Char('-') ||
+      trimmed.at(7) != QLatin1Char('-')) {
+    return QStringLiteral("format");
+  }
+  for (int i = 0; i < 10; ++i) {
+    if (i == 4 || i == 7) {
+      continue;
+    }
+    if (!trimmed.at(i).isDigit()) {
+      return QStringLiteral("format");
+    }
+  }
+  const auto parsed = QDate::fromString(trimmed, Qt::ISODate);
+  if (!parsed.isValid() || parsed.toString(Qt::ISODate) != trimmed) {
+    return QStringLiteral("invalid_date");
+  }
+  const auto daysAhead = today.daysTo(parsed);
+  if (daysAhead < 1) {
+    return QStringLiteral("past_or_today");
+  }
+  if (maxDays && daysAhead > *maxDays) {
+    return QStringLiteral("exceeds_max");
+  }
+  if (normalized) {
+    *normalized = trimmed;
+  }
+  return std::nullopt;
+}
+
+QJsonObject createShareLinkBody(const QJsonObject &selection,
+                                const QString &relative,
+                                const QJsonObject &confirmation,
+                                const QString &audience,
+                                const QString &access,
+                                const QString &expiresOn) {
+  QJsonObject body{{QStringLiteral("selection"), selection},
+                   {QStringLiteral("path"), relative},
+                   {QStringLiteral("confirmation"), confirmation},
+                   {QStringLiteral("audience"), audience},
+                   {QStringLiteral("access"), access}};
+  if (!expiresOn.isEmpty()) {
+    body.insert(QStringLiteral("expires_on"), expiresOn);
+  }
+  return body;
+}
+
+bool controlRequestFits(const QString &verb, const QJsonObject &body) {
+  return requestLine(verb, body).size() <= MaxControlRequestBytes;
+}
+
+std::optional<QUrl> verifyCreatedShareReply(const QJsonObject &reply,
+                                            const QString &provider,
+                                            const QString &pinnedServer) {
+  if (reply.contains(QStringLiteral("refusal"))) {
+    return std::nullopt;
+  }
+  const auto replyServer = reply.value(QStringLiteral("server")).toString();
+  if (replyServer != pinnedServer) {
+    return std::nullopt;
+  }
+  return trustedSharingUrl(reply.value(QStringLiteral("url")).toString(),
+                           provider, pinnedServer);
+}
+
 std::optional<QJsonObject> requestSync(const QString &verb,
                                        const QJsonObject &body, int timeoutMs) {
+  const auto line = requestLine(verb, body);
+  if (line.size() > MaxControlRequestBytes) {
+    return std::nullopt;
+  }
   QLocalSocket socket;
   socket.connectToServer(controlSocketPath(), QIODevice::ReadWrite);
   if (!socket.waitForConnected(timeoutMs)) {
     return std::nullopt;
   }
-  const auto line = requestLine(verb, body);
   if (socket.write(line) != line.size() ||
       !socket.waitForBytesWritten(timeoutMs)) {
     return std::nullopt;

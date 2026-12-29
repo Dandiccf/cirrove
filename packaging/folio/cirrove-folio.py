@@ -5,8 +5,9 @@ import argparse
 import json
 import os
 
-from cirrove_provider import (Provider, browser_identity, describe, exchange, launch_browser, locate,
-                              open_in_browser, pin_identity, pin_request, valid_path)
+from cirrove_provider import (Provider, browser_identity, describe, exchange, launch_browser,
+                              launch_share_dialog, locate, open_in_browser,
+                              open_item_sharing_in_browser, pin_identity, pin_request, valid_path)
 
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
@@ -46,12 +47,14 @@ def details(state, language):
     return [["Cirrove availability", message]]
 
 
-def run(provider, command, path=None, language="en", launch=launch_browser):
+def run(provider, command, path=None, language="en", launch=launch_browser, launch_dialog=launch_share_dialog):
     if command == "poll":
         accounts = mounted_accounts(provider)
         actions = ["pin", "unpin"] if any(pin_identity(account) for account in accounts) else []
         if provider.browser and any(browser_identity(account) for account in accounts):
             actions.append("open-in-browser")
+        if provider.sharing and any(browser_identity(account) for account in accounts):
+            actions.append("manage-sharing")
         return {"actions": actions}
     if not valid_path(path):
         return [] if command == "details" else {"error": "Choose an item in a mounted Cirrove drive."}
@@ -66,6 +69,18 @@ def run(provider, command, path=None, language="en", launch=launch_browser):
             return {"error": "Cirrove cannot open items from this drive in the browser."}
         failure = open_in_browser(provider.address, *located, launch=launch)
         return {"error": failure} if failure else {"notice": "Opened in the browser."}
+
+    if command == "manage-sharing":
+        accounts, _ = provider.mounts(fresh=True)
+        located = locate(accounts, path)
+        if not located:
+            return {"error": "Choose an item in a mounted Cirrove drive."}
+        if not provider.sharing or not browser_identity(located[0]):
+            return {"error": "Cirrove cannot manage sharing for items on this drive."}
+        if launch_dialog(provider.address, path):
+            return {"notice": "Opened sharing options in Cirrove."}
+        failure = open_item_sharing_in_browser(provider.address, *located, launch=launch)
+        return {"error": failure} if failure else {"notice": "Opened sharing in the browser."}
 
     entries = provider.states([path], fresh=True)
     if not entries:
@@ -94,7 +109,7 @@ def run(provider, command, path=None, language="en", launch=launch_browser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", default=socket_address())
-    parser.add_argument("command", choices=("poll", "details", "pin", "unpin", "open-in-browser"))
+    parser.add_argument("command", choices=("poll", "details", "pin", "unpin", "open-in-browser", "manage-sharing"))
     parser.add_argument("path", nargs="?")
     args = parser.parse_args()
     try:

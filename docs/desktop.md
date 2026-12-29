@@ -123,6 +123,25 @@ but is a consent change worth typing. The app registration itself is still
 created by hand, see the [OneDrive setup flow](onedrive-setup.md); the window
 asks for its client id.
 
+### Standalone sharing dialog (`--share`)
+
+`cirrove-desktop --share /absolute/or/relative/path` (with optional `--socket
+/abs/control.sock`) opens a standalone GTK4/libadwaita **Manage Sharing** window
+for one item inside a mounted OneDrive, Google Drive, Nextcloud or Dropbox
+drive. It resolves the path lexically against `status` so cold FUSE package
+exports are not materialized, asks `item-sharing` with the bound mount identity,
+and offers **Open Sharing in Browser** after verifying the provider or Nextcloud
+server origin. When native link creation is unavailable (for example at a mount
+root, on a read-only mount, on Dropbox without `sharing.write`, or when the
+provider forbids sharing), the window displays the reason alongside the browser
+button. When native link creation is available, it presents **Audience**,
+**Access**, optional or policy-required **Expiration date (`YYYY-MM-DD`)**, a
+summary of what the grant allows, and **Create Sharing Link**, which sends the
+confirmed `create-share-link` request, re-checks the returned URL origin, and
+offers **Copy Link** and **Open Link**. `crates/cirrove-desktop/tests/window.rs`
+exercises both the restricted view and confirmed link creation against a local
+socket fixture.
+
 ## Synthetic interface preview and tests
 
 `./target/debug/cirrove-desktop --demo` uses built-in fictional accounts. Mount
@@ -296,6 +315,17 @@ shows what Cirrove keeps offline and offers to change it:
   configured server again before it starts the browser. No sharing link is
   created. An item without a cloud identity yet, and every other refusal, opens
   a dialog. The CLI equivalent is `cirrove open-in-browser PATH`.
+- **Manage Sharing…** for one selected file or folder in a OneDrive, Google
+  Drive, Nextcloud or Dropbox mount (development builds). It appears when
+  `capabilities` reports `item-sharing: 1`. Clicking it queries `item-sharing`
+  asynchronously without mutating permissions and opens a GTK4 dialog showing
+  the item, **Open Sharing in Browser**, and either the provider/mount
+  restriction or confirmed link creation controls (audience, access level,
+  expiration date when supported, and **Create Sharing Link** via
+  `create-share-link`). Returned browser and sharing links (including `1drv.ms`
+  for OneDrive and `/s/…` on the configured Nextcloud server) are verified
+  client-side before opening or copying. The CLI equivalent is
+  `cirrove share PATH`.
 
 Files caches the mounts from `status` for five seconds and invalidates
 them on mount changes. It requests kind, pin coverage and resident bytes
@@ -330,11 +360,16 @@ Both file managers also offer **Keep current version offline** for a
 single directly pinned file when the current version is only temporarily
 cached. This sends one `pin-selected` request with the original mount
 identity. **Stop keeping offline** remains a separate choice.
-Dolphin offers **Open in Browser** on the same terms as Files, except for the
-top folder of a mount, and shows a refusal in its message bar.
+Dolphin offers **Open in Browser** and **Manage Sharing…** on the same terms as
+Files, except for the top folder of a mount, opening a native Qt sharing dialog
+for `item-sharing` and `create-share-link` and showing refusals in its message
+bar. Folio and Strata also offer **Manage Sharing…** when `capabilities` reports
+`item-sharing: 1`, launching `cirrove-desktop --socket <socket> --share <path>`
+when a graphical display and `cirrove-desktop` are available and otherwise
+opening the verified `item-sharing` page in the default browser.
 
 Dolphin’s plugin is provider-neutral: it locates the mounted account through
-`status`, asks `paths-selected`, sends `pin-selected`, `unpin-selected` or `item-web-url`, and follows `subscribe` for
+`status`, asks `paths-selected`, sends `pin-selected`, `unpin-selected`, `item-web-url`, `item-sharing` or `create-share-link`, and follows `subscribe` for
 changes. It therefore behaves the same for OneDrive and Google Drive. Dolphin
 does not yet have a Cirrove column or custom properties page. See the revised
 [ADR 0010](adr/0010-file-managers-and-dolphin.md).

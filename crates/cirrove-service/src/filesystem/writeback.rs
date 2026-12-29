@@ -443,6 +443,55 @@ impl Writeback {
             .await
     }
 
+    pub(super) async fn active_or_pending_write(
+        &self,
+        scope: Scope,
+        remote_item: String,
+        visible_item: String,
+    ) -> Result<(bool, u64)> {
+        let projection = self.projection.clone();
+        self.local(move |j| {
+            let _ = Self::publish_locked(j, &projection);
+            if j.pending_content_upload(&scope, &remote_item)?
+                || j.pin_binding_pending(&scope, &remote_item)?
+                || (visible_item != remote_item
+                    && (j.pending_content_upload(&scope, &visible_item)?
+                        || j.pin_binding_pending(&scope, &visible_item)?))
+            {
+                let frontier = projection
+                    .lock()
+                    .map_err(|_| JournalError::Storage)?
+                    .frontier;
+                return Ok((true, frontier));
+            }
+            let mut p = projection.lock().map_err(|_| JournalError::Storage)?;
+            p.streams.retain(|_, users| {
+                users.retain(|u| u.strong_count() > 0);
+                !users.is_empty()
+            });
+            let mut candidate_keys = vec![key(&scope, &remote_item), key(&scope, &visible_item)];
+            if let Some(obj_id) = p.remote_bindings.get(&key(&scope, &remote_item)).copied()
+                && let Some(obj) = p.objects.get(&obj_id)
+            {
+                candidate_keys.push(key(&obj.scope, &obj.node.id));
+                if let Some(wf_id) = obj.working_file
+                    && p.files.get(&wf_id).is_some_and(|wf| wf.dirty)
+                {
+                    return Ok((true, p.frontier));
+                }
+            }
+            let has_open_writable = candidate_keys.iter().any(|k| {
+                p.streams.get(k).is_some_and(|handles| {
+                    handles.iter().filter_map(Weak::upgrade).any(|open| {
+                        open._lease.is_some() || (open.flags & libc::O_ACCMODE) != libc::O_RDONLY
+                    })
+                })
+            });
+            Ok((has_open_writable, p.frontier))
+        })
+        .await
+    }
+
     pub(super) fn visible_frontier(&self) -> Result<u64> {
         Ok(self.projection.lock().map_err(|_| Errno::EIO)?.frontier)
     }
