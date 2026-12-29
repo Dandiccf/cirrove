@@ -901,6 +901,7 @@ fn the_x11_window_class_is_the_application_id_a_shell_looks_for() {
         "Actions",
         "KeptOffline",
         "FetchInFlight",
+        "BuiltinMicrosoftConnect",
     ] {
         let id = format!("io.github.Dandiccf.Cirrove.Test.{scenario}");
         assert!(
@@ -2401,7 +2402,20 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         !button(window.upcast_ref(), "Sign in with Microsoft")
             .unwrap()
             .is_sensitive(),
-        "sign-in must wait for a name, a folder and an application id"
+        "sign-in must wait for a connection name and folder"
+    );
+    let expected_prefill =
+        if cirrove_auth::microsoft::default_client_id() == "00000000-0000-4000-8000-000000000010" {
+            ""
+        } else {
+            "00000000-0000-4000-8000-000000000010"
+        };
+    assert_eq!(
+        entry_row(window.upcast_ref(), "Application (client) ID (optional)")
+            .expect("optional Microsoft client ID row")
+            .text(),
+        expected_prefill,
+        "a saved custom Microsoft client ID is prefilled for subsequent connections"
     );
     assert!(!displays_text_containing(
         window.upcast_ref(),
@@ -2462,7 +2476,11 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         window.upcast_ref(),
         "Using the Cirrove Google app (approved testers only for now)"
     ));
-    assert!(!displays_text(window.upcast_ref(), "Tenant"));
+    assert!(!displays_text(
+        window.upcast_ref(),
+        "Application (client) ID (optional)"
+    ));
+    assert!(!displays_text(window.upcast_ref(), "Tenant (optional)"));
     if let Some(path) = std::env::var_os("CIRROVE_GOOGLE_DIALOG_SNAPSHOT") {
         // Let the dialog's slide transition finish before rendering its pixels.
         let until = Instant::now() + Duration::from_millis(500);
@@ -2504,7 +2522,11 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
         !changes.is_active(),
         "Dropbox requires its own write opt-in"
     );
-    assert!(!displays_text(window.upcast_ref(), "Tenant"));
+    assert!(!displays_text(
+        window.upcast_ref(),
+        "Application (client) ID (optional)"
+    ));
+    assert!(!displays_text(window.upcast_ref(), "Tenant (optional)"));
     assert!(!displays_text(window.upcast_ref(), "Dropbox app key"));
     assert!(!displays_text_containing(window.upcast_ref(), "localhost"));
     let configured = (cirrove_auth::AppRegistration::Dropbox {
@@ -2631,6 +2653,120 @@ fn a_second_google_account_reuses_the_app_and_receives_a_default_folder() {
         window.upcast_ref(),
         "Using the Google app from an existing connection"
     ));
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    let mut settings = sample.settings.unwrap();
+    for account in &mut settings.accounts {
+        account.registration = cirrove_auth::AppRegistration::Microsoft {
+            client_id: cirrove_auth::microsoft::default_client_id().into(),
+            authority: "common".into(),
+        };
+    }
+    settings.validate().unwrap();
+    write_settings(&state, &settings);
+    let service = fake_service(&runtime, temp.path(), sample.status.unwrap());
+    let app = application("BuiltinMicrosoftConnect");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    pump_until("existing builtin Microsoft account", || {
+        ui.current().is_some_and(|view| !view.accounts.is_empty())
+    });
+    let window = ui.window.upgrade().unwrap();
+    button(window.upcast_ref(), "Connect a drive")
+        .unwrap()
+        .emit_clicked();
+    pump_until("connect dialog", || {
+        button(window.upcast_ref(), "Sign in with Microsoft").is_some()
+    });
+    let sign_in = button(window.upcast_ref(), "Sign in with Microsoft").unwrap();
+    assert!(
+        !sign_in.is_sensitive(),
+        "sign-in still waits for a valid connection name"
+    );
+    let expected_marker = if cirrove_auth::microsoft::uses_public_client_id() {
+        "cirrove.org"
+    } else {
+        cirrove_auth::microsoft::default_client_id()
+    };
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        expected_marker
+    ));
+    let client = entry_row(window.upcast_ref(), "Application (client) ID (optional)")
+        .expect("optional Microsoft client ID row");
+    let tenant =
+        entry_row(window.upcast_ref(), "Tenant (optional)").expect("optional Microsoft tenant row");
+    assert!(
+        client.text().is_empty(),
+        "accounts using the built-in default keep the optional client ID row blank"
+    );
+    assert_eq!(tenant.text(), "common");
+
+    let name = entry_row(window.upcast_ref(), "Name").unwrap();
+    name.set_text("OneDrive");
+    assert!(
+        sign_in.is_sensitive(),
+        "selecting OneDrive and entering a valid Name must enable Sign in with Microsoft immediately"
+    );
+
+    client.set_text("not-a-uuid");
+    assert!(client.has_css_class("error"));
+    assert!(
+        !sign_in.is_sensitive(),
+        "an invalid non-UUID custom client ID must disable Sign in with Microsoft"
+    );
+
+    client.set_text("");
+    assert!(!client.has_css_class("error"));
+    assert!(
+        sign_in.is_sensitive(),
+        "clearing the custom client ID must re-enable Sign in with Microsoft"
+    );
+
+    client.set_text("00000000-0000-4000-8000-000000000042");
+    assert!(!client.has_css_class("error"));
+    assert!(
+        sign_in.is_sensitive(),
+        "entering a valid custom UUID client ID must re-enable Sign in with Microsoft"
+    );
+
+    tenant.set_text("https://evil.invalid");
+    assert!(tenant.has_css_class("error"));
+    assert!(
+        !sign_in.is_sensitive(),
+        "an invalid custom tenant must disable Sign in with Microsoft"
+    );
+
+    tenant.set_text("");
+    assert!(!tenant.has_css_class("error"));
+    assert!(
+        sign_in.is_sensitive(),
+        "a blank tenant must fall back to common and re-enable Sign in with Microsoft"
+    );
+
+    tenant.set_text("organizations");
+    assert!(!tenant.has_css_class("error"));
+    assert!(sign_in.is_sensitive());
+
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -5020,6 +5156,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "a_second_google_account_reuses_the_app_and_receives_a_default_folder",
         a_second_google_account_reuses_the_app_and_receives_a_default_folder,
+    ),
+    (
+        "microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides",
+        microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides,
     ),
     (
         "nextcloud_connect_requires_https_and_defaults_to_read_only",

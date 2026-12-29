@@ -147,15 +147,24 @@ drive** on the empty page). Choose your provider. The connection details include
 - whether to **allow changes**. Off, the drive is read-only: you can open
   everything and change nothing. On, files you save in the drive are uploaded.
 
-For **OneDrive**, enter the application (client) ID of an Entra app
-registration. Cirrove does not ship one; the [OneDrive setup guide](onedrive-setup.md)
-walks through creating yours once. A second OneDrive connection is prefilled
-from an existing one. In development builds, leave **Drive ID (optional)**
-blank to list drives or enter a known [SharePoint library ID](onedrive-setup.md#select-a-sharepoint-document-library-directly)
-to look up that library alone. Use a separate label and empty local folder
-for the library. The equivalent CLI option is `--drive-id`. If two drives
-have the same name, compare the drive IDs shown beside them with the ID
-provided by the library administrator before choosing one.
+For **OneDrive**, development builds (upcoming 0.8.0; release 0.7.0 requires an
+application ID) use Cirrove's built-in Microsoft desktop registration
+(`cirrove.org`) by default, which works directly for personal OneDrive accounts
+and for work or school tenants where an administrator approves access. Leave
+**Application (client) ID (optional)** blank and keep **Tenant (optional)** as
+`common` for normal sign-in. If your organization restricts third-party apps and
+requires its own Entra app registration, enter that registration's UUID in
+**Application (client) ID (optional)** and its authority in **Tenant
+(optional)**; see the [OneDrive setup guide](onedrive-setup.md) (and custom
+build overrides via `CIRROVE_MICROSOFT_CLIENT_ID`). When a previous connection
+used a custom client ID, Cirrove prefills it for the next OneDrive connection;
+connections using the built-in app keep the optional field blank. Leave **Drive
+ID (optional)** blank to list drives or enter a known
+[SharePoint library ID](onedrive-setup.md#select-a-sharepoint-document-library-directly)
+to look up that library alone. Use a separate label and empty local folder for
+the library. The equivalent CLI option is `--drive-id`. If two drives have the
+same name, compare the drive IDs shown beside them with the ID provided by the
+library administrator before choosing one.
 
 For **Google Drive**, no client JSON is needed for the normal sign-in. Cirrove
 uses its own Desktop OAuth app; **Use another Google OAuth app** is an optional
@@ -170,7 +179,9 @@ folder. That folder holds Cirrove's filesystem view and on-demand cache-backed
 files; it is not a new folder created inside your cloud account.
 
 From the command line, OneDrive uses `cirrove connect --label <name>
---client-id <id> --mount-path <folder>`. Google Drive uses
+--mount-path <folder>` in development builds (upcoming 0.8.0; pass
+`--client-id <id>` on 0.7.0 or when using your own Microsoft Entra app
+registration, plus `--tenant <tenant>` if needed). Google Drive uses
 `cirrove connect-google --label <name> --mount-path <folder>`. The Google CLI
 selects My Drive by default; pass an offered `--drive-id` to select a Shared
 Drive. The window presents the available drives after browser sign-in.

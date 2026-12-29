@@ -27,6 +27,38 @@ const ICLOUD_PROVIDER: u32 = 2;
 const DROPBOX_PROVIDER: u32 = 3;
 const NEXTCLOUD_PROVIDER: u32 = 4;
 
+fn microsoft_sign_in_description() -> String {
+    if cirrove_auth::microsoft::uses_public_client_id() {
+        gettext(
+            "Uses Cirrove's built-in Microsoft app (cirrove.org) for personal OneDrive accounts and work or school tenants where an administrator approves access. Organizations that restrict third-party apps can enter their own app registration ID and tenant below.",
+        )
+    } else {
+        fill(
+            &gettext(
+                "Uses this build's configured Microsoft app ({}) by default. To use a different registration, enter its application (client) ID and tenant below.",
+            ),
+            &[cirrove_auth::microsoft::default_client_id()],
+        )
+    }
+}
+
+fn microsoft_registration(client_input: &str, tenant_input: &str) -> AppRegistration {
+    let client = client_input.trim();
+    let tenant = tenant_input.trim();
+    AppRegistration::Microsoft {
+        client_id: if client.is_empty() {
+            cirrove_auth::microsoft::default_client_id().to_owned()
+        } else {
+            client.to_owned()
+        },
+        authority: if tenant.is_empty() {
+            cirrove_auth::microsoft::DEFAULT_AUTHORITY.to_owned()
+        } else {
+            tenant.to_owned()
+        },
+    }
+}
+
 /// Keep the options and both sets of setup links in selector order.
 pub(super) fn provider_guides() -> [(String, &'static str); 5] {
     [
@@ -132,17 +164,44 @@ impl Form {
             }
             _ => {
                 let text = self.microsoft_drive.text();
-                let valid =
+                let drive_valid =
                     text.trim().is_empty() || accounts::valid_microsoft_drive_id(text.trim());
-                self.drive_hint.set_visible(!valid);
-                if valid {
+                self.drive_hint.set_visible(!drive_valid);
+                if drive_valid {
                     self.microsoft_drive.remove_css_class("error");
                 } else {
                     self.microsoft_drive.add_css_class("error");
                 }
-                valid
-                    && !self.client.text().trim().is_empty()
-                    && !self.tenant.text().trim().is_empty()
+                let client_text = self.client.text();
+                let client_trimmed = client_text.trim();
+                let tenant_text = self.tenant.text();
+                let tenant_trimmed = tenant_text.trim();
+                let registration = microsoft_registration(client_trimmed, tenant_trimmed);
+                let client_valid = client_trimmed.is_empty()
+                    || microsoft_registration(
+                        client_trimmed,
+                        cirrove_auth::microsoft::DEFAULT_AUTHORITY,
+                    )
+                    .validate()
+                    .is_ok();
+                if client_valid {
+                    self.client.remove_css_class("error");
+                } else {
+                    self.client.add_css_class("error");
+                }
+                let tenant_valid = tenant_trimmed.is_empty()
+                    || AppRegistration::Microsoft {
+                        client_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+                        authority: tenant_trimmed.to_owned(),
+                    }
+                    .validate()
+                    .is_ok();
+                if tenant_valid {
+                    self.tenant.remove_css_class("error");
+                } else {
+                    self.tenant.add_css_class("error");
+                }
+                drive_valid && registration.validate().is_ok()
             }
         };
         let name = self.name.text();
@@ -210,17 +269,34 @@ pub(super) fn present(ui: &Rc<Window>) {
     };
     let nextcloud_writes = ui.current().is_none_or(|view| view.nextcloud_writes);
     let dropbox_mounted_shares = ui.current().is_none_or(|view| view.dropbox_mounted_shares);
-    // A second drive starts from the registration the first one used: the
-    // client id is the one thing on this form nobody remembers.
+    // Keep the optional client ID blank when previous connections used Cirrove's
+    // built-in registration, while prefilling a custom registration if one was saved.
+    let default_microsoft_client = cirrove_auth::microsoft::default_client_id();
+    let default_microsoft_authority = cirrove_auth::microsoft::DEFAULT_AUTHORITY;
     let (client_id, authority) = ui
         .current()
         .and_then(|view| {
-            view.accounts
-                .iter()
-                .find(|account| !account.authority.is_empty())
-                .map(|account| (account.client_id.clone(), account.authority.clone()))
+            let microsoft_accounts = || {
+                view.accounts
+                    .iter()
+                    .filter(|account| !account.authority.is_empty())
+            };
+            microsoft_accounts()
+                .find(|account| {
+                    account.client_id != default_microsoft_client
+                        || account.authority != default_microsoft_authority
+                })
+                .or_else(|| microsoft_accounts().next())
+                .map(|account| {
+                    let client = if account.client_id == default_microsoft_client {
+                        String::new()
+                    } else {
+                        account.client_id.clone()
+                    };
+                    (client, account.authority.clone())
+                })
         })
-        .unwrap_or_else(|| (String::new(), "common".to_owned()));
+        .unwrap_or_else(|| (String::new(), default_microsoft_authority.to_owned()));
     let existing_google_account = accounts::Settings::load(state)
         .ok()
         .and_then(|settings| {
@@ -282,17 +358,17 @@ pub(super) fn present(ui: &Rc<Window>) {
     page.add(&drive);
     let sign = adw::PreferencesGroup::builder()
         .title(gettext("Microsoft sign-in"))
-        .description(gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from."))
+        .description(microsoft_sign_in_description())
         .build();
     let guide = gtk::LinkButton::with_label(guides[0].1, &gettext("Setup guide"));
     guide.set_valign(gtk::Align::Start);
     sign.set_header_suffix(Some(&guide));
     let client = adw::EntryRow::builder()
-        .title(gettext("Application (client) ID"))
+        .title(gettext("Application (client) ID (optional)"))
         .text(&client_id)
         .build();
     let tenant = adw::EntryRow::builder()
-        .title(gettext("Tenant"))
+        .title(gettext("Tenant (optional)"))
         .text(&authority)
         .build();
     let microsoft_drive = adw::EntryRow::builder()
@@ -565,7 +641,9 @@ pub(super) fn present(ui: &Rc<Window>) {
                 }
             } else if nextcloud {
                 gettext("Enter your Nextcloud server's HTTPS address and approve access in your browser. Allow changes controls whether Cirrove saves files to this drive.")
-            } else { gettext("The application (client) ID of your app registration; the OneDrive setup guide explains where it comes from.") }));
+            } else {
+                microsoft_sign_in_description()
+            }));
             if dropbox && form.name.text().trim().is_empty() {
                 form.name.set_text("Dropbox");
                 dropbox_suggested_name.set(true);
@@ -704,10 +782,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
         };
         registration
     } else {
-        AppRegistration::Microsoft {
-            client_id: form.client.text().trim().to_owned(),
-            authority: form.tenant.text().trim().to_owned(),
-        }
+        microsoft_registration(&form.client.text(), &form.tenant.text())
     };
     let access = if !dropbox_shared && form.writable.is_active() {
         AccessMode::ReadWrite

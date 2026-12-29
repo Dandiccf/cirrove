@@ -1,5 +1,11 @@
 # Personal Microsoft development setup for Cirrove
 
+> **Note:** Cirrove includes a built-in public Microsoft Entra registration
+> (`cirrove.org`) that works directly for personal OneDrive accounts and
+> administrator-approved work or school tenants; see
+> [OneDrive setup](onedrive-setup.md). Follow this guide only if you want your
+> own personally managed Entra directory and custom `--client-id` registration.
+
 Use this guide to create a Microsoft identity and an Entra directory that you manage
 personally, register Cirrove there, and connect your existing OneDrive accounts.
 The registration can belong to your personal project while the files belong to
@@ -248,7 +254,9 @@ cargo build --workspace --locked
 
 The keyring check writes, reads and removes a uniquely named synthetic credential.
 An unlocked desktop Secret Service keyring is required. Complete the runtime
-prerequisites in [OneDrive setup](onedrive-setup.md#build-and-sign-in) if necessary.
+prerequisites in
+[OneDrive setup](onedrive-setup.md#connect-with-cirroves-built-in-microsoft-sign-in)
+if necessary.
 
 Set the client ID copied from **Overview**, replacing the placeholder:
 

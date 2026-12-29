@@ -463,6 +463,33 @@ fn connection_access(write_access: bool) -> cirrove_auth::AccessMode {
     }
 }
 
+fn microsoft_client_id_help() -> String {
+    if cirrove_auth::microsoft::uses_public_client_id() {
+        format!(
+            "Optional Microsoft Entra application (client) ID; defaults to Cirrove's public app ({}, cirrove.org).",
+            cirrove_auth::microsoft::default_client_id()
+        )
+    } else {
+        format!(
+            "Optional Microsoft Entra application (client) ID; defaults to this build's configured app ({}).",
+            cirrove_auth::microsoft::default_client_id()
+        )
+    }
+}
+
+fn microsoft_registration(
+    client_id: Option<String>,
+    tenant: String,
+) -> cirrove_auth::AppRegistration {
+    cirrove_auth::AppRegistration::Microsoft {
+        client_id: client_id.map_or_else(
+            || cirrove_auth::microsoft::default_client_id().to_owned(),
+            |id| id.trim().to_owned(),
+        ),
+        authority: tenant.trim().to_owned(),
+    }
+}
+
 fn access_name(access: cirrove_auth::AccessMode) -> &'static str {
     match access {
         cirrove_auth::AccessMode::ReadOnly => "read-only",
@@ -796,13 +823,14 @@ enum Command {
         #[arg(long)]
         read_only: bool,
     },
-    /// Sign in through the browser and select an account/drive.
+    /// Connect OneDrive or a SharePoint library through browser sign-in.
     Connect {
         #[arg(long)]
         label: String,
-        #[arg(long)]
-        client_id: String,
-        #[arg(long, default_value = "common")]
+        #[arg(long, help = microsoft_client_id_help())]
+        client_id: Option<String>,
+        /// Microsoft sign-in authority (`common`, `organizations`, `consumers` or tenant UUID).
+        #[arg(long, default_value = cirrove_auth::microsoft::DEFAULT_AUTHORITY)]
         tenant: String,
         #[arg(long)]
         mount_path: PathBuf,
@@ -1870,18 +1898,11 @@ async fn main() -> Result<()> {
             cirrove_service::accounts::connect(
                 state,
                 label,
-                cirrove_auth::AppRegistration::Microsoft {
-                    client_id,
-                    authority: tenant,
-                },
+                microsoft_registration(client_id, tenant),
                 mount_path,
                 drive_id,
                 sharepoint_site,
-                if write_access {
-                    cirrove_auth::AccessMode::ReadWrite
-                } else {
-                    cirrove_auth::AccessMode::ReadOnly
-                },
+                connection_access(write_access),
             )
             .await?;
         }
@@ -4600,6 +4621,93 @@ mod icloud_access_tests {
     }
 
     use cirrove_auth::AccessMode;
+
+    #[test]
+    fn microsoft_connection_defaults_to_builtin_registration_and_accepts_overrides() {
+        let args = [
+            "cirrove",
+            "connect",
+            "--label",
+            "OneDrive",
+            "--mount-path",
+            "/tmp/m",
+        ];
+        let parsed = Args::try_parse_from(args).expect("connect without --client-id or --tenant");
+        let Command::Connect {
+            client_id,
+            tenant,
+            write_access,
+            ..
+        } = parsed.command
+        else {
+            panic!("wrong command")
+        };
+        assert!(client_id.is_none());
+        assert_eq!(tenant, "common");
+        assert_eq!(connection_access(write_access), AccessMode::ReadOnly);
+        let default_reg = microsoft_registration(client_id, tenant);
+        assert_eq!(
+            default_reg,
+            cirrove_auth::AppRegistration::Microsoft {
+                client_id: cirrove_auth::microsoft::default_client_id().into(),
+                authority: "common".into(),
+            }
+        );
+        assert!(default_reg.validate().is_ok());
+        let help = microsoft_client_id_help();
+        assert!(help.contains(cirrove_auth::microsoft::default_client_id()));
+        assert_eq!(
+            help.contains("cirrove.org"),
+            cirrove_auth::microsoft::uses_public_client_id()
+        );
+
+        let custom_client = "00000000-0000-4000-8000-000000000042";
+        let custom_tenant = "00000000-0000-4000-8000-000000000099";
+        let parsed = Args::try_parse_from(args.into_iter().chain([
+            "--client-id",
+            custom_client,
+            "--tenant",
+            custom_tenant,
+            "--state-dir",
+            "/tmp/s",
+            "--write-access",
+        ]))
+        .expect("connect with explicit client-id and tenant");
+        let Command::Connect {
+            client_id,
+            tenant,
+            write_access,
+            ..
+        } = parsed.command
+        else {
+            panic!("wrong command")
+        };
+        let custom_reg = microsoft_registration(client_id, tenant);
+        assert_eq!(
+            custom_reg,
+            cirrove_auth::AppRegistration::Microsoft {
+                client_id: custom_client.into(),
+                authority: custom_tenant.into(),
+            }
+        );
+        assert!(custom_reg.validate().is_ok());
+        assert_eq!(connection_access(write_access), AccessMode::ReadWrite);
+
+        let empty_explicit =
+            Args::try_parse_from(args.into_iter().chain(["--client-id", ""])).expect("CLI");
+        let Command::Connect {
+            client_id, tenant, ..
+        } = empty_explicit.command
+        else {
+            panic!("wrong command")
+        };
+        assert!(
+            microsoft_registration(client_id, tenant)
+                .validate()
+                .is_err(),
+            "an explicit empty --client-id flag must still fail UUID validation"
+        );
+    }
 
     #[test]
     fn dropbox_connection_defaults_read_only_and_uses_an_optional_app_override() {

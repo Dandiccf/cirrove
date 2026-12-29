@@ -590,7 +590,8 @@ SRPM:
 | --- | --- | --- | --- |
 | `CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET` | `crates/cirrove-auth/src/google.rs` | **Must NOT be embedded** in a public SRPM or spec file unless explicitly cleared for public source disclosure after Google OAuth verification ([google-oauth-verification-prep.md](google-oauth-verification-prep.md)). Leave unset. | Google Drive sign-in prompts the user to select **Use another Google OAuth app** (their own Desktop client JSON). CI-attested GitHub Release RPMs continue to bundle the secret via GitHub Actions secrets. |
 | `CIRROVE_DROPBOX_APP_KEY` | `crates/cirrove-auth/src/dropbox.rs` | Leave unset; defaults to public app key `x9d5ivjnk2ab8ec`. | Identical to GitHub Release builds. |
-| OneDrive / Nextcloud / iCloud | `cirrove-auth`, `cirrove-nextcloud`, `cirrove-icloud` | No build-time secrets exist (user Entra client ID, Nextcloud Login Flow v2, local Apple session). | Identical to GitHub Release builds. |
+| `CIRROVE_MICROSOFT_CLIENT_ID` | `crates/cirrove-auth/src/microsoft.rs` | Leave unset; defaults to Cirrove's public Microsoft Entra client ID `801c6e3b-330d-4798-bf3d-2cd04f7c683e` (`cirrove.org`). | Identical to GitHub Release builds; users can still pass custom `--client-id` / `--tenant` overrides at runtime. |
+| Nextcloud / iCloud | `cirrove-nextcloud`, `cirrove-icloud` | No build-time OAuth client inputs exist (Nextcloud Login Flow v2, local Apple session). | Identical to GitHub Release builds. |
 
 Document the Google OAuth app selection note in the COPR project description if
 `CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET` is omitted.
@@ -740,8 +741,8 @@ mkdir -p "$WORK"
 git clone --branch "$TAG" --depth 1 https://github.com/Dandiccf/cirrove.git "$WORK/src"
 cd "$WORK/src"
 
-# 1. Confirm no build-time secrets are exported into the public SRPM environment.
-unset CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET CIRROVE_DROPBOX_APP_KEY
+# 1. Confirm no build-time secrets or overrides are exported into the public SRPM environment.
+unset CIRROVE_GOOGLE_DESKTOP_CLIENT_SECRET CIRROVE_DROPBOX_APP_KEY CIRROVE_MICROSOFT_CLIENT_ID
 
 # 2. Build the offline SRPM (Source0 + deterministic Source1 vendor tarball).
 scripts/build-rpm-package.sh --offline-srpm --copr "$WORK/srpm"

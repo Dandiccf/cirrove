@@ -3,6 +3,7 @@
 mod callback_page;
 pub mod dropbox;
 pub mod google;
+pub mod microsoft;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
