@@ -688,6 +688,9 @@ impl ReadProvider for DropboxProvider {
                 url: Some(url),
                 native: None,
                 restriction: Some(DROPBOX_RESTRICTION.into()),
+                restriction_code: Some(
+                    cirrove_core::sharing::ShareRestrictionCode::DropboxOauthScope,
+                ),
             });
         }
         valid_id(id)?;
@@ -721,6 +724,9 @@ impl ReadProvider for DropboxProvider {
                     url: Some(url),
                     native: None,
                     restriction: Some(DROPBOX_RESTRICTION.into()),
+                    restriction_code: Some(
+                        cirrove_core::sharing::ShareRestrictionCode::DropboxOauthScope,
+                    ),
                 })
             } => result,
         }

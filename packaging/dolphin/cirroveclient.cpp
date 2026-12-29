@@ -39,7 +39,7 @@ std::optional<QJsonObject> decodeReply(const QByteArray &bytes) {
 class AsyncRequest final : public QObject {
 public:
   AsyncRequest(QObject *owner, const QString &verb, const QJsonObject &body,
-               ReplyHandler handler, int timeoutMs)
+               MutationReplyHandler handler, int timeoutMs)
       : QObject(owner), handler_(std::move(handler)) {
     const auto line = requestLine(verb, body);
     if (line.size() > MaxControlRequestBytes) {
@@ -50,6 +50,7 @@ public:
     timer_.setInterval(timeoutMs);
     connect(&timer_, &QTimer::timeout, this, [this] { finish(std::nullopt); });
     connect(&socket_, &QLocalSocket::connected, this, [this, line] {
+      sent_ = true;
       socket_.write(line);
       socket_.flush();
     });
@@ -76,17 +77,19 @@ private:
       return;
     }
     finished_ = true;
+    const bool sent = sent_;
     timer_.stop();
     socket_.abort();
     auto handler = std::move(handler_);
     deleteLater();
-    handler(std::move(reply));
+    handler(std::move(reply), sent);
   }
 
   QLocalSocket socket_;
   QTimer timer_;
   QByteArray received_;
-  ReplyHandler handler_;
+  MutationReplyHandler handler_;
+  bool sent_ = false;
   bool finished_ = false;
 };
 
@@ -301,6 +304,8 @@ std::optional<SharingInquiry> parseSharingReply(const QJsonObject &reply,
   inquiry.pageUrl = *url;
   inquiry.server = server;
   inquiry.restriction = reply.value(QStringLiteral("restriction")).toString();
+  inquiry.restrictionCode =
+      reply.value(QStringLiteral("restriction_code")).toString();
 
   if (reply.contains(QStringLiteral("native")) &&
       !reply.value(QStringLiteral("native")).isNull()) {
@@ -482,6 +487,17 @@ std::optional<QJsonObject> requestSync(const QString &verb,
 
 void requestAsync(QObject *owner, const QString &verb, const QJsonObject &body,
                   ReplyHandler handler, int timeoutMs) {
+  requestMutationAsync(
+      owner, verb, body,
+      [handler = std::move(handler)](std::optional<QJsonObject> reply, bool) {
+        handler(std::move(reply));
+      },
+      timeoutMs);
+}
+
+void requestMutationAsync(QObject *owner, const QString &verb,
+                          const QJsonObject &body, MutationReplyHandler handler,
+                          int timeoutMs) {
   new AsyncRequest(owner, verb, body, std::move(handler), timeoutMs);
 }
 

@@ -2,8 +2,8 @@
 use super::*;
 use cirrove_core::sharing::{
     CreatedShareLink, NativeSharingOptions, PreparedShareLink, ProviderSharingInquiry, ShareAccess,
-    ShareAudience, ShareConfirmation, ShareError, ShareLinkParams, ShareTargetKind,
-    validate_expiration,
+    ShareAudience, ShareConfirmation, ShareError, ShareLinkParams, ShareRestrictionCode,
+    ShareTargetKind, validate_expiration,
 };
 use reqwest::Method;
 use tokio::sync::OwnedSemaphorePermit;
@@ -206,6 +206,7 @@ impl OneDrive {
                     "OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing."
                         .into(),
                 ),
+                restriction_code: Some(ShareRestrictionCode::OnenotePackage),
             });
         }
         if item.remote_item.is_some() {
@@ -217,6 +218,7 @@ impl OneDrive {
                     "Shortcuts cannot be shared directly. Open this item in the browser to manage sharing on its target."
                         .into(),
                 ),
+                restriction_code: Some(ShareRestrictionCode::ShortcutTarget),
             });
         }
         let kind = item
@@ -247,6 +249,7 @@ impl OneDrive {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         })
     }
 
@@ -361,36 +364,24 @@ impl OneDrive {
         expected_type: &str,
         expected_expires_on: Option<&str>,
     ) -> Result<CreatedShareLink, ShareError> {
-        let mut next_token = Some(initial_token);
-        let mut response = None;
-        for attempt in 0..2 {
-            let token = match next_token.take() {
-                Some(tok) => tok,
-                None => self.graph_token().await?,
-            };
-            let reply = self
-                .client
-                .request(Method::POST, url.clone())
-                .bearer_auth(token.expose_secret())
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(payload.clone())
-                .send()
-                .await
-                .map_err(|_| ShareError::Uncertain)?;
-            if reply.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
-                self.tokens.invalidate(&token).await;
-                continue;
-            }
-            response = Some(reply);
-            break;
-        }
-        let mut response = response.ok_or(ProviderError::Authentication)?;
+        // Strictly single-POST: never retry a 401 here without re-running the
+        // daemon's local pre-POST fence first.
+        let mut response = self
+            .client
+            .request(Method::POST, url)
+            .bearer_auth(initial_token.expose_secret())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|_| ShareError::Uncertain)?;
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            self.tokens.invalidate(&initial_token).await;
+            return Err(ProviderError::Authentication.into());
+        }
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(self.throttle(&response).await?.into());
-        }
-        if status == StatusCode::UNAUTHORIZED {
-            return Err(ProviderError::Authentication.into());
         }
         if status == StatusCode::NOT_FOUND {
             return Err(ProviderError::NotFound.into());
@@ -505,9 +496,9 @@ impl OneDrive {
         let raw_url = link.web_url.ok_or(ShareError::Uncertain)?;
         let url = Url::parse(&raw_url)
             .ok()
-            .filter(is_sharing_url)
+            .filter(|u| raw_url.len() <= 2048 && is_sharing_url(u))
             .map(String::from)
-            .ok_or(ShareError::UntrustedUrl)?;
+            .ok_or(ShareError::Uncertain)?;
         Ok(CreatedShareLink { url })
     }
 }

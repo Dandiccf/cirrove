@@ -5,7 +5,7 @@ use cirrove_core::{
     sharing::{
         CreatedShareLink, NativeSharingOptions, PreparedShareLink, ProviderSharingInquiry,
         ShareAccess, ShareAudience, ShareConfirmation, ShareError, ShareLinkParams,
-        ShareTargetKind,
+        ShareRestrictionCode, ShareTargetKind,
     },
 };
 use reqwest::{Method, StatusCode};
@@ -230,6 +230,7 @@ impl GoogleDrive {
                     "Shortcuts cannot be shared directly. Open this item in Google Drive to manage sharing on its target."
                         .into(),
                 ),
+                restriction_code: Some(ShareRestrictionCode::ShortcutTarget),
             });
         }
         if !file.can_share {
@@ -241,6 +242,7 @@ impl GoogleDrive {
                     "This account does not have permission to change sharing for this item. Open it in Google Drive to view current access."
                         .into(),
                 ),
+                restriction_code: Some(ShareRestrictionCode::PermissionDenied),
             });
         }
         let kind = file.target_kind();
@@ -261,6 +263,7 @@ impl GoogleDrive {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         })
     }
 
@@ -340,32 +343,23 @@ impl GoogleDrive {
         payload: Vec<u8>,
         expected_role: &str,
     ) -> Result<(), ShareError> {
-        let mut next_token = Some(initial_token);
-        let mut response = None;
-        for attempt in 0..2 {
-            let token = match next_token.take() {
-                Some(tok) => tok,
-                None => self.tokens.access_token().await?,
-            };
-            let reply = self
-                .client
-                .request(Method::POST, url.clone())
-                .bearer_auth(token.expose_secret())
-                .header("Accept-Encoding", "identity")
-                .header("Content-Type", "application/json")
-                .body(payload.clone())
-                .send()
-                .await
-                .map_err(|_| ShareError::Uncertain)?;
-            if reply.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
-                self.tokens.invalidate(&token).await;
-                continue;
-            }
-            response = Some(reply);
-            break;
-        }
-        let mut response = response.ok_or(ProviderError::Authentication)?;
+        // Strictly single-POST: never retry a 401 here without re-running the
+        // daemon's local pre-POST fence first.
+        let mut response = self
+            .client
+            .request(Method::POST, url)
+            .bearer_auth(initial_token.expose_secret())
+            .header("Accept-Encoding", "identity")
+            .header("Content-Type", "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|_| ShareError::Uncertain)?;
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            self.tokens.invalidate(&initial_token).await;
+            return Err(ProviderError::Authentication.into());
+        }
         match status {
             StatusCode::OK | StatusCode::CREATED => {
                 #[derive(Deserialize)]

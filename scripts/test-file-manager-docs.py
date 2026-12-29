@@ -34,7 +34,7 @@ def extension_verbs():
     for call in ast.walk(ast.parse(EXTENSION.read_text())):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
-        if call.func.id not in {"request", "request_async"}:
+        if call.func.id not in {"request", "request_async", "request_mutation_async"}:
             continue
         arg = call.args[0]
         for verb in (arg.body, arg.orelse) if isinstance(arg, ast.IfExp) else (arg,):

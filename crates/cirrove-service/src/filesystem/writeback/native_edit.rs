@@ -37,8 +37,8 @@ async fn provider_call<T>(
         result=tokio::time::timeout_at(deadline,call)=>result.map_err(|_|Errno::ETIMEDOUT)?.map_err(|e|errno(&e)),
     }
 }
-struct NativeRoute {
-    source: View,
+pub(super) struct NativeRoute {
+    pub(super) source: View,
     ancestors: Vec<(Scope, Node)>,
 }
 impl Inner {
@@ -47,7 +47,7 @@ impl Inner {
             .ok_or(Errno::EOPNOTSUPP)
             .map(|_| ())
     }
-    fn native_route(&self, view: &View) -> Result<Option<NativeRoute>> {
+    pub(super) fn native_route(&self, view: &View) -> Result<Option<NativeRoute>> {
         let views = self.views.lock().map_err(|_| Errno::EIO)?;
         let mut current = view.clone();
         let mut seen = std::collections::HashSet::new();
@@ -180,7 +180,39 @@ impl Writeback {
         }
         let mut view = original.view.clone();
         view.remember(&record.node, true);
-        let lease = self.lease(&view.scope, &view.id, cancel).await?;
+        let edit_guard = if (original.flags & libc::O_ACCMODE) != libc::O_RDONLY {
+            let mut keys = vec![key(&record.scope, &record.node.id)];
+            if let Some(parent) = record.node.parent_id.as_deref() {
+                keys.push(key(&record.scope, parent));
+            }
+            {
+                let p = self.projection.lock().map_err(|_| Errno::EIO)?;
+                if let Some(obj) = p.local_object(&record.scope, &record.node.id) {
+                    if let Some(role) = &obj.native_archive
+                        && let Some(owner) = p.objects.get(&role.source_owner)
+                    {
+                        keys.push(key(&owner.scope, &owner.node.id));
+                        if let Some(remote) = &owner.remote {
+                            keys.push(key(&owner.scope, &remote.id));
+                        }
+                    }
+                    if let Some(local) = p.native_local.get(&obj.id)
+                        && let Some(owner) = p.objects.get(&local.source_owner)
+                    {
+                        keys.push(key(&owner.scope, &owner.node.id));
+                        if let Some(remote) = &owner.remote {
+                            keys.push(key(&owner.scope, &remote.id));
+                        }
+                    }
+                }
+            }
+            Some(self.register_active_edit_keys(keys)?)
+        } else {
+            None
+        };
+        let lease = self
+            .lease_with_edit(&view.scope, &view.id, cancel, edit_guard)
+            .await?;
         self.register_open(OpenFile {
             view,
             node: record.node,

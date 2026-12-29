@@ -8,7 +8,7 @@
 //! refusing direct OCS link creation.
 use super::*;
 use cirrove_core::sharing::{
-    PreparedShareLink, ProviderSharingInquiry, ShareError, ShareLinkParams,
+    PreparedShareLink, ProviderSharingInquiry, ShareError, ShareLinkParams, ShareRestrictionCode,
 };
 
 pub const NEXTCLOUD_PATH_SHARING_RESTRICTION: &str = "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.";
@@ -39,6 +39,7 @@ impl NextcloudProvider {
                             "Sharing links apply to a specific file or folder. Open Nextcloud Files in your browser."
                                 .into(),
                         ),
+                        restriction_code: Some(ShareRestrictionCode::MountRoot),
                     });
                 }
                 if !valid_id(id) {
@@ -56,6 +57,7 @@ impl NextcloudProvider {
                     url: Some(url),
                     native: None,
                     restriction: Some(NEXTCLOUD_PATH_SHARING_RESTRICTION.into()),
+                    restriction_code: Some(ShareRestrictionCode::NextcloudMutablePath),
                 })
             } => result,
         }

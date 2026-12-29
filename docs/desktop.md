@@ -323,9 +323,9 @@ shows what Cirrove keeps offline and offers to change it:
   restriction or confirmed link creation controls (audience, access level,
   expiration date when supported, and **Create Sharing Link** via
   `create-share-link`). Returned browser and sharing links (including `1drv.ms`
-  for OneDrive and `/s/…` on the configured Nextcloud server) are verified
-  client-side before opening or copying. The CLI equivalent is
-  `cirrove share PATH`.
+  for OneDrive and `/f/<fileid>` browser handoff on the configured Nextcloud
+  server) are verified client-side before opening or copying. The CLI
+  equivalent is `cirrove share PATH`.
 
 Files caches the mounts from `status` for five seconds and invalidates
 them on mount changes. It requests kind, pin coverage and resident bytes

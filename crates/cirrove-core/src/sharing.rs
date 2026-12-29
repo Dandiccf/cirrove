@@ -50,12 +50,27 @@ pub struct NativeSharingOptions {
     pub max_expiration_days: Option<u32>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareRestrictionCode {
+    MountRoot,
+    ReadOnlyMount,
+    NextcloudMutablePath,
+    DropboxOauthScope,
+    OnenotePackage,
+    ShortcutTarget,
+    PermissionDenied,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProviderSharingInquiry {
     pub item_name: String,
     pub url: Option<String>,
     pub native: Option<NativeSharingOptions>,
     pub restriction: Option<String>,
+    pub restriction_code: Option<ShareRestrictionCode>,
 }
 
 impl std::fmt::Debug for ProviderSharingInquiry {
@@ -65,6 +80,7 @@ impl std::fmt::Debug for ProviderSharingInquiry {
             .field("url", &self.url.as_ref().map(|_| "[redacted]"))
             .field("native", &self.native)
             .field("restriction", &self.restriction)
+            .field("restriction_code", &self.restriction_code)
             .finish()
     }
 }
@@ -254,6 +270,7 @@ mod tests {
             url: Some(secret.into()),
             native: None,
             restriction: None,
+            restriction_code: None,
         };
         let created = CreatedShareLink { url: secret.into() };
         assert!(!format!("{inquiry:?}").contains("SecretCapabilityToken123"));

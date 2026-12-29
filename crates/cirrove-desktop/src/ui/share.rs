@@ -2,10 +2,10 @@
 use crate::i18n::{fill, gettext};
 use crate::ui::{BusySpinner, literal_text};
 use adw::prelude::*;
-use cirrove_core::sharing::validate_expiration;
+use cirrove_core::sharing::{ShareError, validate_expiration};
 use cirrove_service::sharing::{
     self, CreateShareLinkRequest, ItemSharingReply, ItemSharingRequest, NativeSharingOptions,
-    ShareAccess, ShareAudience,
+    Refusal, ShareAccess, ShareAudience, ShareClientError, ShareRestrictionCode,
 };
 use gtk::{gdk, glib};
 use std::{
@@ -81,6 +81,115 @@ fn grant_summary_text(audience: ShareAudience, access: ShareAccess, expires_raw:
         fill(&gettext("{} No expiration date."), &[&base])
     } else {
         fill(&gettext("{} Expires on {}."), &[&base, trimmed])
+    }
+}
+
+fn localized_restriction_text(
+    code: Option<ShareRestrictionCode>,
+    fallback: Option<&str>,
+) -> String {
+    match code {
+        Some(ShareRestrictionCode::MountRoot) => gettext(
+            "Sharing links apply to a specific file or folder. Open this drive in the browser to view or manage drive-level access.",
+        ),
+        Some(ShareRestrictionCode::ReadOnlyMount) => gettext(
+            "Allow changes is off for this connection. Turn on Allow changes in Cirrove to create sharing links here, or open this item in the browser.",
+        ),
+        Some(ShareRestrictionCode::NextcloudMutablePath) => gettext(
+            "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.",
+        ),
+        Some(ShareRestrictionCode::DropboxOauthScope) => gettext(
+            "Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.",
+        ),
+        Some(ShareRestrictionCode::OnenotePackage) => gettext(
+            "OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.",
+        ),
+        Some(ShareRestrictionCode::ShortcutTarget) => gettext(
+            "Shortcuts cannot be shared directly. Open this item in the browser to manage sharing on its target.",
+        ),
+        Some(ShareRestrictionCode::PermissionDenied) => gettext(
+            "This account does not have permission to change sharing for this item. Open it in the browser to view current access.",
+        ),
+        Some(ShareRestrictionCode::Unknown) | None => {
+            match fallback.filter(|text| !text.is_empty()) {
+                Some(raw) => gettext(raw),
+                None => gettext(
+                    "Sharing links cannot be created here. Open this item in the browser to manage sharing.",
+                ),
+            }
+        }
+    }
+}
+
+fn localized_refusal_text(code: Option<Refusal>, creating: bool) -> String {
+    match code {
+        Some(Refusal::InvalidRequest) => gettext("The sharing request is not valid."),
+        Some(Refusal::NoAccounts) => gettext("This Cirrove service manages no accounts."),
+        Some(Refusal::RecoveryOnly) => gettext("This drive is mounted for recovery only."),
+        Some(Refusal::MountChanged) => {
+            gettext("The drive or selection changed. Select the item again.")
+        }
+        Some(Refusal::PendingUpload) => {
+            gettext("This item has not been uploaded to the cloud yet. Try again after the upload.")
+        }
+        Some(Refusal::UnsupportedProvider) => {
+            gettext("This provider does not support cloud sharing links in Cirrove.")
+        }
+        Some(Refusal::NotFound) => gettext("The item was not found in the cloud."),
+        Some(Refusal::SignInRequired) => {
+            gettext("Sign in to this account again to manage sharing.")
+        }
+        Some(Refusal::PermissionDenied) => {
+            gettext("This account does not have permission to change sharing for this item.")
+        }
+        Some(Refusal::PolicyRestricted) => {
+            gettext("Sharing link creation is restricted by provider or server policy.")
+        }
+        Some(Refusal::WriteAccessRequired) => {
+            gettext("Turn on Allow changes on this connection before creating a sharing link.")
+        }
+        Some(Refusal::ItemChanged) => gettext(
+            "This item changed since sharing options were loaded. Reopen sharing and try again.",
+        ),
+        Some(Refusal::UntrustedUrl) => {
+            gettext("The provider returned an address that could not be verified.")
+        }
+        Some(Refusal::Uncertain) => gettext(
+            "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again.",
+        ),
+        Some(Refusal::Unavailable) => {
+            gettext("Sharing could not be checked with the provider. Try again.")
+        }
+        Some(Refusal::Unknown) | None => {
+            if creating {
+                gettext("Cirrove could not create the sharing link.")
+            } else {
+                gettext("Cirrove could not check sharing options.")
+            }
+        }
+    }
+}
+
+fn localized_client_error(err: &anyhow::Error, creating: bool) -> String {
+    if let Some(client_err) = err.downcast_ref::<ShareClientError>() {
+        return match client_err {
+            ShareClientError::RequestTooLong => {
+                gettext("The selected path is too long for a Cirrove sharing request.")
+            }
+            ShareClientError::CapabilityUnavailable => {
+                gettext("This Cirrove service cannot manage cloud sharing. Update Cirrove first.")
+            }
+            ShareClientError::ServiceUnreachable => gettext("Cirrove service is not reachable"),
+            ShareClientError::Refused { code, .. } => localized_refusal_text(*code, creating),
+        };
+    }
+    let msg = err.to_string();
+    if msg.contains("not reachable") {
+        gettext("Cirrove service is not reachable")
+    } else if creating {
+        gettext("Cirrove could not create the sharing link.")
+    } else {
+        gettext("Cirrove could not check sharing options.")
     }
 }
 
@@ -484,7 +593,8 @@ impl ShareWindow {
             match outcome {
                 Ok(Ok(loaded)) => ui.render_loaded(loaded),
                 Ok(Err(err)) => {
-                    ui.error_label.set_text(&err.to_string());
+                    ui.error_label
+                        .set_text(&localized_client_error(&err, false));
                     ui.error_group.set_visible(true);
                 }
                 Err(_) => {
@@ -567,13 +677,10 @@ impl ShareWindow {
             *self.loaded.borrow_mut() = Some(loaded);
             self.update_summary();
         } else {
-            let text = loaded
-                .reply
-                .restriction
-                .clone()
-                .unwrap_or_else(|| {
-                    gettext("Sharing links cannot be created here. Open this item in the browser to manage sharing.")
-                });
+            let text = localized_restriction_text(
+                loaded.reply.restriction_code,
+                loaded.reply.restriction.as_deref(),
+            );
             self.restriction_label.set_text(&text);
             self.restriction_group.set_visible(true);
             self.native_group.set_visible(false);
@@ -661,8 +768,22 @@ impl ShareWindow {
                 native.max_expiration_days,
                 SystemTime::now(),
             ) {
-                let refusal: sharing::Refusal = err.into();
-                self.validation_label.set_text(&refusal.to_string());
+                let message = match err {
+                    ShareError::PolicyRestricted if expires_on.is_none() => {
+                        gettext("An expiration date is required by server policy.")
+                    }
+                    ShareError::PolicyRestricted => match native.max_expiration_days {
+                        Some(max_days) => fill(
+                            &gettext("Choose an expiration date within {} days."),
+                            &[&max_days.to_string()],
+                        ),
+                        None => gettext(
+                            "Sharing link creation is restricted by provider or server policy.",
+                        ),
+                    },
+                    _ => gettext("Enter a valid future UTC expiration date as YYYY-MM-DD."),
+                };
+                self.validation_label.set_text(&message);
                 self.validation_label.set_visible(true);
                 return;
             }
@@ -707,7 +828,8 @@ impl ShareWindow {
                 }
                 Ok(Err(err)) => {
                     ui.clear_created_link();
-                    ui.validation_label.set_text(&err.to_string());
+                    ui.validation_label
+                        .set_text(&localized_client_error(&err, true));
                     ui.validation_label.set_visible(true);
                 }
                 Err(_) => {

@@ -368,3 +368,164 @@ async fn google_sharing_enforces_drive_id_collection_and_marks_post_failures_unc
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn single_post_401_does_not_retry_internally_and_shared_drive_enforces_exact_drive_id() {
+    let cancel = CancellationToken::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = Url::parse(&format!(
+        "http://{}/drive/v3/",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let posts_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    struct CountingTokens {
+        invalidations: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl cirrove_core::TokenSource for CountingTokens {
+        async fn access_token(&self) -> Result<secrecy::SecretString, ProviderError> {
+            Ok(secrecy::SecretString::from("token-1"))
+        }
+        async fn invalidate(&self, _failed: &secrecy::SecretString) {
+            self.invalidations
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let mut shared_drive = GoogleDrive::build(
+        "account".into(),
+        "team-drive-1".into(),
+        Arc::new(CountingTokens {
+            invalidations: invalidations.clone(),
+        }),
+        endpoint,
+    )
+    .unwrap();
+    shared_drive.shared_drive = true;
+    let sd_scope = Scope {
+        account: "account".into(),
+        provider: PROVIDER_ID.into(),
+        collection: "team-drive-1".into(),
+    };
+
+    let valid_sd_file = json!({
+        "id": "sd-doc-1",
+        "name": "TeamDoc",
+        "mimeType": "application/pdf",
+        "driveId": "team-drive-1",
+        "trashed": false,
+        "version": "5",
+        "webViewLink": "https://drive.google.com/file/d/sd-doc-1/view",
+        "capabilities": {"canShare": true}
+    });
+    let wrong_sd_file = json!({
+        "id": "sd-doc-2",
+        "name": "OtherTeamDoc",
+        "mimeType": "application/pdf",
+        "driveId": "team-drive-OTHER",
+        "trashed": false,
+        "version": "5",
+        "webViewLink": "https://drive.google.com/file/d/sd-doc-2/view",
+        "capabilities": {"canShare": true}
+    });
+    let missing_sd_file = json!({
+        "id": "sd-doc-3",
+        "name": "MyDriveLeak",
+        "mimeType": "application/pdf",
+        "trashed": false,
+        "version": "5",
+        "webViewLink": "https://drive.google.com/file/d/sd-doc-3/view",
+        "capabilities": {"canShare": true}
+    });
+
+    let posts_server = posts_seen.clone();
+    let server = tokio::spawn(async move {
+        for (expected_method, status, reply_body) in [
+            ("GET", 200u16, valid_sd_file.clone()),
+            ("GET", 200, wrong_sd_file),
+            ("GET", 200, missing_sd_file),
+            ("GET", 200, valid_sd_file),
+            ("POST", 401, json!({"error": {"message": "unauthorized"}})),
+        ] {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let (headers, _) = read_http(&mut stream).await;
+            let line = headers.lines().next().unwrap();
+            if line.starts_with("POST ") {
+                posts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            assert!(
+                line.starts_with(expected_method),
+                "unexpected {line}, expected {expected_method}"
+            );
+            let payload = reply_body.to_string();
+            let wire = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(wire.as_bytes()).await.unwrap();
+        }
+    });
+
+    let ok_sd = shared_drive
+        .item_sharing(&sd_scope, "sd-doc-1", "", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        ok_sd.native.as_ref().unwrap().confirmation.collection,
+        "team-drive-1"
+    );
+
+    for bad_id in ["sd-doc-2", "sd-doc-3"] {
+        let rejected = shared_drive
+            .item_sharing(&sd_scope, bad_id, "", &cancel)
+            .await;
+        assert!(
+            matches!(
+                rejected,
+                Err(ShareError::Provider(ProviderError::Permission))
+            ),
+            "Shared Drive scope must reject mismatched/missing driveId for {bad_id}, got {rejected:?}"
+        );
+    }
+
+    let prepared = shared_drive
+        .prepare_share_link(
+            &sd_scope,
+            "",
+            &ShareLinkParams {
+                confirmation: ShareConfirmation {
+                    collection: "team-drive-1".into(),
+                    item_id: "sd-doc-1".into(),
+                    revision: Some("5".into()),
+                    kind: ShareTargetKind::File,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let auth_err = prepared.dispatch(&cancel).await;
+    assert!(
+        matches!(
+            auth_err,
+            Err(ShareError::Provider(ProviderError::Authentication))
+        ),
+        "expected Authentication on 401, got {auth_err:?}"
+    );
+    assert_eq!(
+        posts_seen.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "Google PreparedShareLink::dispatch must never send an unfenced second POST on 401"
+    );
+    assert_eq!(invalidations.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server.await.unwrap();
+}

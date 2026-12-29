@@ -2,6 +2,27 @@
 use super::*;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
+pub(super) struct EditLeaseGuard {
+    active_edits: Arc<Mutex<HashMap<EditKey, usize>>>,
+    keys: Vec<EditKey>,
+}
+
+impl Drop for EditLeaseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.active_edits.lock() {
+            for k in &self.keys {
+                if let Some(count) = map.get_mut(k) {
+                    if *count <= 1 {
+                        map.remove(k);
+                    } else {
+                        *count -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FileLease {
     _inner: Arc<Lease>,
@@ -9,15 +30,33 @@ pub(crate) struct FileLease {
 
 struct Lease {
     guard: Option<OwnedRwLockReadGuard<()>>,
+    _edit: Option<EditLeaseGuard>,
     wake: Arc<tokio::sync::Notify>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         self.guard.take();
+        self._edit.take();
         self.wake.notify_waiters();
     }
 }
 impl Writeback {
+    pub(super) fn register_active_edit_keys(
+        &self,
+        mut keys: Vec<EditKey>,
+    ) -> Result<EditLeaseGuard> {
+        keys.sort();
+        keys.dedup();
+        let mut map = self.active_edits.lock().map_err(|_| Errno::EIO)?;
+        for k in &keys {
+            *map.entry(k.clone()).or_insert(0) += 1;
+        }
+        Ok(EditLeaseGuard {
+            active_edits: self.active_edits.clone(),
+            keys,
+        })
+    }
+
     pub(super) fn activity_gate(&self, identity: EditKey) -> Result<Arc<RwLock<()>>> {
         let mut gates = self.activity.lock().map_err(|_| Errno::EIO)?;
         gates.retain(|_, gate| gate.strong_count() > 0);
@@ -34,6 +73,15 @@ impl Writeback {
         item: &str,
         cancel: &CancellationToken,
     ) -> Result<FileLease> {
+        self.lease_with_edit(scope, item, cancel, None).await
+    }
+    pub(super) async fn lease_with_edit(
+        &self,
+        scope: &Scope,
+        item: &str,
+        cancel: &CancellationToken,
+        edit: Option<EditLeaseGuard>,
+    ) -> Result<FileLease> {
         // Callers hold a projected local identity. A provider acknowledgement
         // cannot change this gate or move an existing handle to another object.
         let gate = self.activity_gate(key(scope, item))?;
@@ -44,6 +92,7 @@ impl Writeback {
         Ok(FileLease {
             _inner: Arc::new(Lease {
                 guard: Some(guard),
+                _edit: edit,
                 wake: self.wake.clone(),
             }),
         })

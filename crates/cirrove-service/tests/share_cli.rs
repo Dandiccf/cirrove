@@ -143,7 +143,12 @@ impl ShareDesk {
                         }}),
                         "capabilities" => json!({"capabilities":{}}),
                         "item-sharing" => self.sharing_reply.clone(),
-                        "create-share-link" => self.create_reply.clone(),
+                        "create-share-link" => {
+                            if self.create_reply.get("__drop_without_reply") == Some(&json!(true)) {
+                                continue;
+                            }
+                            self.create_reply.clone()
+                        }
                         _ => panic!("unexpected verb {verb}"),
                     };
                     stream.write_all(reply.to_string().as_bytes()).await.unwrap();
@@ -224,7 +229,12 @@ sys.exit(proc.returncode)
                             "create-share-link": 1
                         }}),
                         "item-sharing" => self.sharing_reply.clone(),
-                        "create-share-link" => self.create_reply.clone(),
+                        "create-share-link" => {
+                            if self.create_reply.get("__drop_without_reply") == Some(&json!(true)) {
+                                continue;
+                            }
+                            self.create_reply.clone()
+                        }
                         _ => panic!("unexpected verb {verb}"),
                     };
                     stream.write_all(reply.to_string().as_bytes()).await.unwrap();
@@ -366,7 +376,7 @@ async fn create_link_requires_tty_confirmation_or_yes_and_revalidates_url() {
     assert_eq!(create_body["confirmation"]["item_id"], "item-1");
     assert_eq!(create_body["confirmation"]["revision"], "\"etag-1\"");
 
-    // --yes works non-interactively, and untrusted returned URL is rejected client-side.
+    // --yes works non-interactively, and untrusted returned URL or dropped socket reply surfaces uncertainty.
     desk.create_reply = json!({"url": "https://attacker.example.test/steal"});
     let untrusted = desk
         .run(
@@ -377,4 +387,28 @@ async fn create_link_requires_tty_confirmation_or_yes_and_revalidates_url() {
     assert!(!untrusted.output.status.success());
     assert_eq!(untrusted.stdout(), "");
     assert!(!untrusted.stderr().contains("steal"));
+    assert!(
+        untrusted
+            .stderr()
+            .contains("could not confirm whether the sharing link was created"),
+        "{}",
+        untrusted.stderr()
+    );
+
+    desk.create_reply = json!({"__drop_without_reply": true});
+    let dropped = desk
+        .run(
+            &desk.path("drive"),
+            &["team/Report 1.docx", "--create-link", "--yes"],
+        )
+        .await;
+    assert!(!dropped.output.status.success());
+    assert_eq!(dropped.stdout(), "");
+    assert!(
+        dropped
+            .stderr()
+            .contains("could not confirm whether the sharing link was created"),
+        "{}",
+        dropped.stderr()
+    );
 }

@@ -71,6 +71,7 @@ struct SharingInquiry {
   QString server;
   std::optional<NativeSharingOptions> native{};
   QString restriction;
+  QString restrictionCode;
 };
 
 std::optional<SharingInquiry> parseSharingReply(const QJsonObject &reply,
@@ -97,7 +98,12 @@ std::optional<QJsonObject> requestSync(const QString &verb,
                                        int timeoutMs = 500);
 
 using ReplyHandler = std::function<void(std::optional<QJsonObject>)>;
+using MutationReplyHandler =
+    std::function<void(std::optional<QJsonObject>, bool sent)>;
 void requestAsync(QObject *owner, const QString &verb, const QJsonObject &body,
                   ReplyHandler handler, int timeoutMs = 3000);
+void requestMutationAsync(QObject *owner, const QString &verb,
+                          const QJsonObject &body, MutationReplyHandler handler,
+                          int timeoutMs = 3000);
 
 } // namespace CirroveDolphin

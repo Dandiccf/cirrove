@@ -155,6 +155,110 @@ private:
            trimmed + QLatin1Char('.');
   }
 
+  static QString localizedSharingRestriction(const QString &code,
+                                             const QString &fallback) {
+    if (code == QLatin1String("mount_root")) {
+      return i18n("Sharing links apply to a specific file or folder. Open this "
+                  "drive in the browser to view or manage drive-level access.");
+    }
+    if (code == QLatin1String("read_only_mount")) {
+      return i18n("Allow changes is off for this connection. Turn on Allow "
+                  "changes in Cirrove to create sharing links here, or open "
+                  "this item in the browser.");
+    }
+    if (code == QLatin1String("nextcloud_mutable_path")) {
+      return i18n("Nextcloud's sharing API addresses items by path rather than "
+                  "immutable file ID, so Cirrove does not create Nextcloud "
+                  "sharing links directly. Open this item in Nextcloud in your "
+                  "browser to manage sharing safely.");
+    }
+    if (code == QLatin1String("dropbox_oauth_scope")) {
+      return i18n("Creating Dropbox shared links requires the Dropbox "
+                  "sharing.write permission, which Cirrove does not request by "
+                  "default so existing read and file-write grants need no "
+                  "extra scope. Open this item in Dropbox in your browser to "
+                  "create or manage shared links.");
+    }
+    if (code == QLatin1String("onenote_package")) {
+      return i18n("OneNote notebooks and cloud packages cannot be shared with "
+                  "a link here. Open this item in the browser to manage "
+                  "notebook sharing.");
+    }
+    if (code == QLatin1String("shortcut_target")) {
+      return i18n("Shortcuts cannot be shared directly. Open this item in the "
+                  "browser to manage sharing on its target.");
+    }
+    if (code == QLatin1String("permission_denied")) {
+      return i18n("This account does not have permission to change sharing for "
+                  "this item. Open it in the browser to view current access.");
+    }
+    if (!fallback.isEmpty()) {
+      return fallback;
+    }
+    return i18n("Sharing links cannot be created here. Open this item in the "
+                "browser to manage sharing.");
+  }
+
+  static QString localizedSharingRefusal(const QString &code,
+                                         bool creating = true) {
+    if (code == QLatin1String("invalid_request")) {
+      return i18n("The sharing request is not valid.");
+    }
+    if (code == QLatin1String("no_accounts")) {
+      return i18n("This Cirrove service manages no accounts.");
+    }
+    if (code == QLatin1String("recovery_only")) {
+      return i18n("This drive is mounted for recovery only.");
+    }
+    if (code == QLatin1String("mount_changed")) {
+      return i18n("The drive or selection changed. Select the item again.");
+    }
+    if (code == QLatin1String("pending_upload")) {
+      return i18n("This item has not been uploaded to the cloud yet. Try again "
+                  "after the upload.");
+    }
+    if (code == QLatin1String("unsupported_provider")) {
+      return i18n("This provider does not support cloud sharing links in "
+                  "Cirrove.");
+    }
+    if (code == QLatin1String("not_found")) {
+      return i18n("The item was not found in the cloud.");
+    }
+    if (code == QLatin1String("sign_in_required")) {
+      return i18n("Sign in to this account again to manage sharing.");
+    }
+    if (code == QLatin1String("permission_denied")) {
+      return i18n("This account does not have permission to change sharing for "
+                  "this item.");
+    }
+    if (code == QLatin1String("policy_restricted")) {
+      return i18n("Sharing link creation is restricted by provider or server "
+                  "policy.");
+    }
+    if (code == QLatin1String("write_access_required")) {
+      return i18n("Turn on Allow changes on this connection before creating a "
+                  "sharing link.");
+    }
+    if (code == QLatin1String("item_changed")) {
+      return i18n("This item changed since sharing options were loaded. Reopen "
+                  "sharing and try again.");
+    }
+    if (code == QLatin1String("untrusted_url")) {
+      return i18n("The provider returned an address that could not be "
+                  "verified.");
+    }
+    if (code == QLatin1String("uncertain")) {
+      return i18n("Cirrove could not confirm whether the sharing link was "
+                  "created; check the item's sharing settings in the browser "
+                  "before trying again.");
+    }
+    if (code == QLatin1String("unavailable")) {
+      return i18n("Sharing could not be checked with the provider. Try again.");
+    }
+    return creating ? i18n("Cirrove could not create the sharing link.")
+                    : i18n("Cirrove could not open sharing for this item.");
+  }
+
   void presentSharingDialog(const QJsonObject &identity,
                             const QString &relative,
                             const SharingInquiry &inquiry,
@@ -197,11 +301,8 @@ private:
     layout->addWidget(openBrowserBtn);
 
     if (!inquiry.native.has_value()) {
-      const auto text =
-          inquiry.restriction.isEmpty()
-              ? i18n("Sharing links cannot be created here. Open this item in "
-                     "the browser to manage sharing.")
-              : inquiry.restriction;
+      const auto text = localizedSharingRestriction(inquiry.restrictionCode,
+                                                    inquiry.restriction);
       auto *restrictionLabel = new QLabel(text, dialog);
       restrictionLabel->setWordWrap(true);
       layout->addWidget(restrictionLabel);
@@ -388,12 +489,12 @@ private:
             setControlsEnabled(false);
 
             QPointer<QDialog> liveDialog(dialog);
-            requestAsync(
+            requestMutationAsync(
                 dialog, QStringLiteral("create-share-link"), body,
                 [liveDialog, provider, pinnedServer, submittedSummary,
                  statusLabel, createdWidget, createdEdit, createdSummaryLabel,
-                 clearCreated,
-                 setControlsEnabled](std::optional<QJsonObject> response) {
+                 clearCreated, setControlsEnabled](
+                    std::optional<QJsonObject> response, bool sent) {
                   if (!liveDialog) {
                     return;
                   }
@@ -401,18 +502,18 @@ private:
                   if (!response) {
                     clearCreated();
                     statusLabel->setText(
-                        i18n("Cirrove service is not reachable"));
+                        sent ? localizedSharingRefusal(
+                                   QStringLiteral("uncertain"))
+                             : i18n("Cirrove service is not reachable"));
                     statusLabel->setVisible(true);
                     return;
                   }
-                  if (response->contains(QStringLiteral("refusal"))) {
+                  if (response->contains(QStringLiteral("refusal")) ||
+                      response->contains(QStringLiteral("code"))) {
                     clearCreated();
-                    const auto refusal =
-                        response->value(QStringLiteral("refusal")).toString();
-                    statusLabel->setText(
-                        refusal.isEmpty()
-                            ? i18n("Cirrove could not create the sharing link.")
-                            : refusal);
+                    statusLabel->setText(localizedSharingRefusal(
+                        response->value(QStringLiteral("code")).toString(),
+                        true));
                     statusLabel->setVisible(true);
                     return;
                   }
@@ -421,7 +522,7 @@ private:
                   if (!verified) {
                     clearCreated();
                     statusLabel->setText(
-                        i18n("Cirrove could not create the sharing link."));
+                        localizedSharingRefusal(QStringLiteral("uncertain")));
                     statusLabel->setVisible(true);
                     return;
                   }
@@ -465,11 +566,11 @@ private:
                       Q_EMIT error(i18n("Cirrove service is not reachable"));
                       return;
                     }
-                    if (response->value(QStringLiteral("code")).toString() ==
-                        QLatin1String("pending_upload")) {
-                      Q_EMIT error(
-                          i18n("This item has not been uploaded to the cloud "
-                               "yet. Try again after the upload."));
+                    if (response->contains(QStringLiteral("refusal")) ||
+                        response->contains(QStringLiteral("code"))) {
+                      Q_EMIT error(localizedSharingRefusal(
+                          response->value(QStringLiteral("code")).toString(),
+                          false));
                       return;
                     }
                     const auto parsed = parseSharingReply(

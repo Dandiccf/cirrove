@@ -391,6 +391,64 @@ def valid_share_expiration(date_text, required=False, max_days=None, today=None)
     return True, trimmed, None
 
 
+def localized_sharing_restriction(restriction_code, fallback=None):
+    """Map a machine-readable daemon restriction code through gettext."""
+    if restriction_code == "mount_root":
+        return _("Sharing links apply to a specific file or folder. Open this drive in the browser to view or manage drive-level access.")
+    if restriction_code == "read_only_mount":
+        return _("Allow changes is off for this connection. Turn on Allow changes in Cirrove to create sharing links here, or open this item in the browser.")
+    if restriction_code == "nextcloud_mutable_path":
+        return _("Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.")
+    if restriction_code == "dropbox_oauth_scope":
+        return _("Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.")
+    if restriction_code == "onenote_package":
+        return _("OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.")
+    if restriction_code == "shortcut_target":
+        return _("Shortcuts cannot be shared directly. Open this item in the browser to manage sharing on its target.")
+    if restriction_code == "permission_denied":
+        return _("This account does not have permission to change sharing for this item. Open it in the browser to view current access.")
+    if isinstance(fallback, str) and fallback:
+        return _(fallback)
+    return _("Sharing links cannot be created here. Open this item in the browser to manage sharing.")
+
+
+def localized_sharing_refusal(code, *, creating=True):
+    """Map a machine-readable daemon refusal code through gettext."""
+    if code == "invalid_request":
+        return _("The sharing request is not valid.")
+    if code == "no_accounts":
+        return _("This Cirrove service manages no accounts.")
+    if code == "recovery_only":
+        return _("This drive is mounted for recovery only.")
+    if code == "mount_changed":
+        return _("The drive or selection changed. Select the item again.")
+    if code == "pending_upload":
+        return _("This item has not been uploaded to the cloud yet. Try again after the upload.")
+    if code == "unsupported_provider":
+        return _("This provider does not support cloud sharing links in Cirrove.")
+    if code == "not_found":
+        return _("The item was not found in the cloud.")
+    if code == "sign_in_required":
+        return _("Sign in to this account again to manage sharing.")
+    if code == "permission_denied":
+        return _("This account does not have permission to change sharing for this item.")
+    if code == "policy_restricted":
+        return _("Sharing link creation is restricted by provider or server policy.")
+    if code == "write_access_required":
+        return _("Turn on Allow changes on this connection before creating a sharing link.")
+    if code == "item_changed":
+        return _("This item changed since sharing options were loaded. Reopen sharing and try again.")
+    if code == "untrusted_url":
+        return _("The provider returned an address that could not be verified.")
+    if code == "uncertain":
+        return _("Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again.")
+    if code == "unavailable":
+        return _("Sharing could not be checked with the provider. Try again.")
+    if creating:
+        return _("Cirrove could not create the sharing link.")
+    return _("Cirrove could not open sharing for this item.")
+
+
 def parse_sharing_reply(reply, provider):
     """Validate an item-sharing daemon reply before building any sharing UI."""
     if not isinstance(reply, dict) or reply.get("refusal") is not None:
@@ -404,6 +462,9 @@ def parse_sharing_reply(reply, provider):
         return None
     restriction = reply.get("restriction")
     if restriction is not None and not isinstance(restriction, str):
+        return None
+    restriction_code = reply.get("restriction_code")
+    if restriction_code is not None and not isinstance(restriction_code, str):
         return None
     native_raw = reply.get("native")
     native = None
@@ -448,12 +509,18 @@ def parse_sharing_reply(reply, provider):
             "expiration_required": exp_required,
             "max_expiration_days": max_days,
         }
+    resolved_restriction = (
+        ""
+        if native is not None
+        else localized_sharing_restriction(restriction_code, restriction)
+    )
     return {
         "item_name": item_name or "",
         "url": url,
         "server": server,
         "native": native,
-        "restriction": restriction or "",
+        "restriction": resolved_restriction,
+        "restriction_code": restriction_code,
     }
 
 
@@ -493,20 +560,17 @@ def sharing_request_fits(verb, body=None):
 
 def verify_created_share_reply(reply, provider, pinned_server):
     """Validate a create-share-link reply against the server pinned by item-sharing."""
-    if not isinstance(reply, dict) or reply.get("refusal") is not None:
-        if isinstance(reply, dict):
-            if reply.get("code") == "uncertain":
-                return None, _(
-                    "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again."
-                )
-            if isinstance(reply.get("refusal"), str) and reply["refusal"]:
-                return None, reply["refusal"]
-        return None, _("Cirrove could not create the sharing link.")
+    if reply is None:
+        return None, _("Cirrove service is not reachable")
+    if not isinstance(reply, dict):
+        return None, localized_sharing_refusal("uncertain")
+    if reply.get("refusal") is not None or reply.get("code") is not None:
+        return None, localized_sharing_refusal(reply.get("code"), creating=True)
     if reply.get("server") != pinned_server:
-        return None, _("Cirrove could not create the sharing link.")
+        return None, localized_sharing_refusal("uncertain")
     link = reply.get("url")
     if not trusted_sharing_url(link, provider, pinned_server):
-        return None, _("Cirrove could not create the sharing link.")
+        return None, localized_sharing_refusal("uncertain")
     return link, None
 
 
@@ -1107,11 +1171,12 @@ if Nautilus is not None:
     class _Request:
         """One line to the daemon and its reply, released when it is delivered."""
 
-        def __init__(self, payload, on_reply, timeout=TIMEOUT):
+        def __init__(self, payload, on_reply, timeout=TIMEOUT, *, uncertain_on_drop=False):
             self._payload = payload
             self._timeout = int(timeout)
             self._on_reply = on_reply
             self._received = bytearray()
+            self._uncertain_on_drop = uncertain_on_drop
 
         def start(self, path):
             client = Gio.SocketClient.new()
@@ -1129,13 +1194,20 @@ if Nautilus is not None:
             except Exception:  # noqa: BLE001 - a callback must not take Files down
                 traceback.print_exc(file=sys.stderr)
 
+        def _dropped_reply(self):
+            return {"code": "uncertain"} if self._uncertain_on_drop else None
+
         def _connected(self, client, result):
             try:
                 connection = client.connect_finish(result)
+            except GLib.Error:
+                self._finish(None)
+                return
+            try:
                 # A short line into a local socket: the kernel takes it whole.
                 connection.get_output_stream().write_all(self._payload, None)
             except GLib.Error:
-                self._finish(None)
+                self._finish(self._dropped_reply())
                 return
             connection.get_input_stream().read_bytes_async(
                 65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
@@ -1145,7 +1217,7 @@ if Nautilus is not None:
             try:
                 data = stream.read_bytes_finish(result).get_data()
             except GLib.Error:
-                self._finish(None)
+                self._finish(self._dropped_reply())
                 return
             if data:
                 self._received.extend(data)
@@ -1157,16 +1229,36 @@ if Nautilus is not None:
                 connection.close(None)
             except GLib.Error:
                 pass
+            if not self._received:
+                self._finish(self._dropped_reply())
+                return
             try:
                 reply = json.loads(bytes(self._received))
             except ValueError:
-                reply = None
+                reply = self._dropped_reply()
+            else:
+                if self._uncertain_on_drop and not isinstance(reply, dict):
+                    reply = self._dropped_reply()
             self._finish(reply)
 
-    def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
+    def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT, *, uncertain_on_drop=False):
         """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
         for a daemon that did not answer, always from the main thread."""
-        _Request(encode_request_line(verb, body), on_reply, timeout).start(path)
+        _Request(
+            encode_request_line(verb, body),
+            on_reply,
+            timeout,
+            uncertain_on_drop=uncertain_on_drop,
+        ).start(path)
+
+    def request_mutation_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
+        """Send a state-changing request; post-connect drops report ``uncertain``."""
+        _Request(
+            encode_request_line(verb, body),
+            on_reply,
+            timeout,
+            uncertain_on_drop=True,
+        ).start(path)
 
     def dialog_parent():
         app = Gio.Application.get_default()
@@ -1454,7 +1546,13 @@ if Nautilus is not None:
                     created_entry.set_text(link)
                     created_box.set_visible(True)
 
-                request_async("create-share-link", req, on_created, timeout=BROWSER_TIMEOUT)
+                request_async(
+                    "create-share-link",
+                    req,
+                    on_created,
+                    timeout=BROWSER_TIMEOUT,
+                    uncertain_on_drop=True,
+                )
 
             create_btn.connect("clicked", on_create)
             content.append(create_btn)
@@ -1481,10 +1579,10 @@ if Nautilus is not None:
         body = dict(selection=dict(mount, label=label), path=relative)
 
         def failed(code=None):
-            if code == "pending_upload":
-                message = _("This item has not been uploaded to the cloud yet. Try again after the upload.")
-            elif code == "too_long":
+            if code == "too_long":
                 message = _("The selected path is too long for a Cirrove sharing request.")
+            elif code is not None:
+                message = localized_sharing_refusal(code, creating=False)
             else:
                 message = _("Cirrove could not open sharing for this item.")
             alert_dialog(message).show(dialog_parent())

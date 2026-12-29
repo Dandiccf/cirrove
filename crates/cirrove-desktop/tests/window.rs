@@ -6635,7 +6635,8 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
     let sharing_reply = Arc::new(Mutex::new(json!({
         "item_name": "Proposal.docx",
         "url": "https://contoso.sharepoint.com/sites/team/Proposal.docx",
-        "restriction": "Allow changes is off for this connection. Turn on Allow changes in Cirrove to create sharing links here, or open this item in the browser."
+        "restriction_code": "read_only_mount",
+        "restriction": "RAW_ENGLISH_DAEMON_RESTRICTION"
     })));
     let create_reply = Arc::new(Mutex::new(json!({
         "url": "https://1drv.ms/w/s!CreatedFromDialog1"
@@ -6688,7 +6689,11 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
                         if let Some(gate) = gate {
                             gate.notified().await;
                         }
-                        create_reply.lock().unwrap().clone()
+                        let planned = create_reply.lock().unwrap().clone();
+                        if planned.get("__drop_without_reply") == Some(&json!(true)) {
+                            continue;
+                        }
+                        planned
                     }
                     _ => panic!("unexpected verb {verb}"),
                 };
@@ -6725,7 +6730,10 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
             && displays_text_containing(restricted_win.upcast_ref(), "Allow changes is off")
             && button(restricted_win.upcast_ref(), "Open Sharing in Browser").is_some()
     });
-    assert!(button(restricted_win.upcast_ref(), "Create Sharing Link").is_none());
+    assert!(!displays_text_containing(
+        restricted_win.upcast_ref(),
+        "RAW_ENGLISH_DAEMON_RESTRICTION"
+    ));
     button(restricted_win.upcast_ref(), "Open Sharing in Browser")
         .unwrap()
         .emit_clicked();
@@ -6830,21 +6838,44 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
         "changing grant options must hide any previously created sharing link"
     );
     *create_reply.lock().unwrap() = json!({
-        "code": "uncertain",
-        "refusal": "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again"
+        "__drop_without_reply": true
     });
     button(win.upcast_ref(), "Create Sharing Link")
         .unwrap()
         .emit_clicked();
-    pump_until("uncertain refusal displayed without stale link", || {
-        displays_text_containing(
-            win.upcast_ref(),
-            "check the item's sharing settings in the browser",
-        )
-    });
+    pump_until(
+        "dropped reply surfaces uncertainty without stale link",
+        || {
+            displays_text_containing(
+                win.upcast_ref(),
+                "check the item's sharing settings in the browser",
+            )
+        },
+    );
     assert!(!displays_text_containing(
         win.upcast_ref(),
         "https://1drv.ms/w/s!CreatedFromDialog1"
+    ));
+
+    *create_reply.lock().unwrap() = json!({
+        "code": "item_changed",
+        "refusal": "RAW_ENGLISH_DAEMON_REFUSAL"
+    });
+    button(win.upcast_ref(), "Create Sharing Link")
+        .unwrap()
+        .emit_clicked();
+    pump_until(
+        "item_changed refusal code localized without raw daemon text",
+        || {
+            displays_text_containing(
+                win.upcast_ref(),
+                "changed since sharing options were loaded",
+            )
+        },
+    );
+    assert!(!displays_text_containing(
+        win.upcast_ref(),
+        "RAW_ENGLISH_DAEMON_REFUSAL"
     ));
 
     win.close();

@@ -9,8 +9,8 @@
 use crate::{SelectedMountRequest, accounts::Account, browser_url, engine::Engine};
 use cirrove_auth::{AccessMode, AppRegistration};
 pub use cirrove_core::sharing::{
-    NativeSharingOptions, ShareAccess, ShareAudience, ShareConfirmation, ShareTargetKind,
-    parse_expiration_days_ahead, parse_yyyy_mm_dd, utc_date_after_days,
+    NativeSharingOptions, ShareAccess, ShareAudience, ShareConfirmation, ShareRestrictionCode,
+    ShareTargetKind, parse_expiration_days_ahead, parse_yyyy_mm_dd, utc_date_after_days,
 };
 use cirrove_core::{
     Node, NodeKind, ProviderError, Scope,
@@ -64,6 +64,8 @@ pub struct ItemSharingReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restriction: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restriction_code: Option<ShareRestrictionCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<Refusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
@@ -77,6 +79,7 @@ impl std::fmt::Debug for ItemSharingReply {
             .field("server", &self.server)
             .field("native", &self.native)
             .field("restriction", &self.restriction)
+            .field("restriction_code", &self.restriction_code)
             .field("code", &self.code)
             .field("refusal", &self.refusal)
             .finish()
@@ -400,8 +403,23 @@ pub(crate) async fn check_local_revision(
     }
     match engine.provider.provider_id() {
         "googledrive" => {
-            if let Some(node_ver) = google_node_version(node)
-                && node_ver != expected
+            if node.id.starts_with("cirrove_export_")
+                || google_format_source(&node.id).is_some()
+                || node.package
+            {
+                if google_node_version(node) != Some(expected) {
+                    return false;
+                }
+            } else if node.id.starts_with("cirrove_native_link_") {
+                if node.content_version.as_deref() != Some("google-native-link:v1") {
+                    return false;
+                }
+            } else if let Some(node_ver) = google_node_version(node) {
+                if node_ver != expected {
+                    return false;
+                }
+            } else if let Some(local_etag) = node.etag.as_deref()
+                && local_etag != expected
             {
                 return false;
             }
@@ -421,7 +439,7 @@ pub(crate) async fn check_local_revision(
                 };
                 return google_node_version(&source_node) == Some(expected);
             }
-            google_node_version(node).is_none_or(|ver| ver == expected)
+            true
         }
         "onedrive" | "nextcloud" => match node.etag.as_deref() {
             Some(local_etag) => local_etag == expected,
@@ -476,6 +494,7 @@ pub(crate) async fn inquire_sharing(
             server,
             native: None,
             restriction: Some(ROOT_RESTRICTION.into()),
+            restriction_code: Some(ShareRestrictionCode::MountRoot),
             ..Default::default()
         });
     }
@@ -492,12 +511,16 @@ pub(crate) async fn inquire_sharing(
     let checked_url =
         validate_sharing_url(provider, server.as_deref(), &raw_url).ok_or(Refusal::UntrustedUrl)?;
 
-    let (native, restriction) = match inquiry.native {
+    let (native, restriction, restriction_code) = match inquiry.native {
         Some(options) if writable_connection && account.access == AccessMode::ReadWrite => {
-            (Some(options), None)
+            (Some(options), None, None)
         }
-        Some(_) => (None, Some(READ_ONLY_RESTRICTION.into())),
-        None => (None, inquiry.restriction),
+        Some(_) => (
+            None,
+            Some(READ_ONLY_RESTRICTION.into()),
+            Some(ShareRestrictionCode::ReadOnlyMount),
+        ),
+        None => (None, inquiry.restriction, inquiry.restriction_code),
     };
 
     Ok(ItemSharingReply {
@@ -510,6 +533,7 @@ pub(crate) async fn inquire_sharing(
         server,
         native,
         restriction,
+        restriction_code,
         ..Default::default()
     })
 }
@@ -555,9 +579,13 @@ pub(crate) async fn execute_prepared_share_link(
         Refusal::Uncertain,
         prepared.dispatch(&engine.cancel),
     )
-    .await?;
+    .await
+    .map_err(|refusal| match refusal {
+        Refusal::UntrustedUrl => Refusal::Uncertain,
+        other => other,
+    })?;
     let checked = validate_sharing_url(provider, server.as_deref(), &created.url)
-        .ok_or(Refusal::UntrustedUrl)?;
+        .ok_or(Refusal::Uncertain)?;
     Ok(CreateShareLinkReply {
         url: Some(checked.into()),
         server,
@@ -625,13 +653,27 @@ pub(crate) async fn handle_create_share_link(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ShareClientError {
+    #[error("the selected path is too long for a Cirrove sharing request")]
+    RequestTooLong,
+    #[error("this Cirrove service cannot manage cloud sharing, update it first")]
+    CapabilityUnavailable,
+    #[error("Cirrove service is not reachable")]
+    ServiceUnreachable,
+    #[error("{message}")]
+    Refused {
+        code: Option<Refusal>,
+        message: String,
+    },
+}
+
 pub fn ensure_control_request_fits<B: Serialize>(verb: &str, body: &B) -> anyhow::Result<()> {
     let encoded = serde_json::to_string(body)?;
     let wire_bytes = verb.len() + 1 + encoded.len() + 1;
-    anyhow::ensure!(
-        wire_bytes <= MAX_CONTROL_REQUEST_BYTES,
-        "the selected path is too long for a Cirrove sharing request"
-    );
+    if wire_bytes > MAX_CONTROL_REQUEST_BYTES {
+        return Err(anyhow::Error::new(ShareClientError::RequestTooLong));
+    }
     Ok(())
 }
 
@@ -653,10 +695,9 @@ pub async fn item_sharing(
 ) -> anyhow::Result<ItemSharingReply> {
     ensure_control_request_fits(ITEM_SHARING_CAPABILITY, request)?;
     let capabilities = crate::capabilities(socket).await?;
-    anyhow::ensure!(
-        capabilities.capabilities.get(ITEM_SHARING_CAPABILITY) == Some(&1),
-        "this Cirrove service cannot manage cloud sharing, update it first"
-    );
+    if capabilities.capabilities.get(ITEM_SHARING_CAPABILITY) != Some(&1) {
+        return Err(anyhow::Error::new(ShareClientError::CapabilityUnavailable));
+    }
     let reply: ItemSharingReply = crate::request_within(
         socket,
         ITEM_SHARING_CAPABILITY,
@@ -665,22 +706,32 @@ pub async fn item_sharing(
         CLIENT_DEADLINE,
     )
     .await?;
-    if let Some(refusal) = reply.refusal {
-        anyhow::bail!("{refusal}");
+    if reply.refusal.is_some() || reply.code.is_some() {
+        let code = reply.code;
+        let message = reply
+            .refusal
+            .unwrap_or_else(|| code.unwrap_or(Refusal::Unknown).to_string());
+        return Err(anyhow::Error::new(ShareClientError::Refused {
+            code,
+            message,
+        }));
     }
+    let untrusted = || {
+        anyhow::Error::new(ShareClientError::Refused {
+            code: Some(Refusal::UntrustedUrl),
+            message: Refusal::UntrustedUrl.to_string(),
+        })
+    };
     let pinned_server =
         normalize_pinned_server(&request.selection.provider, reply.server.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))?;
-    let raw_url = reply
-        .url
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))?;
+            .ok_or_else(untrusted)?;
+    let raw_url = reply.url.as_deref().ok_or_else(untrusted)?;
     let checked = validate_sharing_url(
         &request.selection.provider,
         pinned_server.as_deref(),
         raw_url,
     )
-    .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))?;
+    .ok_or_else(untrusted)?;
     Ok(ItemSharingReply {
         url: Some(checked.into()),
         server: pinned_server,
@@ -690,35 +741,88 @@ pub async fn item_sharing(
 
 /// Client helper: send `create-share-link` and re-validate the returned URL
 /// strictly against the `expected_server` pinned from `item-sharing`.
+///
+/// Pre-send failures (request > 8,192 bytes, invalid `expected_server`, missing
+/// capability, or socket `connect()` failure before any `create-share-link`
+/// bytes are written) report their non-uncertain errors. Any failure after
+/// connecting and beginning to transmit `create-share-link` — including socket
+/// drops, timeouts, malformed JSON, or unverifiable non-refusal replies —
+/// reports `Refusal::Uncertain` so the caller does not invite duplicate grants.
 pub async fn create_share_link(
     socket: &Path,
     request: &CreateShareLinkRequest,
     expected_server: Option<&str>,
 ) -> anyhow::Result<Url> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     ensure_control_request_fits(CREATE_SHARE_LINK_CAPABILITY, request)?;
     let pinned_expected = normalize_pinned_server(&request.selection.provider, expected_server)
-        .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))?;
+        .ok_or_else(|| {
+            anyhow::Error::new(ShareClientError::Refused {
+                code: Some(Refusal::UntrustedUrl),
+                message: Refusal::UntrustedUrl.to_string(),
+            })
+        })?;
     let capabilities = crate::capabilities(socket).await?;
-    anyhow::ensure!(
-        capabilities.capabilities.get(CREATE_SHARE_LINK_CAPABILITY) == Some(&1),
-        "this Cirrove service cannot create cloud sharing links, update it first"
-    );
-    let reply: CreateShareLinkReply = crate::request_within(
-        socket,
-        CREATE_SHARE_LINK_CAPABILITY,
-        Some(request),
-        "Cirrove create sharing link",
-        CLIENT_DEADLINE,
-    )
-    .await?;
-    if let Some(refusal) = reply.refusal {
-        anyhow::bail!("{refusal}");
+    if capabilities.capabilities.get(CREATE_SHARE_LINK_CAPABILITY) != Some(&1) {
+        return Err(anyhow::Error::new(ShareClientError::CapabilityUnavailable));
     }
+
+    let mut line = String::from(CREATE_SHARE_LINK_CAPABILITY);
+    line.push(' ');
+    line.push_str(&serde_json::to_string(request)?);
+    line.push('\n');
+
+    let deadline = tokio::time::Instant::now() + CLIENT_DEADLINE;
+    let mut stream =
+        match tokio::time::timeout_at(deadline, tokio::net::UnixStream::connect(socket)).await {
+            Ok(Ok(stream)) => stream,
+            _ => return Err(anyhow::Error::new(ShareClientError::ServiceUnreachable)),
+        };
+
+    let uncertain = || {
+        anyhow::Error::new(ShareClientError::Refused {
+            code: Some(Refusal::Uncertain),
+            message: Refusal::Uncertain.to_string(),
+        })
+    };
+
+    let raw_reply = tokio::time::timeout_at(deadline, async {
+        stream.write_all(line.as_bytes()).await.ok()?;
+        let mut buf = Vec::new();
+        stream
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut buf)
+            .await
+            .ok()?;
+        if buf.is_empty() || buf.len() > 1024 * 1024 {
+            return None;
+        }
+        serde_json::from_slice::<CreateShareLinkReply>(&buf).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(uncertain)?;
+
+    if raw_reply.refusal.is_some() || raw_reply.code.is_some() {
+        let code = raw_reply.code;
+        let message = raw_reply
+            .refusal
+            .unwrap_or_else(|| code.unwrap_or(Refusal::Unknown).to_string());
+        return Err(anyhow::Error::new(ShareClientError::Refused {
+            code,
+            message,
+        }));
+    }
+
     let reply_server =
-        normalize_pinned_server(&request.selection.provider, reply.server.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))?;
-    anyhow::ensure!(reply_server == pinned_expected, "{}", Refusal::UntrustedUrl);
-    reply
+        normalize_pinned_server(&request.selection.provider, raw_reply.server.as_deref())
+            .ok_or_else(uncertain)?;
+    if reply_server != pinned_expected {
+        return Err(uncertain());
+    }
+    raw_reply
         .url
         .and_then(|url| {
             validate_sharing_url(
@@ -727,7 +831,7 @@ pub async fn create_share_link(
                 &url,
             )
         })
-        .ok_or_else(|| anyhow::anyhow!("{}", Refusal::UntrustedUrl))
+        .ok_or_else(uncertain)
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {

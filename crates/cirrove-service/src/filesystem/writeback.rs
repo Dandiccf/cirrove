@@ -22,6 +22,7 @@ use crate::journal::{
     JournalError, NamespaceCollision, NamespaceObject, RetainedAncestors, UploadJournal,
     WorkingFile, project_retained_namespace,
 };
+use handoff::EditLeaseGuard;
 pub(super) use handoff::FileLease;
 use std::sync::Weak;
 pub(super) use unlinked::ReadSource;
@@ -38,6 +39,7 @@ pub(super) struct Writeback {
     hydrating: Mutex<HashMap<EditKey, Weak<tokio::sync::Mutex<()>>>>,
     sealing: sealing::Sealing,
     activity: Mutex<HashMap<EditKey, Weak<tokio::sync::RwLock<()>>>>,
+    active_edits: Arc<Mutex<HashMap<EditKey, usize>>>,
     native_retirement: Arc<tokio::sync::Semaphore>,
     maintenance_cursor: Mutex<Option<Uuid>>,
     preserving_cursor: Mutex<u64>,
@@ -349,6 +351,7 @@ impl Writeback {
             hydrating: Mutex::new(HashMap::new()),
             sealing: Default::default(),
             activity: Mutex::new(HashMap::new()),
+            active_edits: Arc::new(Mutex::new(HashMap::new())),
             native_retirement: Arc::new(tokio::sync::Semaphore::new(1)),
             maintenance_cursor: Mutex::new(None),
             preserving_cursor: Mutex::new(0),
@@ -450,6 +453,7 @@ impl Writeback {
         visible_item: String,
     ) -> Result<(bool, u64)> {
         let projection = self.projection.clone();
+        let active_edits = self.active_edits.clone();
         self.local(move |j| {
             let _ = Self::publish_locked(j, &projection);
             if j.pending_content_upload(&scope, &remote_item)?
@@ -464,30 +468,73 @@ impl Writeback {
                     .frontier;
                 return Ok((true, frontier));
             }
-            let mut p = projection.lock().map_err(|_| JournalError::Storage)?;
-            p.streams.retain(|_, users| {
-                users.retain(|u| u.strong_count() > 0);
-                !users.is_empty()
-            });
-            let mut candidate_keys = vec![key(&scope, &remote_item), key(&scope, &visible_item)];
-            if let Some(obj_id) = p.remote_bindings.get(&key(&scope, &remote_item)).copied()
-                && let Some(obj) = p.objects.get(&obj_id)
-            {
-                candidate_keys.push(key(&obj.scope, &obj.node.id));
-                if let Some(wf_id) = obj.working_file
-                    && p.files.get(&wf_id).is_some_and(|wf| wf.dirty)
-                {
-                    return Ok((true, p.frontier));
+            let (has_open_writable, candidate_keys, frontier) = {
+                let mut p = projection.lock().map_err(|_| JournalError::Storage)?;
+                p.streams.retain(|_, users| {
+                    users.retain(|u| u.strong_count() > 0);
+                    !users.is_empty()
+                });
+                let mut candidate_keys =
+                    vec![key(&scope, &remote_item), key(&scope, &visible_item)];
+                let mut object_ids = Vec::new();
+                for lookup in [&candidate_keys[0], &candidate_keys[1]] {
+                    if let Some(&id) = p.remote_bindings.get(lookup)
+                        && !object_ids.contains(&id)
+                    {
+                        object_ids.push(id);
+                    }
+                    if let Some(&id) = p.local_identities.get(lookup)
+                        && !object_ids.contains(&id)
+                    {
+                        object_ids.push(id);
+                    }
                 }
-            }
-            let has_open_writable = candidate_keys.iter().any(|k| {
-                p.streams.get(k).is_some_and(|handles| {
-                    handles.iter().filter_map(Weak::upgrade).any(|open| {
-                        open._lease.is_some() || (open.flags & libc::O_ACCMODE) != libc::O_RDONLY
+                let base_ids = object_ids.clone();
+                for id in base_ids {
+                    if let Some(&arch_id) = p.native_archives.get(&id)
+                        && !object_ids.contains(&arch_id)
+                    {
+                        object_ids.push(arch_id);
+                    }
+                    for (&local_id, nl) in &p.native_local {
+                        if nl.source_owner == id && !nl.backup && !object_ids.contains(&local_id) {
+                            object_ids.push(local_id);
+                        }
+                    }
+                }
+                for obj_id in object_ids {
+                    if let Some(obj) = p.objects.get(&obj_id) {
+                        candidate_keys.push(key(&obj.scope, &obj.node.id));
+                        if let Some(remote) = &obj.remote {
+                            candidate_keys.push(key(&obj.scope, &remote.id));
+                        }
+                        if let Some(wf_id) = obj.working_file
+                            && p.files.get(&wf_id).is_some_and(|wf| wf.dirty)
+                        {
+                            return Ok((true, p.frontier));
+                        }
+                    }
+                }
+                candidate_keys.sort();
+                candidate_keys.dedup();
+                let has_open_writable = candidate_keys.iter().any(|k| {
+                    p.streams.get(k).is_some_and(|handles| {
+                        handles
+                            .iter()
+                            .filter_map(Weak::upgrade)
+                            .any(|open| (open.flags & libc::O_ACCMODE) != libc::O_RDONLY)
                     })
-                })
-            });
-            Ok((has_open_writable, p.frontier))
+                });
+                (has_open_writable, candidate_keys, p.frontier)
+            };
+            if has_open_writable {
+                return Ok((true, frontier));
+            }
+            let edits = active_edits.lock().map_err(|_| JournalError::Storage)?;
+            let has_active_edit = candidate_keys
+                .iter()
+                .any(|k| edits.get(k).copied().unwrap_or(0) > 0);
+            Ok((has_active_edit, frontier))
         })
         .await
     }
@@ -1455,6 +1502,7 @@ mod tests {
             hydrating: Default::default(),
             sealing: Default::default(),
             activity: Default::default(),
+            active_edits: Default::default(),
             native_retirement: Arc::new(tokio::sync::Semaphore::new(1)),
             maintenance_cursor: Default::default(),
             preserving_cursor: Default::default(),

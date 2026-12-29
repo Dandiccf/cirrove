@@ -240,16 +240,34 @@ impl WriteControl {
     ) -> Arc<dyn Send + Sync> {
         let root = self.inner.view(1).unwrap();
         let view = self.inner.insert(&root, node.clone()).await.unwrap();
+        let lease = if flags & libc::O_ACCMODE != libc::O_RDONLY {
+            Some(self.writer.edit_lease(&self.inner, &view).await.unwrap())
+        } else {
+            Some(
+                self.writer
+                    .lease(&view.scope, &view.id, &self.inner.cancel)
+                    .await
+                    .unwrap(),
+            )
+        };
         self.writer
             .register_open(OpenFile {
                 view,
                 node,
                 flags,
-                _lease: None,
+                _lease: lease,
                 remote_reads: tokio_util::task::TaskTracker::new(),
                 native_snapshot: std::sync::OnceLock::new(),
             })
             .unwrap()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) async fn acquire_test_edit_lease(&self, node: Node) -> super::writeback::FileLease {
+        let root = self.inner.view(1).unwrap();
+        let view = self.inner.insert(&root, node).await.unwrap();
+        self.writer.edit_lease(&self.inner, &view).await.unwrap()
     }
 
     async fn resolve_remote_path_mode(

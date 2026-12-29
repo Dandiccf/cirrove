@@ -644,7 +644,7 @@ class ItemAccess(unittest.TestCase):
         self.assertFalse(ext.sharing_request_fits("item-sharing", huge_req))
         self.assertTrue(ext.sharing_request_fits("item-sharing", {"selection": {"label": "w"}, "path": "a"}))
 
-        # M4: swapped server in create-share-link reply rejected.
+        # M4 + M3-B: swapped server or untrusted 2xx url in create-share-link reply warns of uncertainty.
         pinned = "https://cloud.example.test/nc/"
         url, err = ext.verify_created_share_reply(
             {"url": "https://evil.example.test/nc/s/AbCd123", "server": "https://evil.example.test/nc/"},
@@ -652,14 +652,38 @@ class ItemAccess(unittest.TestCase):
             pinned,
         )
         self.assertIsNone(url)
-        self.assertIsNotNone(err)
+        self.assertIn("could not confirm whether the sharing link was created", err)
         url, err = ext.verify_created_share_reply(
             {"url": "https://1drv.ms/w/s!Ok", "server": "https://evil.example.test/"},
             "onedrive",
             None,
         )
         self.assertIsNone(url)
-        self.assertIsNotNone(err)
+        self.assertIn("could not confirm whether the sharing link was created", err)
+
+        # Low 2: restriction_code and refusal code map through gettext _(msg) instead of raw daemon strings.
+        with patch.object(ext, "_", lambda m: f"DE<{m}>"):
+            parsed_nc = ext.parse_sharing_reply(
+                {
+                    "item_name": "Notes.md",
+                    "url": "https://cloud.example.test/nc/f/42",
+                    "server": pinned,
+                    "restriction": "RAW_ENGLISH_DAEMON_RESTRICTION",
+                    "restriction_code": "nextcloud_mutable_path",
+                },
+                "nextcloud",
+            )
+            self.assertIsNotNone(parsed_nc)
+            self.assertTrue(parsed_nc["restriction"].startswith("DE<"), parsed_nc["restriction"])
+            self.assertNotIn("RAW_ENGLISH_DAEMON_RESTRICTION", parsed_nc["restriction"])
+
+            _u, refusal_de = ext.verify_created_share_reply(
+                {"code": "item_changed", "refusal": "RAW_ENGLISH_DAEMON_REFUSAL"},
+                "onedrive",
+                None,
+            )
+            self.assertTrue(refusal_de.startswith("DE<"), refusal_de)
+            self.assertNotIn("RAW_ENGLISH_DAEMON_REFUSAL", refusal_de)
 
         # H5 + L2: drive present_sharing_dialog with lightweight widget stubs.
         clipboard_writes = []
@@ -738,7 +762,7 @@ class ItemAccess(unittest.TestCase):
 
         pending_callbacks = []
 
-        def fake_request_async(verb, body, cb, timeout=None):
+        def fake_request_async(verb, body, cb, timeout=None, **_kwargs):
             pending_callbacks.append((verb, body, cb))
 
         mount = dict(provider="onedrive", account="a", drive="d", root="r", mount="/m")
@@ -2317,6 +2341,46 @@ class LettingGo(unittest.TestCase):
         self._settle(lambda: replies)
         self.assertEqual(replies, [None])
         self.assertIsNone(alive(), "a refused request kept its callback alive")
+
+    def test_dropped_create_share_link_reply_surfaces_uncertainty(self):
+        drop_sock = os.path.join(self.temp.name, "drop-create.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(drop_sock)
+        listener.listen(2)
+        self.addCleanup(listener.close)
+        seen_lines = []
+
+        def accept_and_drop():
+            conn, _ = listener.accept()
+            with conn:
+                seen_lines.append(conn.recv(4096).decode("utf-8"))
+                # Close without sending any reply bytes!
+
+        t = threading.Thread(target=accept_and_drop, daemon=True)
+        t.start()
+
+        outcomes = []
+        ext.request_mutation_async(
+            "create-share-link",
+            {"path": "Report.docx"},
+            lambda reply: outcomes.append(reply),
+            path=drop_sock,
+        )
+        self._settle(lambda: outcomes)
+        t.join(timeout=2)
+        self.assertTrue(seen_lines and seen_lines[0].startswith("create-share-link "))
+        self.assertEqual(outcomes[0].get("code"), "uncertain")
+
+        # Pre-connect failure (missing socket): zero bytes written -> None (not uncertain).
+        pre_connect = []
+        ext.request_mutation_async(
+            "create-share-link",
+            {"path": "Report.docx"},
+            lambda reply: pre_connect.append(reply),
+            path=os.path.join(self.temp.name, "missing-create.sock"),
+        )
+        self._settle(lambda: pre_connect)
+        self.assertEqual(pre_connect, [None])
 
     def test_an_event_stream_that_ended_lets_go_of_its_callbacks(self):
         held, alive = self._held()

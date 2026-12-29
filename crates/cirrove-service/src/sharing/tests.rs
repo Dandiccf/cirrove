@@ -31,18 +31,22 @@ struct FakeSharing {
     children_calls: std::sync::atomic::AtomicUsize,
     refresh_packages: std::sync::atomic::AtomicBool,
     share_error: Arc<Mutex<Option<ShareError>>>,
+    fail_next_dispatch_auth: Arc<std::sync::atomic::AtomicBool>,
     entered: tokio::sync::Notify,
     release: Mutex<Option<Arc<tokio::sync::Notify>>>,
     prepare_entered: tokio::sync::Notify,
     prepare_release: Mutex<Option<Arc<tokio::sync::Notify>>>,
     dispatch_entered: Arc<tokio::sync::Notify>,
     dispatch_release: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    access_entered: tokio::sync::Notify,
+    access_release: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 struct FakePreparedLink {
     created_urls: Arc<Mutex<std::collections::HashMap<Key, String>>>,
     created: Arc<Mutex<Vec<(Key, ShareLinkParams)>>>,
     share_error: Arc<Mutex<Option<ShareError>>>,
+    fail_next_dispatch_auth: Arc<std::sync::atomic::AtomicBool>,
     dispatch_entered: Arc<tokio::sync::Notify>,
     dispatch_release: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     key: Key,
@@ -59,6 +63,12 @@ impl PreparedShareLink for FakePreparedLink {
         let release = self.dispatch_release.lock().unwrap().clone();
         if let Some(release) = release {
             release.notified().await;
+        }
+        if self
+            .fail_next_dispatch_auth
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ShareError::Provider(ProviderError::Authentication));
         }
         if let Some(err) = self.share_error.lock().unwrap().clone() {
             return Err(err);
@@ -190,6 +200,7 @@ impl ReadProvider for FakeSharing {
             created_urls: self.created_urls.clone(),
             created: self.created.clone(),
             share_error: self.share_error.clone(),
+            fail_next_dispatch_auth: self.fail_next_dispatch_auth.clone(),
             dispatch_entered: self.dispatch_entered.clone(),
             dispatch_release: self.dispatch_release.clone(),
             key,
@@ -208,6 +219,35 @@ impl ReadProvider for FakeSharing {
             .get(&(scope.collection.clone(), id.to_owned()))
             .cloned()
             .ok_or(ProviderError::NotFound)
+    }
+    async fn access_metadata(
+        &self,
+        scope: &Scope,
+        id: &str,
+        _tenant: &str,
+        _: &CancellationToken,
+    ) -> Result<(Node, cirrove_core::ItemAccessState), ProviderError> {
+        self.access_entered.notify_one();
+        let release = self.access_release.lock().unwrap().clone();
+        if let Some(release) = release {
+            release.notified().await;
+        }
+        let node = self
+            .nodes
+            .lock()
+            .unwrap()
+            .get(&(scope.collection.clone(), id.to_owned()))
+            .cloned()
+            .ok_or(ProviderError::NotFound)?;
+        Ok((
+            node,
+            cirrove_core::ItemAccessState {
+                list_without_item: false,
+                item_rights: None,
+                checkout: cirrove_core::CheckoutState::Published,
+                pending_content_update: false,
+            },
+        ))
     }
     async fn children(
         &self,
@@ -260,6 +300,7 @@ struct SharingFixture {
     manager: Option<Arc<Manager>>,
     journal: Option<Arc<Mutex<UploadJournal>>>,
     writer: Option<WriteControl>,
+    _fs: Option<CloudFs>,
 }
 
 impl SharingFixture {
@@ -323,6 +364,7 @@ impl SharingFixture {
             manager: None,
             journal: None,
             writer: None,
+            _fs: None,
         };
         let mut root = node("root", None, "root", NodeKind::Folder);
         root.name = "Work Drive".into();
@@ -344,6 +386,13 @@ impl SharingFixture {
 
     fn list(&self, collection: &str, parent: &str, nodes: &[Node]) {
         let scope = self.engine.scope(collection);
+        for item in nodes {
+            self.provider
+                .nodes
+                .lock()
+                .unwrap()
+                .insert((collection.into(), item.id.clone()), item.clone());
+        }
         self.store()
             .observe_directory(&scope, parent, nodes)
             .unwrap();
@@ -387,9 +436,11 @@ impl SharingFixture {
         let fs = CloudFs::new_experimental_writable(self.engine.clone(), journal.clone())
             .await
             .unwrap();
+        *self.engine.mounted.lock().unwrap() = Arc::downgrade(&fs.test_inner());
         let writer = fs.write_control().unwrap();
         self.journal = Some(journal);
         self.writer = Some(writer.clone());
+        self._fs = Some(fs);
         self.manager = Some(Arc::new(
             Manager::with_test_mount(self.engine.clone(), Some(writer)).await,
         ));
@@ -516,6 +567,7 @@ async fn root_and_read_only_mounts_explain_restrictions_and_refuse_link_creation
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://1drv.ms/w/s!Created"),
     );
@@ -584,6 +636,7 @@ async fn socket_advertises_sharing_verbs_and_enforces_confirmation_and_toctou_gu
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://1drv.ms/w/s!Created123"),
     );
@@ -718,6 +771,7 @@ async fn google_generated_export_paths_share_the_source_document_without_cold_ex
     docx.content_version = Some("google-format-docx:9".into());
     let mut exported = file(&export, format, "Document.docx");
     exported.etag = None;
+    exported.content_version = Some("google-export-docx:9:deadbeef".into());
     f.list("drive", "root", &[doc]);
     f.list("drive", "doc_1-A", &[docx]);
     f.list("drive", format, &[exported]);
@@ -741,6 +795,7 @@ async fn google_generated_export_paths_share_the_source_document_without_cold_ex
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://docs.google.com/document/d/doc_1-A/edit"),
     );
@@ -787,6 +842,7 @@ async fn untrusted_urls_dirty_files_and_mount_swaps_are_caught_safely() {
             url: Some("https://evil.example.test/secret-token".into()),
             native: None,
             restriction: None,
+            restriction_code: None,
         },
         None,
     );
@@ -821,6 +877,7 @@ async fn untrusted_urls_dirty_files_and_mount_swaps_are_caught_safely() {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://evil.example.test/secret-share-link"),
     );
@@ -834,7 +891,7 @@ async fn untrusted_urls_dirty_files_and_mount_swaps_are_caught_safely() {
             expires_on: None,
         })
         .await;
-    assert_eq!(bad_created.code, Some(Refusal::UntrustedUrl));
+    assert_eq!(bad_created.code, Some(Refusal::Uncertain));
     assert!(
         !serde_json::to_string(&bad_created)
             .unwrap()
@@ -857,6 +914,7 @@ async fn untrusted_urls_dirty_files_and_mount_swaps_are_caught_safely() {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://1drv.ms/w/s!Valid"),
     );
@@ -911,6 +969,7 @@ async fn pre_post_fence_blocks_post_on_mount_swap_dirty_or_open_write_rename_and
                     max_expiration_days: None,
                 }),
                 restriction: None,
+                restriction_code: None,
             },
             Some("https://1drv.ms/w/s!ShouldNeverDispatch"),
         );
@@ -1120,6 +1179,7 @@ async fn cached_google_export_child_rejects_stale_source_version() {
     docx.content_version = Some("google-format-docx:7".into());
     let mut exported = file(&export, format, "Document.docx");
     exported.etag = None;
+    exported.content_version = Some("google-export-docx:9:deadbeef".into());
     exported.content_version = Some("google-export-docx:7:deadbeef".into());
     f.list("drive", "root", &[doc]);
     f.list("drive", "doc_1-A", &[docx]);
@@ -1144,6 +1204,7 @@ async fn cached_google_export_child_rejects_stale_source_version() {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://docs.google.com/document/d/doc_1-A/edit"),
     );
@@ -1193,6 +1254,7 @@ async fn post_dispatch_timeout_returns_uncertain_instead_of_unavailable() {
                 max_expiration_days: None,
             }),
             restriction: None,
+            restriction_code: None,
         },
         Some("https://1drv.ms/w/s!TimedOut"),
     );
@@ -1293,8 +1355,599 @@ async fn client_refuses_oversized_requests_and_swapped_create_server_origins() {
     .await
     .unwrap_err();
     assert!(
-        swapped_err.to_string().contains("could not be verified"),
-        "swapped server origin must be rejected, got: {swapped_err}"
+        swapped_err
+            .to_string()
+            .contains("could not confirm whether the sharing link was created"),
+        "swapped server origin on create-share-link must warn of uncertainty, got: {swapped_err}"
     );
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn auth_401_on_post_re_runs_pre_post_fence_before_single_retry() {
+    let confirmation = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("etag-item-1".into()),
+        kind: ShareTargetKind::File,
+    };
+
+    // Case A: First POST returns Authentication (401); during retry's Phase 1, a local dirty write
+    // occurs -> fence blocks the retry so ZERO successful POSTs occur and PendingUpload is returned!
+    {
+        let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+        f.list("drive", "root", &[file("item-1", "root", "Report.docx")]);
+        f.set_sharing(
+            "drive",
+            "item-1",
+            ProviderSharingInquiry {
+                item_name: "Report.docx".into(),
+                url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: confirmation.clone(),
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: true,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some("https://1drv.ms/w/s!AfterRefresh"),
+        );
+        let f = f.mounted_writable(|_, _| {}).await;
+        f.provider
+            .fail_next_dispatch_auth
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let hold_dispatch = Arc::new(tokio::sync::Notify::new());
+        *f.provider.dispatch_release.lock().unwrap() = Some(hold_dispatch.clone());
+        let manager = f.manager.clone().unwrap();
+        let req = CreateShareLinkRequest {
+            selection: f.selection(),
+            path: "Report.docx".into(),
+            confirmation: confirmation.clone(),
+            audience: ShareAudience::Anyone,
+            access: ShareAccess::View,
+            expires_on: None,
+        };
+        let task = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager))
+                    .await
+            }
+        });
+        // Consume attempt 0's Phase 1 notification, wait for attempt 0's Phase 2 dispatch,
+        // then arm a pause for attempt 1's Phase 1!
+        f.provider.prepare_entered.notified().await;
+        f.provider.dispatch_entered.notified().await;
+        let retry_prepare_gate = Arc::new(tokio::sync::Notify::new());
+        *f.provider.prepare_release.lock().unwrap() = Some(retry_prepare_gate.clone());
+        *f.provider.dispatch_release.lock().unwrap() = None;
+        hold_dispatch.notify_one();
+
+        // Wait for attempt 1 to enter Phase 1 (credential refresh + remote recheck):
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            f.provider.prepare_entered.notified(),
+        )
+        .await
+        .expect("Manager::create_share_link must retry Phase 1 after Phase 2 401");
+        {
+            let mut journal = f.journal.as_ref().unwrap().lock().unwrap();
+            let wf = journal
+                .create_working(
+                    f.scope(),
+                    file("item-1", "root", "Report.docx"),
+                    false,
+                    &b"hello"[..],
+                )
+                .unwrap();
+            journal
+                .write_working(wf.id, 0, b"edited-during-401-refresh")
+                .unwrap();
+        }
+        retry_prepare_gate.notify_one();
+        let reply = task.await.unwrap();
+        assert_eq!(reply.code, Some(Refusal::PendingUpload));
+        assert!(
+            f.provider.created.lock().unwrap().is_empty(),
+            "dirty write during 401 refresh must block the retry POST"
+        );
+    }
+
+    // Case B: Unmodified item recovers cleanly on the single re-fenced retry after 401.
+    {
+        let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+        f.list("drive", "root", &[file("item-1", "root", "Report.docx")]);
+        f.set_sharing(
+            "drive",
+            "item-1",
+            ProviderSharingInquiry {
+                item_name: "Report.docx".into(),
+                url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: confirmation.clone(),
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: true,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some("https://1drv.ms/w/s!RecoveredAfter401"),
+        );
+        let f = f.mounted_writable(|_, _| {}).await;
+        f.provider
+            .fail_next_dispatch_auth
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let hold_dispatch = Arc::new(tokio::sync::Notify::new());
+        *f.provider.dispatch_release.lock().unwrap() = Some(hold_dispatch.clone());
+        let manager = f.manager.clone().unwrap();
+        let req = CreateShareLinkRequest {
+            selection: f.selection(),
+            path: "Report.docx".into(),
+            confirmation,
+            audience: ShareAudience::Anyone,
+            access: ShareAccess::View,
+            expires_on: None,
+        };
+        let task = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager))
+                    .await
+            }
+        });
+        f.provider.prepare_entered.notified().await;
+        f.provider.dispatch_entered.notified().await;
+        let retry_prepare_gate = Arc::new(tokio::sync::Notify::new());
+        *f.provider.prepare_release.lock().unwrap() = Some(retry_prepare_gate.clone());
+        *f.provider.dispatch_release.lock().unwrap() = None;
+        hold_dispatch.notify_one();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            f.provider.prepare_entered.notified(),
+        )
+        .await
+        .expect("Manager::create_share_link must retry Phase 1 after Phase 2 401");
+        retry_prepare_gate.notify_one();
+        let reply = task.await.unwrap();
+        assert_eq!(reply.code, None);
+        assert_eq!(
+            reply.url.as_deref(),
+            Some("https://1drv.ms/w/s!RecoveredAfter401")
+        );
+        assert_eq!(f.provider.created.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn edit_lease_blocks_before_stream_registration_while_readonly_lease_allows_sharing() {
+    let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+    let item_node = file("item-1", "root", "Report.docx");
+    f.list("drive", "root", std::slice::from_ref(&item_node));
+    let confirmation = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("etag-item-1".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!ReadOnlyViewerOk"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+    let writer = f.writer.as_ref().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "Report.docx".into(),
+        confirmation,
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+
+    // 1. Clean file held open O_RDONLY with a real handoff FileLease MUST succeed!
+    let ro_handle = writer
+        .register_test_open_handle(item_node.clone(), libc::O_RDONLY)
+        .await;
+    let ok_reply = f.create_link(&req).await;
+    assert_eq!(
+        ok_reply.code, None,
+        "clean file held open O_RDONLY must not be rejected as PendingUpload: {ok_reply:?}"
+    );
+    assert_eq!(f.provider.created.lock().unwrap().len(), 1);
+    drop(ro_handle);
+    f.provider.created.lock().unwrap().clear();
+
+    // 2a. Writable OPEN / pathname truncate paused INSIDE edit_lease (while check_right awaits
+    // access_metadata, before lease() or register_open!) MUST block with PendingUpload!
+    let access_gate = Arc::new(tokio::sync::Notify::new());
+    *f.provider.access_release.lock().unwrap() = Some(access_gate.clone());
+    let pending_edit_lease = tokio::spawn({
+        let writer = writer.clone();
+        let item_node = item_node.clone();
+        async move { writer.acquire_test_edit_lease(item_node).await }
+    });
+    f.provider.access_entered.notified().await;
+    let blocked_during_check_right = f.create_link(&req).await;
+    assert_eq!(
+        blocked_during_check_right.code,
+        Some(Refusal::PendingUpload),
+        "in-flight edit_lease awaiting check_right must return PendingUpload"
+    );
+    assert!(f.provider.created.lock().unwrap().is_empty());
+    *f.provider.access_release.lock().unwrap() = None;
+    access_gate.notify_one();
+
+    // 2b. Standalone edit_lease (after edit_lease returns, before OpenFile stream registration /
+    // during pathname truncate) MUST block create_share_link with PendingUpload and zero POSTs!
+    let edit_lease = pending_edit_lease.await.unwrap();
+    let blocked_pre_stream = f.create_link(&req).await;
+    assert_eq!(
+        blocked_pre_stream.code,
+        Some(Refusal::PendingUpload),
+        "in-flight edit_lease before stream registration must return PendingUpload"
+    );
+    assert!(f.provider.created.lock().unwrap().is_empty());
+    drop(edit_lease);
+
+    // 3. O_WRONLY and O_RDWR registered handles MUST block with PendingUpload and zero POSTs!
+    for flags in [libc::O_WRONLY, libc::O_RDWR] {
+        let wr_handle = writer
+            .register_test_open_handle(item_node.clone(), flags)
+            .await;
+        let blocked = f.create_link(&req).await;
+        assert_eq!(blocked.code, Some(Refusal::PendingUpload));
+        assert!(f.provider.created.lock().unwrap().is_empty());
+        drop(wr_handle);
+    }
+}
+
+#[tokio::test]
+async fn post_dispatch_mount_swap_and_oversized_url_return_uncertain() {
+    let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+    f.list("drive", "root", &[file("item-1", "root", "Report.docx")]);
+    let confirmation = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("etag-item-1".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!CreatedBeforeSwap"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+    let hold_dispatch = Arc::new(tokio::sync::Notify::new());
+    *f.provider.dispatch_release.lock().unwrap() = Some(hold_dispatch.clone());
+
+    let manager = f.manager.clone().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "Report.docx".into(),
+        confirmation,
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+    let task = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager)).await
+        }
+    });
+    f.provider.dispatch_entered.notified().await;
+    let replacement_engine = Engine::new(
+        f.engine.account.clone(),
+        f.provider.clone(),
+        f.temp.path().join("state-after-post"),
+    )
+    .await
+    .unwrap();
+    manager.replace_test_mount(replacement_engine, None).await;
+    hold_dispatch.notify_one();
+
+    let reply = task.await.unwrap();
+    assert_eq!(
+        reply.code,
+        Some(Refusal::Uncertain),
+        "post-POST mount swap must return Uncertain because the remote grant was already created"
+    );
+    assert!(reply.url.is_none());
+}
+
+#[tokio::test]
+async fn client_surfaces_uncertainty_on_dropped_create_reply_but_not_pre_connect_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: SelectedMountRequest {
+            label: "work".into(),
+            account: "acc".into(),
+            provider: "onedrive".into(),
+            drive: "d".into(),
+            root: "r".into(),
+            mount: PathBuf::from("/m"),
+        },
+        path: "Report.docx".into(),
+        confirmation: ShareConfirmation {
+            collection: "d".into(),
+            item_id: "item-1".into(),
+            revision: Some("\"etag\"".into()),
+            kind: ShareTargetKind::File,
+        },
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+
+    // 1. Pre-connect failure (missing socket): zero bytes sent -> NOT uncertain.
+    let missing_err = create_share_link(&temp.path().join("missing.sock"), &req, None)
+        .await
+        .unwrap_err();
+    assert!(
+        missing_err.to_string().contains("not reachable"),
+        "pre-connect failure must report unreachable, got: {missing_err}"
+    );
+    assert!(
+        !missing_err
+            .to_string()
+            .contains("could not confirm whether the sharing link was created")
+    );
+
+    // 2. Socket accepts capabilities, then reads create-share-link and closes without replying -> Uncertain!
+    let socket = temp.path().join("drop.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        for expected in ["capabilities", "create-share-link"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            let line = std::str::from_utf8(&buf[..n]).unwrap();
+            assert!(line.starts_with(expected), "got {line}");
+            if expected == "capabilities" {
+                stream
+                    .write_all(br#"{"capabilities":{"item-sharing":1,"create-share-link":1}}"#)
+                    .await
+                    .unwrap();
+            }
+            // For create-share-link, drop stream without writing any reply!
+        }
+    });
+    let dropped_err = create_share_link(&socket, &req, None).await.unwrap_err();
+    assert!(
+        dropped_err
+            .to_string()
+            .contains("could not confirm whether the sharing link was created"),
+        "post-send EOF on create-share-link must surface uncertainty, got: {dropped_err}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn create_share_link_and_restart_quiescence_are_mutually_exclusive() {
+    let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+    f.list("drive", "root", &[file("item-1", "root", "Report.docx")]);
+    let confirmation = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("etag-item-1".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!Quiesced"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+    let manager = f.manager.clone().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "Report.docx".into(),
+        confirmation,
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+
+    // (a) While create_share_link is in flight, quiesce_for_restart must refuse to quiesce!
+    let prep_gate = Arc::new(tokio::sync::Notify::new());
+    *f.provider.prepare_release.lock().unwrap() = Some(prep_gate.clone());
+    let inflight = tokio::spawn({
+        let manager = manager.clone();
+        let req = req.clone();
+        async move {
+            handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager)).await
+        }
+    });
+    f.provider.prepare_entered.notified().await;
+    let during_share = manager.quiesce_for_restart(Duration::from_secs(30)).await;
+    assert!(
+        !during_share.quiesced,
+        "quiesce_for_restart must not quiesce while create_share_link is in flight"
+    );
+    *f.provider.prepare_release.lock().unwrap() = None;
+    prep_gate.notify_one();
+    let completed = inflight.await.unwrap();
+    assert_eq!(completed.code, None);
+    assert_eq!(f.provider.created.lock().unwrap().len(), 1);
+
+    // (b) Once quiesce_for_restart holds an active restart lease, create_share_link must be
+    // rejected immediately with Refusal::Unavailable and dispatch zero POSTs!
+    let fenced = manager.quiesce_for_restart(Duration::from_secs(30)).await;
+    assert!(fenced.quiesced);
+    let blocked =
+        handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager)).await;
+    assert_eq!(
+        blocked.code,
+        Some(Refusal::Unavailable),
+        "active restart lease must reject create_share_link with Unavailable"
+    );
+    assert_eq!(f.provider.created.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cached_google_export_and_format_nodes_require_present_matching_versions() {
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(b"doc_1-A"));
+    let export = format!("cirrove_export_docx_{digest}");
+    let format = "cirrove_format_docx_doc_1-A";
+    let link_id = "cirrove_native_link_doc_1-A";
+
+    // Case 1: Missing content_version on cached export child must be rejected with ItemChanged!
+    // Case 2: Stale export child ("8") while format & package are "9" -> ItemChanged!
+    // Case 3: Stale format folder ("8") while export & package are "9" -> ItemChanged!
+    // Case 4: Native .url browser link ("google-native-link:v1") checks enclosing package version!
+    for (label, pkg_ver, fmt_ver, exp_cv, path, expected_code) in [
+        (
+            "missing-export-version",
+            "9",
+            "9",
+            None,
+            "Plan.gdoc/DOCX/Document.docx",
+            Some(Refusal::ItemChanged),
+        ),
+        (
+            "stale-export-version",
+            "9",
+            "9",
+            Some("google-export-docx:8:deadbeef"),
+            "Plan.gdoc/DOCX/Document.docx",
+            Some(Refusal::ItemChanged),
+        ),
+        (
+            "stale-format-version",
+            "9",
+            "8",
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc/DOCX/Document.docx",
+            Some(Refusal::ItemChanged),
+        ),
+        (
+            "stale-package-on-url-link",
+            "8",
+            "9",
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc/Open in Google Docs.url",
+            Some(Refusal::ItemChanged),
+        ),
+        (
+            "valid-url-link",
+            "9",
+            "9",
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc/Open in Google Docs.url",
+            None,
+        ),
+    ] {
+        let f = SharingFixture::new("googledrive", AccessMode::ReadWrite).await;
+        let mut doc = folder("doc_1-A", "root", "Plan.gdoc");
+        doc.package = true;
+        doc.etag = Some(format!("google-version:{pkg_ver}"));
+        doc.content_version = Some(format!("google-native-document:{pkg_ver}"));
+        let mut docx = folder(format, "doc_1-A", "DOCX");
+        docx.package = true;
+        docx.etag = None;
+        docx.content_version = Some(format!("google-format-docx:{fmt_ver}"));
+        let mut exported = file(&export, format, "Document.docx");
+        exported.etag = None;
+        exported.content_version = exp_cv.map(str::to_owned);
+        let mut url_link = file(link_id, "doc_1-A", "Open in Google Docs.url");
+        url_link.etag = None;
+        url_link.content_version = Some("google-native-link:v1".into());
+        f.list("drive", "root", &[doc]);
+        f.list("drive", "doc_1-A", &[docx, url_link]);
+        f.list("drive", format, &[exported]);
+        f.set_sharing(
+            "drive",
+            "doc_1-A",
+            ProviderSharingInquiry {
+                item_name: "Plan".into(),
+                url: Some("https://docs.google.com/document/d/doc_1-A/edit".into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: ShareConfirmation {
+                        collection: "drive".into(),
+                        item_id: "doc_1-A".into(),
+                        revision: Some("9".into()),
+                        kind: ShareTargetKind::Package,
+                    },
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: false,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some("https://docs.google.com/document/d/doc_1-A/edit"),
+        );
+        let f = f.mounted_writable(|_, _| {}).await;
+        let reply = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: path.into(),
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "doc_1-A".into(),
+                    revision: Some("9".into()),
+                    kind: ShareTargetKind::Package,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(reply.code, expected_code, "case {label} failed: {reply:?}");
+    }
 }

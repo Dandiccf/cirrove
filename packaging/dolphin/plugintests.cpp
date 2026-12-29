@@ -67,7 +67,12 @@ QThread *serve(QList<QByteArray> &requests,
               "missing plugin request");
       const auto line = client->readLine().trimmed();
       requests.append(line);
-      client->write(QJsonDocument(answer(line)).toJson(QJsonDocument::Compact));
+      const auto reply = answer(line);
+      if (reply.value(QStringLiteral("__drop_without_reply")).toBool()) {
+        client->disconnectFromServer();
+        continue;
+      }
+      client->write(QJsonDocument(reply).toJson(QJsonDocument::Compact));
       require(client->waitForBytesWritten(1000),
               "failed to send synthetic response");
       client->disconnectFromServer();
@@ -486,11 +491,7 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
   require(createdEdit->text().isEmpty() && !createdEdit->isVisible(),
           "changing grant options must immediately clear and hide previous link");
 
-  createReply = QJsonObject{
-      {"code", "uncertain"},
-      {"refusal",
-       "Cirrove could not confirm whether the sharing link was created; check "
-       "the item's sharing settings in the browser before trying again"}};
+  createReply = QJsonObject{{"__drop_without_reply", true}};
   createBtn->click();
   {
     QEventLoop waitLoop;
@@ -498,7 +499,39 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
     waitLoop.exec();
   }
   require(createdEdit->text().isEmpty() && !createdEdit->isVisible(),
-          "failed retry must keep previous sharing link cleared");
+          "dropped create-share-link reply must keep previous sharing link cleared");
+  bool sawUncertainty = false;
+  for (auto *lbl : dialog->findChildren<QLabel *>()) {
+    if (lbl->isVisible() &&
+        lbl->text().contains(QLatin1String(
+            "could not confirm whether the sharing link was created"))) {
+      sawUncertainty = true;
+      break;
+    }
+  }
+  require(sawUncertainty,
+          "dropped create-share-link reply must surface uncertainty warning instead of unreachable");
+
+  createReply = QJsonObject{
+      {"code", "item_changed"},
+      {"refusal", "RAW_ENGLISH_DAEMON_REFUSAL"}};
+  createBtn->click();
+  {
+    QEventLoop waitLoop;
+    QTimer::singleShot(80, &waitLoop, &QEventLoop::quit);
+    waitLoop.exec();
+  }
+  bool sawLocalizedItemChanged = false;
+  for (auto *lbl : dialog->findChildren<QLabel *>()) {
+    if (lbl->isVisible() &&
+        !lbl->text().contains(QLatin1String("RAW_ENGLISH_DAEMON_REFUSAL")) &&
+        lbl->text().contains(QLatin1String("changed"))) {
+      sawLocalizedItemChanged = true;
+      break;
+    }
+  }
+  require(sawLocalizedItemChanged,
+          "refusal codes must map through i18n(...) rather than displaying raw daemon refusal text");
 
   dialog->close();
   stopServing(server);

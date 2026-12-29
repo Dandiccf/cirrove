@@ -578,3 +578,149 @@ async fn create_share_link_verifies_receipt_fields_and_marks_post_failures_uncer
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn single_post_401_does_not_retry_internally_and_untrusted_2xx_receipt_is_uncertain() {
+    let cancel = CancellationToken::new();
+    let item = json!({
+        "id": "item-1",
+        "name": "Report.docx",
+        "webUrl": "https://contoso.sharepoint.com/sites/team/Report.docx",
+        "parentReference": {"driveId": "drive-1", "id": "root"},
+        "sharepointIds": {"tenantId": WORK_TENANT},
+        "eTag": "\"etag-1\"",
+        "file": {}
+    });
+    let confirmation = ShareConfirmation {
+        collection: "drive-1".into(),
+        item_id: "item-1".into(),
+        revision: Some("\"etag-1\"".into()),
+        kind: ShareTargetKind::File,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1.0/", listener.local_addr().unwrap());
+    let posts_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    struct CountingTokens {
+        invalidations: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait]
+    impl TokenSource for CountingTokens {
+        async fn access_token(&self) -> Result<SecretString, ProviderError> {
+            Ok(SecretString::from("token-1"))
+        }
+        async fn invalidate(&self, _failed: &SecretString) {
+            self.invalidations
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let graph = OneDrive::build(
+        "fixture".into(),
+        Arc::new(CountingTokens {
+            invalidations: invalidations.clone(),
+        }),
+        Url::parse(&base).unwrap(),
+    )
+    .unwrap();
+
+    let posts_server = posts_seen.clone();
+    let server = tokio::spawn(async move {
+        let oversized_url = format!("https://1drv.ms/u/s!{}", "a".repeat(2100));
+        let steps: Vec<(&str, u16, Value)> = vec![
+            ("GET", 200, item.clone()),
+            (
+                "POST",
+                401,
+                json!({"error": {"code": "InvalidAuthenticationToken"}}),
+            ),
+            ("GET", 200, item.clone()),
+            (
+                "POST",
+                201,
+                json!({"link": {"webUrl": "https://evil.example.test/link", "type": "view", "scope": "anonymous"}}),
+            ),
+            ("GET", 200, item),
+            (
+                "POST",
+                201,
+                json!({"link": {"webUrl": oversized_url, "type": "view", "scope": "anonymous"}}),
+            ),
+        ];
+        for (expected_method, status, body) in steps {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let (headers, _) = read_http(&mut socket).await;
+            let line = headers.lines().next().unwrap();
+            if line.starts_with("POST ") {
+                posts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            assert!(
+                line.starts_with(expected_method),
+                "unexpected {line}, expected {expected_method}"
+            );
+            let payload = body.to_string();
+            let wire = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            socket.write_all(wire.as_bytes()).await.unwrap();
+        }
+    });
+
+    // 1. 401 on Phase 2 POST must invalidate token and return Authentication after ONE POST!
+    let prepared = graph
+        .prepare_share_link(
+            &scope(),
+            WORK_TENANT,
+            &ShareLinkParams {
+                confirmation: confirmation.clone(),
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let auth_err = prepared.dispatch(&cancel).await;
+    assert!(
+        matches!(
+            auth_err,
+            Err(ShareError::Provider(ProviderError::Authentication))
+        ),
+        "expected Authentication on 401, got {auth_err:?}"
+    );
+    assert_eq!(
+        posts_seen.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "PreparedShareLink::dispatch must never send an unfenced second POST on 401"
+    );
+    assert_eq!(invalidations.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // 2. Untrusted or oversized 2xx receipt webUrl must return ShareError::Uncertain!
+    for label in ["untrusted-host", "oversized-url"] {
+        let res = graph
+            .create_share_link(
+                &scope(),
+                WORK_TENANT,
+                &ShareLinkParams {
+                    confirmation: confirmation.clone(),
+                    audience: ShareAudience::Anyone,
+                    access: ShareAccess::View,
+                    expires_on: None,
+                },
+                &cancel,
+            )
+            .await;
+        assert!(
+            matches!(res, Err(ShareError::Uncertain)),
+            "{label}: 2xx receipt with invalid URL must be Uncertain, got {res:?}"
+        );
+    }
+    server.await.unwrap();
+}
