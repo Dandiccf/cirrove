@@ -254,7 +254,9 @@ cargo build --workspace --locked
 
 The keyring check writes, reads and removes a uniquely named synthetic credential.
 An unlocked desktop Secret Service keyring is required. Complete the runtime
-prerequisites in [OneDrive setup](onedrive-setup.md#build-and-sign-in) if necessary.
+prerequisites in
+[OneDrive setup](onedrive-setup.md#connect-with-cirroves-built-in-microsoft-sign-in)
+if necessary.
 
 Set the client ID copied from **Overview**, replacing the placeholder:
 

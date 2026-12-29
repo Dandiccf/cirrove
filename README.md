@@ -160,11 +160,12 @@ For a source or developer installation, see the
   The optional [Folio integration](docs/folio.md) adds offline actions and file details.
 - **Open in Browser and Manage Sharing.** Open mounted OneDrive, Google Drive,
   Dropbox, or Nextcloud items on their provider's website without changing
-  permissions, or choose **Manage Sharing…** to create confirmed sharing links
-  on writable OneDrive and Google Drive connections (and open verified sharing
-  views on Nextcloud and Dropbox) — across GNOME Files, KDE Dolphin, Folio,
-  Strata, Cirrove's Manage Sharing window, and the CLI (`cirrove open-in-browser`,
-  `cirrove share`).
+  permissions (`Open in Browser` / `cirrove open-in-browser`). In development
+  builds (upcoming 0.8.0), choose **Manage Sharing…** (`cirrove share`) to
+  create explicitly confirmed sharing links on writable OneDrive and Google
+  Drive connections or open verified sharing views on Nextcloud and Dropbox —
+  across GNOME Files, KDE Dolphin, Folio, Strata, Cirrove's Manage Sharing
+  window, and the CLI.
 - **Save ordinary files on a writable connection.** Opt in to writes, save in
   your editor, and follow uploads and conflicts in Cirrove. A local journal
   retains pending edits and recovery data through interruptions.
@@ -175,10 +176,11 @@ show which workflows have been checked on real accounts and in synthetic tests.
 ## Connecting your own accounts
 
 - **OneDrive** includes Cirrove's built-in Microsoft desktop registration
-  (`cirrove.org`) for personal OneDrive accounts and administrator-approved
-  work or school tenants. You can also supply your own Microsoft Entra
-  application ID (**Application (client) ID (optional)** / `--client-id`) when
-  your organization requires a tenant-specific registration; see
+  (`cirrove.org`, development builds / upcoming 0.8.0; pass `--client-id` on
+  0.7.0) for personal OneDrive accounts and administrator-approved work or
+  school tenants. You can also supply your own Microsoft Entra application ID
+  (**Application (client) ID (optional)** / `--client-id`) when your
+  organization requires a tenant-specific registration; see
   [OneDrive setup](docs/onedrive-setup.md) and the
   [personal-account developer setup guide](docs/microsoft-developer-setup.md).
 - **Google Drive** uses the bundled app for approved testers. Choose

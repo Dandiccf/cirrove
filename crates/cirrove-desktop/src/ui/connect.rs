@@ -28,9 +28,18 @@ const DROPBOX_PROVIDER: u32 = 3;
 const NEXTCLOUD_PROVIDER: u32 = 4;
 
 fn microsoft_sign_in_description() -> String {
-    gettext(
-        "Uses Cirrove's built-in Microsoft app (cirrove.org) for personal OneDrive accounts and work or school tenants where an administrator approves access. Organizations that restrict third-party apps can enter their own app registration ID and tenant below.",
-    )
+    if cirrove_auth::microsoft::uses_public_client_id() {
+        gettext(
+            "Uses Cirrove's built-in Microsoft app (cirrove.org) for personal OneDrive accounts and work or school tenants where an administrator approves access. Organizations that restrict third-party apps can enter their own app registration ID and tenant below.",
+        )
+    } else {
+        fill(
+            &gettext(
+                "Uses this build's configured Microsoft app ({}) by default. To use a different registration, enter its application (client) ID and tenant below.",
+            ),
+            &[cirrove_auth::microsoft::default_client_id()],
+        )
+    }
 }
 
 fn microsoft_registration(client_input: &str, tenant_input: &str) -> AppRegistration {

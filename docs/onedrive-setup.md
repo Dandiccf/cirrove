@@ -1,5 +1,6 @@
 # OneDrive setup
 
+In development builds (upcoming 0.8.0; release 0.7.0 requires `--client-id`),
 Cirrove includes a built-in public Microsoft Entra desktop registration
 (`801c6e3b-330d-4798-bf3d-2cd04f7c683e`, verified publisher domain
 `cirrove.org`, default authority `common`) and never reuses another cloud

@@ -147,7 +147,8 @@ drive** on the empty page). Choose your provider. The connection details include
 - whether to **allow changes**. Off, the drive is read-only: you can open
   everything and change nothing. On, files you save in the drive are uploaded.
 
-For **OneDrive**, Cirrove uses its built-in Microsoft desktop registration
+For **OneDrive**, development builds (upcoming 0.8.0; release 0.7.0 requires an
+application ID) use Cirrove's built-in Microsoft desktop registration
 (`cirrove.org`) by default, which works directly for personal OneDrive accounts
 and for work or school tenants where an administrator approves access. Leave
 **Application (client) ID (optional)** blank and keep **Tenant (optional)** as
@@ -178,8 +179,9 @@ folder. That folder holds Cirrove's filesystem view and on-demand cache-backed
 files; it is not a new folder created inside your cloud account.
 
 From the command line, OneDrive uses `cirrove connect --label <name>
---mount-path <folder>` (add `--client-id <id>` and `--tenant <tenant>` when
-using your own Microsoft Entra app registration). Google Drive uses
+--mount-path <folder>` in development builds (upcoming 0.8.0; pass
+`--client-id <id>` on 0.7.0 or when using your own Microsoft Entra app
+registration, plus `--tenant <tenant>` if needed). Google Drive uses
 `cirrove connect-google --label <name> --mount-path <folder>`. The Google CLI
 selects My Drive by default; pass an offered `--drive-id` to select a Shared
 Drive. The window presents the available drives after browser sign-in.

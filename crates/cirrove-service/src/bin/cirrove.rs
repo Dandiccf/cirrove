@@ -463,6 +463,20 @@ fn connection_access(write_access: bool) -> cirrove_auth::AccessMode {
     }
 }
 
+fn microsoft_client_id_help() -> String {
+    if cirrove_auth::microsoft::uses_public_client_id() {
+        format!(
+            "Optional Microsoft Entra application (client) ID; defaults to Cirrove's public app ({}, cirrove.org).",
+            cirrove_auth::microsoft::default_client_id()
+        )
+    } else {
+        format!(
+            "Optional Microsoft Entra application (client) ID; defaults to this build's configured app ({}).",
+            cirrove_auth::microsoft::default_client_id()
+        )
+    }
+}
+
 fn microsoft_registration(
     client_id: Option<String>,
     tenant: String,
@@ -813,8 +827,7 @@ enum Command {
     Connect {
         #[arg(long)]
         label: String,
-        /// Optional Microsoft Entra application (client) ID; defaults to Cirrove's public app.
-        #[arg(long)]
+        #[arg(long, help = microsoft_client_id_help())]
         client_id: Option<String>,
         /// Microsoft sign-in authority (`common`, `organizations`, `consumers` or tenant UUID).
         #[arg(long, default_value = cirrove_auth::microsoft::DEFAULT_AUTHORITY)]
@@ -4636,11 +4649,17 @@ mod icloud_access_tests {
         assert_eq!(
             default_reg,
             cirrove_auth::AppRegistration::Microsoft {
-                client_id: "801c6e3b-330d-4798-bf3d-2cd04f7c683e".into(),
+                client_id: cirrove_auth::microsoft::default_client_id().into(),
                 authority: "common".into(),
             }
         );
         assert!(default_reg.validate().is_ok());
+        let help = microsoft_client_id_help();
+        assert!(help.contains(cirrove_auth::microsoft::default_client_id()));
+        assert_eq!(
+            help.contains("cirrove.org"),
+            cirrove_auth::microsoft::uses_public_client_id()
+        );
 
         let custom_client = "00000000-0000-4000-8000-000000000042";
         let custom_tenant = "00000000-0000-4000-8000-000000000099";

@@ -2665,7 +2665,7 @@ fn microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides(
     let mut settings = sample.settings.unwrap();
     for account in &mut settings.accounts {
         account.registration = cirrove_auth::AppRegistration::Microsoft {
-            client_id: "801c6e3b-330d-4798-bf3d-2cd04f7c683e".into(),
+            client_id: cirrove_auth::microsoft::default_client_id().into(),
             authority: "common".into(),
         };
     }
@@ -2696,7 +2696,15 @@ fn microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides(
         !sign_in.is_sensitive(),
         "sign-in still waits for a valid connection name"
     );
-    assert!(displays_text_containing(window.upcast_ref(), "cirrove.org"));
+    let expected_marker = if cirrove_auth::microsoft::uses_public_client_id() {
+        "cirrove.org"
+    } else {
+        cirrove_auth::microsoft::default_client_id()
+    };
+    assert!(displays_text_containing(
+        window.upcast_ref(),
+        expected_marker
+    ));
     let client = entry_row(window.upcast_ref(), "Application (client) ID (optional)")
         .expect("optional Microsoft client ID row");
     let tenant =
