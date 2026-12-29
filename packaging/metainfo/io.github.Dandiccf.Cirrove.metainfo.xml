@@ -28,7 +28,7 @@
     <binary>cirroved</binary>
     <dbus type="session">io.github.Dandiccf.Cirrove.Tray</dbus>
   </provides>
-  <url type="homepage">https://github.com/Dandiccf/cirrove</url>
+  <url type="homepage">https://cirrove.org</url>
   <url type="bugtracker">https://github.com/Dandiccf/cirrove/issues</url>
   <url type="vcs-browser">https://github.com/Dandiccf/cirrove</url>
   <developer id="io.github.dandiccf">

@@ -2,6 +2,12 @@ name: OAuth site
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - ".github/workflows/oauth-site.yml"
 
 permissions:
   contents: read

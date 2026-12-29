@@ -3,135 +3,708 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex, nofollow">
-    <meta name="description" content="Cirrove brings a selected cloud drive into the Linux file manager as a local folder.">
-    <title>Cirrove — Your clouds, one filesystem</title>
+    <meta name="description" content="Cirrove mounts OneDrive, Google Drive, Dropbox, Nextcloud and iCloud Drive as fast, on-demand local folders on Linux — with selective offline pinning, crash-safe local writeback and zero relay servers.">
+    <title>Cirrove — Your clouds, one Linux filesystem</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
+    <script src="assets/site.js" defer></script>
   </head>
   <body>
-    <div class="draft-banner" role="status">
-      Internal review draft — do not publish or use for Google verification.
+    <div class="site-header-wrap">
+      <header class="site-header">
+        <div class="brand-group">
+          <a class="brand" href="index.html" aria-label="Cirrove home">
+            <img src="assets/cirrove.svg" alt="" width="38" height="38">
+            <span>Cirrove</span>
+          </a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">v0.7.0</a>
+        </div>
+        <nav aria-label="Primary navigation">
+          <a aria-current="page" href="#why">Why Cirrove</a>
+          <a href="#clouds">Clouds</a>
+          <a href="#install">Install</a>
+          <a href="#desktop">Desktop</a>
+          <a href="#faq">FAQ</a>
+          <a href="privacy.html">Privacy</a>
+          <a href="remove-data.html">Remove data</a>
+          <a href="terms.html">Terms</a>
+          <a class="nav-cta" href="https://github.com/Dandiccf/cirrove">GitHub ↗</a>
+        </nav>
+      </header>
     </div>
-    <header class="site-header">
-      <a class="brand" href="index.html" aria-label="Cirrove home">
-        <img src="assets/cirrove.svg" alt="" width="44" height="44">
-        <span>Cirrove</span>
-      </a>
-      <nav aria-label="Primary navigation">
-        <a aria-current="page" href="index.html">Overview</a>
-        <a href="privacy.html">Privacy</a>
-        <a href="remove-data.html">Remove data</a>
-        <a href="terms.html">Terms</a>
-        <a href="https://github.com/Dandiccf/cirrove">Source code</a>
-      </nav>
-    </header>
 
     <main>
+      <!-- Hero -->
       <section class="hero">
         <div class="hero-copy">
-          <p class="eyebrow">Open-source Linux cloud filesystem</p>
-          <h1>Your clouds.<br><span>One filesystem.</span></h1>
+          <p class="eyebrow">Open-Source Linux Cloud Filesystem · Rust · Apache-2.0</p>
+          <h1>Your clouds.<br><span>One Linux filesystem.</span></h1>
           <p class="lede">
-            Cirrove brings a cloud drive into the Linux file manager as a local
-            folder. File names appear quickly; content downloads when you open
-            it and can be kept available offline.
+            Cirrove brings your cloud drives directly into the Linux file manager
+            as native local folders. Browse hundreds of thousands of files
+            instantly, stream bytes on demand, pin critical folders offline, and
+            opt in to crash-safe local writeback — with zero full-drive mirroring
+            and zero Cirrove relay servers.
           </p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/Dandiccf/cirrove">View the source</a>
-            <a class="button secondary" href="privacy.html">How Cirrove uses Google data</a>
+            <a class="button primary" href="#install">Install Cirrove 0.7.0</a>
+            <a class="button secondary" href="https://github.com/Dandiccf/cirrove">View Source on GitHub</a>
+            <a class="button secondary" href="privacy.html">Google Data &amp; Privacy</a>
           </div>
-          <p class="status-note">
-            Pre-release preview under validation. There is no tagged public
-            release yet.
-          </p>
+          <ul class="hero-highlights">
+            <li>Read-only by default, explicit opt-in writes</li>
+            <li>Direct HTTPS to your cloud provider</li>
+            <li>SLSA v1 Sigstore-attested packages</li>
+          </ul>
         </div>
-        <div class="drive-card" aria-label="Example Cirrove connection">
-          <div class="card-topline">
-            <span class="provider-dot" aria-hidden="true"></span>
-            <span>Google Drive</span>
-            <span class="ready">Ready</span>
+
+        <div class="showcase-stack" aria-label="Cirrove mounted drives overview">
+          <div class="mount-window">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span>~/Cloud — 5 mounted drives ready</span>
+              <span>cirroved 0.7.0</span>
+            </div>
+            <ul class="mount-list">
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name"><span class="dot-ready"></span> OneDrive &amp; SharePoint</div>
+                  <div class="mount-meta">~/Cloud/OneDrive · 191,537 items</div>
+                </div>
+                <span class="badge-mode">Allow changes</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name"><span class="dot-ready"></span> Google Drive</div>
+                  <div class="mount-meta">~/Cloud/Google · My &amp; Shared Drives</div>
+                </div>
+                <span class="badge-mode">On-demand + Pins</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name"><span class="dot-ready"></span> Dropbox</div>
+                  <div class="mount-meta">~/Cloud/Dropbox · Personal home &amp; shares</div>
+                </div>
+                <span class="badge-mode">Allow changes</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name"><span class="dot-ready"></span> Nextcloud</div>
+                  <div class="mount-meta">~/Cloud/Nextcloud · Chunked WebDAV v2</div>
+                </div>
+                <span class="badge-mode">Allow changes</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name"><span class="dot-ready"></span> iCloud Drive</div>
+                  <div class="mount-meta">~/Cloud/iCloud · Native SRP + 2FA</div>
+                </div>
+                <span class="badge-mode preview">Preview</span>
+              </li>
+            </ul>
           </div>
-          <div class="folder-row"><span aria-hidden="true">↳</span> My Drive</div>
-          <dl>
-            <div><dt>Open files</dt><dd>On demand</dd></div>
-            <div><dt>Offline files</dt><dd>Your choice</dd></div>
-            <div><dt>Changes</dt><dd>Explicit opt-in</dd></div>
-          </dl>
+
+          <div class="terminal-card" aria-label="Example CLI workflow">
+            <pre><code><span class="term-comment"># Keep a project folder available offline for travel</span>
+<span class="term-prompt">$</span> cirrove pin google --path "Architecture/Q4-Specs"
+<span class="term-ok">Pinned 48 files (142.6 MiB) in local cache</span>
+
+<span class="term-comment"># Open any mounted file or folder on its cloud website</span>
+<span class="term-prompt">$</span> cirrove open-in-browser ~/Cloud/Google/Specs/Deck.gslides</code></pre>
+          </div>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="google-heading">
-        <p class="eyebrow">Google Drive access</p>
-        <h2 id="google-heading">You choose the drive and the access mode</h2>
+      <!-- Trust Strip -->
+      <section class="trust-strip" aria-label="Key technical guarantees">
+        <div class="trust-stat">
+          <strong>0 Relay Servers</strong>
+          <span>Direct TLS from your Linux machine to your cloud provider.</span>
+        </div>
+        <div class="trust-stat">
+          <strong>5 Cloud Ecosystems</strong>
+          <span>OneDrive, Google Drive, Dropbox, Nextcloud &amp; iCloud Drive.</span>
+        </div>
+        <div class="trust-stat">
+          <strong>SQLite WAL Journal</strong>
+          <span>Crash-tested across power-fault &amp; full-disk device simulations.</span>
+        </div>
+        <div class="trust-stat">
+          <strong>Native Linux Packages</strong>
+          <span>Arch / Omarchy, signed Ubuntu 24.04 APT &amp; offline Fedora COPR.</span>
+        </div>
+      </section>
+
+      <!-- USPs -->
+      <section class="section" id="why" aria-labelledby="why-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Why Cirrove</p>
+          <h2 id="why-heading">Built for how Linux filesystems actually behave</h2>
+          <p>
+            Traditional sync clients mirror gigabytes you never touch and choke on
+            atomic save-and-rename patterns from Linux editors. Cirrove pairs a
+            FUSE kernel mount with a local SQLite index and a durable writeback
+            journal.
+          </p>
+        </div>
+
+        <div class="usp-grid">
+          <article class="usp-card">
+            <span class="usp-icon">01 · ON-DEMAND</span>
+            <h3>Instant browsing without full-drive sync</h3>
+            <p>
+              Directory trees and file metadata live in a fast local SQLite
+              index. File bytes stream strictly when opened and rest in a
+              size-bounded local cache that evicts cleanly as space is needed.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <span class="usp-icon">02 · OFFLINE PINS</span>
+            <h3>Selective offline folders that stay put</h3>
+            <p>
+              Pin any file or directory from your file manager or with
+              <code>cirrove pin</code>. Pinned content survives cache eviction
+              and reboots; overlapping pins retain bytes until every covering
+              pin is released.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <span class="usp-icon">03 · SAFE BY DEFAULT</span>
+            <h3>Read-only first, explicit opt-in writes</h3>
+            <p>
+              Every new connection mounts read-only by default so you can inspect
+              a drive without risk. Toggle <strong>Allow changes</strong> per
+              connection whenever you want ordinary-file writes, renames, moves,
+              and cloud trash.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <span class="usp-icon">04 · ZERO SILENT DATA LOSS</span>
+            <h3>Durable writeback &amp; conflict preservation</h3>
+            <p>
+              Saves complete locally first and upload asynchronously using strict
+              provider ETag and revision preconditions. If a colleague edited the
+              same file remotely, Cirrove preserves your local save for
+              <code>export-save</code> or <code>keep-both</code> instead of
+              overwriting either copy.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <span class="usp-icon">05 · PRIVATE ARCHITECTURE</span>
+            <h3>Desktop keyring &amp; zero cloud middleman</h3>
+            <p>
+              OAuth tokens and upload checkpoints live in your desktop Secret
+              Service keyring (GNOME Keyring / KWallet). Tokens, signed URLs and
+              raw provider bodies are redacted from logs, and Cirrove runs no
+              backend servers.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <span class="usp-icon">06 · MODULAR PACKAGING</span>
+            <h3>Headless core + native desktop polish</h3>
+            <p>
+              The <code>cirrove</code> daemon and CLI carry zero GTK4 or Qt6
+              dependencies for lean servers and SSH sessions, while
+              <code>cirrove-desktop</code> and <code>cirrove-dolphin</code>
+              integrate straight into your graphical shell.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Cloud Providers -->
+      <section class="section" id="clouds" aria-labelledby="clouds-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Supported Providers</p>
+          <h2 id="clouds-heading">Five clouds, clear and honest boundaries</h2>
+          <p>
+            Cirrove identifies every item by stable provider account, collection,
+            and item ID rather than fragile path strings — and documents exact
+            validated capabilities per provider.
+          </p>
+        </div>
+
+        <div class="provider-grid">
+          <article class="provider-card">
+            <header>
+              <h3>OneDrive &amp; SharePoint</h3>
+              <span class="badge-mode">Read &amp; Write</span>
+            </header>
+            <p>
+              OneDrive for Business, OneDrive Personal, and linked SharePoint
+              document libraries. Permission-aware ordinary-file writes, folder
+              moves, recoverable Recycle Bin deletion, and
+              <code>cirrove item-access</code> role inspection.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>Google Drive</h3>
+              <span class="badge-mode">Read &amp; Write</span>
+            </header>
+            <p>
+              My Drive and selected Shared Drives. Ordinary-file reads, writes,
+              and folder moves. Native Google Docs, Sheets, and Slides mount as
+              read-only export folders (<code>DOCX</code>/<code>XLSX</code>/<code>PPTX</code>,
+              <code>PDF</code>, OpenDocument, and browser links).
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>Dropbox</h3>
+              <span class="badge-mode">Read &amp; Write</span>
+            </header>
+            <p>
+              Personal home drives via browser PKCE sign-in with ordinary-file
+              writes, ID-bound nested <code>mkdir -p</code>, two-step case-only
+              renames, and folder moves. Mounted shared folders connect
+              read-only.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>Nextcloud</h3>
+              <span class="badge-mode">Read &amp; Write</span>
+            </header>
+            <p>
+              Self-hosted or hosted Nextcloud servers over HTTPS using Login Flow
+              v2, conditional WebDAV <code>PUT</code> replacements, and resumable
+              Chunked Upload v2 (<code>10 MiB</code> chunks) for large new files.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>iCloud Drive</h3>
+              <span class="badge-mode preview">Experimental</span>
+            </header>
+            <p>
+              Native Apple SRP + trusted-device 2FA sign-in without third-party
+              bridges. Supports ordinary-file reads, opt-in writes, and folder
+              moves while keeping native iWork packages protected against
+              accidental corruption.
+            </p>
+          </article>
+        </div>
+
+        <div class="table-wrap" role="region" aria-label="Provider capability summary" tabindex="0">
+          <table class="matrix-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Collections</th>
+                <th>Opt-in Ordinary File Writes</th>
+                <th>Mounted Folder Rename / Move</th>
+                <th>Open in Browser</th>
+                <th>Provider Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>OneDrive</strong></td>
+                <td>Personal, Business, SharePoint libraries</td>
+                <td>Create, replace, rename, move, Recycle Bin</td>
+                <td>Supported (role-checked)</td>
+                <td>Supported</td>
+                <td>Permanent delete requires verified direct Write/Owner role.</td>
+              </tr>
+              <tr>
+                <td><strong>Google Drive</strong></td>
+                <td>My Drive, selected Shared Drives</td>
+                <td>Create, replace, rename, move, Drive trash</td>
+                <td>Supported (raw titles preserved)</td>
+                <td>Supported (zero cold exports)</td>
+                <td>Native Docs, Sheets &amp; Slides stay read-only export packages.</td>
+              </tr>
+              <tr>
+                <td><strong>Dropbox</strong></td>
+                <td>Personal home (writable), shared folders (read-only)</td>
+                <td>Create, replace, case-only rename, move, delete</td>
+                <td>Supported (incl. nested <code>mkdir -p</code>)</td>
+                <td>Supported</td>
+                <td>Folder deletion stays disabled through FUSE for safety.</td>
+              </tr>
+              <tr>
+                <td><strong>Nextcloud</strong></td>
+                <td>Personal home over HTTPS</td>
+                <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, Trashbin</td>
+                <td>Refused (SabreDAV collection ETag limit)</td>
+                <td>Supported (<code>/f/&lt;id&gt;</code>)</td>
+                <td>App password sign-in via Nextcloud Login Flow v2.</td>
+              </tr>
+              <tr>
+                <td><strong>iCloud Drive</strong></td>
+                <td>Personal iCloud Drive (experimental preview)</td>
+                <td>Create, replace, rename, move, iCloud Trash</td>
+                <td>Supported (incl. moves to root)</td>
+                <td>Not offered</td>
+                <td>Native iWork document packages remain protected.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Installation Hub -->
+      <section class="section" id="install" aria-labelledby="install-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Install Cirrove 0.7.0</p>
+          <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; Fedora</h2>
+          <p>
+            Every official GitHub Release binary carries a cryptographic GitHub
+            OIDC Sigstore provenance attestation. Signed APT and offline-built
+            Fedora COPR repositories keep updates effortless.
+          </p>
+        </div>
+
+        <div class="install-box">
+          <div class="install-tabs" role="tablist" aria-label="Linux distribution installation instructions">
+            <button class="install-tab" role="tab" id="tab-ubuntu" aria-controls="panel-ubuntu" aria-selected="true" tabindex="0" type="button">Ubuntu 24.04 (Signed APT)</button>
+            <button class="install-tab" role="tab" id="tab-fedora" aria-controls="panel-fedora" aria-selected="false" tabindex="-1" type="button">Fedora 43 &amp; 44 (COPR)</button>
+            <button class="install-tab" role="tab" id="tab-arch" aria-controls="panel-arch" aria-selected="false" tabindex="-1" type="button">Omarchy &amp; Arch Linux</button>
+            <button class="install-tab" role="tab" id="tab-verify" aria-controls="panel-verify" aria-selected="false" tabindex="-1" type="button">Verify &amp; Self-Update</button>
+          </div>
+
+          <div class="install-panel" id="panel-ubuntu" role="tabpanel" aria-labelledby="tab-ubuntu">
+            <h3>Ubuntu 24.04 LTS — Signed APT Repository</h3>
+            <p>
+              Verify the Ed25519 archive master key fingerprint
+              (<code>D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE</code>), configure
+              <code>Signed-By</code>, and install <code>cirrove</code> and
+              <code>cirrove-desktop</code>:
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code>EXPECTED_FPR="D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE"
+tmp_dir=$(mktemp -d) &amp;&amp; chmod 0700 "$tmp_dir"
+curl -fsSL https://dandiccf.github.io/cirrove-apt/cirrove-archive-keyring.gpg -o "$tmp_dir/keyring.gpg"
+actual_fpr=$(gpg --homedir "$tmp_dir" --no-options --with-colons --show-keys "$tmp_dir/keyring.gpg" \
+  | awk -F: '$1 == "fpr" { print $10; exit }')
+test "$actual_fpr" = "$EXPECTED_FPR" || { echo "Keyring mismatch: $actual_fpr" &gt;&amp;2; rm -rf "$tmp_dir"; exit 1; }
+sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" /usr/share/keyrings/cirrove-archive-keyring.gpg
+rm -rf "$tmp_dir"
+
+sudo tee /etc/apt/sources.list.d/cirrove.sources &gt;/dev/null &lt;&lt;'EOF'
+Types: deb
+URIs: https://dandiccf.github.io/cirrove-apt
+Suites: noble
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/cirrove-archive-keyring.gpg
+EOF
+
+sudo apt update &amp;&amp; sudo apt install cirrove cirrove-desktop</code></pre>
+            </div>
+          </div>
+
+          <div class="install-panel" id="panel-fedora" role="tabpanel" aria-labelledby="tab-fedora" hidden>
+            <h3>Fedora 43 &amp; 44 (x86_64) — Offline-Built COPR Repository</h3>
+            <p>
+              Built completely offline (<code>--enable-net off</code>) from
+              audited vendor sources with zero prebuilt binaries. Add
+              <code>cirrove-dolphin</code> if you use KDE Dolphin:
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code>sudo dnf copr enable dandiccf/cirrove
+sudo dnf install cirrove cirrove-desktop
+# Optional KDE Dolphin KF6 plugins:
+sudo dnf install cirrove-dolphin</code></pre>
+            </div>
+            <p>
+              <em>Note:</em> Public COPR source RPMs omit bundled OAuth client
+              secrets by policy; install the
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">GitHub Release RPMs</a>
+              if you want built-in Google OAuth credentials without supplying a
+              custom Desktop OAuth JSON.
+            </p>
+          </div>
+
+          <div class="install-panel" id="panel-arch" role="tabpanel" aria-labelledby="tab-arch" hidden>
+            <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
+            <p>
+              Download the attested packages and <code>SHA256SUMS</code> from
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">Cirrove 0.7.0 on GitHub Releases</a>,
+              verify checksums, and install with <code>pacman</code>:
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code>sha256sum --check --ignore-missing SHA256SUMS
+sudo pacman -U ./cirrove-0.7.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.7.0-1-x86_64.pkg.tar.zst
+
+# Optional KDE Dolphin integration:
+# sudo pacman -U ./cirrove-dolphin-0.7.0-1-x86_64.pkg.tar.zst
+
+# Optional native Omarchy Quickshell bar panel:
+/usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
+            </div>
+          </div>
+
+          <div class="install-panel" id="panel-verify" role="tabpanel" aria-labelledby="tab-verify" hidden>
+            <h3>Sigstore Provenance Verification &amp; Seamless Updates</h3>
+            <p>
+              Verify any GitHub Release package directly against GitHub's OIDC
+              Sigstore attestation bundle without managing PGP keys, and update
+              existing installations in one command:
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+              <pre><code># Verify SLSA v1 build provenance from Dandiccf/cirrove main CI
+gh attestation verify cirrove-0.7.0-1-x86_64.pkg.tar.zst \
+  --repo Dandiccf/cirrove \
+  --source-ref refs/heads/main \
+  --signer-workflow Dandiccf/cirrove/.github/workflows/ci.yml \
+  --deny-self-hosted-runners
+
+# Update an installed package release (automatically reloads idle daemon &amp; tray)
+cirrove update</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Desktop Integrations -->
+      <section class="section" id="desktop" aria-labelledby="desktop-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Desktop Integration</p>
+          <h2 id="desktop-heading">First-class citizen in every Linux file manager</h2>
+          <p>
+            Control offline pins, inspect sync state, and jump straight to a
+            file's cloud web view without leaving your file manager.
+          </p>
+        </div>
+
+        <div class="desktop-grid">
+          <article class="desktop-card">
+            <h3>GNOME Files (Nautilus) &amp; GTK4 / libadwaita</h3>
+            <p>
+              Clean GTK4 / libadwaita settings window, keyboard-accessible
+              dialogs, StatusNotifierItem system tray, and a Nautilus extension
+              offering sync badges, <strong>Keep offline</strong>, and
+              <strong>Open in Browser</strong>.
+            </p>
+          </article>
+
+          <article class="desktop-card">
+            <h3>KDE Dolphin (Native KF6 C++ Plugins)</h3>
+            <p>
+              Dedicated <code>cirrove-dolphin</code> package providing native
+              <code>KOverlayIconPlugin</code> status emblems and
+              <code>KAbstractFileItemActionPlugin</code> context-menu actions
+              over Cirrove's local UNIX control socket.
+            </p>
+          </article>
+
+          <article class="desktop-card">
+            <h3>Omarchy Bar Panel &amp; Folio</h3>
+            <p>
+              Native Quickshell bar widget following live Omarchy theme tokens —
+              showing per-drive readiness, active transfers, and one-click
+              package updates — alongside rich Folio and Strata cloud actions.
+            </p>
+          </article>
+
+          <article class="desktop-card">
+            <h3>Open in Browser Everywhere</h3>
+            <p>
+              Right-click any mounted OneDrive, Google Drive, Dropbox, or
+              Nextcloud item and choose <strong>Open in Browser</strong> (or run
+              <code>cirrove open-in-browser</code>) without altering sharing
+              permissions or triggering cold cloud exports.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Google Drive OAuth & Data Transparency -->
+      <section class="section" id="google-data" aria-labelledby="google-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Google Drive Access &amp; Transparency</p>
+          <h2 id="google-heading">You choose the drive and the exact access mode</h2>
+          <p>
+            Cirrove requests only the permissions required for the connection
+            mode you select, and keeps every token and cached byte on your own
+            computer.
+          </p>
+        </div>
+
         <div class="feature-grid">
           <article>
-            <span class="step">01</span>
+            <span class="step">01 · COLLECTION</span>
             <h3>Select one collection</h3>
             <p>
-              Each connection presents one Google My Drive or Shared Drive.
-              Cirrove indexes its names and metadata locally so the filesystem
-              remains responsive.
+              Each connection presents one Google My Drive or Shared Drive that
+              you choose. Cirrove indexes its names and metadata locally so your
+              Linux file manager stays immediate.
             </p>
           </article>
           <article>
-            <span class="step">02</span>
+            <span class="step">02 · ON-DEMAND &amp; PINS</span>
             <h3>Open or keep files</h3>
             <p>
-              File bytes are fetched directly from Google when opened. You can
-              pin selected files or folders to the local cache for offline use.
+              File bytes are fetched directly from Google over HTTPS when opened.
+              Pin selected files or folders to the local cache for offline work;
+              Google Docs, Sheets, and Slides mount as read-only export folders.
             </p>
           </article>
           <article>
-            <span class="step">03</span>
+            <span class="step">03 · SCOPED CONSENT</span>
             <h3>Allow changes only when needed</h3>
             <p>
-              Read-only mode requests Drive read access. Turning on
-              <strong>Allow changes</strong> requests permission to create and
-              change ordinary files in the selected collection.
+              Read-only mode requests <code>drive.readonly</code>. Turning on
+              <strong>Allow changes</strong> requests <code>drive</code> so the
+              mounted filesystem can update, rename, move, or trash existing
+              ordinary files in your selected drive.
             </p>
           </article>
         </div>
+
+        <div class="split" style="margin-top: 3rem;">
+          <div>
+            <p class="eyebrow">Clear Boundaries</p>
+            <h3>What the current release supports</h3>
+          </div>
+          <div class="boundary-list">
+            <p><strong>Ordinary files and folders</strong> can be read and, when you opt in to Allow changes, created, saved, renamed, moved across folders, and moved to Google Drive's trash.</p>
+            <p><strong>Google Docs, Sheets, and Slides</strong> appear as read-only export packages (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>). Cirrove does not write back edits to native Google documents.</p>
+            <p><strong>Direct desktop-to-Google communication:</strong> your files travel directly between your Linux computer and Google's APIs. Cirrove operates no cloud server that receives your credentials or file contents.</p>
+          </div>
+        </div>
       </section>
 
-      <section class="split section">
-        <div>
-          <p class="eyebrow">Clear boundaries</p>
-          <h2>What the preview supports</h2>
+      <!-- FAQ -->
+      <section class="section" id="faq" aria-labelledby="faq-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Frequently Asked Questions</p>
+          <h2 id="faq-heading">Everything you need to know</h2>
         </div>
-        <div class="boundary-list">
-          <p><strong>Ordinary files</strong> can be read and, when you opt in, created, saved, renamed, moved and moved to Google Drive's trash.</p>
-          <p><strong>Google Docs and Sheets</strong> appear as read-only export packages. Cirrove does not write back changes to native Google documents.</p>
-          <p><strong>Your files travel directly</strong> between this desktop app and Google. Cirrove does not operate a server that receives their contents.</p>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Does Cirrove download my entire cloud drive onto my disk?</summary>
+            <div class="faq-body">
+              <p>
+                No. Cirrove syncs lightweight directory metadata into a local
+                SQLite database so browsing feels local, while actual file bytes
+                are streamed on demand when an application reads a file. Unpinned
+                cached bytes live in a size-bounded cache and are evicted
+                automatically when space is needed.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does Cirrove run a server that sees my files or credentials?</summary>
+            <div class="faq-body">
+              <p>
+                Never. Cirrove is a 100% local Linux daemon and desktop client
+                licensed under Apache-2.0. It connects directly from your machine
+                to Microsoft Graph, Google Drive APIs, Dropbox APIs, your
+                Nextcloud server, or Apple CloudDocs over TLS, and stores sign-in
+                grants in your local desktop Secret Service keyring.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>What happens if I edit a file offline or hit a cloud conflict?</summary>
+            <div class="faq-body">
+              <p>
+                On writable mounts, saves are committed to Cirrove's local
+                writeback journal first and uploaded asynchronously. Every upload
+                verifies the remote ETag or revision before replacing cloud data.
+                If the cloud file changed concurrently, Cirrove refuses to
+                clobber either version and lets you export your local save
+                (<code>cirrove export-save</code>) or save a conflict copy
+                alongside it (<code>cirrove keep-both</code>).
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Why are Google Docs, Sheets, and Slides read-only export folders?</summary>
+            <div class="faq-body">
+              <p>
+                Native Google Workspace documents are not byte streams — they
+                must be exported to formats like DOCX, XLSX, PPTX, PDF, or ODF.
+                Round-tripping converted exports back into Google Docs can lose
+                collaborative edits or formatting, so Cirrove exposes them safely
+                as read-only export packages plus an <code>Open in Google.url</code>
+                shortcut.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can I run Cirrove on a headless Linux server over SSH?</summary>
+            <div class="faq-body">
+              <p>
+                Yes. The core <code>cirrove</code> package (`cirroved` systemd
+                user service + `cirrove` CLI) is tested in CI without GTK4,
+                libadwaita, or Qt6 installed. You can connect drives via SSH port
+                forwarding for browser OAuth callbacks and manage mounts, pins,
+                and diagnostics entirely from the command line.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How do I completely remove local data and revoke cloud access?</summary>
+            <div class="faq-body">
+              <p>
+                Local connection state, desktop keyring credentials, and
+                provider-side OAuth consent are cleanly separated so uninstalling
+                a package never surprises you. Follow our step-by-step
+                <a href="remove-data.html">data-removal guide</a> to remove a
+                connection (<code>cirrove forget</code>), discard local caches
+                (<code>cirrove local-data --discard-removed</code>), delete the
+                keyring entry, and revoke third-party access in your cloud
+                account.
+              </p>
+            </div>
+          </details>
         </div>
       </section>
 
+      <!-- Control & Removal Callout -->
       <section class="callout" aria-labelledby="control-heading">
         <div>
-          <p class="eyebrow">Your control</p>
-          <h2 id="control-heading">See what stays local and remove it</h2>
+          <p class="eyebrow">Your Data, Your Control</p>
+          <h2 id="control-heading">Transparent local storage and clean removal</h2>
           <p>
-            Account details, metadata, cached content and sign-in credentials
-            stay on your computer. The removal guide explains how to remove a
-            connection, discard its local data, delete its keyring grant and
-            revoke Google access.
+            Account details, indexed metadata, cached bytes, and keyring grants
+            stay strictly on your computer. Review our Google user-data privacy
+            disclosures or walk through the four-step removal sequence anytime.
           </p>
         </div>
-        <a class="button secondary" href="remove-data.html">Read the removal guide</a>
+        <div class="callout-actions">
+          <a class="button" href="privacy.html">Read Privacy Policy</a>
+          <a class="button ghost" href="remove-data.html">Data-Removal Guide</a>
+        </div>
       </section>
     </main>
 
     <footer>
       <div>
         <strong>Cirrove</strong>
-        <p>Apache-2.0 open-source software for Linux.</p>
+        <p>Apache-2.0 open-source cloud filesystem for Linux · Operated by Christian Dandachi (Vienna, Austria)</p>
       </div>
       <div class="footer-links">
         <a href="privacy.html">Privacy policy</a>
         <a href="remove-data.html">Remove data</a>
         <a href="terms.html">Terms</a>
+        <a href="https://github.com/Dandiccf/cirrove">Source code</a>
         <a href="https://github.com/Dandiccf/cirrove/issues">Support</a>
-        <span class="placeholder">[CONTACT EMAIL]</span>
+        <a href="mailto:contact@cirrove.org">contact@cirrove.org</a>
       </div>
     </footer>
   </body>
