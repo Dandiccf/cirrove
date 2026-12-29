@@ -10,6 +10,9 @@ pub mod read_probe;
 mod read_sessions;
 #[cfg(test)]
 mod retention_tests;
+mod sharing;
+#[cfg(test)]
+mod sharing_tests;
 pub use read_sessions::{ReadCountersSnapshot, ReadSessionValidationReport};
 mod upload;
 use async_trait::async_trait;
@@ -52,6 +55,27 @@ pub fn is_browser_url(url: &Url) -> bool {
         && !url
             .query_pairs()
             .any(|(key, _)| ["tempauth", "access_token"].contains(&&*key.to_ascii_lowercase()))
+}
+
+/// Whether a sharing link or page returned by Graph may be opened or copied.
+pub fn is_sharing_url(url: &Url) -> bool {
+    is_browser_url(url)
+}
+
+/// Parse a raw Graph browser URL only after rejecting raw whitespace, control
+/// characters, backslashes, userinfo, and normalized URLs over 2,048 bytes.
+pub fn parse_browser_url(raw: &str) -> Option<Url> {
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.as_str().len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES && is_browser_url(&url))
+        .then_some(url)
+}
+
+/// Parse a raw Graph sharing URL with strict pre-`Url::parse` validation.
+pub fn parse_sharing_url(raw: &str) -> Option<Url> {
+    parse_browser_url(raw)
 }
 
 /// A named SharePoint Online site, never a request origin.
@@ -959,11 +983,65 @@ impl ReadProvider for OneDrive {
             ));
         }
         item.web_url
-            .filter(|raw| Url::parse(raw).is_ok_and(|url| is_browser_url(&url)))
-            .map(Some)
+            .as_deref()
+            .and_then(parse_browser_url)
+            .map(|url| Some(String::from(url)))
             .ok_or(ProviderError::Protocol(
                 "Graph item has no trusted browser address",
             ))
+    }
+
+    async fn root_sharing_url(
+        &self,
+        scope: &Scope,
+        root_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, cirrove_core::sharing::ShareError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Located {
+            id: String,
+            web_url: Option<String>,
+        }
+        if scope.account != self.account || scope.provider != PROVIDER_ID {
+            return Err(ProviderError::Protocol("provider/account mismatch").into());
+        }
+        let mut url = self.resource_url(&["drives", &scope.collection, "items", root_id])?;
+        url.set_query(Some("$select=id,webUrl"));
+        let item: Located = self.resource_at(url, cancel).await?;
+        if item.id != root_id {
+            return Err(
+                ProviderError::Protocol("item response identity does not match request").into(),
+            );
+        }
+        item.web_url
+            .as_deref()
+            .and_then(parse_sharing_url)
+            .map(|url| Some(String::from(url)))
+            .ok_or(cirrove_core::sharing::ShareError::UntrustedUrl)
+    }
+
+    async fn item_sharing(
+        &self,
+        scope: &Scope,
+        id: &str,
+        tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
+    {
+        self.inquire_item_sharing(scope, id, tenant, cancel).await
+    }
+
+    async fn prepare_share_link(
+        &self,
+        scope: &Scope,
+        tenant: &str,
+        params: &cirrove_core::sharing::ShareLinkParams,
+        cancel: &CancellationToken,
+    ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
+    {
+        self.prepare_item_share_link(scope, tenant, params, cancel)
+            .await
     }
 
     fn name_problem(&self, name: &str) -> Option<cirrove_core::NameProblem> {

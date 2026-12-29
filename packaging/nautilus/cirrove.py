@@ -28,6 +28,7 @@ socket.
 """
 
 from collections import Counter, namedtuple
+import datetime
 import gettext
 import json
 import os
@@ -60,8 +61,9 @@ ICON_SEARCH = [
 STATUS_TTL = 5.0
 # The daemon asks the provider for an item's page and gives up after seven
 # seconds. Wait a little longer, so its reason arrives instead of a timeout.
-BROWSER_TIMEOUT = 9.0
+BROWSER_TIMEOUT = 11.0
 BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
+CONTROL_REQUEST_LIMIT = 8192
 # The daemon's ceiling per request. Larger listings go in several.
 PATHS_PER_REQUEST = 200
 ICON = "io.github.Dandiccf.Cirrove-symbolic"
@@ -354,6 +356,222 @@ def trusted_browser_url(url, provider, server=None):
                        for domain in (".onedrive.live.com", ".sharepoint.com", ".sharepoint-df.com")))
     return host in {"googledrive": ("drive.google.com", "docs.google.com"),
                     "dropbox": ("www.dropbox.com",)}.get(provider, ())
+
+
+trusted_sharing_url = trusted_browser_url
+
+
+def valid_share_expiration(date_text, required=False, max_days=None, today=None):
+    """Validate an optional or required strict YYYY-MM-DD UTC expiration date."""
+    if not isinstance(date_text, str):
+        return False, None, _("Enter an expiration date as YYYY-MM-DD.")
+    trimmed = date_text.strip()
+    if not trimmed:
+        if required:
+            return False, None, _("An expiration date is required by server policy.")
+        return True, None, None
+    if (len(trimmed) != 10 or trimmed[4] != "-" or trimmed[7] != "-"
+            or not (trimmed[:4].isdigit() and trimmed[5:7].isdigit() and trimmed[8:10].isdigit())):
+        return False, None, _("Enter an expiration date as YYYY-MM-DD.")
+    try:
+        parsed = datetime.date.fromisoformat(trimmed)
+    except ValueError:
+        return False, None, _("Enter a valid calendar date as YYYY-MM-DD.")
+    if isinstance(today, str):
+        today_date = datetime.date.fromisoformat(today)
+    elif isinstance(today, datetime.date):
+        today_date = today
+    else:
+        today_date = datetime.datetime.now(datetime.timezone.utc).date()
+    days_ahead = (parsed - today_date).days
+    if days_ahead < 1:
+        return False, None, _("Choose an expiration date after today.")
+    if max_days is not None and days_ahead > max_days:
+        return False, None, _("Choose an expiration date within {} days.").format(max_days)
+    return True, trimmed, None
+
+
+def localized_sharing_restriction(restriction_code, fallback=None):
+    """Map a machine-readable daemon restriction code through gettext."""
+    if restriction_code == "mount_root":
+        return _("Sharing links apply to a specific file or folder. Open this drive in the browser to view or manage drive-level access.")
+    if restriction_code == "read_only_mount":
+        return _("Allow changes is off for this connection. Turn on Allow changes in Cirrove to create sharing links here, or open this item in the browser.")
+    if restriction_code == "nextcloud_mutable_path":
+        return _("Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.")
+    if restriction_code == "dropbox_oauth_scope":
+        return _("Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.")
+    if restriction_code == "onenote_package":
+        return _("OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.")
+    if restriction_code == "shortcut_target":
+        return _("Shortcuts cannot be shared directly. Open this item in the browser to manage sharing on its target.")
+    if restriction_code == "permission_denied":
+        return _("This account does not have permission to change sharing for this item. Open it in the browser to view current access.")
+    if isinstance(fallback, str) and fallback:
+        return _(fallback)
+    return _("Sharing links cannot be created here. Open this item in the browser to manage sharing.")
+
+
+def localized_sharing_refusal(code, *, creating=True):
+    """Map a machine-readable daemon refusal code through gettext."""
+    if code == "invalid_request":
+        return _("The sharing request is not valid.")
+    if code == "no_accounts":
+        return _("This Cirrove service manages no accounts.")
+    if code == "recovery_only":
+        return _("This drive is mounted for recovery only.")
+    if code == "mount_changed":
+        return _("The drive or selection changed. Select the item again.")
+    if code == "pending_upload":
+        return _("This item has not been uploaded to the cloud yet. Try again after the upload.")
+    if code == "unsupported_provider":
+        return _("This provider does not support cloud sharing links in Cirrove.")
+    if code == "not_found":
+        return _("The item was not found in the cloud.")
+    if code == "sign_in_required":
+        return _("Sign in to this account again to manage sharing.")
+    if code == "permission_denied":
+        return _("This account does not have permission to change sharing for this item.")
+    if code == "policy_restricted":
+        return _("Sharing link creation is restricted by provider or server policy.")
+    if code == "write_access_required":
+        return _("Turn on Allow changes on this connection before creating a sharing link.")
+    if code == "item_changed":
+        return _("This item changed since sharing options were loaded. Reopen sharing and try again.")
+    if code == "untrusted_url":
+        return _("The provider returned an address that could not be verified.")
+    if code == "uncertain":
+        return _("Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again.")
+    if code == "unavailable":
+        return _("Sharing could not be checked with the provider. Try again.")
+    if creating:
+        return _("Cirrove could not create the sharing link.")
+    return _("Cirrove could not open sharing for this item.")
+
+
+def parse_sharing_reply(reply, provider):
+    """Validate an item-sharing daemon reply before building any sharing UI."""
+    if not isinstance(reply, dict) or reply.get("refusal") is not None:
+        return None
+    url = reply.get("url")
+    server = reply.get("server")
+    if not trusted_sharing_url(url, provider, server):
+        return None
+    item_name = reply.get("item_name")
+    if item_name is not None and not isinstance(item_name, str):
+        return None
+    restriction = reply.get("restriction")
+    if restriction is not None and not isinstance(restriction, str):
+        return None
+    restriction_code = reply.get("restriction_code")
+    if restriction_code is not None and not isinstance(restriction_code, str):
+        return None
+    native_raw = reply.get("native")
+    native = None
+    if native_raw is not None:
+        if not isinstance(native_raw, dict):
+            return None
+        conf = native_raw.get("confirmation")
+        if not isinstance(conf, dict):
+            return None
+        collection = conf.get("collection")
+        item_id = conf.get("item_id")
+        revision = conf.get("revision")
+        kind = conf.get("kind")
+        if (not isinstance(collection, str) or not collection
+                or not isinstance(item_id, str) or not item_id
+                or (revision is not None and (not isinstance(revision, str) or not revision))
+                or kind not in ("file", "folder", "package")):
+            return None
+        audiences = native_raw.get("audiences")
+        access_levels = native_raw.get("access_levels")
+        supports_exp = native_raw.get("supports_expiration")
+        exp_required = native_raw.get("expiration_required")
+        max_days = native_raw.get("max_expiration_days")
+        if (not isinstance(audiences, list) or not audiences
+                or any(a not in ("organization", "anyone") for a in audiences)
+                or not isinstance(access_levels, list) or not access_levels
+                or any(a not in ("view", "edit") for a in access_levels)
+                or type(supports_exp) is not bool
+                or type(exp_required) is not bool
+                or (max_days is not None and (type(max_days) is not int or max_days <= 0))):
+            return None
+        native = {
+            "confirmation": dict(
+                collection=collection,
+                item_id=item_id,
+                kind=kind,
+                **({"revision": revision} if revision is not None else {}),
+            ),
+            "audiences": list(audiences),
+            "access_levels": list(access_levels),
+            "supports_expiration": supports_exp,
+            "expiration_required": exp_required,
+            "max_expiration_days": max_days,
+        }
+    resolved_restriction = (
+        ""
+        if native is not None
+        else localized_sharing_restriction(restriction_code, restriction)
+    )
+    return {
+        "item_name": item_name or "",
+        "url": url,
+        "server": server,
+        "native": native,
+        "restriction": resolved_restriction,
+        "restriction_code": restriction_code,
+    }
+
+
+def sharing_grant_summary(audience, access, expires_on=None):
+    """Describe what a new sharing link will grant before confirmation."""
+    if audience == "organization":
+        base = (_("People signed in to your organization will be able to edit this item with this link.")
+                if access == "edit"
+                else _("People signed in to your organization will be able to view this item with this link."))
+    else:
+        base = (_("Anyone with this link will be able to edit this item.")
+                if access == "edit"
+                else _("Anyone with this link will be able to view this item."))
+    trimmed = (expires_on or "").strip()
+    if trimmed:
+        return _("{} Expires on {}.").format(base, trimmed)
+    return _("{} No expiration date.").format(base)
+
+
+def build_create_share_link_request(selection, path, confirmation, audience, access, expires_on=None):
+    body = {
+        "selection": dict(selection),
+        "path": path,
+        "confirmation": dict(confirmation),
+        "audience": audience,
+        "access": access,
+    }
+    if expires_on:
+        body["expires_on"] = expires_on
+    return body
+
+
+def sharing_request_fits(verb, body=None):
+    """Ensure the serialized control line fits within the daemon's 8,192-byte limit."""
+    return len(encode_request_line(verb, body)) <= CONTROL_REQUEST_LIMIT
+
+
+def verify_created_share_reply(reply, provider, pinned_server):
+    """Validate a create-share-link reply against the server pinned by item-sharing."""
+    if reply is None:
+        return None, _("Cirrove service is not reachable")
+    if not isinstance(reply, dict):
+        return None, localized_sharing_refusal("uncertain")
+    if reply.get("refusal") is not None or reply.get("code") is not None:
+        return None, localized_sharing_refusal(reply.get("code"), creating=True)
+    if reply.get("server") != pinned_server:
+        return None, localized_sharing_refusal("uncertain")
+    link = reply.get("url")
+    if not trusted_sharing_url(link, provider, pinned_server):
+        return None, localized_sharing_refusal("uncertain")
+    return link, None
 
 
 def valid_checked_file(target):
@@ -837,6 +1055,17 @@ def current_selection(status, label, mount, located, *, require_writer=False):
         return False
 
 
+def supports_capability(reply, name, min_version=1):
+    """Check whether a ``capabilities`` reply advertises ``name >= min_version``."""
+    if not isinstance(reply, dict):
+        return False
+    caps = reply.get("capabilities")
+    if not isinstance(caps, dict):
+        return False
+    version = caps.get(name)
+    return type(version) is int and version >= min_version
+
+
 class Mounts:
     """The daemon's mount list, trusted for ``STATUS_TTL`` after each answer."""
 
@@ -849,18 +1078,33 @@ class Mounts:
         self.onedrive = {}
         self.deletion_mounts = {}
         self.offline = {}
-        self._browser = None
+        self._capabilities = None
+
+    def _daemon_capabilities(self):
+        if self._capabilities is None:
+            try:
+                reply = request("capabilities", path=self._path)
+                caps = reply.get("capabilities", {})
+                self._capabilities = caps if isinstance(caps, dict) else {}
+            except (OSError, ValueError, AttributeError):
+                return {}
+        return self._capabilities
 
     def opens_in_browser(self):
         """Whether the daemon can look up pages. Asked once per status answer,
         and only for a selection that could use it."""
-        if self._browser is None:
-            try:
-                reply = request("capabilities", path=self._path)
-                self._browser = reply.get("capabilities", {}).get("item-web-url") == 1
-            except (OSError, ValueError, AttributeError):
-                return False
-        return self._browser
+        ver = self._daemon_capabilities().get("item-web-url")
+        return type(ver) is int and ver >= 1
+
+    def manages_sharing(self):
+        """Whether the daemon supports item-sharing."""
+        ver = self._daemon_capabilities().get("item-sharing")
+        return type(ver) is int and ver >= 1
+
+    def creates_share_links(self):
+        """Whether the daemon supports create-share-link."""
+        ver = self._daemon_capabilities().get("create-share-link")
+        return type(ver) is int and ver >= 1
 
     def still_selected(self, label, mount, located, *, require_writer=False):
         mounts = self.deletion_mounts if require_writer else self.onedrive
@@ -883,7 +1127,7 @@ class Mounts:
         """Take a status answer, or None for a daemon that did not answer."""
         self._accounts = mounted_accounts(status) if status else []
         # The next answer may come from a different version of the daemon.
-        self._browser = None
+        self._capabilities = None
         self.onedrive = onedrive_mounts(status)
         self.deletion_mounts = onedrive_mounts(status, require_writer=True)
         self.offline = offline_mounts(status)
@@ -924,95 +1168,405 @@ try:
     require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Nautilus, Pango
 except (ImportError, ValueError):  # pragma: no cover - the tests import without Files
-    Nautilus = None
+    Gdk = Gio = GLib = GObject = Gtk = Nautilus = Pango = None
+
+
+# Neither of the two exchanges below may hold a reference to itself.
+#
+# A badge request carries the provider object Files handed over, which is a
+# reference on an object Files owns. Written as nested functions, the one
+# that reads named itself to read again, and a function that names itself
+# is a cycle: when the reply had been delivered nothing let go of it, and
+# the provider waited with it for the garbage collector. Files 51 frees its
+# list of provider objects on the way out and only then shuts Python down,
+# so one released as late as that -- by the collector's last pass -- was
+# unlinked from a list already freed, and Files segfaulted on exit. An
+# object whose callbacks are its bound methods has no such cycle: Gio holds
+# the method, the method holds the object, and when Gio is done both go.
+
+
+class _Request:
+    """One line to the daemon and its reply, released when it is delivered."""
+
+    def __init__(self, payload, on_reply, timeout=TIMEOUT, *, uncertain_on_drop=False):
+        self._payload = payload
+        self._timeout = int(timeout)
+        self._on_reply = on_reply
+        self._received = bytearray()
+        self._uncertain_on_drop = uncertain_on_drop
+
+    def start(self, path):
+        client = Gio.SocketClient.new()
+        client.set_timeout(self._timeout)
+        client.connect_async(Gio.UnixSocketAddress.new(path or SOCKET), None, self._connected)
+
+    def _finish(self, reply):
+        # Let go of the callback before calling it: what it holds is then
+        # released when it returns, whoever still holds this object.
+        on_reply, self._on_reply = self._on_reply, None
+        if on_reply is None:
+            return
+        try:
+            on_reply(reply)
+        except Exception:  # noqa: BLE001 - a callback must not take Files down
+            traceback.print_exc(file=sys.stderr)
+
+    def _dropped_reply(self):
+        return {"code": "uncertain"} if self._uncertain_on_drop else None
+
+    def _connected(self, client, result):
+        try:
+            connection = client.connect_finish(result)
+        except GLib.Error:
+            self._finish(None)
+            return
+        try:
+            # A short line into a local socket: the kernel takes it whole.
+            connection.get_output_stream().write_all(self._payload, None)
+        except GLib.Error:
+            self._finish(self._dropped_reply())
+            return
+        connection.get_input_stream().read_bytes_async(
+            65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
+        )
+
+    def _read_more(self, stream, result, connection):
+        try:
+            data = stream.read_bytes_finish(result).get_data()
+        except GLib.Error:
+            self._finish(self._dropped_reply())
+            return
+        if data:
+            self._received.extend(data)
+            stream.read_bytes_async(
+                65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
+            )
+            return
+        try:
+            connection.close(None)
+        except GLib.Error:
+            pass
+        if not self._received:
+            self._finish(self._dropped_reply())
+            return
+        try:
+            reply = json.loads(bytes(self._received))
+        except ValueError:
+            reply = self._dropped_reply()
+        else:
+            if self._uncertain_on_drop and not isinstance(reply, dict):
+                reply = self._dropped_reply()
+        self._finish(reply)
+
+
+def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT, *, uncertain_on_drop=False):
+    """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
+    for a daemon that did not answer, always from the main thread."""
+    _Request(
+        encode_request_line(verb, body),
+        on_reply,
+        timeout,
+        uncertain_on_drop=uncertain_on_drop,
+    ).start(path)
+
+
+def request_mutation_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
+    """Send a state-changing request; post-connect drops report ``uncertain``."""
+    _Request(
+        encode_request_line(verb, body),
+        on_reply,
+        timeout,
+        uncertain_on_drop=True,
+    ).start(path)
+
+
+def dialog_parent():
+    app = Gio.Application.get_default()
+    return app.get_active_window() if app is not None and isinstance(app, Gtk.Application) else None
+
+
+def alert_dialog(message):
+    # The C varargs constructor is unavailable through introspection.
+    return Gtk.AlertDialog(message=message)
+
+
+def present_sharing_dialog(label, mount, relative, parsed, *, can_create=True):
+    """Native GTK4 sharing dialog inside GNOME Files."""
+    dialog = Gtk.Window(
+        title=_("Manage Sharing"),
+        modal=True,
+        transient_for=dialog_parent(),
+        default_width=500,
+        default_height=420,
+    )
+    dialog.set_destroy_with_parent(True)
+
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_key(controller, key, _code, _state):
+        if key == Gdk.KEY_Escape:
+            win = controller.get_widget()
+            if win is not None:
+                win.close()
+            return True
+        return False
+
+    keys.connect("key-pressed", on_key)
+    dialog.add_controller(keys)
+
+    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    content.set_margin_top(14)
+    content.set_margin_bottom(14)
+    content.set_margin_start(16)
+    content.set_margin_end(16)
+    dialog.set_child(content)
+
+    item_title = parsed["item_name"] or (relative.rsplit("/", 1)[-1] if relative else label)
+    heading = Gtk.Label(label=item_title, xalign=0)
+    heading.add_css_class("title-3")
+    heading.set_wrap(True)
+    heading.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    content.append(heading)
+
+    account_line = Gtk.Label(label=f"{label} · {mount['provider']}", xalign=0)
+    account_line.add_css_class("dim-label")
+    content.append(account_line)
+
+    browser_btn = Gtk.Button(label=_("Open Sharing in Browser"), halign=Gtk.Align.START)
+
+    def open_page(_btn):
+        if not trusted_sharing_url(parsed["url"], mount["provider"], parsed.get("server")):
+            alert_dialog(_("Cirrove could not open sharing for this item.")).show(dialog)
+            return
+        try:
+            opened = Gio.AppInfo.launch_default_for_uri(parsed["url"], None)
+        except GLib.Error:
+            opened = False
+        if not opened:
+            alert_dialog(_("Could not open the browser.")).show(dialog)
+
+    browser_btn.connect("clicked", open_page)
+    content.append(browser_btn)
+
+    native = parsed.get("native")
+    if native is None or not can_create:
+        if native is not None and not can_create:
+            restriction_text = _(
+                "This Cirrove service cannot manage cloud sharing. Update Cirrove first."
+            )
+        else:
+            restriction_text = parsed.get("restriction") or _(
+                "Sharing links cannot be created here. Open this item in the browser to manage sharing."
+            )
+        restriction = Gtk.Label(label=restriction_text, xalign=0)
+        restriction.set_wrap(True)
+        content.append(restriction)
+    else:
+        audience_codes = native["audiences"]
+        audience_labels = [
+            _("People in your organization") if a == "organization" else _("Anyone with the link")
+            for a in audience_codes
+        ]
+        aud_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        aud_lbl = Gtk.Label(label=_("Audience"), xalign=0, hexpand=True)
+        aud_drop = Gtk.DropDown.new_from_strings(audience_labels)
+        aud_box.append(aud_lbl)
+        aud_box.append(aud_drop)
+        content.append(aud_box)
+
+        access_codes = native["access_levels"]
+        access_labels = [
+            _("Can edit") if a == "edit" else _("Can view")
+            for a in access_codes
+        ]
+        acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        acc_lbl = Gtk.Label(label=_("Access"), xalign=0, hexpand=True)
+        acc_drop = Gtk.DropDown.new_from_strings(access_labels)
+        acc_box.append(acc_lbl)
+        acc_box.append(acc_drop)
+        content.append(acc_box)
+
+        exp_entry = Gtk.Entry()
+        exp_entry.set_placeholder_text("YYYY-MM-DD")
+        if native["supports_expiration"]:
+            exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            exp_lbl = Gtk.Label(label=_("Expiration date (YYYY-MM-DD)"), xalign=0)
+            exp_box.append(exp_lbl)
+            exp_box.append(exp_entry)
+            if native["expiration_required"]:
+                hint_text = _("An expiration date is required by server policy.")
+            elif native["max_expiration_days"]:
+                hint_text = _("Optional future UTC date (at most {} days ahead).").format(
+                    native["max_expiration_days"]
+                )
+            else:
+                hint_text = _("Optional future UTC date in YYYY-MM-DD format.")
+            hint_lbl = Gtk.Label(label=hint_text, xalign=0)
+            hint_lbl.add_css_class("dim-label")
+            hint_lbl.set_wrap(True)
+            exp_box.append(hint_lbl)
+            content.append(exp_box)
+
+        summary_lbl = Gtk.Label(xalign=0)
+        summary_lbl.set_wrap(True)
+        content.append(summary_lbl)
+
+        status_lbl = Gtk.Label(xalign=0)
+        status_lbl.set_wrap(True)
+        status_lbl.set_visible(False)
+        content.append(status_lbl)
+
+        def current_choice():
+            aud = audience_codes[min(aud_drop.get_selected(), len(audience_codes) - 1)]
+            acc = access_codes[min(acc_drop.get_selected(), len(access_codes) - 1)]
+            exp = exp_entry.get_text() if native["supports_expiration"] else ""
+            return aud, acc, exp
+
+        def refresh_summary(*_args):
+            aud, acc, exp = current_choice()
+            summary_lbl.set_text(sharing_grant_summary(aud, acc, exp))
+
+        created_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        created_box.set_visible(False)
+        created_summary_lbl = Gtk.Label(xalign=0)
+        created_summary_lbl.add_css_class("dim-label")
+        created_summary_lbl.set_wrap(True)
+        created_entry = Gtk.Entry(editable=False)
+        created_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        copy_btn = Gtk.Button(label=_("Copy Link"))
+        open_link_btn = Gtk.Button(label=_("Open Link"))
+        created_btns.append(copy_btn)
+        created_btns.append(open_link_btn)
+        created_box.append(created_summary_lbl)
+        created_box.append(created_entry)
+        created_box.append(created_btns)
+
+        def clear_created_link():
+            created_summary_lbl.set_text("")
+            created_entry.set_text("")
+            created_box.set_visible(False)
+
+        def on_option_changed(*_args):
+            clear_created_link()
+            status_lbl.set_visible(False)
+            refresh_summary()
+
+        aud_drop.connect("notify::selected", on_option_changed)
+        acc_drop.connect("notify::selected", on_option_changed)
+        exp_entry.connect("changed", on_option_changed)
+        refresh_summary()
+
+        def copy_link(btn):
+            link = created_entry.get_text()
+            root = btn.get_root()
+            if link and root is not None:
+                root.get_clipboard().set(link)
+
+        def open_created(_btn):
+            link = created_entry.get_text()
+            if link and trusted_sharing_url(link, mount["provider"], parsed.get("server")):
+                try:
+                    Gio.AppInfo.launch_default_for_uri(link, None)
+                except GLib.Error:
+                    pass
+
+        copy_btn.connect("clicked", copy_link)
+        open_link_btn.connect("clicked", open_created)
+
+        create_btn = Gtk.Button(label=_("Create Sharing Link"), halign=Gtk.Align.START)
+        create_btn.add_css_class("suggested-action")
+
+        def set_controls_sensitive(sensitive):
+            aud_drop.set_sensitive(sensitive)
+            acc_drop.set_sensitive(sensitive)
+            exp_entry.set_sensitive(sensitive)
+            create_btn.set_sensitive(sensitive)
+
+        def on_create(_btn):
+            clear_created_link()
+            aud, acc, raw_exp = current_choice()
+            if native["supports_expiration"]:
+                ok, normalized, err_msg = valid_share_expiration(
+                    raw_exp,
+                    required=native["expiration_required"],
+                    max_days=native["max_expiration_days"],
+                )
+                if not ok:
+                    status_lbl.set_text(err_msg)
+                    status_lbl.set_visible(True)
+                    return
+            else:
+                normalized = None
+            submitted_summary = sharing_grant_summary(aud, acc, normalized or "")
+            req = build_create_share_link_request(
+                dict(mount, label=label),
+                relative,
+                native["confirmation"],
+                aud,
+                acc,
+                normalized,
+            )
+            if not sharing_request_fits("create-share-link", req):
+                status_lbl.set_text(_("The selected path is too long for a Cirrove sharing request."))
+                status_lbl.set_visible(True)
+                return
+            status_lbl.set_visible(False)
+            set_controls_sensitive(False)
+
+            def on_created(reply):
+                set_controls_sensitive(True)
+                link, err_text = verify_created_share_reply(
+                    reply, mount["provider"], parsed.get("server")
+                )
+                if err_text is not None:
+                    clear_created_link()
+                    status_lbl.set_text(err_text)
+                    status_lbl.set_visible(True)
+                    return
+                created_summary_lbl.set_text(submitted_summary)
+                created_entry.set_text(link)
+                created_box.set_visible(True)
+
+            def on_capabilities_checked(caps_reply):
+                if caps_reply is None:
+                    set_controls_sensitive(True)
+                    clear_created_link()
+                    status_lbl.set_text(_("Cirrove service is not reachable"))
+                    status_lbl.set_visible(True)
+                    return
+                if not supports_capability(caps_reply, "create-share-link", 1):
+                    set_controls_sensitive(True)
+                    clear_created_link()
+                    status_lbl.set_text(
+                        _("This Cirrove service cannot manage cloud sharing. Update Cirrove first.")
+                    )
+                    status_lbl.set_visible(True)
+                    return
+                request_async(
+                    "create-share-link",
+                    req,
+                    on_created,
+                    timeout=BROWSER_TIMEOUT,
+                    uncertain_on_drop=True,
+                )
+
+            request_async("capabilities", None, on_capabilities_checked, timeout=TIMEOUT)
+
+        create_btn.connect("clicked", on_create)
+        content.append(create_btn)
+        content.append(created_box)
+
+    close_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.END)
+    close_btn = Gtk.Button(label=_("Close"))
+    close_btn.connect("clicked", lambda btn: btn.get_root().close() if btn.get_root() else None)
+    close_box.append(close_btn)
+    content.append(close_box)
+
+    dialog.present()
 
 
 if Nautilus is not None:
-
-    # Neither of the two exchanges below may hold a reference to itself.
-    #
-    # A badge request carries the provider object Files handed over, which is a
-    # reference on an object Files owns. Written as nested functions, the one
-    # that reads named itself to read again, and a function that names itself
-    # is a cycle: when the reply had been delivered nothing let go of it, and
-    # the provider waited with it for the garbage collector. Files 51 frees its
-    # list of provider objects on the way out and only then shuts Python down,
-    # so one released as late as that -- by the collector's last pass -- was
-    # unlinked from a list already freed, and Files segfaulted on exit. An
-    # object whose callbacks are its bound methods has no such cycle: Gio holds
-    # the method, the method holds the object, and when Gio is done both go.
-
-    class _Request:
-        """One line to the daemon and its reply, released when it is delivered."""
-
-        def __init__(self, payload, on_reply, timeout=TIMEOUT):
-            self._payload = payload
-            self._timeout = int(timeout)
-            self._on_reply = on_reply
-            self._received = bytearray()
-
-        def start(self, path):
-            client = Gio.SocketClient.new()
-            client.set_timeout(self._timeout)
-            client.connect_async(Gio.UnixSocketAddress.new(path or SOCKET), None, self._connected)
-
-        def _finish(self, reply):
-            # Let go of the callback before calling it: what it holds is then
-            # released when it returns, whoever still holds this object.
-            on_reply, self._on_reply = self._on_reply, None
-            if on_reply is None:
-                return
-            try:
-                on_reply(reply)
-            except Exception:  # noqa: BLE001 - a callback must not take Files down
-                traceback.print_exc(file=sys.stderr)
-
-        def _connected(self, client, result):
-            try:
-                connection = client.connect_finish(result)
-                # A short line into a local socket: the kernel takes it whole.
-                connection.get_output_stream().write_all(self._payload, None)
-            except GLib.Error:
-                self._finish(None)
-                return
-            connection.get_input_stream().read_bytes_async(
-                65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
-            )
-
-        def _read_more(self, stream, result, connection):
-            try:
-                data = stream.read_bytes_finish(result).get_data()
-            except GLib.Error:
-                self._finish(None)
-                return
-            if data:
-                self._received.extend(data)
-                stream.read_bytes_async(
-                    65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
-                )
-                return
-            try:
-                connection.close(None)
-            except GLib.Error:
-                pass
-            try:
-                reply = json.loads(bytes(self._received))
-            except ValueError:
-                reply = None
-            self._finish(reply)
-
-    def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
-        """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
-        for a daemon that did not answer, always from the main thread."""
-        _Request(encode_request_line(verb, body), on_reply, timeout).start(path)
-
-    def dialog_parent():
-        app = Gio.Application.get_default()
-        return app.get_active_window() if app is not None and isinstance(app, Gtk.Application) else None
-
-    def alert_dialog(message):
-        # The C varargs constructor is unavailable through introspection.
-        return Gtk.AlertDialog(message=message)
 
     def browser_item(mounts, located):
         """Open one item's page. The provider is only asked after the click."""
@@ -1056,6 +1610,65 @@ if Nautilus is not None:
 
         item = Nautilus.MenuItem(name="CirroveNautilus::open_in_browser",
                                  label=_("Open in Browser"), icon=ICON)
+        item.connect("activate", activate)
+        return item
+
+    def sharing_item(mounts, located):
+        """Manage cloud sharing or create a confirmed sharing link for one item."""
+        _file, label, relative, _is_dir = located[0]
+        mount = mounts.offline.get(label)
+        if (mount is None or mount["provider"] not in BROWSER_PROVIDERS
+                or not hasattr(Gtk, "AlertDialog") or "\0" in relative
+                or any(0xD800 <= ord(c) <= 0xDFFF for c in relative)
+                or (relative and any(part in ("", ".", "..") for part in relative.split("/")))
+                or not mounts.manages_sharing()):
+            return None
+        body = dict(selection=dict(mount, label=label), path=relative)
+
+        def failed(code=None):
+            if code == "too_long":
+                message = _("The selected path is too long for a Cirrove sharing request.")
+            elif code is not None:
+                message = localized_sharing_refusal(code, creating=False)
+            else:
+                message = _("Cirrove could not open sharing for this item.")
+            alert_dialog(message).show(dialog_parent())
+
+        def answered(reply):
+            parsed = parse_sharing_reply(reply, mount["provider"])
+            if parsed is None:
+                failed(reply.get("code") if isinstance(reply, dict) else None)
+                return
+            if parsed.get("native") is None:
+                present_sharing_dialog(label, mount, relative, parsed, can_create=False)
+                return
+
+            def checked_capabilities(caps_reply):
+                if isinstance(caps_reply, dict):
+                    caps = caps_reply.get("capabilities")
+                    if isinstance(caps, dict):
+                        mounts._capabilities = caps
+                present_sharing_dialog(
+                    label,
+                    mount,
+                    relative,
+                    parsed,
+                    can_create=supports_capability(caps_reply, "create-share-link", 1),
+                )
+
+            request_async("capabilities", None, checked_capabilities, timeout=TIMEOUT)
+
+        def activate(_item):
+            if mounts.offline.get(label) != mount:
+                failed()
+                return
+            if not sharing_request_fits("item-sharing", body):
+                failed("too_long")
+                return
+            request_async("item-sharing", body, answered, timeout=BROWSER_TIMEOUT)
+
+        item = Nautilus.MenuItem(name="CirroveNautilus::manage_sharing",
+                                 label=_("Manage Sharing…"), icon=ICON)
         item.connect("activate", activate)
         return item
 
@@ -1573,6 +2186,9 @@ if Nautilus is not None:
                 browser = browser_item(self._mounts, located)
                 if browser:
                     items.append(browser)
+                sharing = sharing_item(self._mounts, located)
+                if sharing:
+                    items.append(sharing)
                 access = access_item(self._mounts, located)
                 if access:
                     items.append(access)

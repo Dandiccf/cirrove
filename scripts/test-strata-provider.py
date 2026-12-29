@@ -30,7 +30,9 @@ class Daemon:
         self.requests = []
         self.capable = True
         self.browser = False
+        self.sharing = False
         self.page = {"url": "https://contoso.sharepoint.com/a%20b"}
+        self.sharing_reply = {"item_name": "file", "url": "https://contoso.sharepoint.com/a%20b"}
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(self.path)
         self.server.listen()
@@ -55,10 +57,14 @@ class Daemon:
                     reply = {"capabilities": {"paths-cached-selected": 1} if self.capable else {"paths-cached": 1}}
                     if self.browser:
                         reply["capabilities"]["item-web-url"] = 1
+                    if self.sharing:
+                        reply["capabilities"]["item-sharing"] = 1
                 elif verb == "status":
                     reply = {"protocol_version": 1, "accounts": self.accounts}
                 elif verb == "item-web-url":
                     reply = self.page
+                elif verb == "item-sharing":
+                    reply = self.sharing_reply
                 elif verb == "paths-cached-selected":
                     reply = {"states": [dict(self.rows.get(p, {"refusal": "missing"}), path=p) for p in body["paths"]]}
                 else:
@@ -280,6 +286,56 @@ class Protocol(unittest.TestCase):
     def test_unsupported_pin_keeps_availability_and_no_pin_action(self):
         self.daemon.rows["file"]["can_pin"] = False
         self.assertEqual(self.ids(),["availability"])
+
+    def test_manage_sharing_launches_desktop_dialog_or_falls_back_to_verified_browser(self):
+        self.assertNotIn("manage_sharing", self.ids())
+        self.daemon.sharing = True
+        self.assertNotIn("manage_sharing", self.ids(paths=["/cloud/file", "/cloud/folder"]))
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud"):
+            self.daemon.accounts[0]["provider"] = name
+            self.assertEqual("manage_sharing" in self.ids(), name != "icloud", name)
+        self.daemon.accounts[0]["provider"] = "onedrive"
+
+        # Survives badge refusal and badge timeout without querying item-sharing on menu render.
+        self.daemon.rows["big/Report.txt"] = {"refusal": "directory exceeds cached badge limit"}
+        self.assertEqual(self.ids(paths=["/cloud/big/Report.txt"]), ["manage_sharing"])
+        self.assertNotIn("item-sharing", [v for v, _ in self.daemon.requests])
+
+        # Graphical display + cirrove-desktop spawns cirrove-desktop --socket <addr> --share <path>.
+        dialogs = []
+        self.client.launch_dialog = lambda addr, path: dialogs.append((addr, path)) or True
+        reply = self.ask("activate", paths=["/cloud/file"], action="manage_sharing")
+        self.assertIn("Cirrove", reply["message"])
+        self.assertEqual(dialogs, [(self.daemon.path, "/cloud/file")])
+        self.assertEqual(self.opened, [])
+
+        # Headless / missing cirrove-desktop falls back to item-sharing + trusted_sharing_url + browser.
+        self.client.launch_dialog = lambda _addr, _path: False
+        reply = self.ask("activate", paths=["/cloud/file"], action="manage_sharing")
+        self.assertEqual(reply["message"], "Opened sharing in the browser.")
+        self.assertEqual(self.opened, ["https://contoso.sharepoint.com/a%20b"])
+        self.assertEqual(self.daemon.requests[-1], ("item-sharing", {
+            "path": "file",
+            "selection": {"label": "Cloud", "account": "one", "provider": "onedrive",
+                          "drive": "drive", "root": "root", "mount": "/cloud"}
+        }))
+
+        # Untrusted sharing URL or pending_upload is rejected safely.
+        self.daemon.sharing_reply = {"url": "https://attacker.example.test/steal"}
+        self.assertEqual(self.ask("activate", paths=["/cloud/file"], action="manage_sharing")["message"],
+                         provider.NOT_SHARED)
+        self.assertEqual(len(self.opened), 1)
+        self.daemon.sharing_reply = {"refusal": "pending", "code": "pending_upload"}
+        self.assertEqual(self.ask("activate", paths=["/cloud/file"], action="manage_sharing")["message"],
+                         provider.PENDING_UPLOAD)
+        # L1: oversized item-sharing request (> 8192 bytes) fails with an explicit message before opening socket.
+        before_count = len(self.daemon.requests)
+        huge_path = "/cloud/" + ("a" * 8200)
+        self.assertIn("too long", provider.open_item_sharing_in_browser(
+            self.daemon.path, self.daemon.accounts[0], "a" * 8200, launch=self.opened.append))
+        self.assertEqual(len(self.daemon.requests), before_count)
+        let_unused = huge_path
+        del let_unused
 
 class Installation(unittest.TestCase):
     def test_install_update_and_remove_only_owned_files(self):

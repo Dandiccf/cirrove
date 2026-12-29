@@ -4,6 +4,7 @@ pub use auth::{StaticToken, TokenSource};
 pub mod mutation;
 pub mod notifications;
 pub mod reads;
+pub mod sharing;
 pub mod upload;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -428,6 +429,58 @@ pub trait ReadProvider: MetadataProvider {
         _cancel: &CancellationToken,
     ) -> Result<Option<String>, ProviderError> {
         Ok(None)
+    }
+
+    /// Inspect current sharing metadata and native link capabilities for `id`.
+    /// Read-only lookup of a mount root's browser/sharing page URL, preserving
+    /// `ShareError::UntrustedUrl` when a provider returns an untrusted,
+    /// malformed, or oversized root address.
+    async fn root_sharing_url(
+        &self,
+        scope: &Scope,
+        root_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, sharing::ShareError> {
+        Ok(self.item_web_url(scope, root_id, cancel).await?)
+    }
+
+    /// Read-only: must never create sharing links or mutate grants.
+    async fn item_sharing(
+        &self,
+        _scope: &Scope,
+        _id: &str,
+        _tenant: &str,
+        _cancel: &CancellationToken,
+    ) -> Result<sharing::ProviderSharingInquiry, sharing::ShareError> {
+        Err(sharing::ShareError::UnsupportedProvider)
+    }
+
+    /// Phase 1 (read-only): validate parameters, re-fetch remote item metadata,
+    /// confirm exact item identity, collection, tenant, and `confirmation.revision`,
+    /// and return a prepared single-POST action without mutating remote grants.
+    async fn prepare_share_link(
+        &self,
+        _scope: &Scope,
+        _tenant: &str,
+        _params: &sharing::ShareLinkParams,
+        _cancel: &CancellationToken,
+    ) -> Result<Box<dyn sharing::PreparedShareLink>, sharing::ShareError> {
+        Err(sharing::ShareError::UnsupportedProvider)
+    }
+
+    /// Create a sharing link after explicit user confirmation, rechecking exact
+    /// item identity and `confirmation.revision` before mutating grants.
+    async fn create_share_link(
+        &self,
+        scope: &Scope,
+        tenant: &str,
+        params: &sharing::ShareLinkParams,
+        cancel: &CancellationToken,
+    ) -> Result<sharing::CreatedShareLink, sharing::ShareError> {
+        let prepared = self
+            .prepare_share_link(scope, tenant, params, cancel)
+            .await?;
+        prepared.dispatch(cancel).await
     }
 
     /// Resolve one selected native-document export archive, if supported. This

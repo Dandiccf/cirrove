@@ -130,5 +130,117 @@ int main() {
     require(!found || found->toEncoded() == item.url,
             "the browser must get exactly the checked address");
   }
+
+  require(trustedSharingUrl(QStringLiteral("https://1drv.ms/w/s!Share123"),
+                            QStringLiteral("onedrive"), {})
+              .has_value(),
+          "1drv.ms sharing link must pass trustedSharingUrl");
+  require(trustedSharingUrl(
+              QStringLiteral("https://cloud.example.test/base/s/Tok1"),
+              QStringLiteral("nextcloud"),
+              QStringLiteral("https://cloud.example.test/base/"))
+              .has_value(),
+          "Nextcloud /s/ sharing link must pass trustedSharingUrl");
+  require(!trustedSharingUrl(
+              QStringLiteral("https://attacker.example.test/s/Tok1"),
+              QStringLiteral("onedrive"), {})
+               .has_value(),
+          "untrusted sharing link must be rejected");
+
+  const QDate today(2026, 12, 29);
+  QString normalized;
+  require(!validateShareExpiration(QStringLiteral("2027-01-05"), true, true, 14,
+                                   today, &normalized)
+               .has_value() &&
+              normalized == QLatin1String("2027-01-05"),
+          "valid future expiration within maxDays must pass");
+  require(validateShareExpiration(QStringLiteral("2026-12-29"), true, false,
+                                  std::nullopt, today)
+              .has_value(),
+          "today must be rejected as expiration date");
+  require(validateShareExpiration(QStringLiteral("2027-01-20"), true, true, 14,
+                                  today)
+              .has_value(),
+          "expiration past maxDays must be rejected");
+
+  const auto parsed = parseSharingReply(
+      QJsonObject{
+          {QStringLiteral("item_name"), QStringLiteral("Report.docx")},
+          {QStringLiteral("url"),
+           QStringLiteral("https://contoso.sharepoint.com/Report.docx")},
+          {QStringLiteral("native"),
+           QJsonObject{
+               {QStringLiteral("confirmation"),
+                QJsonObject{{QStringLiteral("collection"), QStringLiteral("d")},
+                            {QStringLiteral("item_id"), QStringLiteral("i1")},
+                            {QStringLiteral("revision"), QStringLiteral("v1")},
+                            {QStringLiteral("kind"), QStringLiteral("file")}}},
+               {QStringLiteral("audiences"),
+                QJsonArray{QStringLiteral("organization"),
+                           QStringLiteral("anyone")}},
+               {QStringLiteral("access_levels"),
+                QJsonArray{QStringLiteral("view"), QStringLiteral("edit")}},
+               {QStringLiteral("supports_expiration"), true},
+               {QStringLiteral("expiration_required"), false}}}},
+      QStringLiteral("onedrive"));
+  require(parsed && parsed->native &&
+              parsed->native->audiences.size() == 2 &&
+              parsed->itemName == QLatin1String("Report.docx"),
+          "valid item-sharing reply must parse native options");
+
+  require(controlRequestFits(QStringLiteral("item-sharing"),
+                             QJsonObject{{QStringLiteral("path"),
+                                          QStringLiteral("Report.docx")}}),
+          "ordinary sharing request must fit 8192-byte limit");
+  require(!controlRequestFits(
+              QStringLiteral("item-sharing"),
+              QJsonObject{{QStringLiteral("path"), QString(8200, QLatin1Char('a'))}}),
+          "oversized sharing request (>8192 bytes) must be rejected pre-socket");
+
+  require(!verifyCreatedShareReply(
+               QJsonObject{
+                   {QStringLiteral("url"),
+                    QStringLiteral("https://evil.example.test/base/s/Tok1")},
+                   {QStringLiteral("server"),
+                    QStringLiteral("https://evil.example.test/base/")}},
+               QStringLiteral("nextcloud"),
+               QStringLiteral("https://cloud.example.test/base/"))
+               .has_value(),
+          "swapped server origin in create-share-link reply must be rejected");
+  require(!verifyCreatedShareReply(
+               QJsonObject{
+                   {QStringLiteral("url"),
+                    QStringLiteral("https://1drv.ms/w/s!Share123")},
+                   {QStringLiteral("server"),
+                    QStringLiteral("https://evil.example.test/")}},
+               QStringLiteral("onedrive"), QString())
+               .has_value(),
+          "unexpected server field on non-Nextcloud reply must be rejected");
+
+  require(supportsCapability(
+              QJsonObject{{QStringLiteral("capabilities"),
+                           QJsonObject{{QStringLiteral("create-share-link"), 1}}}},
+              QStringLiteral("create-share-link")),
+          "create-share-link capability v1 must be accepted");
+  require(supportsCapability(
+              QJsonObject{{QStringLiteral("capabilities"),
+                           QJsonObject{{QStringLiteral("create-share-link"), 2}}}},
+              QStringLiteral("create-share-link")),
+          "higher create-share-link capability version must be accepted");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("create-share-link"), 0}}}},
+               QStringLiteral("create-share-link")),
+          "version 0 capability must be rejected");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("create-share-link"), true}}}},
+               QStringLiteral("create-share-link")),
+          "boolean capability value must be rejected");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("item-sharing"), 1}}}},
+               QStringLiteral("create-share-link")),
+          "missing create-share-link capability must be rejected");
   return 0;
 }

@@ -4930,6 +4930,10 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
 
 const SCENARIOS: &[(&str, fn())] = &[
     (
+        "manage_sharing_window_handles_restrictions_and_creates_confirmed_links",
+        manage_sharing_window_handles_restrictions_and_creates_confirmed_links,
+    ),
+    (
         "post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open",
         post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_open,
     ),
@@ -6596,5 +6600,286 @@ fn post_update_restart_runs_automatically_when_idle_and_warns_when_files_are_ope
 
     window.close();
     service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
+    use cirrove_desktop::ui::share::ShareWindow;
+    use cirrove_service::{manager::AccountStatus, sharing::utc_date_after_days};
+    use serde_json::{Value, json};
+    use std::time::SystemTime;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let file_path = mount.join("Proposal.docx");
+    std::fs::write(&file_path, b"doc").unwrap();
+    let socket = temp.path().join("control.sock");
+    let listener = {
+        let _enter = runtime.enter();
+        tokio::net::UnixListener::bind(&socket).unwrap()
+    };
+
+    let status_account = json!(AccountStatus {
+        account_id: "acc-1".into(),
+        label: "Work".into(),
+        provider: "onedrive".into(),
+        drive_id: "drive-1".into(),
+        root_id: "root".into(),
+        mount_path: mount.clone(),
+        mounted: true,
+        ..Default::default()
+    });
+    let sharing_reply = Arc::new(Mutex::new(json!({
+        "item_name": "Proposal.docx",
+        "url": "https://contoso.sharepoint.com/sites/team/Proposal.docx",
+        "restriction_code": "read_only_mount",
+        "restriction": "RAW_ENGLISH_DAEMON_RESTRICTION"
+    })));
+    let create_reply = Arc::new(Mutex::new(json!({
+        "url": "https://1drv.ms/w/s!CreatedFromDialog1"
+    })));
+    let create_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let hold_create: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>> = Arc::new(Mutex::new(None));
+    let create_entered = Arc::new(tokio::sync::Notify::new());
+
+    let server_task = {
+        let sharing_reply = sharing_reply.clone();
+        let create_reply = create_reply.clone();
+        let create_requests = create_requests.clone();
+        let hold_create = hold_create.clone();
+        let create_entered = create_entered.clone();
+        runtime.spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut line = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                let (verb, body) = line.trim().split_once(' ').unwrap_or((line.trim(), "null"));
+                let reply = match verb {
+                    "status" => json!({
+                        "protocol_version": 1,
+                        "version": "test",
+                        "milestone": "",
+                        "indexed_feeds": 1,
+                        "indexed_items": 1,
+                        "active_mounts": 1,
+                        "accounts": [status_account]
+                    }),
+                    "capabilities" => json!({
+                        "capabilities": {
+                            "item-sharing": 1,
+                            "create-share-link": 1
+                        }
+                    }),
+                    "item-sharing" => sharing_reply.lock().unwrap().clone(),
+                    "create-share-link" => {
+                        create_requests
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_str(body).unwrap());
+                        create_entered.notify_one();
+                        let gate = hold_create.lock().unwrap().clone();
+                        if let Some(gate) = gate {
+                            gate.notified().await;
+                        }
+                        let planned = create_reply.lock().unwrap().clone();
+                        if planned.get("__drop_without_reply") == Some(&json!(true)) {
+                            continue;
+                        }
+                        planned
+                    }
+                    _ => panic!("unexpected verb {verb}"),
+                };
+                stream
+                    .write_all(reply.to_string().as_bytes())
+                    .await
+                    .unwrap();
+            }
+        })
+    };
+
+    let opened_urls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let opener = {
+        let opened_urls = opened_urls.clone();
+        Rc::new(move |url: &str| {
+            opened_urls.lock().unwrap().push(url.to_owned());
+            true
+        })
+    };
+
+    let app = application("ManageSharingDialog");
+
+    // 1. Restricted mode (native == None): shows restriction & opens verified browser page.
+    let restricted_ui = ShareWindow::open_with_launcher(
+        &app,
+        runtime.handle().clone(),
+        socket.clone(),
+        file_path.clone(),
+        opener.clone(),
+    );
+    let restricted_win = restricted_ui.window.upgrade().unwrap();
+    pump_until("restricted share dialog loaded", || {
+        displays_text_containing(restricted_win.upcast_ref(), "Proposal.docx")
+            && displays_text_containing(restricted_win.upcast_ref(), "Allow changes is off")
+            && button(restricted_win.upcast_ref(), "Open Sharing in Browser").is_some()
+    });
+    assert!(!displays_text_containing(
+        restricted_win.upcast_ref(),
+        "RAW_ENGLISH_DAEMON_RESTRICTION"
+    ));
+    button(restricted_win.upcast_ref(), "Open Sharing in Browser")
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(
+        opened_urls.lock().unwrap().as_slice(),
+        ["https://contoso.sharepoint.com/sites/team/Proposal.docx"]
+    );
+    restricted_win.close();
+    pump_until("restricted share dialog closed", || {
+        !restricted_win.is_visible()
+    });
+
+    // 2. Native sharing mode: Audience, Access, Expiration, summary, Create Sharing Link, Copy & Open Link.
+    *sharing_reply.lock().unwrap() = json!({
+        "item_name": "Proposal.docx",
+        "url": "https://contoso.sharepoint.com/sites/team/Proposal.docx",
+        "native": {
+            "confirmation": {
+                "collection": "drive-1",
+                "item_id": "item-99",
+                "revision": "\"etag-99\"",
+                "kind": "file"
+            },
+            "audiences": ["organization", "anyone"],
+            "access_levels": ["view", "edit"],
+            "supports_expiration": true,
+            "expiration_required": false
+        }
+    });
+    let share_ui =
+        ShareWindow::open_with_launcher(&app, runtime.handle().clone(), socket, file_path, opener);
+    let win = share_ui.window.upgrade().unwrap();
+    pump_until("native share dialog controls loaded", || {
+        combo_row(win.upcast_ref(), "Audience").is_some()
+            && combo_row(win.upcast_ref(), "Access").is_some()
+            && entry_row(win.upcast_ref(), "Expiration date (YYYY-MM-DD)").is_some()
+            && button(win.upcast_ref(), "Create Sharing Link").is_some()
+    });
+    combo_row(win.upcast_ref(), "Audience")
+        .unwrap()
+        .set_selected(1);
+    combo_row(win.upcast_ref(), "Access")
+        .unwrap()
+        .set_selected(1);
+    let expires = utc_date_after_days(SystemTime::now(), 10).unwrap();
+    entry_row(win.upcast_ref(), "Expiration date (YYYY-MM-DD)")
+        .unwrap()
+        .set_text(&expires);
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *hold_create.lock().unwrap() = Some(gate.clone());
+    button(win.upcast_ref(), "Create Sharing Link")
+        .unwrap()
+        .emit_clicked();
+    pump_until(
+        "option controls frozen while create-share-link in flight",
+        || {
+            !combo_row(win.upcast_ref(), "Audience")
+                .unwrap()
+                .is_sensitive()
+                && !combo_row(win.upcast_ref(), "Access")
+                    .unwrap()
+                    .is_sensitive()
+                && !entry_row(win.upcast_ref(), "Expiration date (YYYY-MM-DD)")
+                    .unwrap()
+                    .is_sensitive()
+        },
+    );
+    gate.notify_one();
+    *hold_create.lock().unwrap() = None;
+
+    pump_until("created sharing link revealed", || {
+        displays_text_containing(win.upcast_ref(), "https://1drv.ms/w/s!CreatedFromDialog1")
+            && button(win.upcast_ref(), "Copy Link").is_some()
+            && button(win.upcast_ref(), "Open Link").is_some()
+    });
+
+    let sent = create_requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["audience"], "anyone");
+    assert_eq!(sent[0]["access"], "edit");
+    assert_eq!(sent[0]["expires_on"], expires);
+    assert_eq!(sent[0]["confirmation"]["item_id"], "item-99");
+
+    button(win.upcast_ref(), "Copy Link")
+        .unwrap()
+        .emit_clicked();
+    button(win.upcast_ref(), "Open Link")
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some("https://1drv.ms/w/s!CreatedFromDialog1")
+    );
+
+    // Changing any option immediately hides the stale link, and a failed retry keeps it hidden.
+    combo_row(win.upcast_ref(), "Access")
+        .unwrap()
+        .set_selected(0);
+    assert!(
+        !displays_text_containing(win.upcast_ref(), "https://1drv.ms/w/s!CreatedFromDialog1"),
+        "changing grant options must hide any previously created sharing link"
+    );
+    *create_reply.lock().unwrap() = json!({
+        "__drop_without_reply": true
+    });
+    button(win.upcast_ref(), "Create Sharing Link")
+        .unwrap()
+        .emit_clicked();
+    pump_until(
+        "dropped reply surfaces uncertainty without stale link",
+        || {
+            displays_text_containing(
+                win.upcast_ref(),
+                "check the item's sharing settings in the browser",
+            )
+        },
+    );
+    assert!(!displays_text_containing(
+        win.upcast_ref(),
+        "https://1drv.ms/w/s!CreatedFromDialog1"
+    ));
+
+    *create_reply.lock().unwrap() = json!({
+        "code": "item_changed",
+        "refusal": "RAW_ENGLISH_DAEMON_REFUSAL"
+    });
+    button(win.upcast_ref(), "Create Sharing Link")
+        .unwrap()
+        .emit_clicked();
+    pump_until(
+        "item_changed refusal code localized without raw daemon text",
+        || {
+            displays_text_containing(
+                win.upcast_ref(),
+                "changed since sharing options were loaded",
+            )
+        },
+    );
+    assert!(!displays_text_containing(
+        win.upcast_ref(),
+        "RAW_ENGLISH_DAEMON_REFUSAL"
+    ));
+
+    win.close();
+    pump_until("native share dialog closed", || !win.is_visible());
+    server_task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
 }

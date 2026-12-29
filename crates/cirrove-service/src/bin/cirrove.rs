@@ -2,6 +2,8 @@ use anyhow::{Context, Result, bail};
 
 #[path = "cirrove/open_in_browser.rs"]
 mod open_in_browser;
+#[path = "cirrove/share.rs"]
+mod share;
 #[path = "cirrove/update.rs"]
 mod update;
 
@@ -1058,6 +1060,44 @@ enum Command {
         /// Print the verified address without starting a browser.
         #[arg(long, visible_alias = "no-open")]
         print_only: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Manage cloud sharing or create a confirmed sharing link for a mounted item.
+    Share {
+        path: PathBuf,
+        /// Print the verified sharing page address without starting a browser.
+        #[arg(
+            long,
+            visible_alias = "no-open",
+            conflicts_with_all = ["status", "create_link", "dialog"]
+        )]
+        print_only: bool,
+        /// Show sharing capabilities and any restrictions without mutating grants.
+        #[arg(long, conflicts_with_all = ["create_link", "dialog"])]
+        status: bool,
+        /// Format sharing status (or created link) as JSON.
+        #[arg(long, conflicts_with = "dialog")]
+        json: bool,
+        /// Create a new sharing link after interactive confirmation (or --yes).
+        #[arg(long, conflicts_with = "dialog")]
+        create_link: bool,
+        #[arg(long, value_enum, requires = "create_link")]
+        audience: Option<share::AudienceArg>,
+        #[arg(long, value_enum, requires = "create_link")]
+        access: Option<share::AccessArg>,
+        /// Optional future UTC expiration date in strict YYYY-MM-DD format.
+        #[arg(long, requires = "create_link")]
+        expires: Option<String>,
+        /// Confirm sharing link creation without prompting on a TTY.
+        #[arg(long, requires = "create_link")]
+        yes: bool,
+        /// Open the native GTK4/libadwaita Manage Sharing window.
+        #[arg(
+            long,
+            conflicts_with_all = ["print_only", "status", "json", "create_link", "yes"]
+        )]
+        dialog: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -3196,6 +3236,40 @@ async fn main() -> Result<()> {
                 None => socket_path()?,
             };
             open_in_browser::run(&socket, &path, print_only).await?;
+        }
+        Command::Share {
+            path,
+            print_only,
+            status,
+            json,
+            create_link,
+            audience,
+            access,
+            expires,
+            yes,
+            dialog,
+            socket,
+        } => {
+            let socket = match socket {
+                Some(p) => p,
+                None => socket_path()?,
+            };
+            share::run(
+                &socket,
+                &path,
+                share::ShareCommandOptions {
+                    print_only,
+                    status,
+                    json,
+                    create_link,
+                    audience,
+                    access,
+                    expires,
+                    yes,
+                    dialog,
+                },
+            )
+            .await?;
         }
         Command::RetryStuck { label, socket } => {
             let socket = match socket {

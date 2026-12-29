@@ -34,7 +34,7 @@ def extension_verbs():
     for call in ast.walk(ast.parse(EXTENSION.read_text())):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
-        if call.func.id not in {"request", "request_async"}:
+        if call.func.id not in {"request", "request_async", "request_mutation_async"}:
             continue
         arg = call.args[0]
         for verb in (arg.body, arg.orelse) if isinstance(arg, ast.IfExp) else (arg,):
@@ -77,7 +77,7 @@ def dolphin_verbs():
     source = "\n".join(path.read_text() for path in DOLPHIN)
     # The paths member of a selected request is a JSON key, not a verb.
     source = re.sub(r'\{\s*QStringLiteral\("paths"\)\s*,', '{', source)
-    return set(re.findall(r'QStringLiteral\("(status|paths|paths-selected|pin|unpin|pin-selected|unpin-selected|item-web-url)"\)', source))
+    return set(re.findall(r'QStringLiteral\("(status|paths|paths-selected|pin|unpin|pin-selected|unpin-selected|item-web-url|item-sharing|create-share-link)"\)', source))
 
 
 class FileManagerPromise(unittest.TestCase):
@@ -93,6 +93,10 @@ class FileManagerPromise(unittest.TestCase):
         for verbs in (extension_verbs(), dolphin_verbs()):
             self.assertIn("item-web-url", verbs)
 
+    def test_both_menus_manage_sharing(self):
+        for verbs in (extension_verbs(), dolphin_verbs()):
+            self.assertTrue({"item-sharing", "create-share-link"} <= verbs)
+
     def test_the_extension_speaks_no_verb_the_command_line_lacks(self):
         extension = (extension_verbs() | dolphin_verbs()) - {"capabilities"}
         self.assertTrue(extension, "found no verbs in the extension; the pattern has rotted")
@@ -102,7 +106,8 @@ class FileManagerPromise(unittest.TestCase):
         # The menus also send mount identity for the same two offline actions.
         commands = {"paths-selected": "paths", "delete-checked": "delete-permanently",
                     "pin-selected": "pin", "unpin-selected": "unpin",
-                    "item-web-url": "open-in-browser"}
+                    "item-web-url": "open-in-browser",
+                    "item-sharing": "share", "create-share-link": "share"}
         only_in_files = sorted({commands.get(verb, verb) for verb in extension} - cli)
         self.assertEqual(
             only_in_files, [],

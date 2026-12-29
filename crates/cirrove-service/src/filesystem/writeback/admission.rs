@@ -119,6 +119,51 @@ impl Writeback {
         .await
     }
 
+    fn acquire_view_edit_guard(&self, inner: &Inner, view: &View) -> Result<EditLeaseGuard> {
+        let mut keys = vec![key(&view.scope, &view.id)];
+        if let Ok(Some(route)) = inner.native_route(view) {
+            keys.push(key(&route.source.scope, &route.source.id));
+        }
+        {
+            let p = self.projection.lock().map_err(|_| Errno::EIO)?;
+            let seed_len = keys.len();
+            for idx in 0..seed_len {
+                let candidate = keys[idx].clone();
+                for obj_id in [
+                    p.local_identities.get(&candidate).copied(),
+                    p.remote_bindings.get(&candidate).copied(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(obj) = p.objects.get(&obj_id) {
+                        keys.push(key(&obj.scope, &obj.node.id));
+                        if let Some(remote) = &obj.remote {
+                            keys.push(key(&obj.scope, &remote.id));
+                        }
+                        if let Some(role) = &obj.native_archive
+                            && let Some(owner) = p.objects.get(&role.source_owner)
+                        {
+                            keys.push(key(&owner.scope, &owner.node.id));
+                            if let Some(remote) = &owner.remote {
+                                keys.push(key(&owner.scope, &remote.id));
+                            }
+                        }
+                        if let Some(local) = p.native_local.get(&obj.id)
+                            && let Some(owner) = p.objects.get(&local.source_owner)
+                        {
+                            keys.push(key(&owner.scope, &owner.node.id));
+                            if let Some(remote) = &owner.remote {
+                                keys.push(key(&owner.scope, &remote.id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.register_active_edit_keys(keys)
+    }
+
     /// Check before taking the handoff lease. The lease keeps the binding
     /// stable against remote publication after the journal recheck.
     pub(in crate::filesystem) async fn edit_lease(
@@ -126,6 +171,7 @@ impl Writeback {
         inner: &Inner,
         view: &View,
     ) -> Result<FileLease> {
+        let edit_guard = self.acquire_view_edit_guard(inner, view)?;
         let check = self
             .check_right(
                 inner,
@@ -135,7 +181,9 @@ impl Writeback {
                 RequiredRight::Edit,
             )
             .await?;
-        let lease = self.lease(&view.scope, &view.id, &inner.cancel).await?;
+        let lease = self
+            .lease_with_edit(&view.scope, &view.id, &inner.cancel, Some(edit_guard))
+            .await?;
         if let Some(check) = check {
             self.local(move |j| check.recheck(j)).await?;
         }

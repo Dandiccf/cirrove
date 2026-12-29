@@ -146,6 +146,9 @@ impl WriteControl {
     pub(crate) fn belongs_to(&self, engine: &Arc<Engine>) -> bool {
         Arc::ptr_eq(&self.inner.engine, engine)
     }
+    pub(crate) fn same_writer(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.writer, &other.writer)
+    }
     pub(crate) fn with_provider(
         mut self,
         provider: Arc<dyn cirrove_core::mutation::MutationProvider>,
@@ -216,6 +219,57 @@ impl WriteControl {
         self.resolve_remote_path_mode(engine, path, true).await
     }
 
+    pub(crate) async fn active_or_pending_write(
+        &self,
+        scope: Scope,
+        remote_item: String,
+        visible_item: String,
+    ) -> std::io::Result<(bool, u64)> {
+        self.writer
+            .active_or_pending_write(scope, remote_item, visible_item)
+            .await
+            .map_err(|error| std::io::Error::from_raw_os_error(error.code()))
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) async fn register_test_open_handle(
+        &self,
+        node: Node,
+        flags: i32,
+    ) -> Arc<dyn Send + Sync> {
+        let root = self.inner.view(1).unwrap();
+        let view = self.inner.insert(&root, node.clone()).await.unwrap();
+        let lease = if flags & libc::O_ACCMODE != libc::O_RDONLY {
+            Some(self.writer.edit_lease(&self.inner, &view).await.unwrap())
+        } else {
+            Some(
+                self.writer
+                    .lease(&view.scope, &view.id, &self.inner.cancel)
+                    .await
+                    .unwrap(),
+            )
+        };
+        self.writer
+            .register_open(OpenFile {
+                view,
+                node,
+                flags,
+                _lease: lease,
+                remote_reads: tokio_util::task::TaskTracker::new(),
+                native_snapshot: std::sync::OnceLock::new(),
+            })
+            .unwrap()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) async fn acquire_test_edit_lease(&self, node: Node) -> super::writeback::FileLease {
+        let root = self.inner.view(1).unwrap();
+        let view = self.inner.insert(&root, node).await.unwrap();
+        self.writer.edit_lease(&self.inner, &view).await.unwrap()
+    }
+
     async fn resolve_remote_path_mode(
         &self,
         engine: &Arc<Engine>,
@@ -246,9 +300,13 @@ impl WriteControl {
             .await
         {
             Ok(None) => Ok(None),
-            Ok(Some((id, parent))) => {
-                node.id = id;
-                node.parent_id = parent;
+            Ok(Some(target)) => {
+                node.id = target.id;
+                node.parent_id = target.parent_id;
+                if let Some((etag, content_version)) = target.clean_remote_revision {
+                    node.etag = etag;
+                    node.content_version = content_version;
+                }
                 Ok(Some((scope, node)))
             }
             Err(Errno::ENOENT) => Err(std::io::Error::new(

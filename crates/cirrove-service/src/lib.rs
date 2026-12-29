@@ -2,6 +2,7 @@
 pub mod accounts;
 mod activity;
 pub mod browser_url;
+pub mod sharing;
 pub use activity::DirectoryFreshness;
 pub mod content;
 pub mod diagnostics;
@@ -1622,6 +1623,8 @@ impl Capabilities {
                 ("import-native-package-account-binding".to_string(), 1),
                 ("item-access".to_string(), 1),
                 (browser_url::CAPABILITY.to_string(), 1),
+                (sharing::ITEM_SHARING_CAPABILITY.to_string(), 1),
+                (sharing::CREATE_SHARE_LINK_CAPABILITY.to_string(), 1),
                 ("delete-checked".to_string(), 1),
                 ("delete-permanently".to_string(), 1),
                 ("stop-job".to_string(), 1),
@@ -1819,6 +1822,14 @@ pub async fn serve_managed(
                         if verb==browser_url::CAPABILITY {
                             let reply=browser_url::handle(body,manager.as_deref()).await;
                             return write_reply(&mut stream,&reply).await;
+                        }
+                        if verb == sharing::ITEM_SHARING_CAPABILITY {
+                            let reply = sharing::handle_item_sharing(body, manager.as_deref()).await;
+                            return write_reply(&mut stream, &reply).await;
+                        }
+                        if verb == sharing::CREATE_SHARE_LINK_CAPABILITY {
+                            let reply = sharing::handle_create_share_link(body, manager.as_deref()).await;
+                            return write_reply(&mut stream, &reply).await;
                         }
                         if verb=="delete-checked" {
                             let reply=match (serde_json::from_str::<item_access::CheckedDelete>(body),&manager) {

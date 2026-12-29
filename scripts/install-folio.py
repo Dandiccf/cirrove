@@ -30,11 +30,16 @@ def manifest(mounts, address, browser_mounts=()):
         return sorted({path.rstrip("/") + "/" for path in paths})
 
     under = inside(mounts)
-    # The poll withholds this action while the daemon cannot look up pages, so
-    # an updated daemon needs no new installation.
-    browser = [{"id": "open-in-browser", "label": "Open in Browser",
-                "command": [*command, "open-in-browser"],
-                "under": inside(browser_mounts), "single": True}] if browser_mounts else []
+    # The poll withholds these actions while the daemon cannot look up pages or
+    # sharing options, so an updated daemon needs no new installation.
+    browser = [
+        {"id": "open-in-browser", "label": "Open in Browser",
+         "command": [*command, "open-in-browser"],
+         "under": inside(browser_mounts), "single": True},
+        {"id": "manage-sharing", "label": "Manage Sharing…",
+         "command": [*command, "manage-sharing"],
+         "under": inside(browser_mounts), "single": True},
+    ] if browser_mounts else []
     return {"folio": 1,
             "poll": {"command": [*command, "poll"]},
             "details": {"command": [*command, "details"], "under": under},

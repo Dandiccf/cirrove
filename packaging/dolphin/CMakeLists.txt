@@ -30,6 +30,7 @@ target_link_libraries(cirrovefileitemaction PRIVATE
     KF6::I18n
     KF6::KIOWidgets
     Qt6::Gui
+    Qt6::Widgets
 )
 target_compile_options(cirrovefileitemaction PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
@@ -55,7 +56,7 @@ if(BUILD_TESTING)
 
     add_executable(cirrove-dolphin-plugin-tests plugintests.cpp)
     target_link_libraries(cirrove-dolphin-plugin-tests PRIVATE
-        Qt6::Gui Qt6::Network KF6::CoreAddons KF6::KIOWidgets)
+        Qt6::Gui Qt6::Network Qt6::Widgets KF6::CoreAddons KF6::KIOWidgets)
     target_compile_options(cirrove-dolphin-plugin-tests PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME cirrove-dolphin-plugin-tests COMMAND cirrove-dolphin-plugin-tests

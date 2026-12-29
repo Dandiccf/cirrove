@@ -527,6 +527,24 @@ impl Manager {
         manager
     }
 
+    #[cfg(test)]
+    pub(crate) async fn replace_test_mount(
+        &self,
+        engine: Arc<Engine>,
+        writer: Option<crate::filesystem::WriteControl>,
+    ) {
+        let id = engine.account.id.clone();
+        match writer {
+            Some(writer) => {
+                self.writers.write().await.insert(id.clone(), writer);
+            }
+            None => {
+                self.writers.write().await.remove(&id);
+            }
+        }
+        self.engines.write().await.insert(id, engine);
+    }
+
     /// A stream of changes, primed by the caller with `events::prime`.
     ///
     /// The receiver this returns is the only thing keeping events flowing to a
@@ -1696,6 +1714,276 @@ impl Manager {
             if now != scope || again.id != node.id {
                 return Err(Refusal::MountChanged);
             }
+        }
+        Ok(reply)
+    }
+
+    async fn sharing_mount(
+        &self,
+        selection: &crate::SelectedMountRequest,
+        path: &str,
+    ) -> std::result::Result<Arc<Engine>, crate::sharing::Refusal> {
+        use crate::sharing::Refusal;
+        if self.recovery_only
+            || self
+                .status
+                .read()
+                .await
+                .iter()
+                .any(|row| row.mounted && row.recovery_only && row.account_id == selection.account)
+        {
+            return Err(Refusal::RecoveryOnly);
+        }
+        let selected = async {
+            let engine = self.engine(&selection.label).await?;
+            Self::check_connection(&engine, selection)?;
+            self.check_selected_mount(&engine, path).await?;
+            anyhow::Ok(engine)
+        };
+        selected.await.map_err(|_| Refusal::MountChanged)
+    }
+
+    /// Inspect cloud sharing options for one selected item. Read-only.
+    pub(crate) async fn item_sharing(
+        &self,
+        request: &crate::sharing::ItemSharingRequest,
+    ) -> std::result::Result<crate::sharing::ItemSharingReply, crate::sharing::Refusal> {
+        use crate::sharing::Refusal;
+        let engine = self
+            .sharing_mount(&request.selection, &request.path)
+            .await?;
+        let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
+            return Err(Refusal::MountChanged);
+        }
+        if !crate::sharing::PROVIDERS.contains(&engine.provider.provider_id()) {
+            return Err(Refusal::UnsupportedProvider);
+        }
+        let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path)
+            .await
+            .map_err(Refusal::from)?;
+        let reply = crate::sharing::inquire_sharing(
+            &engine,
+            &scope,
+            &node,
+            request.path.is_empty(),
+            writer.is_some(),
+        )
+        .await?;
+
+        let current = self
+            .sharing_mount(&request.selection, &request.path)
+            .await?;
+        let same_mode = match self.writers.read().await.get(&engine.account.id) {
+            Some(control) => writer.is_some() && control.belongs_to(&engine),
+            None => writer.is_none(),
+        };
+        if !Arc::ptr_eq(&current, &engine) || !same_mode {
+            return Err(Refusal::MountChanged);
+        }
+        if !request.path.is_empty() {
+            let (now, again) = Self::browser_item_cached(&engine, writer.as_ref(), &request.path)
+                .await
+                .map_err(Refusal::from)?;
+            if now != scope || again.id != node.id {
+                return Err(Refusal::MountChanged);
+            }
+        }
+        Ok(reply)
+    }
+
+    /// Create a confirmed native cloud sharing link on a writable mount.
+    pub(crate) async fn create_share_link(
+        &self,
+        request: &crate::sharing::CreateShareLinkRequest,
+        dispatched: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<crate::sharing::CreateShareLinkReply, crate::sharing::Refusal> {
+        use crate::sharing::Refusal;
+        let _mutation = self
+            .begin_control_mutation()
+            .map_err(|_| Refusal::Unavailable)?;
+        let engine = self
+            .sharing_mount(&request.selection, &request.path)
+            .await?;
+        let writer = self.writers.read().await.get(&engine.account.id).cloned();
+        if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
+            return Err(Refusal::MountChanged);
+        }
+        let provider = engine.provider.provider_id();
+        if !crate::sharing::PROVIDERS.contains(&provider) {
+            return Err(Refusal::UnsupportedProvider);
+        }
+        let Some(writer) =
+            writer.filter(|_| engine.account.access == cirrove_auth::AccessMode::ReadWrite)
+        else {
+            return Err(Refusal::WriteAccessRequired);
+        };
+
+        let (scope, node) = Self::browser_item(&engine, Some(&writer), &request.path)
+            .await
+            .map_err(Refusal::from)?;
+        if node.id == engine.account.root_id && scope.collection == engine.account.drive.id {
+            return Err(Refusal::InvalidRequest);
+        }
+        let target_id = crate::sharing::resolved_target_id(provider, &node)?.to_owned();
+        if node.kind == cirrove_core::NodeKind::File || node.package {
+            let (pending, _) = writer
+                .active_or_pending_write(scope.clone(), target_id.clone(), node.id.clone())
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+            if pending {
+                return Err(Refusal::PendingUpload);
+            }
+        }
+        let target_kind = crate::sharing::resolved_target_kind(provider, &node, &target_id);
+        if scope.collection != request.confirmation.collection
+            || target_id != request.confirmation.item_id
+            || target_kind != request.confirmation.kind
+            || !crate::sharing::check_local_revision(
+                &engine,
+                &scope,
+                &node,
+                &target_id,
+                request.confirmation.revision.as_deref(),
+            )
+            .await
+        {
+            return Err(Refusal::ItemChanged);
+        }
+
+        let mut final_reply = None;
+        for attempt in 0..2 {
+            dispatched.store(false, std::sync::atomic::Ordering::SeqCst);
+            // Phase 1: read-only remote preflight verifying remote identity, tenant,
+            // collection, and revision without mutating grants.
+            let prepared =
+                crate::sharing::prepare_create_share_link(&engine, &scope, request).await?;
+
+            // Immediate pre-POST local fence: zero network awaits between here and
+            // Phase 2 `POST`, and all local locks are released before awaiting `POST`.
+            let before = self
+                .sharing_mount(&request.selection, &request.path)
+                .await?;
+            if !Arc::ptr_eq(&before, &engine) || engine.cancel.is_cancelled() {
+                return Err(Refusal::MountChanged);
+            }
+            if before.account.access != cirrove_auth::AccessMode::ReadWrite {
+                return Err(Refusal::WriteAccessRequired);
+            }
+            match self.writers.read().await.get(&engine.account.id) {
+                None => return Err(Refusal::WriteAccessRequired),
+                Some(current_writer)
+                    if !current_writer.belongs_to(&engine)
+                        || !writer.same_writer(current_writer) =>
+                {
+                    return Err(Refusal::MountChanged);
+                }
+                Some(_) => {}
+            }
+
+            let (pending_before, frontier_before) = writer
+                .active_or_pending_write(scope.clone(), target_id.clone(), node.id.clone())
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+            if pending_before {
+                return Err(Refusal::PendingUpload);
+            }
+            let (now_scope, again_node) =
+                match Self::browser_item_cached(&engine, Some(&writer), &request.path).await {
+                    Ok(pair) => pair,
+                    Err(crate::browser_url::Refusal::PendingUpload) => {
+                        return Err(Refusal::PendingUpload);
+                    }
+                    Err(crate::browser_url::Refusal::Unavailable) => {
+                        return Err(Refusal::Unavailable);
+                    }
+                    Err(_) => return Err(Refusal::ItemChanged),
+                };
+            let again_target_id = match crate::sharing::resolved_target_id(provider, &again_node) {
+                Ok(id) => id,
+                Err(_) => return Err(Refusal::ItemChanged),
+            };
+            let again_kind =
+                crate::sharing::resolved_target_kind(provider, &again_node, again_target_id);
+            if now_scope != scope
+                || again_target_id != target_id
+                || again_kind != request.confirmation.kind
+                || !crate::sharing::check_local_revision(
+                    &engine,
+                    &now_scope,
+                    &again_node,
+                    &target_id,
+                    request.confirmation.revision.as_deref(),
+                )
+                .await
+            {
+                return Err(Refusal::ItemChanged);
+            }
+            let (pending_after, frontier_after) = writer
+                .active_or_pending_write(scope.clone(), target_id.clone(), again_node.id.clone())
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+            if pending_after {
+                return Err(Refusal::PendingUpload);
+            }
+            if frontier_after != frontier_before {
+                return Err(Refusal::ItemChanged);
+            }
+            let current_engine_matches = self
+                .engines
+                .read()
+                .await
+                .get(&engine.account.id)
+                .is_some_and(|live| Arc::ptr_eq(live, &engine));
+            let current_writer_matches = self
+                .writers
+                .read()
+                .await
+                .get(&engine.account.id)
+                .is_some_and(|live| live.belongs_to(&engine) && writer.same_writer(live));
+            if !current_engine_matches || !current_writer_matches || engine.cancel.is_cancelled() {
+                return Err(Refusal::MountChanged);
+            }
+
+            // Phase 2: execute ONLY the single mutation POST.
+            dispatched.store(true, std::sync::atomic::Ordering::SeqCst);
+            match crate::sharing::execute_prepared_share_link(&engine, prepared).await {
+                Ok(reply) => {
+                    final_reply = Some(reply);
+                    break;
+                }
+                Err(Refusal::SignInRequired) if attempt == 0 => {
+                    dispatched.store(false, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        let reply = final_reply.ok_or(Refusal::SignInRequired)?;
+
+        // Re-check mount and cached path identity after Phase 2 POST succeeded.
+        // Any divergence here means the remote grant was already created, so we
+        // withhold the URL and report `Uncertain`.
+        let after = self
+            .sharing_mount(&request.selection, &request.path)
+            .await
+            .map_err(|_| Refusal::Uncertain)?;
+        let writer_still_current = self
+            .writers
+            .read()
+            .await
+            .get(&engine.account.id)
+            .is_some_and(|control| control.belongs_to(&engine) && writer.same_writer(control));
+        if !Arc::ptr_eq(&after, &engine) || !writer_still_current {
+            return Err(Refusal::Uncertain);
+        }
+        let (now, again) = Self::browser_item_cached(&engine, Some(&writer), &request.path)
+            .await
+            .map_err(|_| Refusal::Uncertain)?;
+        if now != scope
+            || crate::sharing::resolved_target_id(provider, &again).ok() != Some(target_id.as_str())
+        {
+            return Err(Refusal::Uncertain);
         }
         Ok(reply)
     }

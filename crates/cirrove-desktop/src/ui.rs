@@ -18,6 +18,7 @@ mod offline_recovery;
 mod package_updates;
 mod recovery;
 mod saved_native_imports;
+pub mod share;
 
 #[derive(Clone)]
 pub enum Backend {

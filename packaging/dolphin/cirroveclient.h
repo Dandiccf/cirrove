@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDate>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -51,13 +52,60 @@ bool opensInBrowser(const QString &provider);
 std::optional<QUrl> trustedBrowserUrl(const QString &raw,
                                       const QString &provider,
                                       const QString &server);
+std::optional<QUrl> trustedSharingUrl(const QString &raw,
+                                      const QString &provider,
+                                      const QString &server);
+
+struct NativeSharingOptions {
+  QJsonObject confirmation;
+  QStringList audiences;
+  QStringList accessLevels;
+  bool supportsExpiration = false;
+  bool expirationRequired = false;
+  std::optional<int> maxExpirationDays{};
+};
+
+struct SharingInquiry {
+  QString itemName;
+  QUrl pageUrl;
+  QString server;
+  std::optional<NativeSharingOptions> native{};
+  QString restriction;
+  QString restrictionCode;
+};
+
+std::optional<SharingInquiry> parseSharingReply(const QJsonObject &reply,
+                                                const QString &provider);
+std::optional<QString> validateShareExpiration(const QString &raw,
+                                               bool supportsExpiration,
+                                               bool required,
+                                               std::optional<int> maxDays,
+                                               const QDate &today,
+                                               QString *normalized = nullptr);
+QJsonObject createShareLinkBody(const QJsonObject &selection,
+                                const QString &relative,
+                                const QJsonObject &confirmation,
+                                const QString &audience,
+                                const QString &access,
+                                const QString &expiresOn);
+bool controlRequestFits(const QString &verb, const QJsonObject &body);
+bool supportsCapability(const QJsonObject &capabilitiesReply,
+                        const QString &name, int minVersion = 1);
+std::optional<QUrl> verifyCreatedShareReply(const QJsonObject &reply,
+                                            const QString &provider,
+                                            const QString &pinnedServer);
 
 std::optional<QJsonObject> requestSync(const QString &verb,
                                        const QJsonObject &body = {},
                                        int timeoutMs = 500);
 
 using ReplyHandler = std::function<void(std::optional<QJsonObject>)>;
+using MutationReplyHandler =
+    std::function<void(std::optional<QJsonObject>, bool sent)>;
 void requestAsync(QObject *owner, const QString &verb, const QJsonObject &body,
                   ReplyHandler handler, int timeoutMs = 3000);
+void requestMutationAsync(QObject *owner, const QString &verb,
+                          const QJsonObject &body, MutationReplyHandler handler,
+                          int timeoutMs = 3000);
 
 } // namespace CirroveDolphin

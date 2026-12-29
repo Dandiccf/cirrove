@@ -983,3 +983,98 @@ async fn item_web_url_encodes_home_and_mounted_share_paths_without_creating_link
     );
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn dropbox_sharing_reports_sharing_write_scope_restriction_and_refuses_link_creation() {
+    use cirrove_core::sharing::{
+        ShareAccess, ShareAudience, ShareConfirmation, ShareError, ShareLinkParams, ShareTargetKind,
+    };
+    let (provider, scope, task) = fixture(vec![rpc(
+        "get_metadata",
+        json!({"path": "id:file"}),
+        json!({
+            ".tag": "file",
+            "id": "id:file",
+            "name": "Notes.txt",
+            "path_lower": "/docs/notes.txt",
+            "path_display": "/Docs/Notes.txt",
+            "rev": "0102030405060708",
+            "size": 4,
+            "server_modified": "2026-01-02T03:04:05Z"
+        }),
+    )])
+    .await;
+    let cancel = CancellationToken::new();
+    let inquiry = provider
+        .item_sharing(&scope, "id:file", "", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(inquiry.item_name, "Notes.txt");
+    assert_eq!(
+        inquiry.url.as_deref(),
+        Some("https://www.dropbox.com/home/Docs?preview=Notes.txt")
+    );
+    assert!(inquiry.native.is_none());
+    assert!(inquiry.restriction.unwrap().contains("sharing.write"));
+
+    let refused = provider
+        .create_share_link(
+            &scope,
+            "",
+            &ShareLinkParams {
+                confirmation: ShareConfirmation {
+                    collection: scope.collection.clone(),
+                    item_id: "id:file".into(),
+                    revision: Some("0102030405060708".into()),
+                    kind: ShareTargetKind::File,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            },
+            &cancel,
+        )
+        .await;
+    assert!(matches!(refused, Err(ShareError::PolicyRestricted)));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropbox_mounted_share_root_oversized_url_returns_untrusted_url_in_item_sharing() {
+    use cirrove_core::sharing::ShareError;
+    let long_lower = format!("/{}", "a".repeat(2040));
+    let long_display = format!("/{}", "A".repeat(2040));
+    let carrier = json!({
+        ".tag": "folder",
+        "id": "id:mount",
+        "name": "Huge Share",
+        "path_lower": long_lower,
+        "path_display": long_display,
+        "shared_folder_id": "99",
+        "sharing_info": {"shared_folder_id": "99", "read_only": true}
+    });
+    let (provider, scope, task) = fixture(vec![
+        rpc("get_metadata", json!({"path": "id:mount"}), carrier),
+        rpc(
+            "list_folder",
+            json!({"path": ""}),
+            listing("c1", false, vec![]),
+        )
+        .for_namespace("99"),
+    ])
+    .await;
+    let shared = provider.bind_share("99".into(), "id:mount".into()).unwrap();
+    let shared_scope = Scope {
+        collection: "99".into(),
+        ..scope
+    };
+    let cancel = CancellationToken::new();
+    let res = shared
+        .item_sharing(&shared_scope, "id:mount", "", &cancel)
+        .await;
+    assert!(
+        matches!(res, Err(ShareError::UntrustedUrl)),
+        "oversized mounted Dropbox share root URL must return ShareError::UntrustedUrl, got {res:?}"
+    );
+    task.await.unwrap();
+}

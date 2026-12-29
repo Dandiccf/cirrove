@@ -107,7 +107,10 @@ fn absolute_path(url: &str) -> Result<&str, ProviderError> {
 }
 
 fn parse_absolute(value: &str) -> Result<Url, ProviderError> {
-    if value.len() > MAX_PATH || value.contains('\\') || value.chars().any(char::is_control) {
+    if value.len() > MAX_PATH
+        || value.contains('\\')
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(ProviderError::Protocol("invalid Nextcloud URL"));
     }
     let url = Url::parse(value).map_err(|_| ProviderError::Protocol("invalid Nextcloud URL"))?;

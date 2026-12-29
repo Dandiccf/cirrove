@@ -95,6 +95,11 @@ impl From<ProviderError> for Refusal {
             ProviderError::NotFound => Self::NotFound,
             ProviderError::Authentication => Self::SignInRequired,
             ProviderError::Permission => Self::PermissionDenied,
+            ProviderError::Protocol(
+                "Graph item has no trusted browser address"
+                | "invalid Dropbox browser URL"
+                | "oversized Dropbox browser URL",
+            ) => Self::UntrustedUrl,
             _ => Self::Unavailable,
         }
     }

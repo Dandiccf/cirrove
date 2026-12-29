@@ -2,9 +2,9 @@ use adw::prelude::*;
 use anyhow::{Context, Result, ensure};
 use cirrove_desktop::{
     model::{ConnectionState, ServiceFailure, SettingsFailure},
-    ui::{Backend, Window},
+    ui::{Backend, Window, share::ShareWindow},
 };
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, Parser, ValueEnum};
 use gtk::{gio, glib};
 use std::{
     cell::{Cell, RefCell},
@@ -32,10 +32,13 @@ enum DemoState {
     about = "Cirrove cloud account settings (development preview)"
 )]
 struct Args {
-    #[arg(long, requires = "socket", conflicts_with = "demo")]
+    #[arg(long, requires = "socket", conflicts_with_all = ["demo", "share"])]
     state_dir: Option<PathBuf>,
-    #[arg(long, requires = "state_dir", conflicts_with = "demo")]
+    #[arg(long, conflicts_with = "demo")]
     socket: Option<PathBuf>,
+    /// Open the Manage Sharing window for a file or folder inside a mounted Cirrove drive.
+    #[arg(long, conflicts_with_all = ["demo", "state_dir"])]
+    share: Option<PathBuf>,
     /// Show synthetic accounts without reading or changing real settings.
     #[arg(long)]
     demo: bool,
@@ -54,10 +57,63 @@ struct Args {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.share.is_none() && args.socket.is_some() && args.state_dir.is_none() {
+        Args::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--socket requires --state-dir unless --share is given",
+            )
+            .exit();
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
+    if let Some(share_path) = args.share {
+        let socket = match args.socket {
+            Some(p) => p,
+            None => cirrove_service::socket_path()?,
+        };
+        ensure!(socket.is_absolute(), "socket path must be absolute");
+        let app = adw::Application::builder()
+            .application_id("io.github.Dandiccf.Cirrove")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.connect_startup(|_| cirrove_desktop::i18n::init());
+        let handle = runtime.handle().clone();
+        let held = Rc::new(RefCell::new(None::<Rc<ShareWindow>>));
+        let owner = held.clone();
+        app.connect_activate(move |app| {
+            if let Some(window) = owner
+                .borrow()
+                .as_ref()
+                .and_then(|ui| ui.window.upgrade())
+                .filter(|w| w.is_visible())
+            {
+                window.present();
+                return;
+            }
+            if args.dark || args.light {
+                adw::StyleManager::default().set_color_scheme(if args.dark {
+                    adw::ColorScheme::ForceDark
+                } else {
+                    adw::ColorScheme::ForceLight
+                });
+            }
+            let ui = ShareWindow::open(app, handle.clone(), socket.clone(), share_path.clone());
+            *owner.borrow_mut() = Some(ui);
+        });
+        app.connect_shutdown(move |_| {
+            held.borrow_mut().take();
+        });
+        let exit = app.run_with_args(&["cirrove-desktop"]);
+        runtime.shutdown_timeout(Duration::from_secs(2));
+        ensure!(
+            exit == glib::ExitCode::SUCCESS,
+            "desktop sharing dialog failed"
+        );
+        return Ok(());
+    }
     let backend = if args.demo {
         Backend::Demo
     } else {

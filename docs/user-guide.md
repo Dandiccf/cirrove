@@ -306,6 +306,46 @@ Folio and Strata need their Cirrove integration.
 - Dropbox opens the selected folder or file preview under `www.dropbox.com/home`,
   including mounted shared folders. iCloud Drive does not offer the action.
 
+**Managing cloud sharing (development builds).** Right-click one file or folder
+in Files, Dolphin, Folio or Strata and choose **Manage Sharing…**, or use
+`cirrove share` in a terminal:
+
+```sh
+cirrove share ~/Cloud/Work/Documents/report.docx
+cirrove share --print-only ~/Cloud/Work/Documents/report.docx
+cirrove share --status ~/Cloud/Work/Documents/report.docx
+cirrove share --create-link --audience anyone --access view ~/Cloud/Work/Documents/report.docx
+cirrove share --dialog ~/Cloud/Work/Documents/report.docx
+```
+
+Without flags, `cirrove share` opens the item's verified cloud sharing page in
+your browser (`--print-only` prints the address without opening it, `--status`
+and `--status --json` inspect available sharing options without opening a
+browser or changing grants, and `--dialog` opens Cirrove's native **Manage
+Sharing** window). Creating a new sharing link requires an explicit confirmation
+(**Create Sharing Link** in the dialog, or `[y/N]` on an interactive terminal /
+`--yes` with `--create-link`), a drive with **Allow changes** enabled, and an
+item whose current content is already in the cloud. At the top of a mounted
+drive, or on a read-only connection, Cirrove explains why a link cannot be
+created there and offers opening the drive or item in the browser.
+
+- **OneDrive** creates view or edit links (`1drv.ms` or SharePoint HTTPS) for
+  anyone with the link or, on work and school accounts, people in your
+  organization, with an optional future UTC expiration date (`YYYY-MM-DD`).
+  OneNote notebooks open in the browser instead of creating a link.
+- **Google Drive** creates `anyone` view or edit links when the account has
+  permission to share the item (`canShare`), including `.gdoc`, `.gsheet` and
+  `.gslides` document folders without downloading cold exports. Google Drive
+  does not offer link expiration dates here.
+- **Nextcloud** verifies the item's `oc:fileid` via WebDAV and opens its
+  `/f/<id>` page in the browser, explaining that Nextcloud's sharing API
+  addresses items by mutable path rather than immutable file ID so links are
+  managed safely in Nextcloud itself.
+- **Dropbox** opens the item's page in the browser and explains that Cirrove
+  does not request Dropbox's `sharing.write` OAuth permission by default, so
+  existing read and file-write grants need no extra sharing scope.
+- **iCloud Drive** does not offer the action.
+
 **OneNote notebooks are read-only.** A notebook is a folder in OneDrive, and
 what is inside it are section files that only OneNote knows how to write. You
 can open the folder, read the sections and copy them out. Changing anything

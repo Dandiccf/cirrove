@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -13,9 +14,10 @@ LIMIT = 200
 FRAME = 1024 * 1024
 TIMEOUT = 1.0
 STATUS_LINE_LIMIT = 7680
-# The daemon asks the provider for an item's page and gives up after seven
+CONTROL_LINE_LIMIT = 8192
+# The daemon asks the provider for an item's page and gives up after nine
 # seconds. Wait a little longer, so its reason arrives instead of a timeout.
-BROWSER_TIMEOUT = 9.0
+BROWSER_TIMEOUT = 11.0
 BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 
 
@@ -81,6 +83,9 @@ def trusted_browser_url(url, provider, server=None):
                     "dropbox": ("www.dropbox.com",)}.get(provider, ())
 
 
+trusted_sharing_url = trusted_browser_url
+
+
 def launch_browser(url):
     """The verified address starts with https://, so it cannot be an option."""
     for command in (["gio", "open", url], ["xdg-open", url]):
@@ -97,8 +102,34 @@ def launch_browser(url):
     return False
 
 
+def launch_share_dialog(address, path, env=None, which=shutil.which):
+    """Spawn the common native GTK4/libadwaita sharing dialog when available."""
+    environ = os.environ if env is None else env
+    if not (environ.get("WAYLAND_DISPLAY") or environ.get("DISPLAY")):
+        return False
+    desktop = which("cirrove-desktop")
+    if not desktop:
+        return False
+    try:
+        proc = subprocess.Popen(
+            [desktop, "--socket", address, "--share", path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return proc.poll() in (None, 0)
+    except OSError:
+        return False
+
+
 PENDING_UPLOAD = "This item has not been uploaded to the cloud yet. Try again after the upload."
 NOT_OPENED = "Cirrove could not open this item in the browser."
+NOT_SHARED = "Cirrove could not open sharing for this item."
+REQUEST_TOO_LONG = "The selected path is too long for a Cirrove sharing request."
+UNCERTAIN_SHARE = (
+    "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again."
+)
 
 
 def open_in_browser(address, account, relative, launch=launch_browser, timeout=BROWSER_TIMEOUT):
@@ -115,6 +146,29 @@ def open_in_browser(address, account, relative, launch=launch_browser, timeout=B
     if not trusted_browser_url(reply.get("url"), identity["provider"], reply.get("server")):
         return NOT_OPENED
     return None if launch(reply["url"]) else NOT_OPENED
+
+
+def open_item_sharing_in_browser(address, account, relative, launch=launch_browser, timeout=BROWSER_TIMEOUT):
+    """Fallback when no local graphical cirrove-desktop dialog is available."""
+    identity = browser_identity(account)
+    if not identity:
+        return NOT_SHARED
+    body = dict(selection=identity, path=relative)
+    if len(request_line("item-sharing", body)) > CONTROL_LINE_LIMIT:
+        return REQUEST_TOO_LONG
+    try:
+        reply = answer(address, "item-sharing", body, timeout)
+    except (OSError, ValueError):
+        return NOT_SHARED
+    if reply.get("refusal"):
+        if reply.get("code") == "pending_upload":
+            return PENDING_UPLOAD
+        if reply.get("code") == "uncertain":
+            return UNCERTAIN_SHARE
+        return NOT_SHARED
+    if not trusted_sharing_url(reply.get("url"), identity["provider"], reply.get("server")):
+        return NOT_SHARED
+    return None if launch(reply["url"]) else NOT_SHARED
 
 
 def cached_states(address, identity, paths):
@@ -237,9 +291,14 @@ def browser_target(accounts, paths, enabled):
     return account, relative
 
 
-def menu(entries, total, browser=False):
+def menu(entries, total, browser=False, sharing=False):
     if len(entries) != total or not entries or len({e[1]["account_id"] for e in entries}) != 1:
-        return [{"id": "open_in_browser", "label": "Open in browser", "icon": "mark"}] if browser else []
+        fallback = []
+        if browser:
+            fallback.append({"id": "open_in_browser", "label": "Open in browser", "icon": "mark"})
+        if sharing:
+            fallback.append({"id": "manage_sharing", "label": "Manage Sharing…", "icon": "mark"})
+        return fallback
     actions = []
     eligible = all(pin_request(a, relative, state) for _, a, relative, state in entries)
     if eligible and all(e[3].get("pinned") == "direct" for e in entries):
@@ -250,6 +309,8 @@ def menu(entries, total, browser=False):
         actions.append({"id": "pin", "label": label, "icon": "mark"})
     if browser:
         actions.append({"id": "open_in_browser", "label": "Open in browser", "icon": "mark"})
+    if sharing:
+        actions.append({"id": "manage_sharing", "label": "Manage Sharing…", "icon": "mark"})
     actions.append({"id": "availability", "label": "Show availability", "icon": "mark"})
     return actions
 
@@ -259,12 +320,14 @@ class Provider:
         self.address = address
         self.emit = emit or (lambda _: None)
         self.launch = launch_browser
+        self.launch_dialog = launch_share_dialog
         self.lock = threading.Lock()
         self.generation = 0
         self.cached = None
         self.cached_at = 0
-        # Whether the daemon behind `cached` can look up an item's page.
+        # Whether the daemon behind `cached` can look up an item's page or sharing options.
         self.browser = False
+        self.sharing = False
         self.stop = threading.Event()
 
     def invalidate(self):
@@ -291,6 +354,7 @@ class Provider:
                 return [], self.generation
             self.cached = accounts
             self.browser = caps.get("item-web-url") == 1
+            self.sharing = caps.get("item-sharing") == 1
             self.cached_at = time.monotonic()
         return accounts, generation
 
@@ -350,9 +414,23 @@ class Provider:
                     failure = open_in_browser(self.address, *target, self.launch, timeout=4)
                     reply["message"] = failure or "Opened in the browser."
                 return reply
+            if method == "activate" and request.get("action") == "manage_sharing":
+                accounts, generation = self.mounts(fresh=True)
+                with self.lock:
+                    enabled = self.sharing if generation == self.generation else False
+                target = browser_target(accounts if enabled else [], paths, enabled)
+                if not target:
+                    reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
+                elif self.launch_dialog(self.address, paths[0]):
+                    reply["message"] = "Opened sharing options in Cirrove."
+                else:
+                    failure = open_item_sharing_in_browser(self.address, *target, self.launch, timeout=4)
+                    reply["message"] = failure or "Opened sharing in the browser."
+                return reply
             accounts, entries = self.states_with_accounts(paths, fresh=method in ("menu", "activate"))
             target = browser_target(accounts, paths, self.browser)
-            actions = menu(entries, len(paths), bool(target))
+            share_target = browser_target(accounts, paths, self.sharing)
+            actions = menu(entries, len(paths), bool(target), bool(share_target))
             if method == "query":
                 reply["decorations"] = [{"path": p, "badge": badge(s), "description": describe(s)} for p, _, _, s in entries]
             elif method == "menu":

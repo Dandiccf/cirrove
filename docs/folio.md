@@ -27,6 +27,20 @@ The action appears while the service reports the `item-web-url` capability. Run
 the installer once more after updating from a plugin without it. iCloud mounts
 do not get the entry.
 
+Development builds also add **Manage Sharing…** (`manage-sharing`, German
+**Freigabe verwalten…**) for one selected file or folder in a OneDrive, Google
+Drive, Nextcloud or Dropbox mount while the service reports `item-sharing: 1`
+(not on iCloud mounts). When a graphical display (`WAYLAND_DISPLAY` or
+`DISPLAY`) and `cirrove-desktop` are available, activating the entry opens the
+native `cirrove-desktop --socket <socket> --share <path>` window so you can
+inspect restrictions, open the provider's sharing page, or confirm creating a
+sharing link. When `cirrove-desktop` is unavailable, the plugin queries
+`item-sharing`, verifies that the returned address belongs to the provider or
+configured Nextcloud server, and opens that sharing page in the default browser
+without changing permissions. Rerun `scripts/install-folio.py` and press **F5**
+in Folio after upgrading from an earlier plugin manifest so `manage-sharing` is
+registered.
+
 ## Install the plugin
 
 Use the running Cirrove daemon and Python 3. From the Cirrove checkout, with at
@@ -67,8 +81,9 @@ OneDrive could be read. A successful sample can come from the local cache.
 
 Folio 0.8.7 loaded the installed plugin. A cached availability row was verified
 for a file on each of the four mounts. The automated test exercises pin and
-unpin against an isolated socket fixture. **Open in Browser** has been tested
-only against that fixture and a stand-in browser command, not in Folio itself.
+unpin against an isolated socket fixture. **Open in Browser** and **Manage
+Sharing…** have been tested only against that fixture and stand-in dialog or
+browser commands, not in Folio itself.
 
 OneDrive's primary metadata feed reported `invalid Graph metadata` while a linked
 library continued to refresh. A read-only replay on 20 December 2026 identified

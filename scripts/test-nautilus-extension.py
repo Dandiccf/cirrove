@@ -52,6 +52,7 @@ class FakeDaemon:
         self.states = states
         self.refuse = refuse
         self.page = {}
+        self.sharing = {}
         self.requests = []
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(self.path)
@@ -80,9 +81,11 @@ class FakeDaemon:
                 elif verb == "status":
                     reply = self.status
                 elif verb == "capabilities":
-                    reply = {"capabilities": {"item-web-url": 1}}
+                    reply = {"capabilities": {"item-web-url": 1, "item-sharing": 1, "create-share-link": 1}}
                 elif verb == "item-web-url":
                     reply = self.page
+                elif verb == "item-sharing":
+                    reply = self.sharing
                 elif verb == "item-access":
                     reply = dict(inquiry=json.loads(body), direct_role="read", writable_mount=False,
                                  folder_scope=dict(provider="onedrive", account="a", collection="shared"))
@@ -590,6 +593,343 @@ class ItemAccess(unittest.TestCase):
                 done(page)
                 done(None)
                 self.assertEqual(gtk.AlertDialog.call_count, 2)
+
+    def test_pure_sharing_helpers_validate_urls_expirations_and_requests(self):
+        self.assertTrue(ext.trusted_sharing_url("https://1drv.ms/w/s!AbCd123", "onedrive"))
+        self.assertTrue(ext.trusted_sharing_url("https://cloud.example.test/nc/s/Tok1", "nextcloud", "https://cloud.example.test/nc/"))
+        self.assertFalse(ext.trusted_sharing_url("https://cloud.example.test/nc/%2e%2e/s/Tok1", "nextcloud", "https://cloud.example.test/nc/"))
+        self.assertFalse(ext.trusted_sharing_url("http://1drv.ms/w/s!AbCd", "onedrive"))
+
+        ok, normalized, _ = ext.valid_share_expiration("", required=False, max_days=14, today="2026-12-29")
+        self.assertEqual((ok, normalized), (True, None))
+        ok, _, _ = ext.valid_share_expiration("", required=True, max_days=14, today="2026-12-29")
+        self.assertFalse(ok)
+        ok, _, _ = ext.valid_share_expiration("2026-12-29", required=False, max_days=14, today="2026-12-29")
+        self.assertFalse(ok)
+        ok, normalized, _ = ext.valid_share_expiration("2027-01-05", required=True, max_days=14, today="2026-12-29")
+        self.assertEqual((ok, normalized), (True, "2027-01-05"))
+        ok, _, _ = ext.valid_share_expiration("2027-01-20", required=True, max_days=14, today="2026-12-29")
+        self.assertFalse(ok)
+
+        parsed = ext.parse_sharing_reply({
+            "item_name": "Report.docx",
+            "url": "https://contoso.sharepoint.com/sites/a/Report.docx",
+            "native": {
+                "confirmation": {"collection": "drive", "item_id": "i1", "revision": "v1", "kind": "file"},
+                "audiences": ["organization", "anyone"],
+                "access_levels": ["view", "edit"],
+                "supports_expiration": True,
+                "expiration_required": False,
+            },
+        }, "onedrive")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["item_name"], "Report.docx")
+        self.assertEqual(parsed["native"]["audiences"], ["organization", "anyone"])
+        self.assertIsNone(ext.parse_sharing_reply({"url": "https://evil.example.test/a"}, "onedrive"))
+
+        selection = {"label": "work", "account": "a", "provider": "onedrive", "drive": "d", "root": "r", "mount": "/m"}
+        req = ext.build_create_share_link_request(
+            selection, "Report.docx", parsed["native"]["confirmation"], "anyone", "edit", "2027-01-05"
+        )
+        self.assertEqual(req["audience"], "anyone")
+        self.assertEqual(req["access"], "edit")
+        self.assertEqual(req["expires_on"], "2027-01-05")
+        self.assertIn("2027-01-05", ext.sharing_grant_summary("anyone", "edit", "2027-01-05"))
+
+    def test_sharing_dialog_freezes_controls_pins_server_preserves_clipboard_and_checks_request_size(self):
+        from unittest.mock import Mock, patch
+
+        # L1: oversized request (> 8192 bytes) rejected by pure size check.
+        huge_req = {"selection": {"label": "w"}, "path": "a" * 8200}
+        self.assertFalse(ext.sharing_request_fits("item-sharing", huge_req))
+        self.assertTrue(ext.sharing_request_fits("item-sharing", {"selection": {"label": "w"}, "path": "a"}))
+
+        # M4 + M3-B: swapped server or untrusted 2xx url in create-share-link reply warns of uncertainty.
+        pinned = "https://cloud.example.test/nc/"
+        url, err = ext.verify_created_share_reply(
+            {"url": "https://evil.example.test/nc/s/AbCd123", "server": "https://evil.example.test/nc/"},
+            "nextcloud",
+            pinned,
+        )
+        self.assertIsNone(url)
+        self.assertIn("could not confirm whether the sharing link was created", err)
+        url, err = ext.verify_created_share_reply(
+            {"url": "https://1drv.ms/w/s!Ok", "server": "https://evil.example.test/"},
+            "onedrive",
+            None,
+        )
+        self.assertIsNone(url)
+        self.assertIn("could not confirm whether the sharing link was created", err)
+
+        # Low 2: restriction_code and refusal code map through gettext _(msg) instead of raw daemon strings.
+        with patch.object(ext, "_", lambda m: f"DE<{m}>"):
+            parsed_nc = ext.parse_sharing_reply(
+                {
+                    "item_name": "Notes.md",
+                    "url": "https://cloud.example.test/nc/f/42",
+                    "server": pinned,
+                    "restriction": "RAW_ENGLISH_DAEMON_RESTRICTION",
+                    "restriction_code": "nextcloud_mutable_path",
+                },
+                "nextcloud",
+            )
+            self.assertIsNotNone(parsed_nc)
+            self.assertTrue(parsed_nc["restriction"].startswith("DE<"), parsed_nc["restriction"])
+            self.assertNotIn("RAW_ENGLISH_DAEMON_RESTRICTION", parsed_nc["restriction"])
+
+            _u, refusal_de = ext.verify_created_share_reply(
+                {"code": "item_changed", "refusal": "RAW_ENGLISH_DAEMON_REFUSAL"},
+                "onedrive",
+                None,
+            )
+            self.assertTrue(refusal_de.startswith("DE<"), refusal_de)
+            self.assertNotIn("RAW_ENGLISH_DAEMON_REFUSAL", refusal_de)
+
+        # H5 + L2: drive present_sharing_dialog with lightweight widget stubs.
+        clipboard_writes = []
+
+        class FakeClipboard:
+            def set(self, text):
+                clipboard_writes.append(text)
+
+        class FakeWidget:
+            def __init__(self, **kwargs):
+                self.props = dict(kwargs)
+                self.label = kwargs.get("label", "")
+                self.text = ""
+                self.visible = True
+                self.sensitive = True
+                self.selected = 0
+                self.children = []
+                self.callbacks = {}
+                self.root = None
+
+            def set_destroy_with_parent(self, _v): pass
+            def add_controller(self, _c): pass
+            def set_margin_top(self, _v): pass
+            def set_margin_bottom(self, _v): pass
+            def set_margin_start(self, _v): pass
+            def set_margin_end(self, _v): pass
+            def set_child(self, c):
+                c.root = self
+                self.children.append(c)
+            def append(self, c):
+                c.root = self.root
+                self.children.append(c)
+            def add_css_class(self, _c): pass
+            def set_wrap(self, _v): pass
+            def set_wrap_mode(self, _v): pass
+            def set_placeholder_text(self, _t): pass
+            def set_visible(self, v): self.visible = v
+            def set_sensitive(self, v): self.sensitive = v
+            def set_text(self, t):
+                self.text = t
+                for cb in self.callbacks.get("changed", []):
+                    cb(self)
+            def get_text(self): return self.text
+            def get_selected(self): return self.selected
+            def select(self, idx):
+                self.selected = idx
+                for cb in self.callbacks.get("notify::selected", []):
+                    cb(self, None)
+            def connect(self, sig, cb):
+                self.callbacks.setdefault(sig, []).append(cb)
+            def click(self):
+                for cb in self.callbacks.get("clicked", []):
+                    cb(self)
+            def get_root(self): return fake_window
+            def get_clipboard(self): return FakeClipboard()
+            def present(self): pass
+            def close(self): pass
+
+        fake_window = FakeWidget()
+        widgets = []
+
+        def make_widget(**kwargs):
+            w = FakeWidget(**kwargs)
+            widgets.append(w)
+            return w
+
+        fake_gtk = Mock()
+        fake_gtk.Window.side_effect = lambda **kw: fake_window
+        fake_gtk.Box.side_effect = make_widget
+        fake_gtk.Label.side_effect = make_widget
+        fake_gtk.Button.side_effect = make_widget
+        fake_gtk.Entry.side_effect = make_widget
+        fake_gtk.DropDown.new_from_strings.side_effect = lambda strings: make_widget(strings=strings)
+        fake_gtk.EventControllerKey.return_value = Mock()
+        fake_gtk.PropagationPhase.CAPTURE = 1
+
+        pending_callbacks = []
+
+        def fake_request_async(verb, body, cb, timeout=None, **_kwargs):
+            if verb == "capabilities":
+                cb({"capabilities": {"item-sharing": 1, "create-share-link": 1}})
+                return
+            pending_callbacks.append((verb, body, cb))
+
+        mount = dict(provider="onedrive", account="a", drive="d", root="r", mount="/m")
+        parsed = {
+            "item_name": "Report.docx",
+            "url": "https://contoso.sharepoint.com/sites/a/Report.docx",
+            "server": None,
+            "restriction": "",
+            "native": {
+                "confirmation": {"collection": "d", "item_id": "i1", "revision": "v1", "kind": "file"},
+                "audiences": ["organization", "anyone"],
+                "access_levels": ["view", "edit"],
+                "supports_expiration": True,
+                "expiration_required": False,
+                "max_expiration_days": None,
+            },
+        }
+        with patch.object(ext, "Gtk", fake_gtk), \
+                patch.object(ext, "Pango", Mock()), \
+                patch.object(ext, "Gdk", Mock()), \
+                patch.object(ext, "request_async", side_effect=fake_request_async), \
+                patch.object(ext, "dialog_parent", return_value=None), \
+                patch.object(ext, "_", lambda m: m):
+            ext.present_sharing_dialog("work", mount, "Report.docx", parsed)
+
+            buttons = {w.label: w for w in widgets if w.label}
+            dropdowns = [w for w in widgets if "strings" in w.props]
+            aud_drop, acc_drop = dropdowns[0], dropdowns[1]
+            entries = [w for w in widgets if "editable" in w.props or w.props == {}]
+            exp_entry = [w for w in widgets if w not in dropdowns and "clicked" not in w.callbacks and "changed" in w.callbacks][0]
+            created_entry = [w for w in widgets if w.props.get("editable") is False][0]
+
+            create_btn = buttons["Create Sharing Link"]
+            copy_btn = buttons["Copy Link"]
+
+            create_btn.click()
+            # H5: option controls must all be frozen while request is in flight!
+            self.assertFalse(create_btn.sensitive)
+            self.assertFalse(aud_drop.sensitive)
+            self.assertFalse(acc_drop.sensitive)
+            self.assertFalse(exp_entry.sensitive)
+
+            _, _, done = pending_callbacks.pop()
+            done({"url": "https://1drv.ms/u/s!LinkOne"})
+            self.assertTrue(aud_drop.sensitive)
+            self.assertEqual(created_entry.get_text(), "https://1drv.ms/u/s!LinkOne")
+            # L2: clipboard must NOT be touched automatically on creation!
+            self.assertEqual(clipboard_writes, [])
+            copy_btn.click()
+            self.assertEqual(clipboard_writes, ["https://1drv.ms/u/s!LinkOne"])
+
+            # H5: changing any option clears the created link, and a failed retry leaves it cleared!
+            acc_drop.select(1)
+            self.assertEqual(created_entry.get_text(), "")
+            create_btn.click()
+            _, _, done2 = pending_callbacks.pop()
+            done2({"code": "uncertain", "refusal": "Cirrove could not confirm whether the sharing link was created"})
+            self.assertEqual(created_entry.get_text(), "")
+
+            # M2: missing or withdrawn create-share-link capability must suppress/abort pre-send
+            # with zero create-share-link requests and non-uncertain capability guidance!
+            # (a) Mid-dialog withdrawn create-share-link capability on Create click:
+            sent_verbs = []
+
+            def withdrawn_caps_request_async(verb, body, cb, timeout=None, **_kwargs):
+                sent_verbs.append(verb)
+                if verb == "capabilities":
+                    cb({"capabilities": {"item-sharing": 1}})
+                    return
+                cb({"code": "uncertain"})
+
+            with patch.object(ext, "request_async", side_effect=withdrawn_caps_request_async):
+                create_btn.click()
+            self.assertEqual(
+                sent_verbs,
+                ["capabilities"],
+                "withdrawn create-share-link capability must transmit zero create-share-link requests",
+            )
+            self.assertEqual(created_entry.get_text(), "")
+            visible_texts = [w.text or w.label for w in widgets if w.visible]
+            self.assertTrue(
+                any("cannot manage cloud sharing" in t for t in visible_texts),
+                f"expected capability guidance, got {visible_texts}",
+            )
+            self.assertFalse(
+                any("could not confirm whether the sharing link was created" in t for t in visible_texts),
+                "pre-send missing capability must never show uncertainty warning",
+            )
+
+            self.assertTrue(ext.supports_capability({"capabilities": {"create-share-link": 1}}, "create-share-link"))
+            self.assertTrue(ext.supports_capability({"capabilities": {"create-share-link": 2}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"create-share-link": 0}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"create-share-link": True}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"item-sharing": 1}}, "create-share-link"))
+
+            # (b) Missing create-share-link capability at dialog open suppresses native create controls:
+            widgets.clear()
+            ext.present_sharing_dialog("work", mount, "Report.docx", parsed, can_create=False)
+            open_only_buttons = {w.label: w for w in widgets if w.label}
+            self.assertIn("Open Sharing in Browser", open_only_buttons)
+            self.assertNotIn("Create Sharing Link", open_only_buttons)
+            self.assertTrue(
+                any("cannot manage cloud sharing" in (w.label or w.text) for w in widgets),
+                "dialog opened without create-share-link capability must show update guidance",
+            )
+
+    @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
+    def test_manage_sharing_menu_item_queries_daemon_and_creates_verified_link(self):
+        from unittest.mock import Mock, patch
+
+        row = dict(mounted=True, label="work", provider="onedrive",
+                   mount_path="/m/work", account_id="a", drive_id="primary", root_id="root")
+        identity = dict(label="work", account="a", provider="onedrive", drive="primary", root="root", mount="/m/work")
+        sharing_name = "CirroveNautilus::manage_sharing"
+
+        with patch.object(ext, "Nautilus") as nautilus, patch.object(ext, "Gtk"), \
+                patch.object(ext, "_", lambda message: message), \
+                patch.object(ext, "request", return_value=dict(capabilities={"item-web-url": 1, "item-sharing": 1})) as ask, \
+                patch.object(ext, "request_async") as send:
+            menu = Mock()
+            menu._mounts = ext.Mounts()
+            menu._mounts.adopt(dict(accounts=[row]))
+            f = self.selected_file("team/Report.docx")
+            menu._located.return_value = [(f, "work", "team/Report.docx", False)]
+            menu._offline_items.return_value = []
+            menu._destroy_item.return_value = None
+            ext.CirroveExtension.get_file_items(menu, [f])
+            send.assert_not_called()
+            names = [call.kwargs["name"] for call in nautilus.MenuItem.call_args_list]
+            self.assertIn(sharing_name, names)
+            self.assertEqual(ask.call_count, 1, "capabilities queried once for both browser and sharing items")
+
+        with patch.object(ext, "Nautilus"), \
+                patch.object(ext, "_", lambda message: message), \
+                patch.object(ext, "request", return_value=dict(capabilities={"item-sharing": 1, "create-share-link": 1})), \
+                patch.object(ext, "present_sharing_dialog") as present, \
+                patch.object(ext, "request_async") as send:
+            mounts = ext.Mounts()
+            mounts.adopt(dict(accounts=[row]))
+            self.assertTrue(mounts.creates_share_links())
+            item = ext.sharing_item(mounts, [(Mock(), "work", "team/Report.docx", False)])
+            item.connect.call_args.args[1](item)
+            verb, body, done = send.call_args.args
+            self.assertEqual((verb, body), ("item-sharing", dict(selection=identity, path="team/Report.docx")))
+            reply = {
+                "item_name": "Report.docx",
+                "url": "https://contoso.sharepoint.com/sites/a/Report.docx",
+                "native": {
+                    "confirmation": {"collection": "primary", "item_id": "i1", "revision": "v1", "kind": "file"},
+                    "audiences": ["anyone"],
+                    "access_levels": ["view"],
+                    "supports_expiration": False,
+                    "expiration_required": False,
+                },
+            }
+            done(reply)
+            # L5: capability must be refreshed asynchronously after item-sharing completes
+            # rather than reusing menu-time mounts._capabilities!
+            present.assert_not_called()
+            cap_verb, cap_body, cap_done = send.call_args.args
+            self.assertEqual((cap_verb, cap_body), ("capabilities", None))
+            cap_done({"capabilities": {"item-sharing": 1}})
+            present.assert_called_once()
+            self.assertIs(present.call_args.kwargs.get("can_create"), False)
 
     @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
     def test_access_menu_only_reads_on_activation_and_rechecks_the_selection(self):
@@ -2015,6 +2355,24 @@ class LettingGo(unittest.TestCase):
                         gtk.AlertDialog.return_value.show.assert_called_once()
             self.assertEqual([r.split()[0] for r in self.daemon.requests], ["capabilities"] + ["item-web-url"] * 3)
 
+    def test_managing_sharing_releases_the_file_when_refused(self):
+        from unittest.mock import patch
+
+        self.daemon.status["accounts"][0].update(provider="onedrive", account_id="a",
+                                                  drive_id="primary", root_id="root")
+        self.daemon.sharing = dict(refusal="private detail", code="pending_upload")
+        with patch.object(ext, "SOCKET", self.daemon.path), patch.object(ext, "Gtk") as gtk:
+            mounts = ext.Mounts()
+            mounts.adopt(self.daemon.status)
+            held, alive = self._held()
+            item = ext.sharing_item(mounts, [(held, "work", "team", True)])
+            item.activate()
+            del item, held
+            self._settle(lambda: gtk.AlertDialog.called)
+            self.assertIsNone(alive())
+            self.assertIn("not been uploaded", gtk.AlertDialog.call_args.kwargs["message"])
+            gtk.AlertDialog.return_value.show.assert_called_once()
+
     def test_an_answered_request_lets_go_of_what_its_callback_held(self):
         held, alive = self._held()
         replies = []
@@ -2041,6 +2399,46 @@ class LettingGo(unittest.TestCase):
         self._settle(lambda: replies)
         self.assertEqual(replies, [None])
         self.assertIsNone(alive(), "a refused request kept its callback alive")
+
+    def test_dropped_create_share_link_reply_surfaces_uncertainty(self):
+        drop_sock = os.path.join(self.temp.name, "drop-create.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(drop_sock)
+        listener.listen(2)
+        self.addCleanup(listener.close)
+        seen_lines = []
+
+        def accept_and_drop():
+            conn, _ = listener.accept()
+            with conn:
+                seen_lines.append(conn.recv(4096).decode("utf-8"))
+                # Close without sending any reply bytes!
+
+        t = threading.Thread(target=accept_and_drop, daemon=True)
+        t.start()
+
+        outcomes = []
+        ext.request_mutation_async(
+            "create-share-link",
+            {"path": "Report.docx"},
+            lambda reply: outcomes.append(reply),
+            path=drop_sock,
+        )
+        self._settle(lambda: outcomes)
+        t.join(timeout=2)
+        self.assertTrue(seen_lines and seen_lines[0].startswith("create-share-link "))
+        self.assertEqual(outcomes[0].get("code"), "uncertain")
+
+        # Pre-connect failure (missing socket): zero bytes written -> None (not uncertain).
+        pre_connect = []
+        ext.request_mutation_async(
+            "create-share-link",
+            {"path": "Report.docx"},
+            lambda reply: pre_connect.append(reply),
+            path=os.path.join(self.temp.name, "missing-create.sock"),
+        )
+        self._settle(lambda: pre_connect)
+        self.assertEqual(pre_connect, [None])
 
     def test_an_event_stream_that_ended_lets_go_of_its_callbacks(self):
         held, alive = self._held()
