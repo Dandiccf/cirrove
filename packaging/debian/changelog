@@ -1,3 +1,10 @@
+cirrove (1.0.0~dev-1) unstable; urgency=medium
+
+  * Development build from the tree. scripts/build-deb-package.sh rewrites
+    this version with the commit it builds.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Tue, 29 Dec 2026 22:40:00 +0100
+
 cirrove (0.8.0-1) unstable; urgency=medium
 
   * Add Manage Sharing across GNOME Files, KDE Dolphin, Folio, Strata, Cirrove's native Manage Sharing window and cirrove share: create explicitly confirmed view/edit sharing links on writable OneDrive (organization or anyone, optional UTC expiration) and Google Drive (anyone, zero cold exports) connections with two-phase local/remote revision and lease fencing, or open verified browser sharing pages on Nextcloud (/f/<id>) and Dropbox.
