@@ -2404,11 +2404,17 @@ fn every_account_action_is_offered_from_the_window_and_only_where_it_applies() {
             .is_sensitive(),
         "sign-in must wait for a connection name and folder"
     );
+    let expected_prefill =
+        if cirrove_auth::microsoft::default_client_id() == "00000000-0000-4000-8000-000000000010" {
+            ""
+        } else {
+            "00000000-0000-4000-8000-000000000010"
+        };
     assert_eq!(
         entry_row(window.upcast_ref(), "Application (client) ID (optional)")
             .expect("optional Microsoft client ID row")
             .text(),
-        "00000000-0000-4000-8000-000000000010",
+        expected_prefill,
         "a saved custom Microsoft client ID is prefilled for subsequent connections"
     );
     assert!(!displays_text_containing(

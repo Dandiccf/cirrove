@@ -154,10 +154,12 @@ In another terminal:
 ```sh
 ./target/debug/cirrove status
 ./target/debug/cirrove accounts
-./target/debug/cirrove disable work-onedrive
-./target/debug/cirrove enable work-onedrive
-./target/debug/cirrove reauth work-onedrive
+./target/debug/cirrove disable onedrive
+./target/debug/cirrove enable onedrive
+./target/debug/cirrove reauth onedrive
 ```
+
+(Substitute `work-onedrive` if you connected under the custom-registration label above.)
 
 The service notices account changes within about five seconds. Ejecting an enabled
 mount is treated as accidental and triggers another mount attempt. Use `disable`
