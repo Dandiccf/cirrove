@@ -590,7 +590,7 @@ fn dropbox_browser_url(
         }
     }
     let rendered = String::from(url);
-    if rendered.len() > 2048 {
+    if !cirrove_core::sharing::valid_raw_https_url(&rendered) {
         return Err(ProviderError::Protocol("oversized Dropbox browser URL"));
     }
     Ok(rendered)
@@ -718,7 +718,13 @@ impl ReadProvider for DropboxProvider {
                 let url = dropbox_browser_url(
                     share.as_ref().map(|s| s.path.as_str()),
                     Some((path, &item.name, is_folder)),
-                )?;
+                )
+                .map_err(|err| match err {
+                    ProviderError::Protocol("oversized Dropbox browser URL") => {
+                        cirrove_core::sharing::ShareError::UntrustedUrl
+                    }
+                    other => other.into(),
+                })?;
                 Ok(cirrove_core::sharing::ProviderSharingInquiry {
                     item_name: item.name.clone(),
                     url: Some(url),

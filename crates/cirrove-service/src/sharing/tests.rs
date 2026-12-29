@@ -1951,3 +1951,399 @@ async fn cached_google_export_and_format_nodes_require_present_matching_versions
         assert_eq!(reply.code, expected_code, "case {label} failed: {reply:?}");
     }
 }
+
+#[tokio::test]
+async fn acknowledged_save_with_readonly_viewer_lease_uses_confirmed_remote_revision() {
+    for (provider, old_etag, old_cv, new_etag, new_cv, old_rev, new_rev, page_url, share_url) in [
+        (
+            "onedrive",
+            Some("etag-A"),
+            None,
+            Some("etag-B"),
+            None,
+            "etag-A",
+            "etag-B",
+            "https://contoso.sharepoint.com/sites/a/Report.docx",
+            "https://1drv.ms/w/s!AckViewerOk",
+        ),
+        (
+            "googledrive",
+            Some("google-version:10"),
+            Some("google-revision:rev-10"),
+            Some("google-version:11"),
+            Some("google-revision:rev-11"),
+            "10",
+            "11",
+            "https://drive.google.com/file/d/item-1/view",
+            "https://drive.google.com/file/d/item-1/view",
+        ),
+    ] {
+        let f = SharingFixture::new(provider, AccessMode::ReadWrite).await;
+        let mut initial = file("item-1", "root", "Report.docx");
+        initial.etag = old_etag.map(str::to_owned);
+        initial.content_version = old_cv.map(str::to_owned);
+        f.list("drive", "root", std::slice::from_ref(&initial));
+
+        let confirmed_b = ShareConfirmation {
+            collection: "drive".into(),
+            item_id: "item-1".into(),
+            revision: Some(new_rev.into()),
+            kind: ShareTargetKind::File,
+        };
+        f.set_sharing(
+            "drive",
+            "item-1",
+            ProviderSharingInquiry {
+                item_name: "Report.docx".into(),
+                url: Some(page_url.into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: confirmed_b.clone(),
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: false,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some(share_url),
+        );
+        let f = f.mounted_writable(|_, _| {}).await;
+        let writer = f.writer.as_ref().unwrap();
+
+        // Hold a read-only O_RDONLY viewer handle with a real handoff FileLease so
+        // handoff retirement of the working file is deferred after upload acknowledgement.
+        let _ro_viewer = writer
+            .register_test_open_handle(initial.clone(), libc::O_RDONLY)
+            .await;
+
+        {
+            let mut journal = f.journal.as_ref().unwrap().lock().unwrap();
+            let wf = journal
+                .create_working(f.scope(), initial.clone(), false, &b"hello"[..])
+                .unwrap();
+            journal.write_working(wf.id, 0, b"updated-bytes").unwrap();
+            let sealed = journal.seal_working(wf.id).unwrap().unwrap();
+            let claimed = journal.claim_next().unwrap().unwrap();
+            assert_eq!(claimed.id, sealed.id);
+            let mut remote_b = initial.clone();
+            remote_b.size = 13;
+            remote_b.etag = new_etag.map(str::to_owned);
+            remote_b.content_version = new_cv.map(str::to_owned);
+            journal
+                .acknowledge(claimed.id, claimed.attempt.unwrap(), remote_b)
+                .unwrap();
+        }
+
+        let inquiry = f.ask_sharing("Report.docx").await;
+        assert_eq!(
+            inquiry.code, None,
+            "{provider}: item_sharing failed: {inquiry:?}"
+        );
+        assert_eq!(
+            inquiry
+                .native
+                .as_ref()
+                .and_then(|n| n.confirmation.revision.as_deref()),
+            Some(new_rev)
+        );
+
+        // Stale revision A must be rejected before reaching Phase 2 POST.
+        let stale = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: "Report.docx".into(),
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "item-1".into(),
+                    revision: Some(old_rev.into()),
+                    kind: ShareTargetKind::File,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(
+            stale.code,
+            Some(Refusal::ItemChanged),
+            "{provider}: stale revision {old_rev} must be rejected: {stale:?}"
+        );
+        assert!(f.provider.created.lock().unwrap().is_empty());
+
+        // Confirmed remote revision B must succeed even while O_RDONLY viewer holds handoff lease!
+        let created = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: "Report.docx".into(),
+                confirmation: confirmed_b,
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(
+            created.code, None,
+            "{provider}: clean acknowledged revision {new_rev} with O_RDONLY viewer must succeed: {created:?}"
+        );
+        assert_eq!(created.url.as_deref(), Some(share_url));
+    }
+}
+
+#[tokio::test]
+async fn google_representation_syntax_requires_exact_format_and_etag_content_version_agreement() {
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(b"doc_1-A"));
+    let export = format!("cirrove_export_docx_{digest}");
+    let format = "cirrove_format_docx_doc_1-A";
+
+    for (label, pkg_etag, pkg_cv, fmt_etag, fmt_cv, exp_etag, exp_cv, path) in [
+        (
+            "package-conflicting-etag-vs-content-version",
+            Some("google-version:9"),
+            Some("google-native-document:8"),
+            None,
+            Some("google-format-docx:9"),
+            None,
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc",
+        ),
+        (
+            "package-malformed-native-prefix",
+            Some("google-version:9"),
+            Some("google-native-bogus:9"),
+            None,
+            Some("google-format-docx:9"),
+            None,
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc",
+        ),
+        (
+            "export-wrong-format-prefix",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            None,
+            Some("google-export-xlsx:9:deadbeef"),
+            "Plan.gdoc/DOCX/Document.docx",
+        ),
+        (
+            "export-unexpected-etag-masking-bad-cv",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-docx:9"),
+            Some("google-version:9"),
+            Some("google-export-docx:8:deadbeef"),
+            "Plan.gdoc/DOCX/Document.docx",
+        ),
+        (
+            "format-wrong-format-prefix",
+            Some("google-version:9"),
+            Some("google-native-document:9"),
+            None,
+            Some("google-format-xlsx:9"),
+            None,
+            Some("google-export-docx:9:deadbeef"),
+            "Plan.gdoc/DOCX",
+        ),
+    ] {
+        let f = SharingFixture::new("googledrive", AccessMode::ReadWrite).await;
+        let mut doc = folder("doc_1-A", "root", "Plan.gdoc");
+        doc.package = true;
+        doc.etag = pkg_etag.map(str::to_owned);
+        doc.content_version = pkg_cv.map(str::to_owned);
+        let mut docx = folder(format, "doc_1-A", "DOCX");
+        docx.package = true;
+        docx.etag = fmt_etag.map(str::to_owned);
+        docx.content_version = fmt_cv.map(str::to_owned);
+        let mut exported = file(&export, format, "Document.docx");
+        exported.etag = exp_etag.map(str::to_owned);
+        exported.content_version = exp_cv.map(str::to_owned);
+        f.list("drive", "root", &[doc]);
+        f.list("drive", "doc_1-A", &[docx]);
+        f.list("drive", format, &[exported]);
+        f.set_sharing(
+            "drive",
+            "doc_1-A",
+            ProviderSharingInquiry {
+                item_name: "Plan".into(),
+                url: Some("https://docs.google.com/document/d/doc_1-A/edit".into()),
+                native: Some(NativeSharingOptions {
+                    confirmation: ShareConfirmation {
+                        collection: "drive".into(),
+                        item_id: "doc_1-A".into(),
+                        revision: Some("9".into()),
+                        kind: ShareTargetKind::Package,
+                    },
+                    audiences: vec![ShareAudience::Anyone],
+                    access_levels: vec![ShareAccess::View],
+                    supports_expiration: false,
+                    expiration_required: false,
+                    max_expiration_days: None,
+                }),
+                restriction: None,
+                restriction_code: None,
+            },
+            Some("https://docs.google.com/document/d/doc_1-A/edit"),
+        );
+        let f = f.mounted_writable(|_, _| {}).await;
+        let reply = f
+            .create_link(&CreateShareLinkRequest {
+                selection: f.selection(),
+                path: path.into(),
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "doc_1-A".into(),
+                    revision: Some("9".into()),
+                    kind: ShareTargetKind::Package,
+                },
+                audience: ShareAudience::Anyone,
+                access: ShareAccess::View,
+                expires_on: None,
+            })
+            .await;
+        assert_eq!(
+            reply.code,
+            Some(Refusal::ItemChanged),
+            "Google representation syntax case {label} must return ItemChanged, got {reply:?}"
+        );
+        assert!(f.provider.created.lock().unwrap().is_empty());
+    }
+
+    // Ordinary Google binary/folder node with conflicting etag vs content_version must also fail!
+    let f = SharingFixture::new("googledrive", AccessMode::ReadWrite).await;
+    let mut bin = file("bin-1", "root", "Report.pdf");
+    bin.etag = Some("google-version:9".into());
+    bin.content_version = Some("google-version:8".into());
+    f.list("drive", "root", &[bin]);
+    f.set_sharing(
+        "drive",
+        "bin-1",
+        ProviderSharingInquiry {
+            item_name: "Report.pdf".into(),
+            url: Some("https://drive.google.com/file/d/bin-1/view".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "bin-1".into(),
+                    revision: Some("9".into()),
+                    kind: ShareTargetKind::File,
+                },
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: false,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://drive.google.com/file/d/bin-1/view"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+    let reply = f
+        .create_link(&CreateShareLinkRequest {
+            selection: f.selection(),
+            path: "Report.pdf".into(),
+            confirmation: ShareConfirmation {
+                collection: "drive".into(),
+                item_id: "bin-1".into(),
+                revision: Some("9".into()),
+                kind: ShareTargetKind::File,
+            },
+            audience: ShareAudience::Anyone,
+            access: ShareAccess::View,
+            expires_on: None,
+        })
+        .await;
+    assert_eq!(
+        reply.code,
+        Some(Refusal::ItemChanged),
+        "conflicting Google ordinary etag vs content_version must return ItemChanged, got {reply:?}"
+    );
+    assert!(f.provider.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_projection_publication_aborts_sharing_fence_with_unavailable_and_zero_posts() {
+    let f = SharingFixture::new("onedrive", AccessMode::ReadWrite).await;
+    f.list("drive", "root", &[file("item-1", "root", "Report.docx")]);
+    let confirmation = ShareConfirmation {
+        collection: "drive".into(),
+        item_id: "item-1".into(),
+        revision: Some("etag-item-1".into()),
+        kind: ShareTargetKind::File,
+    };
+    f.set_sharing(
+        "drive",
+        "item-1",
+        ProviderSharingInquiry {
+            item_name: "Report.docx".into(),
+            url: Some("https://contoso.sharepoint.com/sites/a/Report.docx".into()),
+            native: Some(NativeSharingOptions {
+                confirmation: confirmation.clone(),
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            restriction: None,
+            restriction_code: None,
+        },
+        Some("https://1drv.ms/w/s!ShouldNeverDispatch"),
+    );
+    let f = f.mounted_writable(|_, _| {}).await;
+    let prep_gate = Arc::new(tokio::sync::Notify::new());
+    *f.provider.prepare_release.lock().unwrap() = Some(prep_gate.clone());
+    let manager = f.manager.clone().unwrap();
+    let req = CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "Report.docx".into(),
+        confirmation,
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    };
+    let task = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            handle_create_share_link(&serde_json::to_string(&req).unwrap(), Some(&manager)).await
+        }
+    });
+    f.provider.prepare_entered.notified().await;
+
+    // Corrupt journal publication state so publish_locked fails when catching up the projection.
+    {
+        let conn = rusqlite::Connection::open(f.temp.path().join("journal/uploads.db")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO namespace_changes(object, sequence) VALUES ('corrupt-missing-object', 999);
+             UPDATE namespace_clock SET value = 999 WHERE singleton = 1;",
+        )
+        .unwrap();
+    }
+
+    let fence_probe = f
+        .writer
+        .as_ref()
+        .unwrap()
+        .active_or_pending_write(f.scope(), "item-1".into(), "item-1".into())
+        .await;
+    assert!(
+        fence_probe.is_err(),
+        "active_or_pending_write must propagate publish_locked failures instead of discarding them"
+    );
+
+    *f.provider.prepare_release.lock().unwrap() = None;
+    prep_gate.notify_one();
+    let reply = task.await.unwrap();
+    assert_eq!(
+        reply.code,
+        Some(Refusal::Unavailable),
+        "failed projection catch-up at pre-POST fence must abort with Unavailable: {reply:?}"
+    );
+    assert!(f.provider.created.lock().unwrap().is_empty());
+}

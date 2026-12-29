@@ -65,15 +65,15 @@ public:
         opensInBrowser(identity.value(QStringLiteral("provider")).toString())) {
       const auto reply = requestSync(QStringLiteral("capabilities"));
       if (reply) {
-        const auto caps =
-            reply->value(QStringLiteral("capabilities")).toObject();
-        if (caps.value(QStringLiteral("item-web-url")).toInt() == 1) {
+        if (supportsCapability(*reply, QStringLiteral("item-web-url"))) {
           result.append(browserAction(identity, selection.first().relative,
                                       parentWidget));
         }
-        if (caps.value(QStringLiteral("item-sharing")).toInt() == 1) {
+        if (supportsCapability(*reply, QStringLiteral("item-sharing"))) {
+          const bool canCreateLinks = supportsCapability(
+              *reply, QStringLiteral("create-share-link"));
           result.append(sharingAction(identity, selection.first().relative,
-                                      parentWidget));
+                                      canCreateLinks, parentWidget));
         }
       }
     }
@@ -262,6 +262,7 @@ private:
   void presentSharingDialog(const QJsonObject &identity,
                             const QString &relative,
                             const SharingInquiry &inquiry,
+                            bool canCreateLinks,
                             QWidget *parentWidget) {
     const auto provider =
         identity.value(QStringLiteral("provider")).toString();
@@ -300,9 +301,13 @@ private:
             });
     layout->addWidget(openBrowserBtn);
 
-    if (!inquiry.native.has_value()) {
-      const auto text = localizedSharingRestriction(inquiry.restrictionCode,
-                                                    inquiry.restriction);
+    if (!inquiry.native.has_value() || !canCreateLinks) {
+      const auto text =
+          (inquiry.native.has_value() && !canCreateLinks)
+              ? i18n("This Cirrove service cannot manage cloud sharing. Update "
+                     "Cirrove first.")
+              : localizedSharingRestriction(inquiry.restrictionCode,
+                                            inquiry.restriction);
       auto *restrictionLabel = new QLabel(text, dialog);
       restrictionLabel->setWordWrap(true);
       layout->addWidget(restrictionLabel);
@@ -489,50 +494,81 @@ private:
             setControlsEnabled(false);
 
             QPointer<QDialog> liveDialog(dialog);
-            requestMutationAsync(
-                dialog, QStringLiteral("create-share-link"), body,
-                [liveDialog, provider, pinnedServer, submittedSummary,
+            requestAsync(
+                dialog, QStringLiteral("capabilities"), {},
+                [liveDialog, body, provider, pinnedServer, submittedSummary,
                  statusLabel, createdWidget, createdEdit, createdSummaryLabel,
                  clearCreated, setControlsEnabled](
-                    std::optional<QJsonObject> response, bool sent) {
+                    std::optional<QJsonObject> capsReply) {
                   if (!liveDialog) {
                     return;
                   }
-                  setControlsEnabled(true);
-                  if (!response) {
+                  if (!capsReply) {
+                    setControlsEnabled(true);
                     clearCreated();
                     statusLabel->setText(
-                        sent ? localizedSharingRefusal(
-                                   QStringLiteral("uncertain"))
-                             : i18n("Cirrove service is not reachable"));
+                        i18n("Cirrove service is not reachable"));
                     statusLabel->setVisible(true);
                     return;
                   }
-                  if (response->contains(QStringLiteral("refusal")) ||
-                      response->contains(QStringLiteral("code"))) {
-                    clearCreated();
-                    statusLabel->setText(localizedSharingRefusal(
-                        response->value(QStringLiteral("code")).toString(),
-                        true));
-                    statusLabel->setVisible(true);
-                    return;
-                  }
-                  const auto verified = verifyCreatedShareReply(
-                      *response, provider, pinnedServer);
-                  if (!verified) {
+                  if (!supportsCapability(
+                          *capsReply,
+                          QStringLiteral("create-share-link"))) {
+                    setControlsEnabled(true);
                     clearCreated();
                     statusLabel->setText(
-                        localizedSharingRefusal(QStringLiteral("uncertain")));
+                        i18n("This Cirrove service cannot manage cloud "
+                             "sharing. Update Cirrove first."));
                     statusLabel->setVisible(true);
                     return;
                   }
-                  const auto encoded =
-                      verified->toString(QUrl::FullyEncoded);
-                  createdSummaryLabel->setText(submittedSummary);
-                  createdEdit->setText(encoded);
-                  createdWidget->setVisible(true);
-                },
-                11000);
+                  requestMutationAsync(
+                      liveDialog.data(), QStringLiteral("create-share-link"),
+                      body,
+                      [liveDialog, provider, pinnedServer, submittedSummary,
+                       statusLabel, createdWidget, createdEdit,
+                       createdSummaryLabel, clearCreated, setControlsEnabled](
+                          std::optional<QJsonObject> response, bool sent) {
+                        if (!liveDialog) {
+                          return;
+                        }
+                        setControlsEnabled(true);
+                        if (!response) {
+                          clearCreated();
+                          statusLabel->setText(
+                              sent ? localizedSharingRefusal(
+                                         QStringLiteral("uncertain"))
+                                   : i18n("Cirrove service is not reachable"));
+                          statusLabel->setVisible(true);
+                          return;
+                        }
+                        if (response->contains(QStringLiteral("refusal")) ||
+                            response->contains(QStringLiteral("code"))) {
+                          clearCreated();
+                          statusLabel->setText(localizedSharingRefusal(
+                              response->value(QStringLiteral("code"))
+                                  .toString(),
+                              true));
+                          statusLabel->setVisible(true);
+                          return;
+                        }
+                        const auto verified = verifyCreatedShareReply(
+                            *response, provider, pinnedServer);
+                        if (!verified) {
+                          clearCreated();
+                          statusLabel->setText(localizedSharingRefusal(
+                              QStringLiteral("uncertain")));
+                          statusLabel->setVisible(true);
+                          return;
+                        }
+                        const auto encoded =
+                            verified->toString(QUrl::FullyEncoded);
+                        createdSummaryLabel->setText(submittedSummary);
+                        createdEdit->setText(encoded);
+                        createdWidget->setVisible(true);
+                      },
+                      11000);
+                });
           });
     }
 
@@ -545,12 +581,12 @@ private:
   }
 
   QAction *sharingAction(const QJsonObject &identity, const QString &relative,
-                         QWidget *parentWidget) {
+                         bool canCreateLinks, QWidget *parentWidget) {
     auto *action =
         new QAction(icon(), i18n("Manage Sharing…"), parentWidget);
     QPointer<QWidget> liveParent(parentWidget);
     connect(action, &QAction::triggered, this,
-            [this, identity, relative, liveParent] {
+            [this, identity, relative, canCreateLinks, liveParent] {
               const QJsonObject body{{QStringLiteral("selection"), identity},
                                      {QStringLiteral("path"), relative}};
               if (!controlRequestFits(QStringLiteral("item-sharing"), body)) {
@@ -560,7 +596,7 @@ private:
               }
               requestAsync(
                   this, QStringLiteral("item-sharing"), body,
-                  [this, identity, relative,
+                  [this, identity, relative, canCreateLinks,
                    liveParent](std::optional<QJsonObject> response) {
                     if (!response) {
                       Q_EMIT error(i18n("Cirrove service is not reachable"));
@@ -582,7 +618,7 @@ private:
                       return;
                     }
                     presentSharingDialog(identity, relative, *parsed,
-                                         liveParent.data());
+                                         canCreateLinks, liveParent.data());
                   },
                   9000);
             });

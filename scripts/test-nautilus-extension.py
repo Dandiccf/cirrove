@@ -763,6 +763,9 @@ class ItemAccess(unittest.TestCase):
         pending_callbacks = []
 
         def fake_request_async(verb, body, cb, timeout=None, **_kwargs):
+            if verb == "capabilities":
+                cb({"capabilities": {"item-sharing": 1, "create-share-link": 1}})
+                return
             pending_callbacks.append((verb, body, cb))
 
         mount = dict(provider="onedrive", account="a", drive="d", root="r", mount="/m")
@@ -821,6 +824,53 @@ class ItemAccess(unittest.TestCase):
             _, _, done2 = pending_callbacks.pop()
             done2({"code": "uncertain", "refusal": "Cirrove could not confirm whether the sharing link was created"})
             self.assertEqual(created_entry.get_text(), "")
+
+            # M2: missing or withdrawn create-share-link capability must suppress/abort pre-send
+            # with zero create-share-link requests and non-uncertain capability guidance!
+            # (a) Mid-dialog withdrawn create-share-link capability on Create click:
+            sent_verbs = []
+
+            def withdrawn_caps_request_async(verb, body, cb, timeout=None, **_kwargs):
+                sent_verbs.append(verb)
+                if verb == "capabilities":
+                    cb({"capabilities": {"item-sharing": 1}})
+                    return
+                cb({"code": "uncertain"})
+
+            with patch.object(ext, "request_async", side_effect=withdrawn_caps_request_async):
+                create_btn.click()
+            self.assertEqual(
+                sent_verbs,
+                ["capabilities"],
+                "withdrawn create-share-link capability must transmit zero create-share-link requests",
+            )
+            self.assertEqual(created_entry.get_text(), "")
+            visible_texts = [w.text or w.label for w in widgets if w.visible]
+            self.assertTrue(
+                any("cannot manage cloud sharing" in t for t in visible_texts),
+                f"expected capability guidance, got {visible_texts}",
+            )
+            self.assertFalse(
+                any("could not confirm whether the sharing link was created" in t for t in visible_texts),
+                "pre-send missing capability must never show uncertainty warning",
+            )
+
+            self.assertTrue(ext.supports_capability({"capabilities": {"create-share-link": 1}}, "create-share-link"))
+            self.assertTrue(ext.supports_capability({"capabilities": {"create-share-link": 2}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"create-share-link": 0}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"create-share-link": True}}, "create-share-link"))
+            self.assertFalse(ext.supports_capability({"capabilities": {"item-sharing": 1}}, "create-share-link"))
+
+            # (b) Missing create-share-link capability at dialog open suppresses native create controls:
+            widgets.clear()
+            ext.present_sharing_dialog("work", mount, "Report.docx", parsed, can_create=False)
+            open_only_buttons = {w.label: w for w in widgets if w.label}
+            self.assertIn("Open Sharing in Browser", open_only_buttons)
+            self.assertNotIn("Create Sharing Link", open_only_buttons)
+            self.assertTrue(
+                any("cannot manage cloud sharing" in (w.label or w.text) for w in widgets),
+                "dialog opened without create-share-link capability must show update guidance",
+            )
 
     @unittest.skipIf(ext.Nautilus is None, "needs Nautilus introspection")
     def test_manage_sharing_menu_item_queries_daemon_and_creates_verified_link(self):

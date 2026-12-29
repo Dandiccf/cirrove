@@ -375,13 +375,15 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
            {"expiration_required", false}}}};
   QJsonObject createReply{{"url", "https://1drv.ms/x/s!CreatedInDolphin"}};
 
+  QJsonObject capabilitiesReply{
+      {"capabilities",
+       QJsonObject{{"item-sharing", 1}, {"create-share-link", 1}}}};
   QList<QByteArray> requests;
   auto *server = serve(requests, [&](const QByteArray &line) -> QJsonObject {
     if (line == "status")
       return {{"accounts", QJsonArray{account}}};
     if (line == "capabilities")
-      return {{"capabilities",
-               QJsonObject{{"item-sharing", 1}, {"create-share-link", 1}}}};
+      return capabilitiesReply;
     if (line.startsWith("item-sharing "))
       return sharingReply;
     if (line.startsWith("create-share-link "))
@@ -533,7 +535,76 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
   require(sawLocalizedItemChanged,
           "refusal codes must map through i18n(...) rather than displaying raw daemon refusal text");
 
+  // Mid-dialog withdrawal of create-share-link capability must transmit zero
+  // create-share-link requests and show pre-send capability guidance (never uncertainty).
+  capabilitiesReply =
+      QJsonObject{{"capabilities", QJsonObject{{"item-sharing", 1}}}};
+  requests.clear();
+  createBtn->click();
+  {
+    QEventLoop waitLoop;
+    QTimer::singleShot(80, &waitLoop, &QEventLoop::quit);
+    waitLoop.exec();
+  }
+  for (const auto &reqLine : requests) {
+    require(!reqLine.startsWith("create-share-link"),
+            "withdrawn create-share-link capability must send zero create-share-link requests");
+  }
+  bool sawCapabilityGuidance = false;
+  bool sawFalseUncertainty = false;
+  for (auto *lbl : dialog->findChildren<QLabel *>()) {
+    if (!lbl->isVisible())
+      continue;
+    if (lbl->text().contains(QLatin1String("cannot manage cloud sharing")))
+      sawCapabilityGuidance = true;
+    if (lbl->text().contains(QLatin1String(
+            "could not confirm whether the sharing link was created")))
+      sawFalseUncertainty = true;
+  }
+  require(sawCapabilityGuidance && !sawFalseUncertainty,
+          "missing create-share-link capability must show capability guidance, never uncertainty");
+
   dialog->close();
+
+  // Opening Manage Sharing when daemon advertises item-sharing: 1 without
+  // create-share-link must suppress native create controls while keeping browser handoff.
+  const auto browseOnlyActions =
+      plugin->actions(KFileItemListProperties(items), &parent);
+  QAction *browseOnlyManage = nullptr;
+  for (auto *act : browseOnlyActions) {
+    if (act->text().remove('&') == QStringLiteral("Manage Sharing…"))
+      browseOnlyManage = act;
+  }
+  require(browseOnlyManage != nullptr,
+          "Manage Sharing… must still appear for browser inspection when item-sharing == 1");
+  QDialog *browseOnlyDialog = nullptr;
+  {
+    QEventLoop openLoop;
+    QTimer openPoll;
+    QObject::connect(&openPoll, &QTimer::timeout, &openLoop, [&] {
+      for (auto *w : QApplication::topLevelWidgets()) {
+        if (auto *d = qobject_cast<QDialog *>(w); d && d->isVisible()) {
+          browseOnlyDialog = d;
+          openLoop.quit();
+          return;
+        }
+      }
+    });
+    openPoll.start(10);
+    QTimer::singleShot(2000, &openLoop, &QEventLoop::quit);
+    browseOnlyManage->trigger();
+    openLoop.exec();
+    openPoll.stop();
+  }
+  require(browseOnlyDialog != nullptr,
+          "browser-only Manage Sharing QDialog must open");
+  require(browseOnlyDialog->findChild<QPushButton *>(
+              QStringLiteral("openBrowserButton")) != nullptr &&
+              browseOnlyDialog->findChild<QPushButton *>(
+                  QStringLiteral("createShareLinkButton")) == nullptr,
+          "dialog without create-share-link capability must omit Create Sharing Link button");
+  browseOnlyDialog->close();
+
   stopServing(server);
   QDesktopServices::unsetUrlHandler("https");
 }

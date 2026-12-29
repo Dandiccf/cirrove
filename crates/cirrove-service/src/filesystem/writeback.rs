@@ -433,10 +433,10 @@ impl Writeback {
         item: String,
         parent: Option<String>,
         remote_coordinates: bool,
-    ) -> Result<Option<(String, Option<String>)>> {
+    ) -> Result<Option<crate::journal::BrowserRemoteTarget>> {
         let projection = self.projection.clone();
         self.local(move |j| {
-            let _ = Self::publish_locked(j, &projection);
+            Self::publish_locked(j, &projection).map_err(|_| JournalError::Storage)?;
             j.browser_remote_identity(&scope, &item, parent.as_deref(), remote_coordinates)
         })
         .await
@@ -455,7 +455,7 @@ impl Writeback {
         let projection = self.projection.clone();
         let active_edits = self.active_edits.clone();
         self.local(move |j| {
-            let _ = Self::publish_locked(j, &projection);
+            Self::publish_locked(j, &projection).map_err(|_| JournalError::Storage)?;
             if j.pending_content_upload(&scope, &remote_item)?
                 || j.pin_binding_pending(&scope, &remote_item)?
                 || (visible_item != remote_item

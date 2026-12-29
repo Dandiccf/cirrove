@@ -225,6 +225,32 @@ pub fn utc_date_after_days(now: SystemTime, days: u32) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
+pub const MAX_SHARING_URL_BYTES: usize = 2048;
+
+/// Validate raw provider URL characters before `Url::parse`.
+///
+/// WHATWG `Url::parse` silently trims ASCII whitespace/controls, strips
+/// embedded `\t`/`\r`/`\n`, and rewrites `\` to `/` in `https:` URLs. Checking
+/// the raw string first prevents adapters from repairing malformed provider
+/// URLs before origin validation.
+pub fn valid_raw_https_url(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > MAX_SHARING_URL_BYTES
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Some(authority) = raw
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+    else {
+        return false;
+    };
+    !authority.is_empty() && !authority.contains('@')
+}
+
 pub fn validate_expiration(
     expires_on: Option<&str>,
     supports_expiration: bool,
@@ -324,5 +350,30 @@ mod tests {
             Err(ShareError::PolicyRestricted)
         ));
         assert!(validate_expiration(Some("2027-01-05"), true, true, Some(7), dec_29_2026).is_ok());
+    }
+
+    #[test]
+    fn raw_https_url_check_rejects_whitespace_controls_backslashes_userinfo_and_oversized_strings()
+    {
+        assert!(valid_raw_https_url("https://1drv.ms/u/s!AbCdEf123"));
+        assert!(valid_raw_https_url(
+            "https://contoso.sharepoint.com/sites/team/Report.docx"
+        ));
+        for bad in [
+            "",
+            "http://1drv.ms/u/s!AbCd",
+            " https://1drv.ms/u/s!AbCd",
+            "https://1drv.ms/u/s!AbCd ",
+            "https://1drv.ms/u/s!Ab\tCd",
+            "https://1drv.ms/u/s!Ab\nCd",
+            "https://1drv.ms/u/s!Ab\rCd",
+            "https://contoso.sharepoint.com\\sites\\team\\Report.docx",
+            "https://user@1drv.ms/u/s!AbCd",
+            "https:///missing-host",
+        ] {
+            assert!(!valid_raw_https_url(bad), "expected false for {bad:?}");
+        }
+        let oversized = format!("https://1drv.ms/u/s!{}", "a".repeat(MAX_SHARING_URL_BYTES));
+        assert!(!valid_raw_https_url(&oversized));
     }
 }

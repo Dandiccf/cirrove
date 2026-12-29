@@ -14,6 +14,24 @@ use cirrove_core::sharing::{
 pub const NEXTCLOUD_PATH_SHARING_RESTRICTION: &str = "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.";
 
 impl NextcloudProvider {
+    fn valid_instance_sharing_url(&self, raw: &str) -> bool {
+        if !raw.starts_with(self.instance.as_str()) {
+            return false;
+        }
+        if cirrove_core::sharing::valid_raw_https_url(raw) {
+            return true;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.instance.as_str().starts_with("http://127.") {
+            return !raw.is_empty()
+                && raw.len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES
+                && !raw
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '\\');
+        }
+        false
+    }
+
     pub(super) async fn inquire_item_sharing(
         &self,
         scope: &Scope,
@@ -31,6 +49,9 @@ impl NextcloudProvider {
                         return Err(ProviderError::Protocol("Nextcloud home is not a collection").into());
                     }
                     let url = String::from(self.instance.endpoint(&["apps", "files", ""])?);
+                    if !self.valid_instance_sharing_url(&url) {
+                        return Err(ShareError::UntrustedUrl);
+                    }
                     return Ok(ProviderSharingInquiry {
                         item_name: "Nextcloud".into(),
                         url: Some(url),
@@ -52,6 +73,9 @@ impl NextcloudProvider {
                     .cloned()
                     .ok_or(ProviderError::Protocol("Nextcloud entry lacks a name"))?;
                 let url = String::from(self.instance.endpoint(&["f", id])?);
+                if !self.valid_instance_sharing_url(&url) {
+                    return Err(ShareError::UntrustedUrl);
+                }
                 Ok(ProviderSharingInquiry {
                     item_name,
                     url: Some(url),

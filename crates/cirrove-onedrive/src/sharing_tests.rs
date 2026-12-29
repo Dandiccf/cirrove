@@ -724,3 +724,133 @@ async fn single_post_401_does_not_retry_internally_and_untrusted_2xx_receipt_is_
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn raw_url_restrictions_reject_whitespace_controls_backslashes_and_encoded_expansion() {
+    let cancel = CancellationToken::new();
+    let encoded_oversized_sharepoint = format!(
+        "https://contoso.sharepoint.com/sites/team/{}",
+        "ä".repeat(700)
+    );
+    let encoded_oversized_short = format!("https://1drv.ms/u/s!{}", "ä".repeat(700));
+    assert!(
+        encoded_oversized_sharepoint.len() <= 2048 && encoded_oversized_short.len() <= 2048,
+        "raw UTF-8 strings fit <= 2048 before percent-encoding expansion"
+    );
+
+    let bad_inquiry_urls = [
+        (
+            "surrounding-whitespace",
+            " https://contoso.sharepoint.com/sites/team/Report.docx ".to_owned(),
+        ),
+        (
+            "embedded-tab-newline",
+            "https://contoso.sharepoint.com/sites/team/Re\tport\n.docx".to_owned(),
+        ),
+        (
+            "backslash-separator",
+            "https://contoso.sharepoint.com\\sites\\team\\Report.docx".to_owned(),
+        ),
+        ("percent-encoded-over-2048", encoded_oversized_sharepoint),
+    ];
+    let bad_receipt_urls = [
+        (
+            "surrounding-whitespace",
+            " https://1drv.ms/u/s!Space ".to_owned(),
+        ),
+        (
+            "embedded-tab-newline",
+            "https://1drv.ms/u/s!Tab\tLine\n".to_owned(),
+        ),
+        (
+            "backslash-separator",
+            "https://1drv.ms\\u\\s!Backslash".to_owned(),
+        ),
+        ("percent-encoded-over-2048", encoded_oversized_short),
+    ];
+
+    let valid_item = json!({
+        "id": "item-1",
+        "name": "Report.docx",
+        "webUrl": "https://contoso.sharepoint.com/sites/team/Report.docx",
+        "parentReference": {"driveId": "drive-1", "id": "root"},
+        "sharepointIds": {"tenantId": WORK_TENANT},
+        "eTag": "\"etag-1\"",
+        "file": {}
+    });
+    let confirmation = ShareConfirmation {
+        collection: "drive-1".into(),
+        item_id: "item-1".into(),
+        revision: Some("\"etag-1\"".into()),
+        kind: ShareTargetKind::File,
+    };
+
+    let mut steps = Vec::new();
+    for (_, bad_url) in &bad_inquiry_urls {
+        steps.push((
+            "GET",
+            "/v1.0/drives/drive-1/items/item-1?",
+            200,
+            json!({
+                "id": "item-1",
+                "name": "Report.docx",
+                "webUrl": bad_url,
+                "parentReference": {"driveId": "drive-1", "id": "root"},
+                "sharepointIds": {"tenantId": WORK_TENANT},
+                "eTag": "\"etag-1\"",
+                "file": {}
+            }),
+            None,
+        ));
+    }
+    for (_, bad_url) in &bad_receipt_urls {
+        steps.push((
+            "GET",
+            "/v1.0/drives/drive-1/items/item-1?",
+            200,
+            valid_item.clone(),
+            None,
+        ));
+        steps.push((
+            "POST",
+            "/v1.0/drives/drive-1/items/item-1/createLink",
+            201,
+            json!({"link": {"webUrl": bad_url, "type": "view", "scope": "anonymous"}}),
+            None,
+        ));
+    }
+
+    let (graph, server) = graph_fixture(steps).await;
+
+    for (label, _) in &bad_inquiry_urls {
+        let res = graph
+            .item_sharing(&scope(), "item-1", WORK_TENANT, &cancel)
+            .await;
+        assert!(
+            matches!(res, Err(ShareError::UntrustedUrl)),
+            "inquiry {label} must fail raw URL precheck with UntrustedUrl, got {res:?}"
+        );
+    }
+
+    for (label, _) in &bad_receipt_urls {
+        let res = graph
+            .create_share_link(
+                &scope(),
+                WORK_TENANT,
+                &ShareLinkParams {
+                    confirmation: confirmation.clone(),
+                    audience: ShareAudience::Anyone,
+                    access: ShareAccess::View,
+                    expires_on: None,
+                },
+                &cancel,
+            )
+            .await;
+        assert!(
+            matches!(res, Err(ShareError::Uncertain)),
+            "2xx receipt {label} must fail raw URL precheck with Uncertain, got {res:?}"
+        );
+    }
+
+    server.await.unwrap();
+}

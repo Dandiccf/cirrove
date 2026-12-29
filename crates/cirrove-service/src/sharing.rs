@@ -239,18 +239,10 @@ fn configured_server(account: &Account) -> Option<cirrove_nextcloud::Instance> {
 /// Validate a provider sharing page or newly created sharing link before it
 /// leaves the daemon or is opened/copied by a client.
 pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> Option<Url> {
-    if raw.len() > MAX_URL
-        || raw
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
         return None;
     }
     let after_scheme = raw.strip_prefix("https://")?;
-    let authority = after_scheme.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
     if provider == "nextcloud" {
         let raw_path = after_scheme
             .split_once('/')
@@ -268,7 +260,11 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
         }
     }
     let url = Url::parse(raw).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.as_str().len() > MAX_URL
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     let host = url.host_str()?;
@@ -288,22 +284,74 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
     trusted.then_some(url)
 }
 
-const GOOGLE_FORMAT_PREFIXES: [&str; 9] = [
-    "cirrove_format_docx_",
-    "cirrove_format_document_pdf_",
-    "cirrove_format_odt_",
-    "cirrove_format_xlsx_",
-    "cirrove_format_spreadsheet_pdf_",
-    "cirrove_format_ods_",
-    "cirrove_format_pptx_",
-    "cirrove_format_presentation_pdf_",
-    "cirrove_format_odp_",
+struct GoogleFormatSpec {
+    folder_id_prefix: &'static str,
+    folder_version_prefix: &'static str,
+    export_id_prefix: &'static str,
+    export_version_prefix: &'static str,
+}
+
+const GOOGLE_FORMATS: [GoogleFormatSpec; 9] = [
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_docx_",
+        folder_version_prefix: "google-format-docx:",
+        export_id_prefix: "cirrove_export_docx_",
+        export_version_prefix: "google-export-docx:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_document_pdf_",
+        folder_version_prefix: "google-format-document-pdf:",
+        export_id_prefix: "cirrove_export_document_pdf_",
+        export_version_prefix: "google-export-document-pdf:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_odt_",
+        folder_version_prefix: "google-format-odt:",
+        export_id_prefix: "cirrove_export_odt_",
+        export_version_prefix: "google-export-odt:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_xlsx_",
+        folder_version_prefix: "google-format-xlsx:",
+        export_id_prefix: "cirrove_export_xlsx_",
+        export_version_prefix: "google-export-xlsx:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_spreadsheet_pdf_",
+        folder_version_prefix: "google-format-spreadsheet-pdf:",
+        export_id_prefix: "cirrove_export_spreadsheet_pdf_",
+        export_version_prefix: "google-export-spreadsheet-pdf:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_ods_",
+        folder_version_prefix: "google-format-ods:",
+        export_id_prefix: "cirrove_export_ods_",
+        export_version_prefix: "google-export-ods:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_pptx_",
+        folder_version_prefix: "google-format-pptx:",
+        export_id_prefix: "cirrove_export_pptx_",
+        export_version_prefix: "google-export-pptx:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_presentation_pdf_",
+        folder_version_prefix: "google-format-presentation-pdf:",
+        export_id_prefix: "cirrove_export_presentation_pdf_",
+        export_version_prefix: "google-export-presentation-pdf:",
+    },
+    GoogleFormatSpec {
+        folder_id_prefix: "cirrove_format_odp_",
+        folder_version_prefix: "google-format-odp:",
+        export_id_prefix: "cirrove_export_odp_",
+        export_version_prefix: "google-export-odp:",
+    },
 ];
 
 fn google_format_source(id: &str) -> Option<&str> {
-    GOOGLE_FORMAT_PREFIXES
+    GOOGLE_FORMATS
         .iter()
-        .find_map(|prefix| id.strip_prefix(prefix))
+        .find_map(|spec| id.strip_prefix(spec.folder_id_prefix))
 }
 
 pub(crate) fn google_source_id(node: &Node) -> Result<&str, Refusal> {
@@ -352,33 +400,141 @@ pub(crate) fn resolved_target_kind(
     }
 }
 
-fn google_node_version(node: &Node) -> Option<&str> {
-    if let Some(version) = node
-        .etag
-        .as_deref()
-        .and_then(|tag| tag.strip_prefix("google-version:"))
-    {
-        return (!version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(version);
+fn is_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_lower_hex(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn google_node_matches_version(node: &Node, target_id: &str, expected: &str) -> bool {
+    if !is_ascii_digits(expected) {
+        return false;
     }
-    let cv = node.content_version.as_deref()?;
-    if cv.starts_with("google-export-") {
-        let mut parts = cv.split(':');
-        let _ = parts.next()?;
-        let version = parts.next()?;
-        return (!version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(version);
+    if node.id.starts_with("cirrove_export_") {
+        if node.package || node.kind != NodeKind::File || node.etag.is_some() {
+            return false;
+        }
+        let Some(spec) = GOOGLE_FORMATS
+            .iter()
+            .find(|spec| node.id.starts_with(spec.export_id_prefix))
+        else {
+            return false;
+        };
+        let Some(id_hex) = node.id.strip_prefix(spec.export_id_prefix) else {
+            return false;
+        };
+        if id_hex.len() != 64 || !is_lower_hex(id_hex) {
+            return false;
+        }
+        let expected_parent = format!("{}{target_id}", spec.folder_id_prefix);
+        if node.parent_id.as_deref() != Some(expected_parent.as_str()) {
+            return false;
+        }
+        let Some(rest) = node
+            .content_version
+            .as_deref()
+            .and_then(|cv| cv.strip_prefix(spec.export_version_prefix))
+        else {
+            return false;
+        };
+        let Some((ver, digest)) = rest.split_once(':') else {
+            return false;
+        };
+        return is_ascii_digits(ver) && ver == expected && is_lower_hex(digest);
     }
-    if cv.starts_with("google-format-")
-        || cv.starts_with("google-native-document:")
-        || cv.starts_with("google-native-spreadsheet:")
-        || cv.starts_with("google-native-presentation:")
-    {
-        let (_, version) = cv.split_once(':')?;
-        return (!version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(version);
+    if node.id.starts_with("cirrove_format_") {
+        if !node.package
+            || node.kind != NodeKind::Folder
+            || node.etag.is_some()
+            || node.parent_id.as_deref() != Some(target_id)
+        {
+            return false;
+        }
+        let Some(spec) = GOOGLE_FORMATS
+            .iter()
+            .find(|spec| node.id.strip_prefix(spec.folder_id_prefix) == Some(target_id))
+        else {
+            return false;
+        };
+        let Some(ver) = node
+            .content_version
+            .as_deref()
+            .and_then(|cv| cv.strip_prefix(spec.folder_version_prefix))
+        else {
+            return false;
+        };
+        return is_ascii_digits(ver) && ver == expected;
     }
-    None
+    if let Some(suffix) = node.id.strip_prefix("cirrove_native_link_") {
+        return !suffix.is_empty()
+            && !node.package
+            && node.kind == NodeKind::File
+            && node.etag.is_none()
+            && node.parent_id.as_deref() == Some(target_id)
+            && node.content_version.as_deref() == Some("google-native-link:v1");
+    }
+    if node.id != target_id || node.id.starts_with("cirrove_") {
+        return false;
+    }
+    if node.package {
+        if node.kind != NodeKind::Folder {
+            return false;
+        }
+        let Some(ver_e) = node
+            .etag
+            .as_deref()
+            .and_then(|tag| tag.strip_prefix("google-version:"))
+        else {
+            return false;
+        };
+        let Some(cv) = node.content_version.as_deref() else {
+            return false;
+        };
+        let Some(ver_c) = [
+            "google-native-document:",
+            "google-native-spreadsheet:",
+            "google-native-presentation:",
+        ]
+        .into_iter()
+        .find_map(|prefix| cv.strip_prefix(prefix)) else {
+            return false;
+        };
+        return is_ascii_digits(ver_e)
+            && is_ascii_digits(ver_c)
+            && ver_e == expected
+            && ver_c == expected;
+    }
+
+    let mut saw_matching_version = false;
+    if let Some(tag) = node.etag.as_deref() {
+        let Some(ver_e) = tag.strip_prefix("google-version:") else {
+            return false;
+        };
+        if !is_ascii_digits(ver_e) || ver_e != expected {
+            return false;
+        }
+        saw_matching_version = true;
+    }
+    if let Some(cv) = node.content_version.as_deref() {
+        if let Some(ver_c) = cv.strip_prefix("google-version:") {
+            if !is_ascii_digits(ver_c) || ver_c != expected {
+                return false;
+            }
+            saw_matching_version = true;
+        } else if let Some(rev) = cv.strip_prefix("google-revision:") {
+            if !saw_matching_version || rev.is_empty() || rev.chars().any(char::is_control) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    saw_matching_version
 }
 
 /// Compare the locally indexed/projected revision with `confirmation.revision`,
@@ -403,24 +559,7 @@ pub(crate) async fn check_local_revision(
     }
     match engine.provider.provider_id() {
         "googledrive" => {
-            if node.id.starts_with("cirrove_export_")
-                || google_format_source(&node.id).is_some()
-                || node.package
-            {
-                if google_node_version(node) != Some(expected) {
-                    return false;
-                }
-            } else if node.id.starts_with("cirrove_native_link_") {
-                if node.content_version.as_deref() != Some("google-native-link:v1") {
-                    return false;
-                }
-            } else if let Some(node_ver) = google_node_version(node) {
-                if node_ver != expected {
-                    return false;
-                }
-            } else if let Some(local_etag) = node.etag.as_deref()
-                && local_etag != expected
-            {
+            if !google_node_matches_version(node, target_id, expected) {
                 return false;
             }
             if node.id != target_id {
@@ -430,14 +569,17 @@ pub(crate) async fn check_local_revision(
                     let Ok(parent_node) = engine.status_node(scope, parent_id, true).await else {
                         return false;
                     };
-                    if google_node_version(&parent_node) != Some(expected) {
+                    if !parent_node.id.starts_with("cirrove_format_")
+                        || !google_node_matches_version(&parent_node, target_id, expected)
+                    {
                         return false;
                     }
                 }
                 let Ok(source_node) = engine.status_node(scope, target_id, true).await else {
                     return false;
                 };
-                return google_node_version(&source_node) == Some(expected);
+                return source_node.package
+                    && google_node_matches_version(&source_node, target_id, expected);
             }
             true
         }

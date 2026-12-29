@@ -1055,6 +1055,17 @@ def current_selection(status, label, mount, located, *, require_writer=False):
         return False
 
 
+def supports_capability(reply, name, min_version=1):
+    """Check whether a ``capabilities`` reply advertises ``name >= min_version``."""
+    if not isinstance(reply, dict):
+        return False
+    caps = reply.get("capabilities")
+    if not isinstance(caps, dict):
+        return False
+    version = caps.get(name)
+    return type(version) is int and version >= min_version
+
+
 class Mounts:
     """The daemon's mount list, trusted for ``STATUS_TTL`` after each answer."""
 
@@ -1082,11 +1093,18 @@ class Mounts:
     def opens_in_browser(self):
         """Whether the daemon can look up pages. Asked once per status answer,
         and only for a selection that could use it."""
-        return self._daemon_capabilities().get("item-web-url") == 1
+        ver = self._daemon_capabilities().get("item-web-url")
+        return type(ver) is int and ver >= 1
 
     def manages_sharing(self):
         """Whether the daemon supports item-sharing."""
-        return self._daemon_capabilities().get("item-sharing") == 1
+        ver = self._daemon_capabilities().get("item-sharing")
+        return type(ver) is int and ver >= 1
+
+    def creates_share_links(self):
+        """Whether the daemon supports create-share-link."""
+        ver = self._daemon_capabilities().get("create-share-link")
+        return type(ver) is int and ver >= 1
 
     def still_selected(self, label, mount, located, *, require_writer=False):
         mounts = self.deletion_mounts if require_writer else self.onedrive
@@ -1150,123 +1168,405 @@ try:
     require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Nautilus, Pango
 except (ImportError, ValueError):  # pragma: no cover - the tests import without Files
-    Nautilus = None
+    Gdk = Gio = GLib = GObject = Gtk = Nautilus = Pango = None
+
+
+# Neither of the two exchanges below may hold a reference to itself.
+#
+# A badge request carries the provider object Files handed over, which is a
+# reference on an object Files owns. Written as nested functions, the one
+# that reads named itself to read again, and a function that names itself
+# is a cycle: when the reply had been delivered nothing let go of it, and
+# the provider waited with it for the garbage collector. Files 51 frees its
+# list of provider objects on the way out and only then shuts Python down,
+# so one released as late as that -- by the collector's last pass -- was
+# unlinked from a list already freed, and Files segfaulted on exit. An
+# object whose callbacks are its bound methods has no such cycle: Gio holds
+# the method, the method holds the object, and when Gio is done both go.
+
+
+class _Request:
+    """One line to the daemon and its reply, released when it is delivered."""
+
+    def __init__(self, payload, on_reply, timeout=TIMEOUT, *, uncertain_on_drop=False):
+        self._payload = payload
+        self._timeout = int(timeout)
+        self._on_reply = on_reply
+        self._received = bytearray()
+        self._uncertain_on_drop = uncertain_on_drop
+
+    def start(self, path):
+        client = Gio.SocketClient.new()
+        client.set_timeout(self._timeout)
+        client.connect_async(Gio.UnixSocketAddress.new(path or SOCKET), None, self._connected)
+
+    def _finish(self, reply):
+        # Let go of the callback before calling it: what it holds is then
+        # released when it returns, whoever still holds this object.
+        on_reply, self._on_reply = self._on_reply, None
+        if on_reply is None:
+            return
+        try:
+            on_reply(reply)
+        except Exception:  # noqa: BLE001 - a callback must not take Files down
+            traceback.print_exc(file=sys.stderr)
+
+    def _dropped_reply(self):
+        return {"code": "uncertain"} if self._uncertain_on_drop else None
+
+    def _connected(self, client, result):
+        try:
+            connection = client.connect_finish(result)
+        except GLib.Error:
+            self._finish(None)
+            return
+        try:
+            # A short line into a local socket: the kernel takes it whole.
+            connection.get_output_stream().write_all(self._payload, None)
+        except GLib.Error:
+            self._finish(self._dropped_reply())
+            return
+        connection.get_input_stream().read_bytes_async(
+            65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
+        )
+
+    def _read_more(self, stream, result, connection):
+        try:
+            data = stream.read_bytes_finish(result).get_data()
+        except GLib.Error:
+            self._finish(self._dropped_reply())
+            return
+        if data:
+            self._received.extend(data)
+            stream.read_bytes_async(
+                65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
+            )
+            return
+        try:
+            connection.close(None)
+        except GLib.Error:
+            pass
+        if not self._received:
+            self._finish(self._dropped_reply())
+            return
+        try:
+            reply = json.loads(bytes(self._received))
+        except ValueError:
+            reply = self._dropped_reply()
+        else:
+            if self._uncertain_on_drop and not isinstance(reply, dict):
+                reply = self._dropped_reply()
+        self._finish(reply)
+
+
+def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT, *, uncertain_on_drop=False):
+    """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
+    for a daemon that did not answer, always from the main thread."""
+    _Request(
+        encode_request_line(verb, body),
+        on_reply,
+        timeout,
+        uncertain_on_drop=uncertain_on_drop,
+    ).start(path)
+
+
+def request_mutation_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
+    """Send a state-changing request; post-connect drops report ``uncertain``."""
+    _Request(
+        encode_request_line(verb, body),
+        on_reply,
+        timeout,
+        uncertain_on_drop=True,
+    ).start(path)
+
+
+def dialog_parent():
+    app = Gio.Application.get_default()
+    return app.get_active_window() if app is not None and isinstance(app, Gtk.Application) else None
+
+
+def alert_dialog(message):
+    # The C varargs constructor is unavailable through introspection.
+    return Gtk.AlertDialog(message=message)
+
+
+def present_sharing_dialog(label, mount, relative, parsed, *, can_create=True):
+    """Native GTK4 sharing dialog inside GNOME Files."""
+    dialog = Gtk.Window(
+        title=_("Manage Sharing"),
+        modal=True,
+        transient_for=dialog_parent(),
+        default_width=500,
+        default_height=420,
+    )
+    dialog.set_destroy_with_parent(True)
+
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_key(controller, key, _code, _state):
+        if key == Gdk.KEY_Escape:
+            win = controller.get_widget()
+            if win is not None:
+                win.close()
+            return True
+        return False
+
+    keys.connect("key-pressed", on_key)
+    dialog.add_controller(keys)
+
+    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    content.set_margin_top(14)
+    content.set_margin_bottom(14)
+    content.set_margin_start(16)
+    content.set_margin_end(16)
+    dialog.set_child(content)
+
+    item_title = parsed["item_name"] or (relative.rsplit("/", 1)[-1] if relative else label)
+    heading = Gtk.Label(label=item_title, xalign=0)
+    heading.add_css_class("title-3")
+    heading.set_wrap(True)
+    heading.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    content.append(heading)
+
+    account_line = Gtk.Label(label=f"{label} · {mount['provider']}", xalign=0)
+    account_line.add_css_class("dim-label")
+    content.append(account_line)
+
+    browser_btn = Gtk.Button(label=_("Open Sharing in Browser"), halign=Gtk.Align.START)
+
+    def open_page(_btn):
+        if not trusted_sharing_url(parsed["url"], mount["provider"], parsed.get("server")):
+            alert_dialog(_("Cirrove could not open sharing for this item.")).show(dialog)
+            return
+        try:
+            opened = Gio.AppInfo.launch_default_for_uri(parsed["url"], None)
+        except GLib.Error:
+            opened = False
+        if not opened:
+            alert_dialog(_("Could not open the browser.")).show(dialog)
+
+    browser_btn.connect("clicked", open_page)
+    content.append(browser_btn)
+
+    native = parsed.get("native")
+    if native is None or not can_create:
+        if native is not None and not can_create:
+            restriction_text = _(
+                "This Cirrove service cannot manage cloud sharing. Update Cirrove first."
+            )
+        else:
+            restriction_text = parsed.get("restriction") or _(
+                "Sharing links cannot be created here. Open this item in the browser to manage sharing."
+            )
+        restriction = Gtk.Label(label=restriction_text, xalign=0)
+        restriction.set_wrap(True)
+        content.append(restriction)
+    else:
+        audience_codes = native["audiences"]
+        audience_labels = [
+            _("People in your organization") if a == "organization" else _("Anyone with the link")
+            for a in audience_codes
+        ]
+        aud_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        aud_lbl = Gtk.Label(label=_("Audience"), xalign=0, hexpand=True)
+        aud_drop = Gtk.DropDown.new_from_strings(audience_labels)
+        aud_box.append(aud_lbl)
+        aud_box.append(aud_drop)
+        content.append(aud_box)
+
+        access_codes = native["access_levels"]
+        access_labels = [
+            _("Can edit") if a == "edit" else _("Can view")
+            for a in access_codes
+        ]
+        acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        acc_lbl = Gtk.Label(label=_("Access"), xalign=0, hexpand=True)
+        acc_drop = Gtk.DropDown.new_from_strings(access_labels)
+        acc_box.append(acc_lbl)
+        acc_box.append(acc_drop)
+        content.append(acc_box)
+
+        exp_entry = Gtk.Entry()
+        exp_entry.set_placeholder_text("YYYY-MM-DD")
+        if native["supports_expiration"]:
+            exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            exp_lbl = Gtk.Label(label=_("Expiration date (YYYY-MM-DD)"), xalign=0)
+            exp_box.append(exp_lbl)
+            exp_box.append(exp_entry)
+            if native["expiration_required"]:
+                hint_text = _("An expiration date is required by server policy.")
+            elif native["max_expiration_days"]:
+                hint_text = _("Optional future UTC date (at most {} days ahead).").format(
+                    native["max_expiration_days"]
+                )
+            else:
+                hint_text = _("Optional future UTC date in YYYY-MM-DD format.")
+            hint_lbl = Gtk.Label(label=hint_text, xalign=0)
+            hint_lbl.add_css_class("dim-label")
+            hint_lbl.set_wrap(True)
+            exp_box.append(hint_lbl)
+            content.append(exp_box)
+
+        summary_lbl = Gtk.Label(xalign=0)
+        summary_lbl.set_wrap(True)
+        content.append(summary_lbl)
+
+        status_lbl = Gtk.Label(xalign=0)
+        status_lbl.set_wrap(True)
+        status_lbl.set_visible(False)
+        content.append(status_lbl)
+
+        def current_choice():
+            aud = audience_codes[min(aud_drop.get_selected(), len(audience_codes) - 1)]
+            acc = access_codes[min(acc_drop.get_selected(), len(access_codes) - 1)]
+            exp = exp_entry.get_text() if native["supports_expiration"] else ""
+            return aud, acc, exp
+
+        def refresh_summary(*_args):
+            aud, acc, exp = current_choice()
+            summary_lbl.set_text(sharing_grant_summary(aud, acc, exp))
+
+        created_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        created_box.set_visible(False)
+        created_summary_lbl = Gtk.Label(xalign=0)
+        created_summary_lbl.add_css_class("dim-label")
+        created_summary_lbl.set_wrap(True)
+        created_entry = Gtk.Entry(editable=False)
+        created_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        copy_btn = Gtk.Button(label=_("Copy Link"))
+        open_link_btn = Gtk.Button(label=_("Open Link"))
+        created_btns.append(copy_btn)
+        created_btns.append(open_link_btn)
+        created_box.append(created_summary_lbl)
+        created_box.append(created_entry)
+        created_box.append(created_btns)
+
+        def clear_created_link():
+            created_summary_lbl.set_text("")
+            created_entry.set_text("")
+            created_box.set_visible(False)
+
+        def on_option_changed(*_args):
+            clear_created_link()
+            status_lbl.set_visible(False)
+            refresh_summary()
+
+        aud_drop.connect("notify::selected", on_option_changed)
+        acc_drop.connect("notify::selected", on_option_changed)
+        exp_entry.connect("changed", on_option_changed)
+        refresh_summary()
+
+        def copy_link(btn):
+            link = created_entry.get_text()
+            root = btn.get_root()
+            if link and root is not None:
+                root.get_clipboard().set(link)
+
+        def open_created(_btn):
+            link = created_entry.get_text()
+            if link and trusted_sharing_url(link, mount["provider"], parsed.get("server")):
+                try:
+                    Gio.AppInfo.launch_default_for_uri(link, None)
+                except GLib.Error:
+                    pass
+
+        copy_btn.connect("clicked", copy_link)
+        open_link_btn.connect("clicked", open_created)
+
+        create_btn = Gtk.Button(label=_("Create Sharing Link"), halign=Gtk.Align.START)
+        create_btn.add_css_class("suggested-action")
+
+        def set_controls_sensitive(sensitive):
+            aud_drop.set_sensitive(sensitive)
+            acc_drop.set_sensitive(sensitive)
+            exp_entry.set_sensitive(sensitive)
+            create_btn.set_sensitive(sensitive)
+
+        def on_create(_btn):
+            clear_created_link()
+            aud, acc, raw_exp = current_choice()
+            if native["supports_expiration"]:
+                ok, normalized, err_msg = valid_share_expiration(
+                    raw_exp,
+                    required=native["expiration_required"],
+                    max_days=native["max_expiration_days"],
+                )
+                if not ok:
+                    status_lbl.set_text(err_msg)
+                    status_lbl.set_visible(True)
+                    return
+            else:
+                normalized = None
+            submitted_summary = sharing_grant_summary(aud, acc, normalized or "")
+            req = build_create_share_link_request(
+                dict(mount, label=label),
+                relative,
+                native["confirmation"],
+                aud,
+                acc,
+                normalized,
+            )
+            if not sharing_request_fits("create-share-link", req):
+                status_lbl.set_text(_("The selected path is too long for a Cirrove sharing request."))
+                status_lbl.set_visible(True)
+                return
+            status_lbl.set_visible(False)
+            set_controls_sensitive(False)
+
+            def on_created(reply):
+                set_controls_sensitive(True)
+                link, err_text = verify_created_share_reply(
+                    reply, mount["provider"], parsed.get("server")
+                )
+                if err_text is not None:
+                    clear_created_link()
+                    status_lbl.set_text(err_text)
+                    status_lbl.set_visible(True)
+                    return
+                created_summary_lbl.set_text(submitted_summary)
+                created_entry.set_text(link)
+                created_box.set_visible(True)
+
+            def on_capabilities_checked(caps_reply):
+                if caps_reply is None:
+                    set_controls_sensitive(True)
+                    clear_created_link()
+                    status_lbl.set_text(_("Cirrove service is not reachable"))
+                    status_lbl.set_visible(True)
+                    return
+                if not supports_capability(caps_reply, "create-share-link", 1):
+                    set_controls_sensitive(True)
+                    clear_created_link()
+                    status_lbl.set_text(
+                        _("This Cirrove service cannot manage cloud sharing. Update Cirrove first.")
+                    )
+                    status_lbl.set_visible(True)
+                    return
+                request_async(
+                    "create-share-link",
+                    req,
+                    on_created,
+                    timeout=BROWSER_TIMEOUT,
+                    uncertain_on_drop=True,
+                )
+
+            request_async("capabilities", None, on_capabilities_checked, timeout=TIMEOUT)
+
+        create_btn.connect("clicked", on_create)
+        content.append(create_btn)
+        content.append(created_box)
+
+    close_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.END)
+    close_btn = Gtk.Button(label=_("Close"))
+    close_btn.connect("clicked", lambda btn: btn.get_root().close() if btn.get_root() else None)
+    close_box.append(close_btn)
+    content.append(close_box)
+
+    dialog.present()
 
 
 if Nautilus is not None:
-
-    # Neither of the two exchanges below may hold a reference to itself.
-    #
-    # A badge request carries the provider object Files handed over, which is a
-    # reference on an object Files owns. Written as nested functions, the one
-    # that reads named itself to read again, and a function that names itself
-    # is a cycle: when the reply had been delivered nothing let go of it, and
-    # the provider waited with it for the garbage collector. Files 51 frees its
-    # list of provider objects on the way out and only then shuts Python down,
-    # so one released as late as that -- by the collector's last pass -- was
-    # unlinked from a list already freed, and Files segfaulted on exit. An
-    # object whose callbacks are its bound methods has no such cycle: Gio holds
-    # the method, the method holds the object, and when Gio is done both go.
-
-    class _Request:
-        """One line to the daemon and its reply, released when it is delivered."""
-
-        def __init__(self, payload, on_reply, timeout=TIMEOUT, *, uncertain_on_drop=False):
-            self._payload = payload
-            self._timeout = int(timeout)
-            self._on_reply = on_reply
-            self._received = bytearray()
-            self._uncertain_on_drop = uncertain_on_drop
-
-        def start(self, path):
-            client = Gio.SocketClient.new()
-            client.set_timeout(self._timeout)
-            client.connect_async(Gio.UnixSocketAddress.new(path or SOCKET), None, self._connected)
-
-        def _finish(self, reply):
-            # Let go of the callback before calling it: what it holds is then
-            # released when it returns, whoever still holds this object.
-            on_reply, self._on_reply = self._on_reply, None
-            if on_reply is None:
-                return
-            try:
-                on_reply(reply)
-            except Exception:  # noqa: BLE001 - a callback must not take Files down
-                traceback.print_exc(file=sys.stderr)
-
-        def _dropped_reply(self):
-            return {"code": "uncertain"} if self._uncertain_on_drop else None
-
-        def _connected(self, client, result):
-            try:
-                connection = client.connect_finish(result)
-            except GLib.Error:
-                self._finish(None)
-                return
-            try:
-                # A short line into a local socket: the kernel takes it whole.
-                connection.get_output_stream().write_all(self._payload, None)
-            except GLib.Error:
-                self._finish(self._dropped_reply())
-                return
-            connection.get_input_stream().read_bytes_async(
-                65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
-            )
-
-        def _read_more(self, stream, result, connection):
-            try:
-                data = stream.read_bytes_finish(result).get_data()
-            except GLib.Error:
-                self._finish(self._dropped_reply())
-                return
-            if data:
-                self._received.extend(data)
-                stream.read_bytes_async(
-                    65536, GLib.PRIORITY_DEFAULT, None, self._read_more, connection
-                )
-                return
-            try:
-                connection.close(None)
-            except GLib.Error:
-                pass
-            if not self._received:
-                self._finish(self._dropped_reply())
-                return
-            try:
-                reply = json.loads(bytes(self._received))
-            except ValueError:
-                reply = self._dropped_reply()
-            else:
-                if self._uncertain_on_drop and not isinstance(reply, dict):
-                    reply = self._dropped_reply()
-            self._finish(reply)
-
-    def request_async(verb, body, on_reply, path=None, timeout=TIMEOUT, *, uncertain_on_drop=False):
-        """``request`` on GLib's loop: ``on_reply(dict)``, or ``on_reply(None)``
-        for a daemon that did not answer, always from the main thread."""
-        _Request(
-            encode_request_line(verb, body),
-            on_reply,
-            timeout,
-            uncertain_on_drop=uncertain_on_drop,
-        ).start(path)
-
-    def request_mutation_async(verb, body, on_reply, path=None, timeout=TIMEOUT):
-        """Send a state-changing request; post-connect drops report ``uncertain``."""
-        _Request(
-            encode_request_line(verb, body),
-            on_reply,
-            timeout,
-            uncertain_on_drop=True,
-        ).start(path)
-
-    def dialog_parent():
-        app = Gio.Application.get_default()
-        return app.get_active_window() if app is not None and isinstance(app, Gtk.Application) else None
-
-    def alert_dialog(message):
-        # The C varargs constructor is unavailable through introspection.
-        return Gtk.AlertDialog(message=message)
 
     def browser_item(mounts, located):
         """Open one item's page. The provider is only asked after the click."""
@@ -1313,259 +1613,6 @@ if Nautilus is not None:
         item.connect("activate", activate)
         return item
 
-    def present_sharing_dialog(label, mount, relative, parsed):
-        """Native GTK4 sharing dialog inside GNOME Files."""
-        dialog = Gtk.Window(
-            title=_("Manage Sharing"),
-            modal=True,
-            transient_for=dialog_parent(),
-            default_width=500,
-            default_height=420,
-        )
-        dialog.set_destroy_with_parent(True)
-
-        keys = Gtk.EventControllerKey()
-        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-
-        def on_key(controller, key, _code, _state):
-            if key == Gdk.KEY_Escape:
-                win = controller.get_widget()
-                if win is not None:
-                    win.close()
-                return True
-            return False
-
-        keys.connect("key-pressed", on_key)
-        dialog.add_controller(keys)
-
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        content.set_margin_top(14)
-        content.set_margin_bottom(14)
-        content.set_margin_start(16)
-        content.set_margin_end(16)
-        dialog.set_child(content)
-
-        item_title = parsed["item_name"] or (relative.rsplit("/", 1)[-1] if relative else label)
-        heading = Gtk.Label(label=item_title, xalign=0)
-        heading.add_css_class("title-3")
-        heading.set_wrap(True)
-        heading.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        content.append(heading)
-
-        account_line = Gtk.Label(label=f"{label} · {mount['provider']}", xalign=0)
-        account_line.add_css_class("dim-label")
-        content.append(account_line)
-
-        browser_btn = Gtk.Button(label=_("Open Sharing in Browser"), halign=Gtk.Align.START)
-
-        def open_page(_btn):
-            if not trusted_sharing_url(parsed["url"], mount["provider"], parsed.get("server")):
-                alert_dialog(_("Cirrove could not open sharing for this item.")).show(dialog)
-                return
-            try:
-                opened = Gio.AppInfo.launch_default_for_uri(parsed["url"], None)
-            except GLib.Error:
-                opened = False
-            if not opened:
-                alert_dialog(_("Could not open the browser.")).show(dialog)
-
-        browser_btn.connect("clicked", open_page)
-        content.append(browser_btn)
-
-        native = parsed.get("native")
-        if native is None:
-            restriction_text = parsed.get("restriction") or _(
-                "Sharing links cannot be created here. Open this item in the browser to manage sharing."
-            )
-            restriction = Gtk.Label(label=restriction_text, xalign=0)
-            restriction.set_wrap(True)
-            content.append(restriction)
-        else:
-            audience_codes = native["audiences"]
-            audience_labels = [
-                _("People in your organization") if a == "organization" else _("Anyone with the link")
-                for a in audience_codes
-            ]
-            aud_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            aud_lbl = Gtk.Label(label=_("Audience"), xalign=0, hexpand=True)
-            aud_drop = Gtk.DropDown.new_from_strings(audience_labels)
-            aud_box.append(aud_lbl)
-            aud_box.append(aud_drop)
-            content.append(aud_box)
-
-            access_codes = native["access_levels"]
-            access_labels = [
-                _("Can edit") if a == "edit" else _("Can view")
-                for a in access_codes
-            ]
-            acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            acc_lbl = Gtk.Label(label=_("Access"), xalign=0, hexpand=True)
-            acc_drop = Gtk.DropDown.new_from_strings(access_labels)
-            acc_box.append(acc_lbl)
-            acc_box.append(acc_drop)
-            content.append(acc_box)
-
-            exp_entry = Gtk.Entry()
-            exp_entry.set_placeholder_text("YYYY-MM-DD")
-            if native["supports_expiration"]:
-                exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                exp_lbl = Gtk.Label(label=_("Expiration date (YYYY-MM-DD)"), xalign=0)
-                exp_box.append(exp_lbl)
-                exp_box.append(exp_entry)
-                if native["expiration_required"]:
-                    hint_text = _("An expiration date is required by server policy.")
-                elif native["max_expiration_days"]:
-                    hint_text = _("Optional future UTC date (at most {} days ahead).").format(
-                        native["max_expiration_days"]
-                    )
-                else:
-                    hint_text = _("Optional future UTC date in YYYY-MM-DD format.")
-                hint_lbl = Gtk.Label(label=hint_text, xalign=0)
-                hint_lbl.add_css_class("dim-label")
-                hint_lbl.set_wrap(True)
-                exp_box.append(hint_lbl)
-                content.append(exp_box)
-
-            summary_lbl = Gtk.Label(xalign=0)
-            summary_lbl.set_wrap(True)
-            content.append(summary_lbl)
-
-            status_lbl = Gtk.Label(xalign=0)
-            status_lbl.set_wrap(True)
-            status_lbl.set_visible(False)
-            content.append(status_lbl)
-
-            def current_choice():
-                aud = audience_codes[min(aud_drop.get_selected(), len(audience_codes) - 1)]
-                acc = access_codes[min(acc_drop.get_selected(), len(access_codes) - 1)]
-                exp = exp_entry.get_text() if native["supports_expiration"] else ""
-                return aud, acc, exp
-
-            def refresh_summary(*_args):
-                aud, acc, exp = current_choice()
-                summary_lbl.set_text(sharing_grant_summary(aud, acc, exp))
-
-            created_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            created_box.set_visible(False)
-            created_summary_lbl = Gtk.Label(xalign=0)
-            created_summary_lbl.add_css_class("dim-label")
-            created_summary_lbl.set_wrap(True)
-            created_entry = Gtk.Entry(editable=False)
-            created_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            copy_btn = Gtk.Button(label=_("Copy Link"))
-            open_link_btn = Gtk.Button(label=_("Open Link"))
-            created_btns.append(copy_btn)
-            created_btns.append(open_link_btn)
-            created_box.append(created_summary_lbl)
-            created_box.append(created_entry)
-            created_box.append(created_btns)
-
-            def clear_created_link():
-                created_summary_lbl.set_text("")
-                created_entry.set_text("")
-                created_box.set_visible(False)
-
-            def on_option_changed(*_args):
-                clear_created_link()
-                status_lbl.set_visible(False)
-                refresh_summary()
-
-            aud_drop.connect("notify::selected", on_option_changed)
-            acc_drop.connect("notify::selected", on_option_changed)
-            exp_entry.connect("changed", on_option_changed)
-            refresh_summary()
-
-            def copy_link(btn):
-                link = created_entry.get_text()
-                root = btn.get_root()
-                if link and root is not None:
-                    root.get_clipboard().set(link)
-
-            def open_created(_btn):
-                link = created_entry.get_text()
-                if link and trusted_sharing_url(link, mount["provider"], parsed.get("server")):
-                    try:
-                        Gio.AppInfo.launch_default_for_uri(link, None)
-                    except GLib.Error:
-                        pass
-
-            copy_btn.connect("clicked", copy_link)
-            open_link_btn.connect("clicked", open_created)
-
-            create_btn = Gtk.Button(label=_("Create Sharing Link"), halign=Gtk.Align.START)
-            create_btn.add_css_class("suggested-action")
-
-            def set_controls_sensitive(sensitive):
-                aud_drop.set_sensitive(sensitive)
-                acc_drop.set_sensitive(sensitive)
-                exp_entry.set_sensitive(sensitive)
-                create_btn.set_sensitive(sensitive)
-
-            def on_create(_btn):
-                clear_created_link()
-                aud, acc, raw_exp = current_choice()
-                if native["supports_expiration"]:
-                    ok, normalized, err_msg = valid_share_expiration(
-                        raw_exp,
-                        required=native["expiration_required"],
-                        max_days=native["max_expiration_days"],
-                    )
-                    if not ok:
-                        status_lbl.set_text(err_msg)
-                        status_lbl.set_visible(True)
-                        return
-                else:
-                    normalized = None
-                submitted_summary = sharing_grant_summary(aud, acc, normalized or "")
-                req = build_create_share_link_request(
-                    dict(mount, label=label),
-                    relative,
-                    native["confirmation"],
-                    aud,
-                    acc,
-                    normalized,
-                )
-                if not sharing_request_fits("create-share-link", req):
-                    status_lbl.set_text(_("The selected path is too long for a Cirrove sharing request."))
-                    status_lbl.set_visible(True)
-                    return
-                status_lbl.set_visible(False)
-                set_controls_sensitive(False)
-
-                def on_created(reply):
-                    set_controls_sensitive(True)
-                    link, err_text = verify_created_share_reply(
-                        reply, mount["provider"], parsed.get("server")
-                    )
-                    if err_text is not None:
-                        clear_created_link()
-                        status_lbl.set_text(err_text)
-                        status_lbl.set_visible(True)
-                        return
-                    created_summary_lbl.set_text(submitted_summary)
-                    created_entry.set_text(link)
-                    created_box.set_visible(True)
-
-                request_async(
-                    "create-share-link",
-                    req,
-                    on_created,
-                    timeout=BROWSER_TIMEOUT,
-                    uncertain_on_drop=True,
-                )
-
-            create_btn.connect("clicked", on_create)
-            content.append(create_btn)
-            content.append(created_box)
-
-        close_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.END)
-        close_btn = Gtk.Button(label=_("Close"))
-        close_btn.connect("clicked", lambda btn: btn.get_root().close() if btn.get_root() else None)
-        close_box.append(close_btn)
-        content.append(close_box)
-
-        dialog.present()
-
     def sharing_item(mounts, located):
         """Manage cloud sharing or create a confirmed sharing link for one item."""
         _file, label, relative, _is_dir = located[0]
@@ -1592,7 +1639,13 @@ if Nautilus is not None:
             if parsed is None:
                 failed(reply.get("code") if isinstance(reply, dict) else None)
                 return
-            present_sharing_dialog(label, mount, relative, parsed)
+            present_sharing_dialog(
+                label,
+                mount,
+                relative,
+                parsed,
+                can_create=mounts.creates_share_links(),
+            )
 
         def activate(_item):
             if mounts.offline.get(label) != mount:

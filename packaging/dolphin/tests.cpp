@@ -216,5 +216,31 @@ int main() {
                QStringLiteral("onedrive"), QString())
                .has_value(),
           "unexpected server field on non-Nextcloud reply must be rejected");
+
+  require(supportsCapability(
+              QJsonObject{{QStringLiteral("capabilities"),
+                           QJsonObject{{QStringLiteral("create-share-link"), 1}}}},
+              QStringLiteral("create-share-link")),
+          "create-share-link capability v1 must be accepted");
+  require(supportsCapability(
+              QJsonObject{{QStringLiteral("capabilities"),
+                           QJsonObject{{QStringLiteral("create-share-link"), 2}}}},
+              QStringLiteral("create-share-link")),
+          "higher create-share-link capability version must be accepted");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("create-share-link"), 0}}}},
+               QStringLiteral("create-share-link")),
+          "version 0 capability must be rejected");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("create-share-link"), true}}}},
+               QStringLiteral("create-share-link")),
+          "boolean capability value must be rejected");
+  require(!supportsCapability(
+               QJsonObject{{QStringLiteral("capabilities"),
+                            QJsonObject{{QStringLiteral("item-sharing"), 1}}}},
+               QStringLiteral("create-share-link")),
+          "missing create-share-link capability must be rejected");
   return 0;
 }

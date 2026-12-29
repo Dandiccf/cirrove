@@ -300,9 +300,13 @@ impl WriteControl {
             .await
         {
             Ok(None) => Ok(None),
-            Ok(Some((id, parent))) => {
-                node.id = id;
-                node.parent_id = parent;
+            Ok(Some(target)) => {
+                node.id = target.id;
+                node.parent_id = target.parent_id;
+                if let Some((etag, content_version)) = target.clean_remote_revision {
+                    node.etag = etag;
+                    node.content_version = content_version;
+                }
                 Ok(Some((scope, node)))
             }
             Err(Errno::ENOENT) => Err(std::io::Error::new(

@@ -89,6 +89,8 @@ QJsonObject createShareLinkBody(const QJsonObject &selection,
                                 const QString &access,
                                 const QString &expiresOn);
 bool controlRequestFits(const QString &verb, const QJsonObject &body);
+bool supportsCapability(const QJsonObject &capabilitiesReply,
+                        const QString &name, int minVersion = 1);
 std::optional<QUrl> verifyCreatedShareReply(const QJsonObject &reply,
                                             const QString &provider,
                                             const QString &pinnedServer);

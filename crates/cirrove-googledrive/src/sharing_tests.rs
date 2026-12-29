@@ -529,3 +529,54 @@ async fn single_post_401_does_not_retry_internally_and_shared_drive_enforces_exa
     assert_eq!(invalidations.load(std::sync::atomic::Ordering::SeqCst), 1);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn google_sharing_rejects_percent_encoded_url_exceeding_2048_bytes() {
+    let cancel = CancellationToken::new();
+    let encoded_oversized = format!("https://drive.google.com/file/d/doc-1/{}", "ä".repeat(700));
+    assert!(encoded_oversized.len() <= 2048);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = Url::parse(&format!(
+        "http://{}/drive/v3/",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let drive = GoogleDrive::build(
+        "account".into(),
+        "root-id".into(),
+        Arc::new(StaticToken(secrecy::SecretString::from("token-1"))),
+        endpoint,
+    )
+    .unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = read_http(&mut stream).await;
+        let payload = json!({
+            "id": "doc-1",
+            "name": "Report.pdf",
+            "mimeType": "application/pdf",
+            "trashed": false,
+            "version": "4",
+            "webViewLink": encoded_oversized,
+            "capabilities": {"canShare": true}
+        })
+        .to_string();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream.write_all(wire.as_bytes()).await.unwrap();
+    });
+
+    let res = drive.item_sharing(&scope(), "doc-1", "", &cancel).await;
+    assert!(
+        matches!(res, Err(ShareError::UntrustedUrl)),
+        "normalized Google URL > 2048 bytes must be rejected with UntrustedUrl, got {res:?}"
+    );
+    server.await.unwrap();
+}

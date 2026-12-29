@@ -104,6 +104,17 @@ fn save_working(tx: &Transaction<'_>, file: &WorkingFile) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserRemoteTarget {
+    pub id: String,
+    pub parent_id: Option<String>,
+    /// Populated when a remote-owned object has an acknowledged `object.remote`
+    /// with zero dirty working bytes or pending uploads, even if an `O_RDONLY`
+    /// handoff lease defers retiring `object.working_file` (where `object.node`
+    /// still carries the pre-upload revision).
+    pub clean_remote_revision: Option<(Option<String>, Option<String>)>,
+}
+
 impl UploadJournal {
     /// Atomically take the victim's name for the source's stable identity. The
     /// caller seals dirty streams first and establishes reader preservation.
@@ -305,13 +316,13 @@ impl UploadJournal {
         item: &str,
         parent: Option<&str>,
         remote_coordinates: bool,
-    ) -> Result<Option<(String, Option<String>)>> {
+    ) -> Result<Option<BrowserRemoteTarget>> {
         let object = if remote_coordinates {
             self.namespace_by_remote(scope, item)?
         } else {
             self.namespace_by_local(scope, item)?
         };
-        let resolved_item = match object {
+        let (resolved_item, clean_remote_revision) = match object {
             Some(object) => {
                 if object.unlinked {
                     if remote_coordinates {
@@ -338,12 +349,23 @@ impl UploadJournal {
                 if pending || !object.remote_owned {
                     return Ok(None);
                 }
-                match object.remote {
-                    Some(remote) => remote.id,
-                    None => return Ok(None),
-                }
+                let Some(remote) = object.remote else {
+                    return Ok(None);
+                };
+                let working_dirty = match object.working_file {
+                    Some(wf_id) => self.working_file(wf_id)?.dirty,
+                    None => false,
+                };
+                let clean = !working_dirty
+                    && !self.pending_content_upload(scope, &remote.id)?
+                    && !self.pin_binding_pending(scope, &remote.id)?
+                    && (object.node.id == remote.id
+                        || (!self.pending_content_upload(scope, &object.node.id)?
+                            && !self.pin_binding_pending(scope, &object.node.id)?));
+                let clean_rev = clean.then_some((remote.etag, remote.content_version));
+                (remote.id, clean_rev)
             }
-            None => item.to_owned(),
+            None => (item.to_owned(), None),
         };
         let resolved_parent = match parent {
             Some(parent_id) if !remote_coordinates => {
@@ -359,7 +381,11 @@ impl UploadJournal {
             Some(parent_id) => Some(parent_id.to_owned()),
             None => None,
         };
-        Ok(Some((resolved_item, resolved_parent)))
+        Ok(Some(BrowserRemoteTarget {
+            id: resolved_item,
+            parent_id: resolved_parent,
+            clean_remote_revision,
+        }))
     }
 
     pub fn replacement(&self, id: Uuid) -> Result<ReplacementRecord> {

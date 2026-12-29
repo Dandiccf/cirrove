@@ -65,31 +65,18 @@ struct SharingFile {
     capabilities: Option<ShareCapabilities>,
 }
 
-fn is_google_sharing_url(raw: &str) -> bool {
-    if raw.len() > 2048
-        || raw
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return false;
+fn parse_google_sharing_url(raw: &str) -> Option<String> {
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
+        return None;
     }
-    let Some(authority) = raw
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-    else {
-        return false;
-    };
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let Ok(url) = Url::parse(raw) else {
-        return false;
-    };
-    url.scheme() == "https"
+    let url = Url::parse(raw).ok()?;
+    let trusted = url.as_str().len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES
+        && url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-        && matches!(url.host_str(), Some("drive.google.com" | "docs.google.com"))
+        && matches!(url.host_str(), Some("drive.google.com" | "docs.google.com"));
+    trusted.then(|| String::from(url))
 }
 
 struct CheckedSharingFile {
@@ -141,7 +128,9 @@ impl PreparedShareLink for PreparedGoogleShareLink {
                 self.expected_role,
             ) => {
                 result?;
-                Ok(CreatedShareLink { url: self.verified_url })
+                let url = parse_google_sharing_url(&self.verified_url)
+                    .ok_or(ShareError::Uncertain)?;
+                Ok(CreatedShareLink { url })
             }
         }
     }
@@ -177,16 +166,13 @@ impl GoogleDrive {
             .and_then(StringOrUint::into_digits)
             .ok_or(ProviderError::Protocol("missing Google file version"))?;
         let url = match file.web_view_link {
-            Some(link) => {
-                if !is_google_sharing_url(&link) {
-                    return Err(ShareError::UntrustedUrl);
-                }
-                link
-            }
+            Some(link) => parse_google_sharing_url(&link).ok_or(ShareError::UntrustedUrl)?,
             None if file.mime_type == files::FOLDER => {
-                format!("https://drive.google.com/drive/folders/{id}")
+                parse_google_sharing_url(&format!("https://drive.google.com/drive/folders/{id}"))
+                    .ok_or(ShareError::UntrustedUrl)?
             }
-            None => format!("https://drive.google.com/open?id={id}"),
+            None => parse_google_sharing_url(&format!("https://drive.google.com/open?id={id}"))
+                .ok_or(ShareError::UntrustedUrl)?,
         };
         let can_share = file
             .capabilities

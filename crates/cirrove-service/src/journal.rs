@@ -61,6 +61,7 @@ pub use namespace::{
 use owner::JournalOwner;
 pub use preparation::UploadPreparation;
 pub use publication::{NamespacePublication, NamespaceSnapshot, NativeLocalStream};
+pub(crate) use replacements::BrowserRemoteTarget;
 pub use replacements::ReplacementRecord;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};

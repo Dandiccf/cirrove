@@ -62,6 +62,22 @@ pub fn is_sharing_url(url: &Url) -> bool {
     is_browser_url(url)
 }
 
+/// Parse a raw Graph browser URL only after rejecting raw whitespace, control
+/// characters, backslashes, userinfo, and normalized URLs over 2,048 bytes.
+pub fn parse_browser_url(raw: &str) -> Option<Url> {
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.as_str().len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES && is_browser_url(&url))
+        .then_some(url)
+}
+
+/// Parse a raw Graph sharing URL with strict pre-`Url::parse` validation.
+pub fn parse_sharing_url(raw: &str) -> Option<Url> {
+    parse_browser_url(raw)
+}
+
 /// A named SharePoint Online site, never a request origin.
 #[derive(Clone, Debug)]
 pub struct SharePointSite {
@@ -967,8 +983,9 @@ impl ReadProvider for OneDrive {
             ));
         }
         item.web_url
-            .filter(|raw| Url::parse(raw).is_ok_and(|url| is_browser_url(&url)))
-            .map(Some)
+            .as_deref()
+            .and_then(parse_browser_url)
+            .map(|url| Some(String::from(url)))
             .ok_or(ProviderError::Protocol(
                 "Graph item has no trusted browser address",
             ))

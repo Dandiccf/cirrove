@@ -177,8 +177,7 @@ impl OneDrive {
         let web_url = item
             .web_url
             .as_deref()
-            .and_then(|raw| Url::parse(raw).ok())
-            .filter(is_sharing_url)
+            .and_then(parse_sharing_url)
             .map(String::from)
             .ok_or(ShareError::UntrustedUrl)?;
         Ok((item, web_url))
@@ -494,9 +493,7 @@ impl OneDrive {
             return Err(ShareError::Uncertain);
         }
         let raw_url = link.web_url.ok_or(ShareError::Uncertain)?;
-        let url = Url::parse(&raw_url)
-            .ok()
-            .filter(|u| raw_url.len() <= 2048 && is_sharing_url(u))
+        let url = parse_sharing_url(&raw_url)
             .map(String::from)
             .ok_or(ShareError::Uncertain)?;
         Ok(CreatedShareLink { url })

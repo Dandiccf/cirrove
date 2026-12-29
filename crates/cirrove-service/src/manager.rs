@@ -1894,6 +1894,9 @@ impl Manager {
                     Err(crate::browser_url::Refusal::PendingUpload) => {
                         return Err(Refusal::PendingUpload);
                     }
+                    Err(crate::browser_url::Refusal::Unavailable) => {
+                        return Err(Refusal::Unavailable);
+                    }
                     Err(_) => return Err(Refusal::ItemChanged),
                 };
             let again_target_id = match crate::sharing::resolved_target_id(provider, &again_node) {

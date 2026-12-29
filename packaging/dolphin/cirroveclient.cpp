@@ -438,6 +438,22 @@ bool controlRequestFits(const QString &verb, const QJsonObject &body) {
   return requestLine(verb, body).size() <= MaxControlRequestBytes;
 }
 
+bool supportsCapability(const QJsonObject &capabilitiesReply,
+                        const QString &name, int minVersion) {
+  const auto capsVal =
+      capabilitiesReply.value(QStringLiteral("capabilities"));
+  if (!capsVal.isObject()) {
+    return false;
+  }
+  const auto val = capsVal.toObject().value(name);
+  if (val.isBool() || !val.isDouble()) {
+    return false;
+  }
+  const double raw = val.toDouble(-1.0);
+  const int intVal = static_cast<int>(raw);
+  return static_cast<double>(intVal) == raw && intVal >= minVersion;
+}
+
 std::optional<QUrl> verifyCreatedShareReply(const QJsonObject &reply,
                                             const QString &provider,
                                             const QString &pinnedServer) {
