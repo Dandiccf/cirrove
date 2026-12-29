@@ -15,7 +15,8 @@ pkgbase = cirrove
 	makedepends = kio
 	makedepends = ki18n
 	options = !lto
-	sha256sums = SKIP
+	source = cirrove-0.8.0.tar.gz::https://github.com/Dandiccf/cirrove/archive/refs/tags/v0.8.0.tar.gz
+	sha256sums = c5bc6fd4d2dabb4a956d8e4fc6df66f1d94af3a861ba37e0f7f4128b4a612529
 
 pkgname = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (service and command line)

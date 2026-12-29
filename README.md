@@ -34,7 +34,7 @@ items offline.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.7.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0).
+The commands below use the x86_64 packages from [Cirrove 0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -48,15 +48,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.7.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.8.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.8.0-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. Folio can browse the mounted drives there by default. The
 optional [Folio integration](docs/folio.md) adds offline actions and file details.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.7.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.8.0-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
@@ -95,8 +95,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.7.0-1_amd64.deb \
-  ./cirrove-desktop_0.7.0-1_amd64.deb
+sudo apt install ./cirrove_0.8.0-1_amd64.deb \
+  ./cirrove-desktop_0.8.0-1_amd64.deb
 ```
 
 ### Fedora
@@ -117,11 +117,11 @@ for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
-sudo dnf install ./cirrove-0.7.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.7.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.8.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.8.0-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.7.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.8.0-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -160,12 +160,11 @@ For a source or developer installation, see the
   The optional [Folio integration](docs/folio.md) adds offline actions and file details.
 - **Open in Browser and Manage Sharing.** Open mounted OneDrive, Google Drive,
   Dropbox, or Nextcloud items on their provider's website without changing
-  permissions (`Open in Browser` / `cirrove open-in-browser`). In development
-  builds (upcoming 0.8.0), choose **Manage Sharing…** (`cirrove share`) to
-  create explicitly confirmed sharing links on writable OneDrive and Google
-  Drive connections or open verified sharing views on Nextcloud and Dropbox —
-  across GNOME Files, KDE Dolphin, Folio, Strata, Cirrove's Manage Sharing
-  window, and the CLI.
+  permissions (`Open in Browser` / `cirrove open-in-browser`), or choose
+  **Manage Sharing…** (`cirrove share`) to create explicitly confirmed sharing
+  links on writable OneDrive and Google Drive connections and open verified
+  sharing views on Nextcloud and Dropbox — across GNOME Files, KDE Dolphin,
+  Folio, Strata, Cirrove's Manage Sharing window, and the CLI.
 - **Save ordinary files on a writable connection.** Opt in to writes, save in
   your editor, and follow uploads and conflicts in Cirrove. A local journal
   retains pending edits and recovery data through interruptions.
@@ -176,11 +175,10 @@ show which workflows have been checked on real accounts and in synthetic tests.
 ## Connecting your own accounts
 
 - **OneDrive** includes Cirrove's built-in Microsoft desktop registration
-  (`cirrove.org`, development builds / upcoming 0.8.0; pass `--client-id` on
-  0.7.0) for personal OneDrive accounts and administrator-approved work or
-  school tenants. You can also supply your own Microsoft Entra application ID
-  (**Application (client) ID (optional)** / `--client-id`) when your
-  organization requires a tenant-specific registration; see
+  (`cirrove.org`) for personal OneDrive accounts and administrator-approved
+  work or school tenants. You can also supply your own Microsoft Entra
+  application ID (**Application (client) ID (optional)** / `--client-id`) when
+  your organization requires a tenant-specific registration; see
   [OneDrive setup](docs/onedrive-setup.md) and the
   [personal-account developer setup guide](docs/microsoft-developer-setup.md).
 - **Google Drive** uses the bundled app for approved testers. Choose

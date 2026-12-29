@@ -17,7 +17,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">v0.7.0</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">v0.8.0</a>
         </div>
         <nav aria-label="Primary navigation">
           <a aria-current="page" href="#why">Why Cirrove</a>
@@ -47,7 +47,7 @@
             and zero Cirrove relay servers.
           </p>
           <div class="actions">
-            <a class="button primary" href="#install">Install Cirrove 0.7.0</a>
+            <a class="button primary" href="#install">Install Cirrove 0.8.0</a>
             <a class="button secondary" href="https://github.com/Dandiccf/cirrove">View Source on GitHub</a>
             <a class="button secondary" href="privacy.html">Google Data &amp; Privacy</a>
           </div>
@@ -63,7 +63,7 @@
             <div class="window-bar">
               <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
               <span>~/Cloud — 5 mounted drives ready</span>
-              <span>cirroved 0.7.0</span>
+              <span>cirroved 0.8.0</span>
             </div>
             <ul class="mount-list">
               <li class="mount-item">
@@ -105,14 +105,14 @@
           </div>
 
           <div class="terminal-card" aria-label="Example CLI workflow">
-            <pre><code><span class="term-comment"># 1-click Microsoft OneDrive sign-in (main / upcoming 0.8.0; pass --client-id on 0.7.0)</span>
+            <pre><code><span class="term-comment"># 1-click Microsoft OneDrive sign-in (or pass custom --client-id)</span>
 <span class="term-prompt">$</span> cirrove connect --label onedrive --mount-path ~/Cloud/OneDrive
 
 <span class="term-comment"># Keep a project folder available offline for travel</span>
 <span class="term-prompt">$</span> cirrove pin google --path "Architecture/Q4-Specs"
 <span class="term-ok">Pinned 48 files (142.6 MiB) in local cache</span>
 
-<span class="term-comment"># Open in browser (0.7.0+), or manage cloud sharing links (main / upcoming 0.8.0)</span>
+<span class="term-comment"># Open in browser or manage cloud sharing links</span>
 <span class="term-prompt">$</span> cirrove share ~/Cloud/OneDrive/Specs/Proposal.docx --dialog</code></pre>
           </div>
         </div>
@@ -239,12 +239,11 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Built-in 1-click Microsoft sign-in (<code>cirrove.org</code>,
-              development builds / upcoming 0.8.0) for OneDrive Personal and
-              admin-approved Business or SharePoint tenants — plus optional
-              custom Entra client ID (required on 0.7.0) &amp; tenant overrides.
-              Permission-aware ordinary-file writes, file moves, confirmed link
-              sharing (upcoming 0.8.0), Recycle Bin deletion, and
+              Built-in 1-click Microsoft sign-in (<code>cirrove.org</code>) for
+              OneDrive Personal and admin-approved Business or SharePoint
+              tenants — plus optional custom Entra client ID &amp; tenant
+              overrides. Permission-aware ordinary-file writes, file moves,
+              confirmed link sharing, Recycle Bin deletion, and
               <code>cirrove item-access</code> role inspection.
             </p>
           </article>
@@ -319,15 +318,15 @@
                 <td>Personal, Business, SharePoint libraries</td>
                 <td>Create, replace, rename, move, Recycle Bin</td>
                 <td>Refused on FUSE (file moves role-checked)</td>
-                <td>Open in Browser (0.7.0+) + confirmed view/edit links (upcoming 0.8.0)</td>
-                <td>Built-in <code>cirrove.org</code> sign-in (upcoming 0.8.0; custom Entra ID on 0.7.0); direct Write/Owner check for permanent delete.</td>
+                <td>Open in Browser + confirmed view/edit links (org or anyone, optional expiry)</td>
+                <td>Built-in <code>cirrove.org</code> sign-in (or custom Entra ID); direct Write/Owner check for permanent delete.</td>
               </tr>
               <tr>
                 <td><strong>Google Drive</strong></td>
                 <td>My Drive, selected Shared Drives</td>
                 <td>Create, replace, rename, move, Drive trash</td>
                 <td>Supported (raw titles preserved)</td>
-                <td>Open in Browser (0.7.0+) + confirmed anyone view/edit links (upcoming 0.8.0)</td>
+                <td>Open in Browser + confirmed anyone view/edit links (zero cold exports)</td>
                 <td>Native Docs, Sheets &amp; Slides stay read-only export packages.</td>
               </tr>
               <tr>
@@ -335,7 +334,7 @@
                 <td>Personal home (writable), shared folders (read-only)</td>
                 <td>Create, replace, case-only rename, move, delete</td>
                 <td>Supported (incl. nested <code>mkdir -p</code>)</td>
-                <td>Open in Browser (0.7.0+) + verified browser sharing handoff (upcoming 0.8.0)</td>
+                <td>Open in Browser + verified browser sharing handoff</td>
                 <td>Folder deletion stays disabled through FUSE for safety.</td>
               </tr>
               <tr>
@@ -343,7 +342,7 @@
                 <td>Personal home over HTTPS</td>
                 <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, Trashbin</td>
                 <td>Refused (SabreDAV collection ETag limit)</td>
-                <td>Open in Browser (0.7.0+) + verified <code>/f/&lt;id&gt;</code> browser sharing handoff (upcoming 0.8.0)</td>
+                <td>Open in Browser + verified <code>/f/&lt;id&gt;</code> browser sharing handoff</td>
                 <td>App password sign-in via Nextcloud Login Flow v2.</td>
               </tr>
               <tr>
@@ -362,15 +361,12 @@
       <!-- Installation Hub -->
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="section-intro">
-          <p class="eyebrow">Install Cirrove 0.7.0</p>
+          <p class="eyebrow">Install Cirrove 0.8.0</p>
           <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; Fedora</h2>
           <p>
             Every official GitHub Release binary carries a cryptographic GitHub
             OIDC Sigstore provenance attestation. Signed APT and offline-built
-            Fedora COPR repositories currently serve release 0.7.0 (built-in
-            Microsoft sign-in and <strong>Manage Sharing…</strong> /
-            <code>cirrove share</code> are in development builds on
-            <code>main</code> for upcoming 0.8.0).
+            Fedora COPR repositories keep updates effortless.
           </p>
         </div>
 
@@ -431,7 +427,7 @@ sudo dnf install cirrove-dolphin</code></pre>
             <p>
               <em>Note:</em> Public COPR source RPMs omit bundled OAuth client
               secrets by policy; install the
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">GitHub Release RPMs</a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">GitHub Release RPMs</a>
               if you want built-in Google OAuth credentials without supplying a
               custom Desktop OAuth JSON.
             </p>
@@ -441,17 +437,17 @@ sudo dnf install cirrove-dolphin</code></pre>
             <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
             <p>
               Download the attested packages and <code>SHA256SUMS</code> from
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0">Cirrove 0.7.0 on GitHub Releases</a>,
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">Cirrove 0.8.0 on GitHub Releases</a>,
               verify checksums, and install with <code>pacman</code>:
             </p>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code>sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./cirrove-0.7.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.8.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.8.0-1-x86_64.pkg.tar.zst
 
 # Optional KDE Dolphin integration:
-# sudo pacman -U ./cirrove-dolphin-0.7.0-1-x86_64.pkg.tar.zst
+# sudo pacman -U ./cirrove-dolphin-0.8.0-1-x86_64.pkg.tar.zst
 
 # Optional native Omarchy Quickshell bar panel:
 /usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
@@ -468,7 +464,7 @@ sudo pacman -U ./cirrove-0.7.0-1-x86_64.pkg.tar.zst \
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code># Verify SLSA v1 build provenance from Dandiccf/cirrove main CI
-gh attestation verify cirrove-0.7.0-1-x86_64.pkg.tar.zst \
+gh attestation verify cirrove-0.8.0-1-x86_64.pkg.tar.zst \
   --repo Dandiccf/cirrove \
   --source-ref refs/heads/main \
   --signer-workflow Dandiccf/cirrove/.github/workflows/ci.yml \
@@ -523,7 +519,7 @@ cirrove update</code></pre>
               showing per-drive readiness, active transfers, and one-click
               package updates — alongside Folio and Strata actions for pins,
               <strong>Open in Browser</strong>, and
-              <strong>Manage Sharing…</strong> (upcoming 0.8.0).
+              <strong>Manage Sharing…</strong>.
             </p>
           </article>
 
@@ -532,11 +528,10 @@ cirrove update</code></pre>
             <p>
               Right-click a cloud-backed OneDrive, Google Drive, Dropbox, or
               Nextcloud item (or run <code>cirrove open-in-browser</code>) to
-              open its provider page without changing permissions. In
-              development builds (upcoming 0.8.0), choose
-              <strong>Manage Sharing…</strong> or <code>cirrove share</code> to
+              open its provider page without changing permissions, or choose
+              <strong>Manage Sharing…</strong> / <code>cirrove share</code> to
               create explicitly confirmed sharing links on writable OneDrive
-              and Google Drive mounts (with zero cold exports) or open verified
+              and Google Drive mounts (with zero cold exports) and open verified
               Nextcloud <code>/f/&lt;id&gt;</code> and Dropbox sharing pages.
             </p>
           </article>
@@ -624,9 +619,7 @@ cirrove update</code></pre>
             <summary>Do I need to register my own OAuth app to connect OneDrive or Dropbox?</summary>
             <div class="faq-body">
               <p>
-                No for everyday use in development builds and upcoming 0.8.0
-                (release 0.7.0 requires a custom Microsoft
-                <code>--client-id</code>). Cirrove includes a built-in public
+                No for everyday use. Cirrove includes a built-in public
                 Microsoft Entra desktop registration (<code>cirrove.org</code>)
                 that works out of the box for personal OneDrive accounts and for
                 work or school tenants where an administrator approves access —

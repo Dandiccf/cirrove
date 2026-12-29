@@ -1,11 +1,13 @@
 # Distribution and installation plan
 
-[0.7.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0) is the regular
-release. It adds **Open in Browser** across the CLI and file managers, Google
-Slides export packages and folder relocation, Dropbox nested `mkdir -p` and
-case-only renames, Nextcloud chunked upload v2 (`> 10 MiB`), iCloud folder
-relocation and root moves, Omarchy bar-panel updates, and public signed Ubuntu
-24.04 APT and offline Fedora COPR channels.
+[0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0) is the regular
+release. It adds **Manage Sharing…** across GNOME Files, KDE Dolphin, Folio,
+Strata, Cirrove's native Manage Sharing window and `cirrove share` (creating
+explicitly confirmed sharing links on writable OneDrive and Google Drive mounts
+and verified browser sharing handoffs on Nextcloud and Dropbox), bundles
+Cirrove's public Microsoft Entra desktop registration (`cirrove.org`) for
+1-click OneDrive sign-in, launches `https://cirrove.org/` with public privacy,
+data-removal and terms pages, and completes German sharing localization.
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
 
@@ -102,7 +104,7 @@ access to their session D-Bus. Avoid root-running account services.
 
 Both the signed Ubuntu 24.04 APT channel (`https://dandiccf.github.io/cirrove-apt`)
 and the offline Fedora COPR channel (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
-`--enable-net off`) are live across `0.6.0-1` (`N-1`) and `0.7.0-1` (`N`)
+`--enable-net off`) are live across `0.7.0-1` (`N-1`) and `0.8.0-1` (`N`)
 (following initial validation across `0.5.1-1` and `0.6.0-1`); see
 [apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md)
 and [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
@@ -560,13 +562,13 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.7.0 is the current regular release. The supported-release policy is the latest
+0.8.0 is the current regular release. The supported-release policy is the latest
 regular release and the one before it for one release cycle. This currently
-includes 0.6.0. The x86_64
+includes 0.7.0. The x86_64
 targets are Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and
 current Arch. See the [user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
+Fedora 42 identifies the build environment for the 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.
