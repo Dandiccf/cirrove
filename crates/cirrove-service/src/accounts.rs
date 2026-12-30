@@ -1,5 +1,6 @@
 //! Atomic non-secret account configuration. Tokens are exclusively in Secret Service.
 mod nextcloud;
+pub mod plugin;
 pub use nextcloud::connect_nextcloud;
 
 use crate::private_dir;
@@ -66,8 +67,7 @@ impl Account {
                 Ok(())
             }
             DROPBOX_MOUNTED_SHARE_TYPE
-                if self.access == AccessMode::ReadOnly
-                    && self.drive.id != self.identity.tenant_id
+                if self.drive.id != self.identity.tenant_id
                     && cirrove_dropbox::valid_share_namespace(&self.drive.id)
                     && cirrove_dropbox::valid_share_mount_id(&self.root_id) =>
             {
@@ -158,6 +158,9 @@ impl Settings {
         let mut paths = std::collections::HashSet::new();
         for account in &self.accounts {
             account.registration.validate()?;
+            if matches!(account.registration, AppRegistration::Plugin { .. }) {
+                plugin::validate(account)?;
+            }
             if matches!(account.registration, AppRegistration::Nextcloud { .. }) {
                 nextcloud::validate(account)?;
             }
@@ -168,7 +171,9 @@ impl Settings {
                         "my_drive" | "shared_drive"
                     )
                     || account.identity.subject.is_empty()
-                    || !account.identity.tenant_id.is_empty())
+                    || (!account.identity.tenant_id.is_empty()
+                        && cirrove_googledrive::workspace_domain(&account.identity.tenant_id)
+                            .is_none()))
             {
                 bail!("invalid selected Google Drive");
             }
@@ -231,7 +236,9 @@ impl Settings {
                 .write(true)
                 .mode(0o600)
                 .open(&tmp)?;
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            let bytes = serde_json::to_vec_pretty(self)?;
+            anyhow::ensure!(bytes.len() <= 1024 * 1024, "account settings exceed limit");
+            file.write_all(&bytes)?;
             file.sync_all()?;
             std::fs::rename(&tmp, state.join("accounts.json"))?;
             File::open(state)?.sync_all()?;
@@ -387,6 +394,7 @@ async fn browser_login_with_secret(
         AppRegistration::Dropbox { .. } => "Dropbox",
         AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
         AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
+        AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
     };
     let pending = PendingLogin::with_access(app, access)
         .await?
@@ -664,7 +672,17 @@ async fn complete_reauth_with_rollback(
         drop(desired);
         (original.credential_id != next).then_some(original.credential_id.as_str())
     } else {
-        let rollback_durable = desired.rollback_with(rollback_persist).is_ok();
+        let rollback_durable = desired
+            .rollback_with(|settings, state| {
+                if matches!(original.registration, AppRegistration::Google { .. }) {
+                    let restored =
+                        with_google_tenant(settings, &original.id, &original.identity.tenant_id)?;
+                    rollback_persist(&restored, state)
+                } else {
+                    rollback_persist(settings, state)
+                }
+            })
+            .is_ok();
         drop(desired);
         rollback_durable.then_some(next.as_str())
     };
@@ -709,6 +727,18 @@ fn settle(account: &mut Account, enabled: bool, granted: Option<AccessMode>) {
     }
 }
 
+fn with_google_tenant(settings: &Settings, id: &str, tenant: &str) -> Result<Settings> {
+    let mut updated = settings.clone();
+    updated
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == id)
+        .context("account removed during sign-in")?
+        .identity
+        .tenant_id = tenant.to_owned();
+    Ok(updated)
+}
+
 async fn verify_microsoft_connection(graph: &OneDrive, original: &Account) -> Result<()> {
     let root = graph
         .root(&original.drive.id, &CancellationToken::new())
@@ -748,8 +778,8 @@ pub async fn reauthenticate(
         }
         return nextcloud::reauthenticate(&state, &original, requested).await;
     }
-    if original.is_dropbox_mounted_share() && requested == AccessMode::ReadWrite {
-        bail!("Dropbox shared-folder connections are read-only");
+    if matches!(original.registration, AppRegistration::Plugin { .. }) {
+        bail!("plugin sign-in requires connect-plugin");
     }
     let (_operation, desired) = suspend_validated_account(&state, &original)?;
     if desired.enabled != original.enabled {
@@ -788,7 +818,9 @@ pub async fn reauthenticate(
         };
         let (identity, credentials) =
             browser_login_with_secret(original.registration.clone(), requested, secret).await?;
-        if identity.tenant_id != original.identity.tenant_id
+        let google = matches!(original.registration, AppRegistration::Google { .. });
+        if (!google && identity.tenant_id != original.identity.tenant_id)
+            || (google && identity.subject != original.identity.subject)
             || identity.graph_user_id != original.identity.graph_user_id
         {
             bail!("different account selected; use connect with a new label to add it");
@@ -827,6 +859,7 @@ pub async fn reauthenticate(
             }
             AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
+            AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
         }
         complete_reauth(
             desired,
@@ -834,7 +867,15 @@ pub async fn reauthenticate(
             requested,
             &DesktopVault,
             async |key| save_credentials(&DesktopVault, key, &credentials).await,
-            Settings::save,
+            |settings, state| {
+                if google {
+                    // Pre-Workspace accounts have no tenant. Only a fresh signed
+                    // identity for the same subject may set or clear it.
+                    with_google_tenant(settings, &original.id, &identity.tenant_id)?.save(state)
+                } else {
+                    settings.save(state)
+                }
+            },
         )
         .await
     }
@@ -1021,6 +1062,7 @@ pub fn provider_with_state(account: &Account, state: &Path) -> Result<Arc<dyn Re
         AppRegistration::Google { .. } => Ok(google_provider(account)?),
         AppRegistration::Dropbox { .. } => Ok(dropbox_provider(account, AccessMode::ReadOnly)?),
         AppRegistration::Nextcloud { .. } => Ok(nextcloud::provider(account)?),
+        AppRegistration::Plugin { .. } => bail!("plugin providers require asynchronous startup"),
         AppRegistration::ICloud => {
             let scope = Scope {
                 account: account.id.clone(),
@@ -1138,32 +1180,26 @@ fn google_adapter(account: &Account, required: AccessMode) -> Result<Arc<GoogleD
 }
 fn dropbox_provider(account: &Account, required: AccessMode) -> Result<Arc<DropboxProvider>> {
     account.validate_dropbox_collection()?;
-    if required == AccessMode::ReadWrite {
-        anyhow::ensure!(
-            !account.is_dropbox_mounted_share() && account.access == AccessMode::ReadWrite,
-            "Dropbox writes require a home connection with a separate write grant"
-        );
-    }
     let broker = oauth_broker(account, required)?;
     Ok(Arc::new(configured_dropbox(account, Arc::new(broker))?))
 }
 
 fn configured_dropbox(account: &Account, tokens: Arc<dyn TokenSource>) -> Result<DropboxProvider> {
-    if account.is_dropbox_mounted_share() {
-        Ok(DropboxProvider::new_mounted_share(
+    let provider = if account.is_dropbox_mounted_share() {
+        DropboxProvider::new_mounted_share(
             account.id.clone(),
             account.identity.tenant_id.clone(),
             account.drive.id.clone(),
             account.root_id.clone(),
             tokens,
-        )?)
+        )?
     } else {
-        Ok(DropboxProvider::new(
-            account.id.clone(),
-            account.drive.id.clone(),
-            tokens,
-        )?)
-    }
+        DropboxProvider::new(account.id.clone(), account.drive.id.clone(), tokens)?
+    };
+    let writable = account.access == AccessMode::ReadWrite;
+    Ok(provider
+        .with_write_access(writable)
+        .with_native_sharing(writable))
 }
 
 pub fn write_provider(account: &Account) -> Result<Arc<dyn crate::writable::WriteProvider>> {
@@ -1198,6 +1234,7 @@ pub(crate) fn writable_adapters(
         }
         AppRegistration::Nextcloud { .. } => shared(nextcloud::provider(account)?),
         AppRegistration::ICloud => bail!("iCloud writes require the account journal context"),
+        AppRegistration::Plugin { .. } => bail!("plugin providers require asynchronous startup"),
     })
 }
 /// The iCloud router needs the journal and metadata owned by this mount.
@@ -1485,7 +1522,8 @@ impl PendingConnection {
                     share.namespace.clone(),
                     share.mount_id.clone(),
                     Arc::new(StaticToken(self.credentials.access_token())),
-                )?;
+                )?
+                .with_write_access(self.access == AccessMode::ReadWrite);
                 provider.verify_mounted_share(&cancel).await?;
                 (drive, provider.root_id().to_owned(), 300)
             }
@@ -1689,7 +1727,11 @@ async fn save_native_connection_with(
         accounts: vec![account.clone()],
     }
     .validate()?;
-    let credential_saved = vault.save(&account.credential_id, snapshot).await;
+    let credential_saved = if matches!(account.registration, AppRegistration::Plugin { .. }) {
+        cirrove_auth::save_raw_secret(vault, &account.credential_id, snapshot).await
+    } else {
+        vault.save(&account.credential_id, snapshot).await
+    };
     let mut safe_to_remove = false;
     let saved = (|| -> Result<()> {
         let _lock = config_lock(state)?;
@@ -1957,6 +1999,7 @@ async fn begin_connect_with_secret(
         }
         AppRegistration::ICloud => bail!("iCloud uses native sign-in"),
         AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
+        AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
     };
     Ok(PendingConnection {
         state,
@@ -3942,6 +3985,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn plugin_secret_map_round_trips_only_through_the_account_vault() -> Result<()> {
+        use cirrove_plugin_protocol::SealedPluginSecrets;
+        use secrecy::ExposeSecret;
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("state");
+        private_dir(&state)?;
+        let mut account = fixture_account(AccessMode::ReadOnly);
+        account.registration = AppRegistration::Plugin {
+            provider_id: "ext.test.store".into(),
+            display_name: "Store".into(),
+            config: [("region".into(), "eu".into())].into(),
+        };
+        let mut secrets = SealedPluginSecrets::default();
+        secrets
+            .0
+            .insert("api_key".into(), "private-sentinel".into());
+        let sealed = plugin::seal(&account, secrets)?;
+        let vault = ReauthVault::default();
+        save_native_connection_with(&state, &account, sealed, &vault, Settings::save).await?;
+        let saved = std::fs::read_to_string(state.join("accounts.json"))?;
+        assert!(!saved.contains("private-sentinel") && !saved.contains("api_key"));
+        let loaded = Settings::load(&state)?;
+        let key = &loaded.accounts[0].credential_id;
+        let secret = cirrove_auth::load_raw_secret(&vault, key)
+            .await?
+            .expect("vault item");
+        let decoded = SealedPluginSecrets::decode(secret.expose_secret().as_bytes())?;
+        assert!(decoded.0["api_key"].expose_secret() == "private-sentinel");
+        Ok(())
+    }
+
     async fn check_reauth_switch(had: AccessMode, requested: AccessMode) {
         use secrecy::ExposeSecret;
         for fail in [Some(false), Some(true), None] {
@@ -4888,6 +4963,10 @@ mod tests {
         settings
             .validate()
             .expect("an enabled Google My Drive write connection is valid");
+        settings.accounts[0].identity.tenant_id = "org.example".into();
+        assert!(settings.validate().is_ok());
+        settings.accounts[0].identity.tenant_id = "gmail.com".into();
+        assert!(settings.validate().is_err());
     }
 
     #[test]
@@ -4916,7 +4995,7 @@ mod tests {
     }
 
     #[test]
-    fn dropbox_mounted_share_requires_its_own_namespace_and_read_only_mode() {
+    fn dropbox_mounted_share_requires_its_own_namespace_in_both_modes() {
         let mut account = fixture_account(AccessMode::ReadOnly);
         account.registration = AppRegistration::Dropbox {
             client_id: "public-fixture-key".into(),
@@ -4936,8 +5015,8 @@ mod tests {
         assert!(write_provider(&settings.accounts[0]).is_err());
 
         settings.accounts[0].access = AccessMode::ReadWrite;
-        assert!(settings.validate().is_err());
-        assert!(write_provider(&settings.accounts[0]).is_err());
+        assert!(settings.validate().is_ok());
+        assert!(write_provider(&settings.accounts[0]).is_ok());
 
         settings.accounts[0].access = AccessMode::ReadOnly;
         settings.accounts[0].drive.id = "123".into();

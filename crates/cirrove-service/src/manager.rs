@@ -900,9 +900,9 @@ impl Manager {
             engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID
                 && matches!(
                     engine.account.drive.drive_type.as_str(),
-                    "business" | "documentLibrary"
+                    "business" | "documentLibrary" | "personal"
                 ),
-            "folder checks require a writable OneDrive work or school connection"
+            "folder checks require a writable OneDrive connection"
         );
         let (report, _, _) = self
             .keep_both_candidates(&engine, &control, selected.is_some())
@@ -992,6 +992,25 @@ impl Manager {
             // destination before touching that save, including failed creates
             // which already carried a parent and skipped the source lookup.
             if scope.provider == cirrove_onedrive::PROVIDER_ID
+                && engine.account.drive.drive_type == "personal"
+            {
+                // Personal drives have no SharePoint listItem rights mask.
+                // Require a live, ordinary parent. This is not a write grant.
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                let folder = tokio::time::timeout_at(
+                    deadline,
+                    engine.provider.node(&scope, &parent, &engine.cancel),
+                )
+                .await;
+                if !matches!(folder, Ok(Ok(node)) if node.id == parent
+                    && node.kind == cirrove_core::NodeKind::Folder
+                    && !node.package && node.target.is_none())
+                {
+                    continue;
+                }
+            } else if scope.provider == cirrove_onedrive::PROVIDER_ID
                 && matches!(
                     engine.account.drive.drive_type.as_str(),
                     "business" | "documentLibrary"
@@ -2227,13 +2246,10 @@ impl Manager {
         state: PathBuf,
         cancel: CancellationToken,
     ) -> (Arc<Self>, tokio::task::JoinHandle<()>) {
-        let provider_state = state.clone();
         Self::start_with_providers_mode(
             state,
             cancel,
-            ProviderSelection::Injected(Arc::new(move |account| {
-                crate::accounts::provider_with_state(account, &provider_state)
-            })),
+            ProviderSelection::ConfiguredOwned,
             None,
             true,
         )
@@ -2653,7 +2669,31 @@ impl Manager {
         // in-memory engine policy is restricted; Running.config stays desired.
         let owned = factory.owns_icloud_session(&account.registration, recovery_only);
         let writes = writes.filter(|_| !recovery_only).cloned();
-        let (graph, owner, write_factory) = if owned {
+        let (graph, owner, write_factory) = if matches!(factory, ProviderSelection::ConfiguredOwned)
+            && matches!(
+                account.registration,
+                cirrove_auth::AppRegistration::Plugin { .. }
+            ) {
+            let provider = crate::accounts::plugin::provider(
+                &state,
+                &account,
+                &cirrove_auth::DesktopVault,
+                recovery_only,
+            )
+            .await?;
+            // One supervisor and handshake for all three provider interfaces.
+            let writer =
+                if account.access == cirrove_auth::AccessMode::ReadWrite && writes.is_some() {
+                    let writer: Arc<dyn WriteProvider> = provider.clone();
+                    Some(
+                        Arc::new(move |_: &Account, _: &WriteContext| Ok(writer.clone()))
+                            as WriteFactory,
+                    )
+                } else {
+                    None
+                };
+            (provider as Arc<dyn ReadProvider>, None, writer)
+        } else if owned {
             let directory = state.join("accounts").join(&account.id);
             crate::private_dir(&directory)?;
             let owner = Arc::new(crate::accounts::account_lock(&directory)?);
@@ -2933,6 +2973,102 @@ mod tests {
         assert!(!injected.owns_icloud_session(&AppRegistration::ICloud, false));
     }
 
+    fn test_account(mount_path: PathBuf) -> Account {
+        Account {
+            id: "pin-fixture".into(),
+            label: "fixture".into(),
+            registration: cirrove_auth::AppRegistration::Microsoft {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                authority: "common".into(),
+            },
+            identity: cirrove_auth::Identity {
+                tenant_id: String::new(),
+                subject: "synthetic".into(),
+                username: "test@example.invalid".into(),
+                graph_user_id: "synthetic".into(),
+                display_name: "Fixture".into(),
+            },
+            credential_id: uuid::Uuid::new_v4().to_string(),
+            access: cirrove_auth::AccessMode::ReadWrite,
+            drive: cirrove_core::CollectionInfo {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                drive_type: "business".into(),
+                web_url: "https://example.invalid".into(),
+            },
+            root_id: "root".into(),
+            mount_path,
+            enabled: false,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        }
+    }
+
+    #[tokio::test]
+    async fn personal_copy_preview_checks_the_parent_without_sharepoint_masks() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let temp = tempfile::tempdir()?;
+        let mut account = test_account(temp.path().join("mount"));
+        account.drive.drive_type = "personal".into();
+        account.enabled = true;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let provider = cirrove_onedrive::OneDrive::synthetic_loopback(
+            account.id.clone(),
+            &format!("http://{}/v1.0/", listener.local_addr()?),
+        )?;
+        let engine = Engine::new(account.clone(), Arc::new(provider), temp.path().into()).await?;
+        let mut journal =
+            crate::journal::UploadJournal::open(&temp.path().join("journal"), &account.id, 4096)?;
+        journal.enqueue(
+            engine.scope("fixture"),
+            cirrove_core::upload::UploadIntent::Create {
+                parent: "root".into(),
+                name: "report.txt".into(),
+            },
+            &b"edited"[..],
+        )?;
+        let row = journal.claim_next()?.expect("queued");
+        journal.stop_attempt(
+            row.id,
+            row.attempt.expect("attempt"),
+            crate::journal::UploadState::Failed,
+        )?;
+        let journal = Arc::new(std::sync::Mutex::new(journal));
+        let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+        let manager = Manager::with_test_mount(engine, Some(fs.write_control()?)).await;
+        let server = tokio::spawn(async move {
+            for (status, body) in [
+                (200, r#"{"id":"root","name":"Root","folder":{}}"#),
+                (
+                    200,
+                    r#"{"id":"root","name":"File","file":{},"size":1,"eTag":"old"}"#,
+                ),
+                (404, "{}"),
+                (403, "{}"),
+            ] {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut bytes = [0u8; 4096];
+                let n = client.read(&mut bytes).await.unwrap();
+                assert!(bytes[..n].starts_with(b"GET /v1.0/drives/fixture/items/root "));
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                client.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        for expected in [1, 0, 0, 0] {
+            let check = manager.check_keep_both(&account.label, None).await?;
+            assert_eq!(
+                (check.considered, check.passed, check.add_unknown),
+                (1, expected, 0)
+            );
+            journal.lock().unwrap().local_export_source(row.id)?;
+        }
+        server.await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pin_after_a_confirmed_move_fetches_the_current_remote_revision() {
         use cirrove_core::{
@@ -3007,34 +3143,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let account = Account {
-            id: "pin-fixture".into(),
-            label: "fixture".into(),
-            registration: cirrove_auth::AppRegistration::Microsoft {
-                client_id: uuid::Uuid::new_v4().to_string(),
-                authority: "common".into(),
-            },
-            identity: cirrove_auth::Identity {
-                tenant_id: String::new(),
-                subject: "synthetic".into(),
-                username: "test@example.invalid".into(),
-                graph_user_id: "synthetic".into(),
-                display_name: "Fixture".into(),
-            },
-            credential_id: uuid::Uuid::new_v4().to_string(),
-            access: cirrove_auth::AccessMode::ReadWrite,
-            drive: cirrove_core::CollectionInfo {
-                id: "fixture".into(),
-                name: "Fixture".into(),
-                drive_type: "business".into(),
-                web_url: "https://example.invalid".into(),
-            },
-            root_id: "root".into(),
-            mount_path: temp.path().join("mount"),
-            enabled: false,
-            poll_seconds: 3600,
-            cache_bytes: 64 * 1024 * 1024,
-        };
+        let account = test_account(temp.path().join("mount"));
         let current = Node {
             id: "same-item".into(),
             parent_id: Some("nested".into()),

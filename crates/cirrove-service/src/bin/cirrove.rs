@@ -2,6 +2,8 @@ use anyhow::{Context, Result, bail};
 
 #[path = "cirrove/open_in_browser.rs"]
 mod open_in_browser;
+#[path = "cirrove/plugin.rs"]
+mod plugin;
 #[path = "cirrove/share.rs"]
 mod share;
 #[path = "cirrove/update.rs"]
@@ -521,8 +523,52 @@ struct Args {
     #[command(subcommand)]
     command: Command,
 }
+// Keep argument builders separate to bound the stack used by Clap in debug builds.
+#[derive(clap::Args)]
+struct GoogleArgs {
+    #[arg(long)]
+    label: String,
+    /// Optional private (chmod 600) JSON for a different Desktop OAuth app.
+    #[arg(long)]
+    client_json: Option<PathBuf>,
+    #[arg(long)]
+    mount_path: PathBuf,
+    /// Select an offered Shared Drive by ID; defaults to My Drive.
+    #[arg(long)]
+    drive_id: Option<String>,
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Request full Drive consent and mount this connection read-write.
+    #[arg(long)]
+    write_access: bool,
+}
+
+#[derive(clap::Args)]
+struct DropboxArgs {
+    #[arg(long)]
+    label: String,
+    /// Use a different public Dropbox app key.
+    #[arg(long)]
+    app_key: Option<String>,
+    #[arg(long)]
+    mount_path: PathBuf,
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Choose a mounted shared folder by its Dropbox path or namespace ID.
+    #[arg(long, value_name = "PATH_OR_ID")]
+    shared_folder: Option<String>,
+    /// Request Dropbox write consent and mount this connection read-write.
+    #[arg(long)]
+    write_access: bool,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Manage external provider plugins.
+    #[command(subcommand)]
+    Plugin(plugin::Action),
+    /// Connect an installed external provider. The plugin receives this account's credentials.
+    ConnectPlugin(plugin::Connect),
     /// Check for a newer regular release and offer to install verified packages.
     Update {
         /// Install only this version if it is still the latest regular release.
@@ -847,41 +893,9 @@ enum Command {
         write_access: bool,
     },
     /// Connect Google My Drive or a Shared Drive with Cirrove's Desktop OAuth app.
-    ConnectGoogle {
-        #[arg(long)]
-        label: String,
-        /// Optional private (chmod 600) JSON for a different Desktop OAuth app.
-        #[arg(long)]
-        client_json: Option<PathBuf>,
-        #[arg(long)]
-        mount_path: PathBuf,
-        /// Select an offered Shared Drive by ID; defaults to My Drive.
-        #[arg(long)]
-        drive_id: Option<String>,
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Request full Drive consent and mount this connection read-write.
-        #[arg(long)]
-        write_access: bool,
-    },
-    /// Connect a Dropbox home or a read-only mounted share.
-    ConnectDropbox {
-        #[arg(long)]
-        label: String,
-        /// Use a different public Dropbox app key.
-        #[arg(long)]
-        app_key: Option<String>,
-        #[arg(long)]
-        mount_path: PathBuf,
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Choose a mounted shared folder by its Dropbox path or namespace ID.
-        #[arg(long, conflicts_with = "write_access", value_name = "PATH_OR_ID")]
-        shared_folder: Option<String>,
-        /// Request Dropbox write consent and mount this connection read-write.
-        #[arg(long)]
-        write_access: bool,
-    },
+    ConnectGoogle(GoogleArgs),
+    /// Connect a Dropbox home or a mounted shared folder.
+    ConnectDropbox(DropboxArgs),
     /// Connect a Nextcloud home through the server's browser login.
     ConnectNextcloud {
         #[arg(long)]
@@ -1373,7 +1387,7 @@ enum Command {
     /// that cannot be resolved stays in the journal. Queuing a copy does not
     /// confirm upload or grant write access to the folder.
     KeepBoth {
-        /// Check up to 1000 refused OneDrive work or school saves without queuing copies.
+        /// Check up to 1000 refused OneDrive saves without queuing copies.
         #[arg(long)]
         check: bool,
         #[arg(long, default_value = "")]
@@ -1572,6 +1586,8 @@ async fn main() -> Result<()> {
     let command = Args::parse().command;
     let validate_session = matches!(&command, Command::ValidateOnedriveReadSession { .. });
     match command {
+        Command::Plugin(action) => plugin::run(action).await?,
+        Command::ConnectPlugin(args) => plugin::connect(args).await?,
         Command::Update {
             tag,
             check_json,
@@ -1906,14 +1922,14 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Command::ConnectGoogle {
+        Command::ConnectGoogle(GoogleArgs {
             label,
             client_json,
             mount_path,
             drive_id,
             state_dir: state,
             write_access,
-        } => {
+        }) => {
             let state = state.map(Ok).unwrap_or_else(state_dir)?;
             let access = if write_access {
                 cirrove_auth::AccessMode::ReadWrite
@@ -1971,14 +1987,14 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        Command::ConnectDropbox {
+        Command::ConnectDropbox(DropboxArgs {
             label,
             app_key,
             mount_path,
             state_dir: state,
             shared_folder,
             write_access,
-        } => {
+        }) => {
             let state = match state {
                 Some(path) => path,
                 None => state_dir()?,
@@ -1986,8 +2002,12 @@ async fn main() -> Result<()> {
             let client_id =
                 app_key.unwrap_or_else(|| cirrove_auth::dropbox::default_client_id().into());
             let (pending, drive) = if let Some(selected) = shared_folder {
-                let pending = cirrove_service::accounts::begin_connect_dropbox_shared(
-                    state, label, client_id, mount_path,
+                let pending = cirrove_service::accounts::begin_connect_dropbox_shared_with_access(
+                    state,
+                    label,
+                    client_id,
+                    mount_path,
+                    connection_access(write_access),
                 )
                 .await?;
                 let drive = pending
@@ -4720,11 +4740,11 @@ mod icloud_access_tests {
             "/nonexistent/mount",
         ];
         let parsed = Args::try_parse_from(args).expect("CLI");
-        let Command::ConnectDropbox {
+        let Command::ConnectDropbox(DropboxArgs {
             app_key,
             write_access,
             ..
-        } = parsed.command
+        }) = parsed.command
         else {
             panic!("wrong command")
         };
@@ -4737,11 +4757,11 @@ mod icloud_access_tests {
             "fixture-public-key",
         ]))
         .expect("CLI");
-        let Command::ConnectDropbox {
+        let Command::ConnectDropbox(DropboxArgs {
             app_key,
             write_access,
             ..
-        } = parsed.command
+        }) = parsed.command
         else {
             panic!("wrong command")
         };
@@ -4750,7 +4770,7 @@ mod icloud_access_tests {
     }
 
     #[test]
-    fn dropbox_shared_folder_and_write_access_are_mutually_exclusive() {
+    fn dropbox_shared_folder_accepts_explicit_write_access() {
         let args = [
             "cirrove",
             "connect-dropbox",
@@ -4762,17 +4782,26 @@ mod icloud_access_tests {
             "/Shared documents",
         ];
         let parsed = Args::try_parse_from(args).expect("CLI");
-        let Command::ConnectDropbox {
+        let Command::ConnectDropbox(DropboxArgs {
             shared_folder,
             write_access,
             ..
-        } = parsed.command
+        }) = parsed.command
         else {
             panic!("wrong command")
         };
         assert_eq!(shared_folder.as_deref(), Some("/Shared documents"));
         assert!(!write_access);
-        assert!(Args::try_parse_from(args.into_iter().chain(["--write-access"])).is_err());
+        let parsed = Args::try_parse_from(args.into_iter().chain(["--write-access"]))
+            .expect("writable share");
+        assert!(matches!(
+            parsed.command,
+            Command::ConnectDropbox(DropboxArgs {
+                shared_folder: Some(_),
+                write_access: true,
+                ..
+            })
+        ));
     }
 
     #[test]

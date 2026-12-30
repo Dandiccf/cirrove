@@ -760,6 +760,9 @@ impl Overview {
                         cirrove_auth::AppRegistration::ICloud => "iCloud Drive".into(),
                         cirrove_auth::AppRegistration::Dropbox { .. } => "Dropbox".into(),
                         cirrove_auth::AppRegistration::Nextcloud { .. } => "Nextcloud".into(),
+                        cirrove_auth::AppRegistration::Plugin {
+                            ref display_name, ..
+                        } => display_name.clone(),
                     },
                     username: account.identity.username.clone(),
                     tenant: account.identity.tenant_id.clone(),
