@@ -38,7 +38,7 @@ Treat every response as untrusted. Require six independent controls.
    bubblewrap namespaces. Expose read-only runtime dependencies and private
    scratch space. Exclude the user's `$HOME`, D-Bus, desktop sockets, daemon
    state and cloud mounts. Fail closed if required isolation is unavailable.
-3. **Credentials.** The daemon brokers Secret Service, OAuth and checkpoint
+3. **Credentials.** The daemon brokers Secret Service and checkpoint
    storage. Deliver only the selected account's needed secrets in the binary
    payload of `Handshake` or `VerifyAccount`. Keep both frame sections and
    child diagnostics out of logs.
@@ -52,9 +52,43 @@ Treat every response as untrusted. Require six independent controls.
    precondition at commit. Independently validate scope, identity, destination,
    type, size and revision evidence against the journal before advancing a
    receipt. Reconcile a lost response before retry. Retain ambiguous edits.
-6. **Consent.** Before connection, show the external publisher, binary identity,
+6. **Consent (planned UI).** Before connection, show the external publisher, binary identity,
    origins, credential exposure and requested access in the UI. Require explicit
    trust and separate write consent. Revisit trust on changes.
+
+## Current integration and planned controls
+
+Installation and connection are **CLI-only** in 0.9.0 development builds.
+The GTK4 status window shows connected plugin accounts. Enrollment forms
+and interactive publisher trust dialogs are planned.
+
+Usable v1 plugins MUST declare `auth.kind = "fields"`. For synthetic or
+public fixtures with no credentials, use `{"kind":"fields","fields":[]}`.
+There is no `"none"` variant. `auth.kind = "oauth2_pkce"` is reserved in the
+v1 manifest and protocol. The service rejects it during verification and
+connection with `plugin OAuth sign-in is unavailable`.
+
+**Review third-party code and check that `/usr/bin/bwrap` is installed
+and working before verification.** The CLI verifier, connection flow and
+daemon startup use `AutoPreferBubblewrap`. If the Bubblewrap namespace
+probe fails, `EnvironmentOnly` uses `env_clear()` and a private `TMPDIR`
+without filesystem namespace isolation. The plugin then has your filesystem
+access. Both modes allow network traffic. Verification runs the executable
+before reporting the isolation mode.
+
+| Action | CLI syntax |
+| --- | --- |
+| List and recheck pins | `cirrove plugin list [--state-dir <DIR>] [--json]` |
+| Trust a user bundle | `cirrove plugin install <DIR> [--state-dir <DIR>]` |
+| Run read-only checks | `cirrove plugin verify <DIR> [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]` |
+| Forget a user bundle | `cirrove plugin remove <PROVIDER_ID> [--state-dir <DIR>]` |
+| Connect an account | `cirrove connect-plugin <PROVIDER_ID> --label <NAME> --mount-path <DIR> [--state-dir <DIR>] [--collection <ID>] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]` |
+
+For the [guide's synthetic bundle](../plugin-authoring.md#verify-install-and-connect),
+use `cirrove plugin verify ./ext.acme.archive --secret-stdin token`.
+Installation records the directory in place and pins the executable digest. Pass
+`--secret-stdin token` again when connecting and specify `--collection`
+if the plugin returns multiple collections. Keep write consent separate.
 
 ## Consequences
 

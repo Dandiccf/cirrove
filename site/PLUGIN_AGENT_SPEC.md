@@ -24,11 +24,11 @@ as the target host. If they differ, report the mismatch before claiming compatib
   test snapshots and reports. Use fixed safe messages and secret wrappers.
   Never dump an envelope or serialize credentials into a header. Use stdout
   exclusively for framed responses.
-- You MUST assume `env_clear()` and a bubblewrap (`bwrap`) sandbox. Use only
+- You MUST support `env_clear()` and a Bubblewrap (`bwrap`) sandbox. Use only
   private `TMPDIR` for scratch and verified HTTPS for provider traffic.
   Never write to `$HOME` or depend on home files, desktop mounts, X11,
   Wayland, D-Bus or keyring environment variables. The daemon brokers Secret
-  Service and OAuth. Keep persistent secrets out of the plugin filesystem.
+  Service access. Keep persistent secrets out of the plugin filesystem.
 - You MUST set `unsafe_code = "forbid"` for Rust. Bound frame lengths,
   decoded HTTP response reads (including errors), deadlines, pagination,
   concurrency and retries. Enforce TLS certificate verification. Parse and
@@ -53,6 +53,14 @@ as the target host. If they differ, report the mismatch before claiming compatib
 - You MUST keep network waits outside SQLite transactions and shared filesystem
   locks. Return a complete feed cursor only when its whole round succeeded.
   Preserve the last visible metadata and completed cursor together.
+
+**Review third-party code and check that `/usr/bin/bwrap` is installed
+and working before verification.** The CLI verifier, connection flow and
+daemon startup use `AutoPreferBubblewrap`. If the Bubblewrap namespace
+probe fails, `EnvironmentOnly` uses `env_clear()` and a private `TMPDIR`
+without filesystem namespace isolation. The plugin then has your filesystem
+access. Both modes allow network traffic. Verification runs the executable
+before reporting the isolation mode.
 
 ## 2. Authoritative v1 manifest and wire specification
 
@@ -106,8 +114,8 @@ the version number of the protocol), `capabilities` and `auth`. Use
 `ext.<vendor>.<name>`, two segments of 1–32 ASCII lowercase letters, digits
 or hyphens, with alphanumeric first and last characters. Never shadow
 `onedrive`, `googledrive`, `dropbox`, `nextcloud` or `icloud`. Use a single
-executable basename matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$` with no
-line breaks or arguments. `homepage_url` is optional HTTPS text or null.
+executable basename matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` with no
+`..`, line breaks or arguments. `homepage_url` is optional HTTPS text or null.
 
 `allowed_url_origins` defaults to an empty string array. List exact
 `https://host[:port]` origins without paths, wildcards, credentials, query
@@ -115,18 +123,31 @@ or fragment. `allow_configured_https_origin` defaults to false. Only enable
 it for an explicitly reviewed user-configured HTTPS origin. Apply the same
 validation to web, sharing and dynamic endpoint results.
 
-`PluginAuthSpec` requires one `kind`. Choose exactly one of these forms.
+At runtime enforce unique field IDs across the entire field array, including
+the reserved form's `extra_fields`. Each `id` matches `^[a-z][a-z0-9_]{0,31}$`.
+Each `label`, `vendor`, `plugin_version`, `display_name` and OAuth scope
+must contain a non-whitespace character. Limit HTTPS URLs to 2,048 bytes.
+Parse URLs at runtime even after schema validation. Require a canonical
+lowercase HTTPS authority for origins and OAuth endpoints, without userinfo,
+port 0, explicit port 443, ports above 65535 or fragments. Endpoints may
+include a path and query. Compare each origin to its canonical serialization.
+
+Usable v1 plugins MUST declare `auth.kind = "fields"`. For synthetic or
+public fixtures with no credentials, use `{"kind":"fields","fields":[]}`.
+There is no `"none"` variant. `auth.kind = "oauth2_pkce"` is reserved in the
+v1 manifest and protocol. The service rejects it during verification and
+connection with `plugin OAuth sign-in is unavailable`.
+
+`PluginAuthSpec` requires one `kind`.
 
 - `fields` requires `fields`, an array of `PluginAuthField` objects. Require
   unique string `id` and visible string `label`. Booleans `secret` and
   `required` default to false. Optional strings `placeholder` and
   `default_value` may be null. Mark credentials secret. Never embed real
   secrets or secret defaults.
-- `oauth2_pkce` requires HTTPS strings `authorization_endpoint` and
+- The reserved `oauth2_pkce` variant requires HTTPS strings `authorization_endpoint` and
   `token_endpoint` and a string array `read_scopes`. The string array
   `write_scopes` and `PluginAuthField` array `extra_fields` default to empty.
-  Use daemon-brokered OAuth 2.0 Authorization Code with PKCE S256.
-  Keep read-only scopes minimal.
 
 Reject unknown members in all manifest objects. Check the
 [Draft 2020-12 schema](https://github.com/Dandiccf/cirrove/blob/main/docs/schemas/plugin-manifest-v1.schema.json).
@@ -150,6 +171,50 @@ In `PluginCapabilities` all booleans default to false.
 | `browser_url` | Return a verified HTTPS item page without changing access. |
 | `native_sharing` | Offer and dispatch explicitly confirmed, scope-bound sharing choices. |
 
+### Host and verifier acceptance rules
+
+- `AppRegistration::Plugin` accepts a nonblank `display_name` of up to 256
+  UTF-8 bytes and at most 64 public configuration pairs. Keys must be nonblank
+  and at most 32 bytes. Values may be up to 4,096 bytes. Reject control
+  characters in all three. Return at least one collection. IDs must
+  be unique across all returned collections.
+  The account subject, display account, nonempty tenant ID, collection ID,
+  name, drive type and root ID must be nonblank, control-free and at most
+  4,096 bytes each. The selected root must be an ordinary folder.
+- `valid_node` applies the same 4,096-byte, nonblank, control-free rule to
+  item IDs and any parent ID. Never parent an item to itself. For nodes with
+  a parent, apply the rule to names too and reject `/` anywhere and the names
+  `.` and `..`. Only a shortcut may have a target, with a valid item ID in the
+  same collection. Return the requested ID on lookup and unique children of
+  the requested parent across listing pages. Validate deletion IDs too.
+- For collection, browser and sharing links, check the exact HTTPS origin
+  against `allowed_url_origins`. `allow_configured_https_origin: true` adds
+  only the HTTPS origin parsed from `config["endpoint"]`. Reject URLs over
+  2,048 bytes or containing whitespace, controls, backslashes or userinfo.
+- `verify_plugin` first sends a pre-handshake node lookup and a wrong-version
+  handshake. Return an error for each, then accept the valid v1 handshake
+  **in the same process**. Reject `[]` as a credential map without losing
+  the session. The verifier injects the reserved secret key `cirrove_canary`.
+  Even strict parsers MUST discard it before field validation. Never forward,
+  store, echo or log it, including in rotated credentials and diagnostics.
+- Every `changes` cursor must be a nonempty string, including the terminal
+  `complete: true` cursor. For `children` return nonempty continuations
+  and omit the final `next_cursor`.
+  The verifier allows up to 128 distinct change cursors and 128 distinct
+  directory continuations. Never repeat a cursor within a traversal.
+- `ReadRangeOk` must carry exactly `min(length, size.saturating_sub(offset))`
+  bytes for the requested revision. Fail on a short provider read. During
+  `reconcile_upload` verify the exact target and the full SHA-256 of its
+  contents against the sealed upload before returning `Committed`. A create
+  lookup returning 404 after dispatch requires an `Uncertain` error. It
+  cannot establish `Uncommitted`.
+- Keep the frame reader available for `Cancel` independently of queued or
+  active ordinary requests, even at capacity. Acknowledge the cancel ID
+  and send one terminal reply for the target ID. The verifier allows two
+  seconds for both replies to a poll and its cancellation. On `Shutdown`
+  stop admission, cancel outstanding work and drain every in-flight request
+  to a terminal reply before writing the `Shutdown` `Ack` and exiting.
+
 ### Frames and envelopes
 
 `PROTOCOL_VERSION = 1`. Read stdin and write stdout as binary streams.
@@ -166,9 +231,10 @@ byte position    0          4                 4+H       8+H           8+H+P
 
 Count bytes, including UTF-8 multibyte sequences. Both lengths are unsigned,
 big-endian. Always send the second length, even for zero bytes. Read exactly,
-check limits before allocating, reject malformed or truncated frames and close
-a desynchronized stream. Flush each complete frame. No line delimiters, Base64,
-banners or diagnostic output on stdout.
+checking limits before allocating. On malformed, oversized or truncated
+input, close the stream without writing an RPC frame and exit with status 0.
+Flush each complete valid frame. Keep line delimiters, Base64, banners
+and diagnostic output off stdout.
 
 `RequestEnvelope` contains `id: u64` and `request: RpcRequest`.
 `ResponseEnvelope` echoes that `id` with `response: RpcResponse`.
@@ -318,6 +384,20 @@ post-dispatch result takes precedence over a transport classification.
 
 ### Objects used inside the envelopes
 
+**Serde JSON conventions**
+
+- `Node` fields `parent_id`, `etag`, `content_version` and `target` serialize
+  as `null` for `None` and accept missing or `null` values. Omit `package`
+  when false and `UploadRequest.representation` for the default `file_bytes`.
+- RPC and sharing `Option` fields marked `skip_serializing_if` (shown with
+  `?`) are omitted when absent. An empty secret map is the two UTF-8 bytes
+  `{}` in the payload. Reject duplicate keys.
+- `deny_unknown_fields` rejects extra members in manifest objects, both
+  envelopes, `VerifiedPluginAccount`, `PluginCollectionChoice`, `WireError`,
+  `WireShareInquiry`, `WireShareCreateRequest`, `ShareConfirmation` and
+  `NativeSharingOptions`. Do not assume this applies to every nested core
+  type or RPC variant.
+
 In this notation `str|null` accepts a string or JSON null. Defaults are shown
 after `=`. Preserve spelling and case even for objects from core.
 
@@ -358,8 +438,7 @@ ShareAudience = "organization" | "anyone"
 ShareAccess = "view" | "edit"
 ```
 
-`DeletionSupport.permanent` corresponds to `permanent_delete`. Core omits
-`package` when false and the default `file_bytes` representation. Use 64
+`DeletionSupport.permanent` corresponds to `permanent_delete`. Use 64
 lowercase hex digits for `sha256`. Ordinary adapters must reject
 `trash_native_document` and all non-file representations. Core also defines
 `package_archive`, `flat_numbers_archive` and `flat_pages_archive` under
@@ -394,7 +473,6 @@ edition = "2024"
 
 [dependencies]
 cirrove-plugin-sdk = { path = "../cirrove/crates/cirrove-plugin-sdk" }
-serde_json = "1"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -409,34 +487,10 @@ ship the probe or treat a successful handshake as certification.
 
 ```rust
 use cirrove_plugin_sdk::protocol::*;
-use std::io::{self, Read, Write};
+use std::io;
 use std::process::ExitCode;
 
 const PROVIDER: &str = "ext.acme.archive";
-
-fn part(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
-    let mut prefix = [0; 4];
-    input.read_exact(&mut prefix)?;
-    let len = u32::from_be_bytes(prefix) as usize;
-    if len > max {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0; len];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn send(out: &mut impl Write, reply: ResponseEnvelope, body: &[u8]) -> io::Result<()> {
-    let header = serde_json::to_vec(&reply).map_err(|_| io::ErrorKind::InvalidData)?;
-    if header.len() > MAX_HEADER_BYTES || body.len() > MAX_PAYLOAD_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    for bytes in [header.as_slice(), body] {
-        out.write_all(&(bytes.len() as u32).to_be_bytes())?;
-        out.write_all(bytes)?;
-    }
-    out.flush()
-}
 
 fn error(code: WireErrorCode) -> RpcResponse {
     RpcResponse::Error {
@@ -470,12 +524,12 @@ impl Adapter {
                 }
             }
             Handshake { .. } => error(Invalid),
+            _ if self.account.is_none() => error(Invalid),
             VerifyAccount { config: _, write_enabled: false } => {
                 // Authenticate with body, verify subject and list roots without writes.
                 error(Unsupported)
             }
             Cancel { target_request_id: _ } | Shutdown => RpcResponse::Ack,
-            _ if self.account.is_none() => error(Invalid),
             Changes { .. } => error(Unsupported),   // bounded page and cursor
             Node { .. } => error(Unsupported),      // bind scope and ID
             Children { .. } => error(Unsupported),  // validate parent on every page
@@ -494,26 +548,27 @@ impl Adapter {
     }
 }
 
-fn run() -> io::Result<()> {
+fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {}));
     let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
     let mut adapter = Adapter::default();
     loop {
-        let header = part(&mut input, MAX_HEADER_BYTES)?;
-        let RequestEnvelope { id, request } =
-            serde_json::from_slice(&header).map_err(|_| io::ErrorKind::InvalidData)?;
-        let body = part(&mut input, MAX_PAYLOAD_BYTES)?;
+        let (RequestEnvelope { id, request }, body) = match read_frame_sync::<RequestEnvelope>(&mut input) {
+            Ok(frame) => frame,
+            Err(e) if matches!(e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) => return ExitCode::SUCCESS,
+            Err(_) => return ExitCode::FAILURE,
+        };
         let stop = matches!(&request, RpcRequest::Shutdown);
         let (response, payload) = adapter.dispatch(request, &body);
-        send(&mut output, ResponseEnvelope { id, response }, &payload)?;
+        if write_frame_sync(&mut output, &ResponseEnvelope { id, response }, &payload).is_err() {
+            return ExitCode::FAILURE;
+        }
         if stop {
-            return Ok(());
+            return ExitCode::SUCCESS;
         }
     }
-}
-
-fn main() -> ExitCode {
-    std::panic::set_hook(Box::new(|_| {}));
-    if run().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 ```
 
@@ -521,11 +576,11 @@ fn main() -> ExitCode {
 
 Before adding network I/O, separate the frame reader from bounded workers and
 one serialized writer. Keep an in-flight cancellation handle per request ID.
-Reject duplicate active IDs. Route `cancel` immediately to its target, release
-resources, acknowledge the cancel ID and settle the original ID once. On
-`shutdown` stop admission, cancel and drain, acknowledge and exit. On broken
-pipes stop all work. Bound items and strings before serialization. Minimize
-secret lifetimes and clear sensitive buffers using safe secret containers.
+Reject duplicate active IDs. Process `cancel` even with a full queue. On
+`shutdown` stop admission and cancel outstanding work. Flush all terminal
+replies before the shutdown acknowledgment. On broken pipes stop all work.
+Bound items and strings before serialization. Minimize secret lifetimes
+and clear sensitive buffers using safe secret containers.
 
 1. Bind `handshake` to the expected protocol, provider, account and public
    configuration. Reject scope changes and unverified collections. During
@@ -581,7 +636,8 @@ mutating dispatches. Exercise the positive fault path before enabling any flag.
 
 1. **Framing.** Split both lengths across reads, coalesce two frames, then
    inject a length one over each cap, invalid UTF-8/JSON and truncated data.
-   Valid frames correlate exactly. Bad input closes without large allocation.
+   Valid frames correlate exactly. For each bad frame, require EOF without
+   an RPC reply, no oversized allocation and clean exit status 0.
 2. **Binding.** Send a wrong protocol, a built-in ID, a foreign collection
    and a changed login subject. Each fails before any cross-account access.
 3. **Origin confinement.** Supply an off-origin redirect, cursor, checkpoint
@@ -614,16 +670,53 @@ mutating dispatches. Exercise the positive fault path before enabling any flag.
     Assert no marker outside its intended protocol field or payload. Keep
     markers and raw captures out of failure messages.
 
-Run `cirrove plugin verify <dir>` against the final bundle in an isolated
-plugin-enabled environment after reviewing the executable and sandbox.
-Record the exit status, host revision, manifest version, binary SHA-256,
-test names, actual counts, RED and GREEN results and unresolved limits.
-A missing verifier is a blocked gate. Report it honestly. Synthetic
-conformance does not certify real-provider reliability.
+### CLI verification and deployment
 
-For an explicitly authorized test deployment only, use
-`cirrove plugin install <dir>`, `cirrove plugin list` and
-`cirrove connect-plugin <provider_id> --label <name> --mount-path <dir>`.
-Keep the mount directory empty and separate. Disconnect safely and preserve
-local recovery data before `cirrove plugin remove <provider_id>`. Do not
-install, connect, restart services or publish as a side effect of coding.
+Installation and connection are **CLI-only** in 0.9.0 development builds.
+The GTK4 status window shows connected plugin accounts. Enrollment forms
+and interactive publisher trust dialogs are planned.
+
+| Action | CLI syntax |
+| --- | --- |
+| List and recheck pins | `cirrove plugin list [--state-dir <DIR>] [--json]` |
+| Trust a user bundle | `cirrove plugin install <DIR> [--state-dir <DIR>]` |
+| Run read-only checks | `cirrove plugin verify <DIR> [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]` |
+| Forget a user bundle | `cirrove plugin remove <PROVIDER_ID> [--state-dir <DIR>]` |
+| Connect an account | `cirrove connect-plugin <PROVIDER_ID> --label <NAME> --mount-path <DIR> [--state-dir <DIR>] [--collection <ID>] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]` |
+
+Use `--field` for public settings. Prefer `--secret-stdin` for credentials
+(one line per key in flag order, hidden prompts on a terminal). `--secret-env`
+names an environment variable. `--secret` exposes values in process arguments
+and potentially shell history. Supply each key once. If `VerifyAccount` returns
+multiple collections, `connect-plugin` requires `--collection` with the
+selected collection ID. Access defaults to read-only. `--write-access`
+requires separate consent and provider support.
+
+After implementing the example, use a synthetic account with one collection.
+Run verification first and enter the fixture token when prompted.
+
+```sh
+cirrove plugin verify ./ext.acme.archive --secret-stdin token
+```
+
+Run the next steps only for an authorized test deployment. `install` pins
+the reviewed directory in place by recording its paths and the executable
+SHA-256. It does not copy the bundle. Choose an absolute path for an empty
+mount directory outside other mounts and the state directory.
+Enter the fixture token again when connecting.
+
+```sh
+cirrove plugin install ./ext.acme.archive
+cirrove plugin list
+cirrove connect-plugin ext.acme.archive --label archive --mount-path "$HOME/Cloud/Archive" --secret-stdin token
+```
+
+Preserve recovery data and remove dependent accounts before using
+`cirrove plugin remove ext.acme.archive`. The command leaves the directory
+intact. System bundles are discovered separately and need no user install.
+
+Record the exit status, isolation mode, host revision, manifest version,
+binary SHA-256, test names, actual counts, RED and GREEN results and unresolved
+limits. A missing verifier is a blocked gate. Synthetic conformance does not
+certify real-provider reliability. Do not install, connect, restart services
+or publish as a side effect of coding.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check v1 documentation against the Rust contract, offline and without Cargo."""
 
+from html import unescape
 from html.parser import HTMLParser
 import json
 from math import prod
@@ -13,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 SITE = ROOT / "site"
 GUIDES = [DOCS / "plugin-authoring.md", DOCS / "PLUGIN_AGENT_SPEC.md"]
+CLI_DOCS = [*GUIDES, DOCS / "adr/0017-external-provider-plugins.md",
+            SITE / "plugins.html", SITE / "index.html"]
 RUST = (ROOT / "crates/cirrove-plugin-protocol/src/lib.rs").read_text()
+CLI = (ROOT / "crates/cirrove-service/src/bin/cirrove/plugin.rs").read_text()
 SCHEMA = json.loads((DOCS / "schemas/plugin-manifest-v1.schema.json").read_text())
 VERSION = int(re.search(r"pub const PROTOCOL_VERSION: u32 = (\d+);", RUST)[1])
 
@@ -53,10 +57,12 @@ def conforms(value, rule):
     unknown = rule.keys() - {
         "$schema", "$defs", "title", "description", "default", "$ref", "oneOf",
         "type", "const", "enum", "minLength", "pattern", "items", "properties",
-        "required", "additionalProperties",
+        "required", "additionalProperties", "maxLength", "not",
     }
     if unknown:
         raise AssertionError(f"Unsupported schema keywords: {unknown}")
+    if "not" in rule and conforms(value, rule["not"]):
+        return False
     if "$ref" in rule:
         ref = rule["$ref"]
         if not ref.startswith("#/$defs/"):
@@ -79,7 +85,13 @@ def conforms(value, rule):
     if isinstance(value, str):
         if len(value) < rule.get("minLength", 0):
             return False
-        if "pattern" in rule and not re.search(rule["pattern"], value):
+        if "maxLength" in rule and len(value) > rule["maxLength"]:
+            return False
+        # ECMAScript $ requires the true end, even after a final newline.
+        pattern = rule.get("pattern", "")
+        if pattern.endswith("$"):
+            pattern = pattern[:-1] + r"\Z"
+        if not re.search(pattern, value):
             return False
     if isinstance(value, list) and "items" in rule:
         return all(conforms(item, rule["items"]) for item in value)
@@ -91,6 +103,43 @@ def conforms(value, rule):
             return False
         return all(conforms(value[k], props[k]) for k in value.keys() & props.keys())
     return True
+
+
+def cli_usage():
+    """Derive the synopsis from Clap's Action variants and flattened Input."""
+    def body(name):
+        return re.search(rf"(?:enum|struct) {name} \{{(.*?)\n\}}", CLI, re.S)[1]
+
+    def arguments(block):
+        names = {"dir": "DIR", "state_dir": "DIR", "mount_path": "DIR",
+                 "provider_id": "PROVIDER_ID", "label": "NAME", "collection": "ID"}
+        block = re.sub(r"///[^\n]*", "", block)
+        while block.strip():
+            field = re.match(r'\s*(?:#\[(.*?)\]\s*)?(\w+): ([\w<>]+),', block)
+            if not field:
+                raise AssertionError(f"Unparsed CLI field: {block[:80]}")
+            attr, name, typ = field.groups()
+            block = block[field.end():]
+            if attr == "command(flatten)" and typ == "Input":
+                yield from arguments(body("Input"))
+            elif not attr:
+                yield f"<{names[name]}>"
+            else:
+                option = re.fullmatch(r'arg\(long(?:, value_name = "([^"]+)")?\)', attr)
+                if not option:
+                    raise AssertionError(attr)
+                flag = "--" + name.replace("_", "-")
+                if typ == "Vec<String>":
+                    yield f"[{flag} {option[1]} ...]"
+                elif typ == "bool":
+                    yield f"[{flag}]"
+                else:
+                    flag += f" <{names[name]}>"
+                    yield f"[{flag}]" if typ.startswith("Option<") else flag
+
+    for action, block in re.findall(r"(\w+) \{([^{}]*)\},", body("Action")):
+        yield " ".join(["cirrove plugin", action.lower(), *arguments(block)])
+    yield " ".join(["cirrove connect-plugin", *arguments(body("Connect"))])
 
 
 def json_examples(path):
@@ -212,6 +261,11 @@ class PluginDocs(unittest.TestCase):
                         self.assertTrue(conforms(value, SCHEMA), "Invalid manifest")
             self.assertGreater(manifests, 0, path.name)
 
+    def test_packaged_manifest(self):
+        manifest = json.loads((ROOT / "crates/cirrove-s3/manifest.json").read_text())
+        self.assertTrue(conforms(manifest, SCHEMA))
+        self.assertIsInstance(manifest["capabilities"]["file_relocate"], bool)
+
     def test_schema_boundaries(self):
         base = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)
         for key in SCHEMA["required"]:
@@ -220,8 +274,13 @@ class PluginDocs(unittest.TestCase):
             "protocol_version": [True, "1", 2],
             "provider_id": ["onedrive", "ext.a", "ext.-a.b", "ext.a.b-", "ext.a.B",
                             "ext.a.b.c", "ext.a.b\n", "ext.a." + "a" * 33],
-            "executable": ["/bin/sh", ".", "..", "../a", "a\\b", "a\n", "a b"],
+            "executable": ["/bin/sh", ".", "..", "../a", "a\\b", "a\n", "a b",
+                           "a..b", "_x", "-x", ".x", "x" * 129],
+            "homepage_url": ["http://a.test", "https://" + "a" * 2041],
+            "display_name": ["  "], "vendor": ["\t"], "plugin_version": ["\n"],
             "allowed_url_origins": [["http://a"], ["https://a/"], ["https://x@y"],
+                                    ["https://A.test"], ["https://a:443"], ["https://a:0"],
+                                    ["https://a:99999"], ["https://a#x"],
                                     ["https://a:65536"], ["https://a?q"], ["https://*.a"]],
             "auth": [{"kind": "fields"}, {"kind": "oauth2_pkce", "fields": []},
                      {"kind": "fields", "fields": [{"id": "a", "label": "A", "other": 1}]},
@@ -233,13 +292,58 @@ class PluginDocs(unittest.TestCase):
             for value in invalid:
                 with self.subTest(key=key, value=value):
                     self.assertFalse(conforms({**base, key: value}, SCHEMA))
-        self.assertTrue(conforms(dict(base, provider_id="ext.0." + "a" * 32,
+        invalid_ids = ("Token", "0a", "_x", "a-b", "a\n", "x" * 33)
+        fields = [{"id": name, "label": "Key"} for name in invalid_ids]
+        fields.append({"id": "a", "label": " "})
+        for field in fields:
+            with self.subTest(field=field):
+                auth = {"kind": "fields", "fields": [field]}
+                self.assertFalse(conforms(dict(base, auth=auth), SCHEMA))
+        self.assertTrue(conforms(dict(base, provider_id="ext.0." + "a" * 32, executable="x" * 128,
                                       allowed_url_origins=["https://a-b.test:65535"]), SCHEMA))
         oauth = {"kind": "oauth2_pkce", "authorization_endpoint": "https://a.test/auth",
                  "token_endpoint": "https://a.test/token", "read_scopes": ["read"]}
         self.assertTrue(conforms(dict(base, auth=oauth), SCHEMA))
-        oauth["token_endpoint"] = "http://a.test/token"
-        self.assertFalse(conforms(dict(base, auth=oauth), SCHEMA))
+        for key in ("authorization_endpoint", "token_endpoint"):
+            for url in ("http://a.test/token", "https://User@a.test", "https://A.test/path",
+                        "https://a:443/path", "https://a:0", "https://a:99999",
+                        "https://a#part", "https://a/" + "x" * 2039):
+                with self.subTest(key=key, url=url[:32]):
+                    self.assertFalse(conforms(dict(base, auth={**oauth, key: url}), SCHEMA))
+        for key in ("read_scopes", "write_scopes"):
+            with self.subTest(key=key):
+                self.assertFalse(conforms(dict(base, auth={**oauth, key: [" "]}), SCHEMA))
+
+    def test_cli_options(self):
+        expected = list(cli_usage())
+        self.assertEqual(len(expected), 5)
+        for path in CLI_DOCS:
+            with self.subTest(path=path.name):
+                doc = unescape(path.read_text())
+                for command in expected:
+                    self.assertTrue(f"`{command}`" in doc or f"<code>{command}</code>" in doc,
+                                    f"Missing or outdated usage: {command}")
+
+    def test_example_credentials(self):
+        manifest = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)
+        provider = manifest["provider_id"]
+        keys = [field["id"] for field in manifest["auth"]["fields"]
+                if field.get("secret") and field.get("required")]
+        self.assertTrue(keys)
+        command = rf"cirrove (?:plugin verify \./|connect-plugin ){re.escape(provider)}[^`<\n]*"
+        for path in [*CLI_DOCS, ROOT / "README.md"]:
+            with self.subTest(path=path.name):
+                doc = path.read_text()
+                verify = f"cirrove plugin verify ./{provider}"
+                self.assertTrue(verify in doc, f"Missing verification example in {path.name}")
+                for example in re.findall(command, doc):
+                    for key in keys:
+                        self.assertIn(f"--secret-stdin {key}", example)
+
+    def test_framing_exit(self):
+        probe = re.search(r"```rust\n(.*?)\n```", GUIDES[1].read_text(), re.S)[1]
+        self.assertRegex(probe, r"io::ErrorKind::InvalidData\s*\|\s*io::ErrorKind::UnexpectedEof"
+                                r"\s*\)\s*=>\s*return ExitCode::SUCCESS")
 
     def test_spec_mirror(self):
         self.assertEqual(GUIDES[1].read_bytes(), (SITE / GUIDES[1].name).read_bytes())

@@ -15,12 +15,13 @@ you want to create and edit files. An existing read-only connection can use
 
 To connect a shared folder already mounted in your Dropbox, enable **Connect a
 Dropbox shared folder** before signing in. Select the folder after sign-in.
-Cirrove creates a separate read-only connection to the selected namespace
-using the same Dropbox app and preserves the user's existing home connection.
-Shares you have yet to add to your Dropbox and team spaces are outside this
-setup.
-Separate share enrollment and content access are covered by HTTP fixtures. The
-live Dropbox test account had no eligible mounted shares.
+Cirrove creates a separate connection to the selected namespace and preserves
+the existing home connection. **In 0.8.0, shared-folder mounts are read-only.**
+Development builds targeting **0.9.0** also let you select **Allow changes**
+in GTK4 for an eligible mounted share. Dropbox still enforces the member's
+rights. Shares you have yet to add to Dropbox and team spaces are outside this
+setup. Only synthetic tests cover mounted shares. The live test account had
+no eligible mounted shares.
 
 The CLI starts with read-only access. Use an empty directory for the mount.
 
@@ -31,9 +32,17 @@ cirrove connect-dropbox --label Dropbox \
 
 For an already mounted shared folder, pass its Dropbox path to
 `--shared-folder`, for example `--shared-folder '/Shared projects'`.
+In **0.9.0 development builds**, opt in to changes on that connection
+by combining `--shared-folder` and `--write-access`.
 
-You can add `--write-access` when you connect. To upgrade an existing
-connection, run `cirrove reauth Dropbox --write-access`. Use
+```bash
+cirrove connect-dropbox --label Projects \
+  --mount-path "$HOME/Cloud/Cirrove-Projects" \
+  --shared-folder '/Shared projects' --write-access
+```
+
+For a home drive, add `--write-access` when connecting. To upgrade an existing
+home connection, run `cirrove reauth Dropbox --write-access`. Use
 `cirrove reauth Dropbox --read-only` to return to read-only access, or
 `cirrove reauth Dropbox` to renew the current access mode. Cirrove checks the
 same account and home namespace before it replaces the saved grant.
@@ -48,17 +57,18 @@ recovered from Dropbox Deleted Files under the account's retention policy.
 
 With **Allow changes** on a home drive, you can create nested folders, rename
 files and folders (including changes in capitalization), and move them between
-folders in the same home. Separately connected shared folders stay read-only.
+folders in the same home. Development builds support these operations within
+one separately connected writable share as well.
 The mount still refuses folder removal because Dropbox deletes folders
 recursively. Use Dropbox directly to delete a folder.
 
 For a nested creation, Cirrove checks the parent ID and destination, creates
-an empty `.cirrove-mkdir-…` folder at the home root, then moves it using the IDs
-of both the new folder and its destination parent. This prevents creation
-under a different folder that took over the parent's old path. A case-only
-rename such as `report.txt` to `Report.txt` uses a temporary `.cirrove-case-…`
-name in the same folder. Both moves target the same item ID and refuse name
-collisions.
+an empty `.cirrove-mkdir-…` folder at the selected namespace root, then
+moves it using the IDs of both the new folder and its destination parent.
+This prevents creation under a different folder that took over the parent's
+old path. A case-only rename such as `report.txt` to `Report.txt` uses a
+temporary `.cirrove-case-…` name in the same folder. Both moves target the
+same item ID and refuse name collisions.
 
 Other clients can see these temporary names. If Dropbox rejects the second
 step of a capitalization rename, Cirrove tries to restore the original
@@ -106,37 +116,28 @@ the other version byte-for-byte in the conflict journal.
 
 ## Browser and sharing actions
 
-**Open in Browser**, **Manage Sharing…** (in Files, Dolphin, Folio and Strata,
-or `cirrove-desktop --share`) and `cirrove share` resolve the verified Dropbox
-page for a file or folder that has already reached Dropbox. The current sign-in
-flow requests neither `sharing.read` nor `sharing.write`. For these grants,
-**Manage Sharing…** and `cirrove share --status` offer the browser page and
-explain the scope restriction. Enabling file changes alone does not grant
-permission to create links.
+**Open in Browser** resolves the verified Dropbox page for an uploaded file
+or folder. In **0.8.0**, **Manage Sharing…** in Files, Dolphin, Folio and
+Strata, `cirrove-desktop --share` and `cirrove share` hand off to Dropbox
+in the browser. The four-scope writable grant covers file changes only.
 
-### Adapter preview for developers
+### OAuth grants and sharing in 0.9.0 development builds
 
-The following opt-ins have synthetic coverage. Wave 2 still needs to wire the
-CLI, grant verification, account settings and service construction before
-users can select these capabilities. Existing connections keep their current
-permissions. Neither capability has been validated against a live shared
-folder or a live Dropbox link.
+Read-only sign-in still requests `account_info.read`, `files.metadata.read`
+and `files.content.read`. New writable sign-ins request six scopes, adding
+`files.content.write`, `sharing.read` and `sharing.write`. Existing four-scope
+write tokens can refresh and continue file operations without requesting
+additional consent. Refresh does not add sharing rights. Sign in again with
+write access to request the expanded grant.
 
-- For a verified file-write grant, call `with_write_access(true)` on the
-  provider returned by `DropboxProvider::new_mounted_share`. It defaults to
-  read-only. Cirrove checks the original mount ID in the home namespace and
-  uses the selected namespace for file and folder requests, including upload
-  sessions and temporary folders. It supports the same ordinary operations as
-  the home adapter, including ID-bound staging, conditional file replacement,
-  file deletion and folder moves within that share. Folder removal stays
-  disabled. Dropbox can still deny changes to a viewer. The journal retains
-  sealed edits after conflicts or permission failures.
-- With both sharing scopes and a writable connection, the provider can opt in
-  with `with_native_sharing(true)`. The adapter offers **View** for **Anyone**
-  and, for verified team accounts, **Organization**. The mount root remains
-  browser-only. Missing sharing scopes leave the verified browser page
-  available. A missing write scope discovered during creation disables native
-  sharing on that provider until it is rebuilt.
+A writable connection with both sharing scopes can create a **view-only**
+link after confirmation. If either scope is missing, **Manage Sharing…**
+and `cirrove share --status` offer the verified browser page. The mount root
+also remains browser-only. If Dropbox reports a missing scope at creation,
+native sharing is disabled on that provider instance.
+
+- Choose **Anyone** or, for verified team accounts, **Organization**.
+  Native edit links are unavailable.
 - Confirmation binds the collection, item ID, kind and file revision or folder
   location. A folder location tag cannot detect changes to descendants. An
   optional future date ends at 23:59:59 UTC. The adapter checks the item
@@ -150,8 +151,12 @@ The [Dropbox sharing API specification](https://github.com/dropbox/dropbox-api-s
 marks the requested visibility field (`requested_visibility`) as deprecated
 and allows some responses to omit resolved visibility. Cirrove requires
 explicit matching visibility and viewer access before returning a link, and
-checks the effective audience when supplied. Verify these fields during live
-validation before enabling the opt-in for users.
+checks the effective audience when supplied.
+
+The [loopback and kernel tests](../crates/cirrove-service/tests/dropbox_native_sharing_and_shares.rs)
+cover native links and opt-in writes on mounted shares with synthetic data.
+Neither has live validation. The home-drive trials above cover separate
+workflows.
 
 ## App registration for Cirrove maintainers
 
@@ -167,7 +172,8 @@ For a separately registered test app, choose **Scoped access** and
 **Full Dropbox** in the [Dropbox App Console](https://www.dropbox.com/developers/apps).
 Enable public clients and register `http://localhost:53683/` as a redirect URI.
 Enable `account_info.read`, `files.metadata.read`, and `files.content.read`.
-Enable `files.content.write` for writable connections. Use
+Enable `files.content.write` for writable connections. For the six-scope
+development flow, also enable `sharing.read` and `sharing.write`. Use
 `CIRROVE_DROPBOX_APP_KEY` at build time or `connect-dropbox --app-key` on the CLI
 to select the test app.
 

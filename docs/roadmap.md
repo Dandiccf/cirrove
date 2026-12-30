@@ -329,7 +329,11 @@ need tenant administrator approval or a tenant-specific app registration.
       matched the reported rights in one tenant. Other grants and tenants remain open.
 - [x] Pin/unpin policy, cache reservations and offline availability semantics.
 - [x] Fault injection at every journal transition; verify original and edited bytes.
-- [x] Add OneDrive ordinary-folder rename and cross-parent move within a drive.
+- [x] In development builds targeting 0.9.0, add the GTK4 SharePoint site
+      URL row to the discovery already available via `--sharepoint-site`
+      in 0.8.0. Add `keep-both --check` for Personal accounts (synthetic).
+- [x] In the same builds, add mounted OneDrive ordinary-folder rename and
+      cross-parent move within a drive.
       [Synthetic kernel tests](../crates/cirrove-service/tests/onedrive_folder_relocation.rs)
       cover restart, conditional conflicts and a lost PATCH response.
 - [ ] Check this mounted folder path and GTK4 SharePoint site discovery on
@@ -368,7 +372,7 @@ These GitHub issues extend the desktop beyond the historical M5 checklist.
 Checked items passed within the stated scope. Unchecked items are plans or
 missing evidence, and nothing here promises them for 1.0.
 
-The following additions after 0.8.0 target 0.9.0. The
+The following sections include earlier trial results alongside work targeting 0.9.0. The
 [development coverage table](compatibility.md#development-coverage)
 identifies which checks use kernel FUSE and which use an adapter or subprocess
 alone. They do not change the historical acceptance totals.
@@ -377,7 +381,7 @@ alone. They do not change the historical acceptance totals.
 
 - [x] Define the [v1 protocol and Rust SDK](plugin-authoring.md), publish the
       [coding-agent specification](PLUGIN_AGENT_SPEC.md) in the site source and
-      add local `cirrove plugin verify` checks for plugin-enabled builds.
+      add local verification for the 0.9.0 external provider plugin platform.
 - [x] Exercise the out-of-process host with a synthetic SDK provider and
       register the S3 kernel mount suite. Bundle [`ext.cirrove.s3`](../crates/cirrove-s3)
       in the Arch, Ubuntu and Fedora core package recipes.
@@ -392,7 +396,8 @@ alone. They do not change the historical acceptance totals.
 - [x] [Personal home](dropbox.md) passed bounded live reads, writes, conflict,
       offline restart and notification checks. Folder deletion is refused.
 - [x] Add opt-in writes to separately mounted shares (kernel fixtures) and
-      confirmed native view links with scoped browser fallback (loopback).
+      confirmed native view-only links with browser fallback when sharing scopes
+      are absent (loopback). Both additions target 0.9.0.
 - [ ] Validate mounted shares, sharing grants and Business namespaces on real accounts.
 - [ ] Complete production review for the Cirrove app.
 
@@ -400,8 +405,11 @@ alone. They do not change the historical acceptance totals.
 
 - [x] [Nextcloud 34.0.7](nextcloud.md) passed isolated sign-in, write opt-in
       and downgrade, ordinary saves, offline restart, conflict and trash checks.
-- [x] Add the root ETag watch and permission-checked writes in received shares
-      and group folders (kernel fixtures), plus the `/index.php/f/<id>` fallback.
+- [x] Add the fast root ETag watch and check `<oc:permissions>` before writes in
+      received shares and group folders (0.9.0 kernel fixtures). Test the
+      `NextcloudProvider::with_index_php_urls` adapter option and allow
+      `/index.php/f/<id>` in the client URL allowlist. There is no automatic
+      fallback or UI toggle.
 - [ ] Exercise change hints, varying permission masks and URL rewrites on
       additional live servers. Keep share deletion and folder moves disabled.
 
@@ -411,8 +419,11 @@ alone. They do not change the historical acceptance totals.
       ordinary-file operations, conflicts and restart checks.
 - [x] Verify read-only Docs and Sheets exports on selected documents, including
       [individual large formats on demand](product-milestones.md#provider-extensibility-throughout).
-- [x] Add shortcuts, Drawings exports and Workspace domain grants (loopback).
-      Kernel fixtures cover SVG access and the paginated conditional `rmdir`.
+- [x] In 0.8.0, project read-only shortcuts and check all child pages before
+      conditionally trashing an observed-empty folder.
+- [x] In development for 0.9.0, protect mounted shortcuts against writes,
+      export Drawings (`.gdraw`) and resolve the strong ETag after the
+      empty-folder scan. Workspace domain sharing targets `allowFileDiscovery: false`.
 - [ ] Check these workflows, restricted roles, longer sessions and broader export fidelity.
       Native writeback remains disabled.
 - [ ] Complete public OAuth verification and clean-package sign-in.
@@ -430,7 +441,7 @@ alone. They do not change the historical acceptance totals.
       [six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json).
       Native sign-in uses an undocumented transport. New connections default
       to read-only and ordinary writes require explicit opt-in.
-- [x] Check Open in Browser against a synthetic active-item lookup and the
+- [x] Check 0.9.0 Open in Browser against a synthetic active-item lookup and the
       exact Drive landing page. Item-specific web links remain unsupported.
 - [ ] Extend iCloud evidence beyond the recorded session rejection scenarios
       to naturally elapsed sessions and broader document fidelity. See the
