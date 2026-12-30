@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Build a Cirrove provider plugin for Linux. Explore the v1 protocol, Rust SDK, sandbox, S3 reference and verification guide for developers and coding agents.">
+    <title>External provider plugins for Linux — Cirrove</title>
+    <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/site.css">
+    <script src="assets/site.js" defer></script>
+    <style>
+      main { overflow-wrap: anywhere; }
+      .hero > *, .split > *, .showcase-stack > * { min-width: 0; }
+      .mount-item { flex-wrap: wrap; }
+      .terminal-card pre, .code-wrap pre { white-space: pre-wrap; }
+      .code-wrap pre { padding-top: 3.25rem; }
+      .section { scroll-margin-top: 6rem; }
+      @media (max-width: 680px) {
+        .section { scroll-margin-top: 12rem; }
+        .callout-actions { max-width: 100%; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="site-header-wrap">
+      <header class="site-header">
+        <div class="brand-group">
+          <a class="brand" href="index.html" aria-label="Cirrove home">
+            <img src="assets/cirrove.svg" alt="" width="38" height="38">
+            <span>Cirrove</span>
+          </a>
+        </div>
+        <nav aria-label="Primary navigation">
+          <a href="index.html">Overview</a>
+          <a aria-current="page" href="plugins.html">Plugins</a>
+          <a href="privacy.html">Privacy</a>
+          <a href="remove-data.html">Remove data</a>
+          <a href="terms.html">Terms</a>
+          <a class="nav-cta" href="https://github.com/Dandiccf/cirrove">Source code ↗</a>
+        </nav>
+      </header>
+    </div>
+
+    <main>
+      <section class="hero" aria-labelledby="plugin-heading">
+        <div class="hero-copy">
+          <p class="eyebrow">Cirrove External Provider Plugin Platform · v1</p>
+          <h1 id="plugin-heading">Your storage API.<br><span>A Linux folder.</span></h1>
+          <p class="lede">
+            Write a small program that lists items and reads file ranges.
+            Cirrove turns those answers into a browsable mount, caches the bytes
+            people open and keeps selected files available offline.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="PLUGIN_AGENT_SPEC.md">AI Coding-Agent Spec ↗</a>
+            <a class="button secondary" href="https://github.com/Dandiccf/cirrove/blob/main/docs/plugin-authoring.md">Developer Guide on GitHub ↗</a>
+          </div>
+          <ul class="hero-highlights">
+            <li>Read-only first</li>
+            <li>Rust SDK</li>
+            <li>Language-independent wire format</li>
+          </ul>
+        </div>
+        <div class="showcase-stack">
+          <div class="mount-window">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span>Opening a file</span>
+              <span>First read</span>
+            </div>
+            <ol class="mount-list">
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name">01 · Look up the revision</div>
+                  <div class="mount-meta">Cloud / Archive / field-notes.pdf</div>
+                </div>
+                <span class="badge-mode preview">SQLite</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name">02 · Fetch the missing range</div>
+                  <div class="mount-meta">read_range → read_range_ok</div>
+                </div>
+                <span class="badge-mode preview">Plugin</span>
+              </li>
+              <li class="mount-item">
+                <div>
+                  <div class="mount-name">03 · Cache the verified block</div>
+                  <div class="mount-meta">Next read · same revision</div>
+                </div>
+                <span class="badge-mode">Local hit</span>
+              </li>
+            </ol>
+          </div>
+          <div class="terminal-card">
+            <pre><code><span class="term-comment"># Response header on stdout</span>
+{"id":42,"response":{"kind":"read_range_ok"}}
+
+<span class="term-ok">4-byte length → raw file bytes</span></code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="engine" aria-labelledby="engine-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Shared engine</p>
+          <h2 id="engine-heading">What every plugin gets for free</h2>
+          <p>Implement the provider operations once. Cirrove owns the filesystem and connects it to the desktop.</p>
+        </div>
+        <div class="desktop-grid">
+          <article class="desktop-card">
+            <h3>A local directory index</h3>
+            <p>SQLite keeps the last complete view available while the plugin fetches the next pages. The new view and its cursor become visible together.</p>
+          </article>
+          <article class="desktop-card">
+            <h3>Verified blocks and offline pins</h3>
+            <p>Cirrove checksums blocks of up to 4 MiB on demand. <strong>Keep offline</strong> protects downloaded blocks from ordinary cache eviction.</p>
+          </article>
+          <article class="desktop-card">
+            <h3>Recovery for writable connections</h3>
+            <p>When conditional writes are supported and authorized, the crash-safe writeback journal retains pending edits. Users can recover eligible conflicts with <code>export-save</code> or <code>keep-both</code>.</p>
+          </article>
+          <article class="desktop-card">
+            <h3>Linux desktop integration</h3>
+            <p>Installed integrations bring status and supported actions to GNOME Files, KDE Dolphin, Folio and Strata. The Omarchy bar panel follows connections and transfers.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section split" id="protocol" aria-labelledby="protocol-heading">
+        <div>
+          <p class="eyebrow">Wire protocol · v1</p>
+          <h2 id="protocol-heading">Two pipes and a Rust SDK</h2>
+          <p>Read requests on stdin. Write responses to stdout with the same ID. Each frame carries a UTF-8 JSON header and a raw payload, each preceded by a big-endian unsigned 32-bit byte count. Send a zero count for an empty payload.</p>
+          <p>Use the typed envelopes in <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-plugin-sdk">cirrove-plugin-sdk</a> or implement the <a href="https://github.com/Dandiccf/cirrove/blob/main/crates/cirrove-plugin-protocol/src/lib.rs">wire contract</a> in your language.</p>
+        </div>
+        <div class="terminal-card">
+          <pre><code><span class="term-comment"># stdin · 61 header bytes · 0 payload bytes</span>
+{"id":7,"request":{"op":"validate_name","name":"report.txt"}}
+
+<span class="term-comment"># stdout · 63 header bytes · 0 payload bytes</span>
+<span class="term-ok">{"id":7,"response":{"kind":"name_validation","too_long":false}}</span>
+
+<span class="term-comment"># Per-frame limits</span>
+MAX_HEADER_BYTES   =  1_048_576
+MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
+        </div>
+      </section>
+
+      <section class="section" id="security" aria-labelledby="security-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Zero-trust design · Bubblewrap sandbox</p>
+          <h2 id="security-heading">Six layers of protection</h2>
+          <p>External code can see the credentials and bytes it receives. Review the publisher before running it. The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/adr/0017-external-provider-plugins.md">host security requirements</a> limit exposure at each step.</p>
+        </div>
+        <div class="feature-grid">
+          <article>
+            <span class="step">01 · INSTALL</span>
+            <h3>Pin the executable</h3>
+            <p>Check paths, ownership and private 0700 directories. Compare the approved SHA-256 digest in constant time before launch.</p>
+          </article>
+          <article>
+            <span class="step">02 · ISOLATE</span>
+            <h3>Start with an empty environment</h3>
+            <p>Run a separate process with bubblewrap and private scratch space. Keep the home directory, user mounts and D-Bus out of reach.</p>
+          </article>
+          <article>
+            <span class="step">03 · AUTHENTICATE</span>
+            <h3>Scope credentials to one account</h3>
+            <p>The daemon brokers the Secret Service keyring. Pass only needed credentials through the protected exchange.</p>
+          </article>
+          <article>
+            <span class="step">04 · VALIDATE</span>
+            <h3>Check HTTPS origins</h3>
+            <p>Match endpoints and returned links against <code>allowed_url_origins</code> and any explicitly enabled configured origin. Plugins must also validate outbound requests.</p>
+          </article>
+          <article>
+            <span class="step">05 · COMMIT</span>
+            <h3>Require a matching revision</h3>
+            <p>Gate overwrites on <code>write_replace_if_match</code> and a server-side precondition. The host checks identity, revision and receipts independently.</p>
+          </article>
+          <article>
+            <span class="step">06 · DISCLOSE</span>
+            <h3>Make trust explicit</h3>
+            <p>Show who supplied the plugin, which origins it uses and what data it can access. Ask separately for permission to make changes.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section split" id="reference" aria-labelledby="reference-heading">
+        <div>
+          <p class="eyebrow">Official reference plugin</p>
+          <h2 id="reference-heading">S3-compatible storage</h2>
+          <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Explore cirrove-s3 on GitHub ↗</a>
+        </div>
+        <div class="boundary-list">
+          <p><strong>One provider ID.</strong> The reference plugin <code>ext.cirrove.s3</code> targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.</p>
+          <p><strong>Separate endpoint checks.</strong> Test identity, pagination and conditional commits on each service. Keep writes disabled wherever a concurrent edit could be lost.</p>
+        </div>
+      </section>
+
+      <section class="section split" id="agent" aria-labelledby="agent-heading">
+        <div>
+          <p class="eyebrow">From prompt to package</p>
+          <h2 id="agent-heading">Build with your coding agent</h2>
+          <p>Give your agent the <a href="PLUGIN_AGENT_SPEC.md">standalone Markdown specification</a> and name your provider. It includes a manifest, a Rust framing example and twelve fault-injection tests.</p>
+        </div>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+          <pre><code>Read https://cirrove.org/PLUGIN_AGENT_SPEC.md and implement a Cirrove plugin for my chosen storage provider.
+
+Start read-only. Use synthetic loopback tests. Report the failing and passing cases, disabled capabilities and verifier result. Leave real accounts untouched.</code></pre>
+        </div>
+      </section>
+
+      <section class="callout" aria-labelledby="verify-heading">
+        <div>
+          <p class="eyebrow">Certification · Local conformance</p>
+          <h2 id="verify-heading">Verify the package before installation</h2>
+          <p>Review the executable first. On a plugin-enabled build, run <strong>cirrove plugin verify &lt;dir&gt;</strong> on the final bundle and record the results alongside the fault tests. Live provider compatibility needs separate evidence.</p>
+        </div>
+        <div class="callout-actions">
+          <a class="button" href="https://github.com/Dandiccf/cirrove/blob/main/docs/plugin-authoring.md#verify-install-and-connect">Verification guide ↗</a>
+          <a class="button ghost" href="https://github.com/Dandiccf/cirrove/blob/main/docs/schemas/plugin-manifest-v1.schema.json">Manifest schema ↗</a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div>
+        <strong>Cirrove</strong>
+        <p>Apache-2.0 open-source cloud filesystem for Linux · Operated by Christian Dandachi (Vienna, Austria)</p>
+      </div>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy policy</a>
+        <a href="remove-data.html">Remove data</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/Dandiccf/cirrove">Source code</a>
+        <a href="https://github.com/Dandiccf/cirrove/issues">Support</a>
+        <a href="mailto:contact@cirrove.org">contact@cirrove.org</a>
+      </div>
+    </footer>
+  </body>
+</html>
