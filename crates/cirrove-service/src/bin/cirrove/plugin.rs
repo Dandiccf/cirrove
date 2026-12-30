@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use std::{
     io::{BufRead, IsTerminal, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Subcommand)]
@@ -206,8 +206,8 @@ pub(super) async fn run(action: Action) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn connect(args: Connect) -> Result<()> {
-    let account = plugin::connect(
+pub(super) async fn connect(args: Connect, socket: Option<&Path>) -> Result<()> {
+    let account = plugin::connect_with_socket(
         &state(args.state_dir)?,
         Connection {
             provider_id: args.provider_id,
@@ -218,6 +218,7 @@ pub(super) async fn connect(args: Connect) -> Result<()> {
             fields: args.fields.read()?,
         },
         &DesktopVault,
+        socket,
     )
     .await?;
     println!(

@@ -523,6 +523,14 @@ struct Args {
     #[command(subcommand)]
     command: Command,
 }
+
+#[derive(clap::Args)]
+struct DaemonSocket {
+    /// Control socket of the daemon managing these accounts.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
+}
+
 // Keep argument builders separate to bound the stack used by Clap in debug builds.
 #[derive(clap::Args)]
 struct GoogleArgs {
@@ -538,6 +546,8 @@ struct GoogleArgs {
     drive_id: Option<String>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    #[command(flatten)]
+    daemon: DaemonSocket,
     /// Request full Drive consent and mount this connection read-write.
     #[arg(long)]
     write_access: bool,
@@ -554,6 +564,8 @@ struct DropboxArgs {
     mount_path: PathBuf,
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    #[command(flatten)]
+    daemon: DaemonSocket,
     /// Choose a mounted shared folder by its Dropbox path or namespace ID.
     #[arg(long, value_name = "PATH_OR_ID")]
     shared_folder: Option<String>,
@@ -568,7 +580,12 @@ enum Command {
     #[command(subcommand)]
     Plugin(plugin::Action),
     /// Connect an installed external provider. The plugin receives this account's credentials.
-    ConnectPlugin(plugin::Connect),
+    ConnectPlugin {
+        #[command(flatten)]
+        args: plugin::Connect,
+        #[command(flatten)]
+        daemon: DaemonSocket,
+    },
     /// Check for a newer regular release and offer to install verified packages.
     Update {
         /// Install only this version if it is still the latest regular release.
@@ -861,6 +878,8 @@ enum Command {
         label: String,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        #[command(flatten)]
+        daemon: DaemonSocket,
         /// Explicitly allow changes after sign-in, preserving the drive and cache.
         /// For iCloud and Nextcloud this changes Cirrove's local access policy.
         #[arg(long, conflicts_with = "read_only")]
@@ -906,6 +925,8 @@ enum Command {
         mount_path: PathBuf,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        #[command(flatten)]
+        daemon: DaemonSocket,
         /// Allow Cirrove to save changes. Without this flag the mount is read-only.
         #[arg(long)]
         write_access: bool,
@@ -1587,7 +1608,9 @@ async fn main() -> Result<()> {
     let validate_session = matches!(&command, Command::ValidateOnedriveReadSession { .. });
     match command {
         Command::Plugin(action) => plugin::run(action).await?,
-        Command::ConnectPlugin(args) => plugin::connect(args).await?,
+        Command::ConnectPlugin { args, daemon } => {
+            plugin::connect(args, daemon.socket.as_deref()).await?
+        }
         Command::Update {
             tag,
             check_json,
@@ -1870,6 +1893,7 @@ async fn main() -> Result<()> {
         Command::Reauth {
             label,
             state_dir: state,
+            daemon: DaemonSocket { socket },
             write_access,
             read_only,
         } => {
@@ -1894,7 +1918,13 @@ async fn main() -> Result<()> {
                     access_name(mode)
                 );
             } else {
-                cirrove_service::accounts::reauthenticate(state, label, access).await?;
+                cirrove_service::accounts::reauthenticate_with_socket(
+                    state,
+                    label,
+                    access,
+                    socket.as_deref(),
+                )
+                .await?;
             }
         }
         Command::Connect {
@@ -1928,6 +1958,7 @@ async fn main() -> Result<()> {
             mount_path,
             drive_id,
             state_dir: state,
+            daemon: DaemonSocket { socket },
             write_access,
         }) => {
             let state = state.map(Ok).unwrap_or_else(state_dir)?;
@@ -1972,7 +2003,7 @@ async fn main() -> Result<()> {
                     .id
                     .clone(),
             };
-            let account = pending.finish(&id).await?;
+            let account = pending.finish_with_socket(&id, socket.as_deref()).await?;
             if write_access {
                 println!(
                     "Connected {} writable at {}",
@@ -1992,6 +2023,7 @@ async fn main() -> Result<()> {
             app_key,
             mount_path,
             state_dir: state,
+            daemon: DaemonSocket { socket },
             shared_folder,
             write_access,
         }) => {
@@ -2002,12 +2034,13 @@ async fn main() -> Result<()> {
             let client_id =
                 app_key.unwrap_or_else(|| cirrove_auth::dropbox::default_client_id().into());
             let (pending, drive) = if let Some(selected) = shared_folder {
-                let pending = cirrove_service::accounts::begin_connect_dropbox_shared_with_access(
+                let pending = cirrove_service::accounts::begin_connect_dropbox_shared_with_socket(
                     state,
                     label,
                     client_id,
                     mount_path,
                     connection_access(write_access),
+                    socket.as_deref(),
                 )
                 .await?;
                 let drive = pending
@@ -2043,7 +2076,9 @@ async fn main() -> Result<()> {
                     .clone();
                 (pending, drive)
             };
-            let account = pending.finish(&drive).await?;
+            let account = pending
+                .finish_with_socket(&drive, socket.as_deref())
+                .await?;
             println!(
                 "Connected {} {} at {}",
                 account.label,
@@ -2060,19 +2095,21 @@ async fn main() -> Result<()> {
             server,
             mount_path,
             state_dir: state,
+            daemon: DaemonSocket { socket },
             write_access,
         } => {
             let state = match state {
                 Some(path) => path,
                 None => state_dir()?,
             };
-            let account = cirrove_service::accounts::connect_nextcloud(
+            let account = cirrove_service::accounts::connect_nextcloud_with_socket(
                 state,
                 label,
                 server,
                 mount_path,
                 connection_access(write_access),
                 cirrove_core::CancellationToken::new(),
+                socket.as_deref(),
             )
             .await?;
             println!(
@@ -4727,6 +4764,23 @@ mod icloud_access_tests {
                 .is_err(),
             "an explicit empty --client-id flag must still fail UUID validation"
         );
+    }
+
+    #[test]
+    fn account_commands_accept_an_explicit_daemon_socket() {
+        for command in [
+            "reauth Cloud",
+            "connect-google --label Cloud --mount-path /mount",
+            "connect-dropbox --label Cloud --mount-path /mount",
+            "connect-nextcloud --label Cloud --mount-path /mount --server https://example.invalid",
+            "connect-plugin ext.test.store --label Cloud --mount-path /mount",
+        ] {
+            let args = ["cirrove"]
+                .into_iter()
+                .chain(command.split_whitespace())
+                .chain(["--state-dir", "/state", "--socket", "/custom.sock"]);
+            Args::try_parse_from(args).unwrap_or_else(|error| panic!("{command}: {error}"));
+        }
     }
 
     #[test]

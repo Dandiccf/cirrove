@@ -340,6 +340,30 @@ pub fn daemon_lock(state: &Path) -> Result<File> {
         .context("another Cirrove daemon already owns these accounts")?;
     Ok(file)
 }
+
+// Probe the same flock as daemon_lock without creating state or holding a
+// lock across a control request. A stale lock file alone means nothing.
+fn daemon_lock_is_held(state: &Path) -> Result<bool> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(state.join("daemon.lock"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("cannot open the Cirrove daemon lock"),
+    };
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => {
+            fs2::FileExt::unlock(&file)?;
+            Ok(false)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(error).context("cannot check the Cirrove daemon lock"),
+    }
+}
+
 pub fn account_lock(directory: &Path) -> Result<File> {
     private_dir(directory)?;
     let file = OpenOptions::new()
@@ -1909,46 +1933,68 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
     }
 }
 
-/// Check every endpoint that can be serving these settings. A custom state
-/// directory must never inherit an unrelated default daemon's capabilities.
-async fn require_daemon_capability(
-    state: &Path,
-    socket: Option<&Path>,
-    capability: &str,
-) -> Result<()> {
+/// Return false only for an absent socket or a stale listener.
+async fn check_daemon_socket(socket: &Path, capability: &str) -> Result<bool> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
 
-    let mut sockets = vec![state.join("control.sock")];
-    if let Some(socket) = socket {
-        sockets.push(socket.to_owned());
+    match crate::capabilities(socket).await {
+        Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(true),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused)) =>
+        {
+            Ok(false)
+        }
+        _ => bail!(
+            "this connection needs the current Cirrove service; restart it with \
+             `systemctl --user restart cirroved.service` and try again"
+        ),
     }
-    if crate::state_dir().is_ok_and(|default| {
+}
+
+fn is_default_state(state: &Path) -> bool {
+    crate::state_dir().is_ok_and(|default| {
         state == default
             || state
                 .canonicalize()
                 .ok()
                 .zip(default.canonicalize().ok())
                 .is_some_and(|(selected, default)| selected == default)
-    }) && let Ok(runtime) = crate::socket_path()
-    {
-        sockets.push(runtime);
-    }
-    sockets.sort_unstable();
-    sockets.dedup();
+    })
+}
 
-    for socket in sockets {
-        match crate::capabilities(&socket).await {
-            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => {}
-            // Only a missing socket or a stale listener permits offline enrollment.
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused)) => {}
-            _ => bail!(
-                "this connection needs the current Cirrove service; restart it with \
-                 `systemctl --user restart cirroved.service` and try again"
-            ),
+async fn require_daemon_capability(
+    state: &Path,
+    socket: Option<&Path>,
+    capability: &str,
+) -> Result<()> {
+    let local = state.join("control.sock");
+    let local_online = check_daemon_socket(&local, capability).await?;
+    let online = if let Some(path) = socket {
+        if path == local {
+            local_online
+        } else {
+            check_daemon_socket(path, capability).await?
         }
+    } else {
+        // cirroved --state-dir still defaults to the runtime socket. Only
+        // consult it for custom state when an owner has no local listener.
+        if !is_default_state(state) && (local_online || !daemon_lock_is_held(state)?) {
+            return Ok(());
+        }
+        match crate::socket_path() {
+            Ok(runtime) if runtime != local => {
+                check_daemon_socket(&runtime, capability).await? || local_online
+            }
+            _ => local_online,
+        }
+    };
+    if !online && daemon_lock_is_held(state)? {
+        bail!(
+            "a running Cirrove service owns this state directory but its control socket is unavailable; \
+             pass the running daemon's --socket path or stop the daemon first"
+        );
     }
     Ok(())
 }
@@ -3318,21 +3364,25 @@ mod tests {
         Ok(server)
     }
 
+    // Keep the host daemon and other tests out of default socket discovery.
+    fn isolated_runtime(test: &str) -> Result<bool> {
+        if std::env::var("CIRROVE_TEST_OLD_DAEMON").as_deref() == Ok(test) {
+            return Ok(true);
+        }
+        let temp = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", &format!("accounts::tests::{test}")])
+            .env("CIRROVE_TEST_OLD_DAEMON", test)
+            .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
+            .env("XDG_STATE_HOME", temp.path())
+            .status()?;
+        assert!(status.success());
+        Ok(false)
+    }
+
     #[tokio::test]
     async fn older_daemon_refuses_only_incompatible_account_settings() -> Result<()> {
-        // Isolate both default paths from the host and concurrent tests.
-        if std::env::var_os("CIRROVE_TEST_OLD_DAEMON").is_none() {
-            let temp = tempfile::tempdir()?;
-            let status = std::process::Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "accounts::tests::older_daemon_refuses_only_incompatible_account_settings",
-                ])
-                .env("CIRROVE_TEST_OLD_DAEMON", "1")
-                .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
-                .env("XDG_STATE_HOME", temp.path())
-                .status()?;
-            assert!(status.success());
+        if !isolated_runtime("older_daemon_refuses_only_incompatible_account_settings")? {
             return Ok(());
         }
         let state = crate::state_dir()?;
@@ -3386,24 +3436,46 @@ mod tests {
         Ok(())
     }
 
+    enum Endpoint {
+        State,
+        Explicit,
+        Runtime,
+    }
+
     #[tokio::test]
     async fn custom_state_daemon_refuses_incompatible_settings() -> Result<()> {
-        check_custom_daemon(false).await
+        check_custom_daemon(Endpoint::State).await
     }
 
     #[tokio::test]
     async fn custom_socket_daemon_refuses_incompatible_settings() -> Result<()> {
-        check_custom_daemon(true).await
+        check_custom_daemon(Endpoint::Explicit).await
     }
 
-    async fn check_custom_daemon(explicit: bool) -> Result<()> {
+    #[tokio::test]
+    async fn locked_custom_state_checks_runtime_daemon_before_saving() -> Result<()> {
+        if !isolated_runtime("locked_custom_state_checks_runtime_daemon_before_saving")? {
+            return Ok(());
+        }
+        check_custom_daemon(Endpoint::Runtime).await
+    }
+
+    async fn check_custom_daemon(endpoint: Endpoint) -> Result<()> {
         let temp = tempfile::tempdir()?;
         let state = temp.path().join("state");
         private_dir(&state)?;
-        let custom = temp.path().join("custom.sock");
-        let socket = explicit.then_some(custom.as_path());
-        let local = state.join("control.sock");
-        let server = mock_daemon(socket.unwrap_or(&local), OLD_DAEMON)?;
+        let _owner = daemon_lock(&state)?;
+        let path = match endpoint {
+            Endpoint::State => state.join("control.sock"),
+            Endpoint::Explicit => temp.path().join("custom.sock"),
+            Endpoint::Runtime => {
+                let runtime = crate::socket_path()?;
+                private_dir(runtime.parent().unwrap())?;
+                runtime
+            }
+        };
+        let socket = matches!(endpoint, Endpoint::Explicit).then_some(path.as_path());
+        let server = mock_daemon(&path, OLD_DAEMON)?;
         let settings = state.join("accounts.json");
         let vault = ReauthVault::default();
         let credentials = serde_json::from_value(serde_json::json!({
@@ -3429,6 +3501,18 @@ mod tests {
         share.drive.id = "456".into();
         share.drive.drive_type = DROPBOX_MOUNTED_SHARE_TYPE.into();
         share.root_id = "id:mounted-fixture".into();
+
+        if matches!(endpoint, Endpoint::Runtime) {
+            // An unrelated runtime daemon must not block offline enrollment,
+            // even if a previous owner left its lock file behind.
+            let offline = temp.path().join("offline");
+            let previous = daemon_lock(&offline)?;
+            fs2::FileExt::unlock(&previous)?;
+            let offline_vault = ReauthVault::default();
+            save_oauth_connection(&offline, None, google.clone(), &credentials, &offline_vault)
+                .await?;
+            assert_eq!(Settings::load(&offline)?.accounts.len(), 1);
+        }
 
         let refused = |error: Option<anyhow::Error>| {
             error.is_some_and(|e| e.to_string().contains("current Cirrove service"))
@@ -3532,6 +3616,38 @@ mod tests {
         .expect_err("the local daemon cannot read mounted shares");
         local.abort();
         explicit.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_owner_requires_a_reachable_socket() -> Result<()> {
+        if !isolated_runtime("active_owner_requires_a_reachable_socket")? {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let missing = temp.path().join("missing.sock");
+        let cap = crate::DROPBOX_MOUNTED_SHARES_CAPABILITY;
+        for state in [crate::state_dir()?, temp.path().join("custom")] {
+            require_daemon_capability(&state, None, cap).await?;
+            assert!(!state.join("daemon.lock").exists());
+            let owner = daemon_lock(&state)?;
+            for socket in [None, Some(missing.as_path())] {
+                let error = require_daemon_capability(&state, socket, cap)
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("--socket"));
+            }
+            let local = mock_daemon(&state.join("control.sock"), OLD_DAEMON)?;
+            require_daemon_capability(&state, None, cap).await?;
+            require_daemon_capability(&state, Some(&missing), cap)
+                .await
+                .unwrap_err();
+            local.abort();
+            let _ = local.await;
+            fs2::FileExt::unlock(&owner)?;
+            require_daemon_capability(&state, None, cap).await?;
+            daemon_lock(&state)?;
+        }
         Ok(())
     }
 

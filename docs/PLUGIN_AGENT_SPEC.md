@@ -698,6 +698,7 @@ and interactive publisher trust dialogs are planned.
 | Run read-only checks | `cirrove plugin verify <DIR> [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]` |
 | Forget a user bundle | `cirrove plugin remove <PROVIDER_ID> [--state-dir <DIR>]` |
 | Connect an account | `cirrove connect-plugin <PROVIDER_ID> --label <NAME> --mount-path <DIR> [--state-dir <DIR>] [--collection <ID>] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]` |
+| Select the daemon for `connect-plugin` | Append `--socket <PATH>` if you started `cirroved` with a custom socket. |
 
 Use `--field` for public settings. Prefer `--secret-stdin` for credentials
 (one line per key in flag order, hidden prompts on a terminal). `--secret-env`
