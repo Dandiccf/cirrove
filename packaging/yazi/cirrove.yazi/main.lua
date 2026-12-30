@@ -10,6 +10,21 @@ local function cwd()
 	return tostring(cx.active.current.cwd)
 end
 
+-- An empty window can fill (or be re-sorted) without moving the viewport.
+-- Compare exactly the URLs sent to the helper. NUL cannot occur in a path.
+local function window_key(paths)
+	local window = cx.active.current.window
+	if not window then
+		return nil
+	end
+	paths = paths or {}
+	local first = #paths + 1
+	for i = 1, math.min(1000, #window) do
+		paths[#paths + 1] = tostring(window[i].url)
+	end
+	return table.concat(paths, "\0", first)
+end
+
 local function label(state, file)
 	if not file or not state.mount or state.dir ~= cwd() then
 		return ""
@@ -49,7 +64,8 @@ function M:setup(opts)
 			return
 		end
 		if state.dir == cwd() and ya.time() < state.expires
-			and (not state.mount or state.offset == cx.active.current.offset) then
+			and (not state.mount or (state.offset == cx.active.current.offset
+				and state.window_key == window_key())) then
 			return
 		end
 		state.pending = true
@@ -73,13 +89,7 @@ local snapshot = ya.sync(function(state, refresh)
 		job.dir, job.serial, job.offset = cwd(), state.serial, current.offset
 		paths[1] = job.dir
 		-- Reuse names Yazi already knows, including hidden files only when displayed.
-		local window = current.window
-		if window then
-			job.window = true
-			for i = 1, math.min(1000, #window) do
-				paths[#paths + 1] = tostring(window[i].url)
-			end
-		end
+		job.window_key = window_key(paths)
 	else
 		for _, file in pairs(cx.active.selected) do
 			-- 25.x supplies URLs, 26.x supplies files.
@@ -95,17 +105,18 @@ local snapshot = ya.sync(function(state, refresh)
 	return job
 end)
 
-local publish = ya.sync(function(state, dir, serial, offset, result)
+local publish = ya.sync(function(state, dir, serial, offset, key, result)
 	if serial ~= state.serial then
 		return
 	end
 	state.pending = false
-	if dir ~= cwd() or offset ~= cx.active.current.offset then
+	if dir ~= cwd() or offset ~= cx.active.current.offset or key ~= window_key() then
 		state.pending = true
 		emit_refresh()
 		return
 	end
 	state.dir, state.offset, state.expires = dir, offset, ya.time() + 2
+	state.window_key = key
 	state.mount, state.entries = result.mount, result.entries or {}
 	local render = ui.render or ya.render
 	render()
@@ -124,7 +135,7 @@ local function invoke(python, job, action, print_only)
 	if job.socket then
 		command:arg("--socket"):arg(job.socket)
 	end
-	if job.window then
+	if job.window_key then
 		command:arg("--window")
 	end
 	if print_only then
@@ -160,7 +171,7 @@ function M:entry(job)
 		ya.sleep(0.08)
 		local view = snapshot(true)
 		local result = query(view, "poll-dir")
-		publish(view.dir, view.serial, view.offset, result)
+		publish(view.dir, view.serial, view.offset, view.window_key, result)
 		return
 	end
 

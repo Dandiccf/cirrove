@@ -12,10 +12,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
+
+try:
+    from gi.repository import GLib
+except ImportError:
+    GLib = None
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "packaging/thunar/cirrove.py"
@@ -62,6 +68,15 @@ class Loop:
     def __init__(self):
         self.sources = {}
         self.serial = 0
+        self.idles = []
+
+    def idle_add(self, callback, *args):
+        self.idles.append((callback, args))
+
+    def run_idles(self):
+        while self.idles:
+            callback, args = self.idles.pop(0)
+            callback(*args)
 
     def io_add_watch(self, fd, priority, flags, callback):
         self.serial += 1
@@ -75,12 +90,14 @@ class Loop:
         del self.sources[source]
 
     def drain(self):
+        self.run_idles()
         while self.sources:
             serial, (fd, callback) = next((key, pair) for key, pair in self.sources.items()
                                           if pair[0] is not None)
             assert select.select([fd], [], [], 2)[0], "no response from fixture"
             if not callback(fd, self.IO_IN):
                 self.source_remove(serial)
+            self.run_idles()
 
 
 versions = []
@@ -146,8 +163,10 @@ class Extension(unittest.TestCase):
         self.states = {}
         self.caps = {"paths-cached-selected": 1, "item-sharing": 1, "item-web-url": 1}
         self.web = {}
-        self.provider = ext.CirroveThunar()
         self.patched(ext, "SOCKET", address)
+        self.patched(repo, "GLib", Loop())
+        self.patched(ext, "GLib", repo.GLib)
+        self.provider = ext.CirroveThunar()
         self.launch = self.patched(subprocess, "Popen")
         self.alert = self.patched(ext, "alert")
 
@@ -169,10 +188,16 @@ class Extension(unittest.TestCase):
 
     def menu(self, *paths, background=False):
         files = [local(p) for p in paths]
-        if background:
-            items = self.provider.get_folder_menu_items(None, files[0])
-        else:
-            items = self.provider.get_file_menu_items(None, files)
+
+        def query():
+            if background:
+                return self.provider.get_folder_menu_items(None, files[0])
+            return self.provider.get_file_menu_items(None, files)
+
+        query()
+        repo.GLib.drain()
+        items = query()
+        repo.GLib.drain()
         self.assertTrue(all(isinstance(i, repo.Thunarx.MenuItem) for i in items))
         return {item.label: item for item in items}
 
@@ -193,6 +218,133 @@ class Extension(unittest.TestCase):
                         if line.startswith("msgid ")}
             self.assertFalse(labels - messages)
 
+    @unittest.skipUnless(GLib, "requires GLib for the main-loop latency check")
+    def test_slow_paths_do_not_block_menus_or_idle(self):
+        self.patched(ext, "GLib", GLib)
+
+        def spin_until(predicate, seconds):
+            loop = GLib.MainLoop()
+            end = time.monotonic() + seconds
+
+            def check():
+                if predicate() or time.monotonic() >= end:
+                    loop.quit()
+                    return False
+                return True
+
+            GLib.timeout_add(2, check)
+            loop.run()
+            self.assertTrue(predicate())
+
+        self.states["a"] = dict(pinned="direct")
+
+        def delayed(verb, body):
+            if verb == ext.PATHS:
+                time.sleep(1.5)
+            return self.reply(verb, body)
+
+        self.server.reply = delayed
+        provider = ext.CirroveThunar()
+        provider.get_folder_menu_items(None, file("file:///outside"))
+        spin_until(lambda: provider.status, 1)
+        fired = []
+        GLib.idle_add(lambda: fired.append(time.monotonic()))
+        start = time.monotonic()
+        provider.get_file_menu_items(None, [local("a")])
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.05)
+        provider.get_folder_menu_items(None, local("a"))
+        spin_until(lambda: fired, 0.05)
+        self.assertLess(fired[0] - start, 0.05)
+        spin_until(lambda: provider.cache, 2.5)
+        items = provider.get_file_menu_items(None, [local("a")])
+        self.assertEqual({i.label for i in items}, {"Stop keeping offline", "Manage Sharing…", "Open in Browser"})
+        self.assertEqual(len(self.calls(ext.PATHS)), 1)
+
+    def test_slow_status_never_blocks_cold_callbacks(self):
+        def delayed(verb, body):
+            if verb == "status":
+                time.sleep(1.5)
+            return self.reply(verb, body)
+
+        self.server.reply = delayed
+        provider = self.provider
+        start = time.monotonic()
+        self.assertEqual(provider.get_file_menu_items(None, [local("a")]), [])
+        self.assertEqual(provider.get_folder_menu_items(None, local("a")), [])
+        self.assertEqual(provider.get_property_pages([local("a")]), [])
+        elapsed = time.monotonic() - start
+        repo.GLib.drain()
+        self.assertLess(elapsed, 0.02)
+        self.assertEqual(len(self.calls("status")), 1)
+        self.assertIn("Keep offline", [i.label for i in provider.get_file_menu_items(None, [local("a")])])
+
+    def test_subscription_reads_multiple_records_and_closes_at_eof(self):
+        events, ended = [], []
+        rows = [dict(event="ready"), dict(event="lagged"), dict(event="ready")]
+        self.server.reply = lambda v, b: (b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+                                          if v == "subscribe" else self.reply(v, b))
+        ext.request_async(b"subscribe\n", ended.append, event=events.append)
+        repo.GLib.drain()
+        self.assertEqual(events, rows)
+        self.assertEqual(ended, [None])
+
+    def test_generation_change_rewarms_and_rejects_late_paths(self):
+        self.caps["events"] = 1
+        subscribe, held = [], []
+        request = ext.request_async
+
+        def intercept(payload, done, **options):
+            if payload == b"subscribe\n":
+                subscribe.append(options["event"])
+            elif payload.startswith(ext.PATHS.encode()) and not held:
+                held.append(done)
+            else:
+                request(payload, done, **options)
+
+        self.patched(ext, "request_async", intercept)
+        repo.GLib.drain()
+        event, = subscribe
+        account_event = dict(event="account", account_id="uuid-Work", kept_generation=0)
+        event(account_event)
+        event(dict(event="ready"))
+        self.provider.get_file_menu_items(None, [local("a")])
+        repo.GLib.drain()
+        stale = self.reply(ext.PATHS, dict(paths=["a"]))
+        self.states["a"] = dict(pinned="direct")
+        event(dict(account_event, kept_generation=1))
+        repo.GLib.drain()
+        held[0](stale)
+        self.assertIn("Stop keeping offline", [i.label for i in self.provider.get_folder_menu_items(None, local("a"))])
+        self.accounts.clear()
+        event(dict(event="lagged"))
+        event(dict(event="ready"))
+        repo.GLib.drain()
+        self.assertFalse(self.menu("a"))
+
+    def test_repeated_mount_events_reject_superseded_status(self):
+        repo.GLib.drain()
+        waiting = []
+        request = ext.request_async
+
+        def intercept(payload, done, **options):
+            if payload == b"status\n":
+                waiting.append(done)
+            else:
+                request(payload, done, **options)
+
+        self.patched(ext, "request_async", intercept)
+        self.provider = ext.CirroveThunar()
+        self.provider._event(dict(event="ready"))
+        repo.GLib.run_idles()
+        self.provider._event(dict(event="mount"))
+        repo.GLib.run_idles()
+        first, second = waiting
+        first(self.reply("status", None))
+        second(dict(protocol_version=1, accounts=[]))
+        repo.GLib.drain()
+        self.assertEqual(self.menu("a"), {})
+
     def test_absent_and_refusing_service(self):
         with patch.object(ext, "SOCKET", ext.SOCKET + ".absent"):
             self.assertEqual(self.menu("a"), {})
@@ -209,16 +361,17 @@ class Extension(unittest.TestCase):
                     "file:///drives/work/%2e%2e/b", "file:///drives/work/a%00", "file:///drives/work/%FF"):
             self.assertEqual(self.provider.get_file_menu_items(None, [file(uri)]), [])
         self.assertFalse(self.server.calls)
+        repo.GLib.drain()
         for uri in ("file:///drives/worker/a", "file:///tmp/x"):
             self.assertEqual(self.provider.get_folder_menu_items(None, file(uri)), [])
             self.assertEqual(self.provider.get_file_menu_items(None, [local("a"), file(uri)]), [])
             self.assertEqual(self.provider.get_property_pages([file(uri)]), [])
-        self.assertEqual(self.server.calls, [("status", None, 7)])
+        self.assertEqual(self.server.calls, [("status", None, 7), ("capabilities", None, 13)])
 
     def test_nested_and_cross_mount(self):
         self.accounts.append(account("dropbox", "Home", "/drives/work/nested"))
         self.assertFalse(self.menu("a", "nested/b"))
-        self.assertFalse(self.server.calls[1:])
+        self.assertFalse(self.calls(ext.PATHS))
         self.activate("Keep offline", "nested/b")
         body, = self.calls("pin-selected")
         self.assertEqual(body["account"], "uuid-Home")
@@ -249,6 +402,15 @@ class Extension(unittest.TestCase):
             self.accounts.clear()
             self.assertFalse(self.menu("a"))
             self.assertEqual(len(self.calls("status")), 3)
+
+    def test_expired_mount_without_events_hides_stale_actions(self):
+        self.assertIn("Keep offline", self.menu("a"))
+        self.accounts.clear()
+        with patch.object(ext.time, "monotonic", return_value=self.provider.expires + 1):
+            items = self.provider.get_file_menu_items(None, [local("a")])
+            repo.GLib.drain()
+            self.assertEqual(items, [])
+            self.assertEqual(self.menu("a"), {})
 
     def test_single_file_pin_and_unpin(self):
         self.activate("Keep offline", "caf%C3%A9%20file")
@@ -281,7 +443,7 @@ class Extension(unittest.TestCase):
     def test_limit_and_batch_by_encoded_length(self):
         paths = ["ü" * 48 + str(i) for i in range(200)]
         self.assertFalse(self.menu(*paths, "extra"))
-        self.assertFalse(self.server.calls)
+        self.assertFalse(self.calls(ext.PATHS))
         self.assertIn("Keep offline", self.menu(*paths))
         self.assertEqual([p for b in self.calls("paths-cached-selected") for p in b["paths"]], paths)
         self.assertTrue(all(n <= 8192 for _, _, n in self.server.calls))
@@ -381,9 +543,20 @@ class Extension(unittest.TestCase):
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL)
             self.launch.reset_mock()
-        with patch.object(ext, "DEFAULT_SOCKET", ext.SOCKET):
-            self.activate("Manage Sharing…", "a")
-            self.assertEqual(self.launch.call_args.args[0], ["cirrove", "share", "--dialog", "/drives/work/a"])
+
+    def test_share_without_runtime_dir(self):
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ), patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}), \
+                patch.object(gi, "require_version"):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            os.environ.pop("CIRROVE_SOCKET", None)
+            spec.loader.exec_module(module)
+            status = self.reply("status", None)
+            path = "/drives/work/a"
+            identity, _ = module.locate(status, [path])
+            module.share(identity, path, status)
+            self.assertEqual(self.launch.call_args.args[0], [
+                "cirrove", "share", "--dialog", "--socket", f"/run/user/{os.getuid()}/cirrove/control.sock", path])
 
     def test_share_rejects_replaced_mount(self):
         action = self.menu("a")["Manage Sharing…"]
@@ -393,6 +566,7 @@ class Extension(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_async_timeout_closes_watch(self):
+        repo.GLib.drain()
         page, = self.provider.get_property_pages([local("a")])
         grid, = page.children
         timer, expire = next((key, cb) for key, (fd, cb) in repo.GLib.sources.items() if fd is None)
@@ -400,6 +574,7 @@ class Extension(unittest.TestCase):
         self.assertTrue(select.select([fd], [], [], 2)[0])
         self.assertFalse(expire())
         repo.GLib.source_remove(timer)
+        repo.GLib.run_idles()
         self.assertFalse(repo.GLib.sources)
         self.assertIn("Service unavailable", [w.label for w in grid.children])
 
@@ -417,6 +592,7 @@ class Extension(unittest.TestCase):
 
     def test_async_properties_and_refresh(self):
         self.accounts = [account("ext.acme.cloud")]
+        repo.GLib.drain()
         self.assertEqual(self.provider.get_property_pages([local("a"), local("b")]), [])
         page, = self.provider.get_property_pages([local("a")])
         self.assertIsInstance(page, repo.Thunarx.PropertyPage)

@@ -19,7 +19,7 @@ DEFAULT_SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{
                               "cirrove", "control.sock")
 SOCKET = os.environ.get("CIRROVE_SOCKET") or DEFAULT_SOCKET
 SHARING_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
-TIMEOUT = 1.5
+TIMEOUT = 3
 STATUS_TTL = 2
 LIMIT = 8192
 MAX_REPLY = 1024 * 1024
@@ -113,32 +113,7 @@ def decode(data):
     return None
 
 
-def request(payload, deadline):
-    """Only for local lookups that Thunar requires before returning a menu or tab."""
-    def remaining():
-        seconds = deadline - time.monotonic()
-        if seconds <= 0:
-            raise TimeoutError
-        return seconds
-
-    with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(remaining())
-        stream.connect(SOCKET)
-        stream.sendall(payload)
-        data = bytearray()
-        while len(data) <= MAX_REPLY:
-            stream.settimeout(remaining())
-            chunk = stream.recv(65536)
-            if not chunk:
-                reply = decode(data)
-                if reply is not None:
-                    return reply
-                break
-            data.extend(chunk)
-    raise ValueError("unavailable reply")
-
-
-def request_async(payload, callback, timeout=TIMEOUT):
+def request_async(payload, callback, timeout=TIMEOUT, event=None):
     """One short local write and a bounded, nonblocking reply on Thunar's loop."""
     try:
         stream = socket.socket(socket.AF_UNIX)
@@ -154,6 +129,7 @@ def request_async(payload, callback, timeout=TIMEOUT):
         return False
 
     def readable(_fd, _condition):
+        nonlocal timer
         try:
             chunk = stream.recv(65536)
         except BlockingIOError:
@@ -163,10 +139,28 @@ def request_async(payload, callback, timeout=TIMEOUT):
         if chunk:
             data.extend(chunk)
             if len(data) <= MAX_REPLY:
-                return True
-        GLib.source_remove(timer)
+                if event is None:
+                    return True
+                # Subscription records are newline framed, including when a
+                # single read ends halfway through the next record.
+                while b"\n" in data:
+                    end = data.index(b"\n")
+                    row = decode(data[:end])
+                    del data[:end + 1]
+                    if not row:
+                        break
+                    if row.get("event") == "ready" and timer:
+                        GLib.source_remove(timer)
+                        timer = None
+                    elif row.get("event") == "lagged" and not timer:
+                        timer = GLib.timeout_add(int(timeout * 1000), expired)
+                    event(row)
+                else:
+                    return True
+        if timer:
+            GLib.source_remove(timer)
         stream.close()
-        callback(decode(data) if chunk == b"" else None)
+        callback(decode(data) if chunk == b"" and event is None else None)
         return False
 
     try:
@@ -302,9 +296,7 @@ def open_browser(identity, reply):
 def share(identity, path, status):
     # The CLI accepts an absolute path, so check the original mount again.
     selected = locate(status, [path])
-    command = ["cirrove", "share", "--dialog"]
-    if SOCKET != DEFAULT_SOCKET:
-        command.extend(["--socket", SOCKET])
+    command = ["cirrove", "share", "--dialog", "--socket", SOCKET]
     if not selected or selected[0] != identity or not launch(command + [path]):
         alert(_("Cirrove could not open sharing for this item."))
 
@@ -327,40 +319,149 @@ def change_pins(payloads):
 class CirroveThunar(GObject.GObject, Thunarx.MenuProvider, Thunarx.PropertyPageProvider):
     def __init__(self):
         super().__init__()
-        self.expires = 0
-        self.status = None
+        self.watching = False
+        self.ready = False
+        self.levels = {}
+        self.recent = ()
+        self._reset()
+        self._prime()
 
-    def selection(self, files, deadline):
+    def _reset(self):
+        self.status = None
+        self.caps = {}
+        self.expires = 0
+        self.discovery = None
+        self._forget_paths()
+
+    def _forget_paths(self):
+        # Replacing the cache also fences replies from the previous generation.
+        self.cache = {}
+        self.pending = set()
+
+    def _prime(self):
+        if self.discovery is not None or time.monotonic() < self.expires:
+            return
+        # Without a live mount subscription the TTL is the only evidence
+        # that a cached path still belongs to the same account and drive.
+        if not self.ready:
+            self._reset()
+        self.discovery = token = object()
+
+        def adopted(status):
+            if self.discovery is not token:
+                return
+            self.discovery = None
+            self.expires = time.monotonic() + STATUS_TTL
+            self.status = status
+            self.caps = {}
+            self._forget_paths()
+            if status:
+                request_async(request_line("capabilities"), lambda reply: discovered(status, reply))
+                self._warm(self.recent)
+
+        def discovered(status, reply):
+            if status is not self.status:
+                return
+            caps = reply.get("capabilities") if reply else None
+            self.caps = caps if isinstance(caps, dict) else {}
+            if not self.watching and type(self.caps.get("events")) is int and self.caps["events"] == 1:
+                self.watching = True
+                request_async(request_line("subscribe"), self._disconnected, event=self._event)
+
+        GLib.idle_add(request_async, request_line("status"), adopted)
+
+    def _disconnected(self, _reply):
+        self.watching = self.ready = False
+        self.levels.clear()
+        self._reset()
+
+    def _event(self, event):
+        kind = event.get("event")
+        if kind == "ready":
+            self.ready = True
+        elif kind == "lagged" or (self.ready and kind in ("mount", "account_removed")):
+            if kind == "lagged":
+                self.ready = False
+                self.levels.clear()
+            self._reset()
+            self._prime()
+        elif kind == "account":
+            account, level = event.get("account_id"), event.get("kept_generation")
+            if isinstance(account, str) and type(level) is int:
+                changed = self.levels.get(account) != level
+                self.levels[account] = level
+                if self.ready and changed:
+                    self._forget_paths()
+                    self._warm(self.recent)
+
+    def _warm(self, absolute):
+        if self.discovery is not None or absolute in self.pending or len(self.pending) >= 8:
+            return
+        selected = locate(self.status, absolute)
+        if not selected:
+            return
+        identity, paths = selected
+        cache = self.cache
+        missing = [path for full, path in zip(absolute, paths) if full not in cache]
+        if not missing:
+            return
+        self.pending.add(absolute)
+        batches = path_batches(identity, missing)
+
+        def fetch():
+            if cache is not self.cache:
+                return
+            try:
+                batch = next(batches, None)
+                if batch:
+                    payload = request_line(PATHS, dict(selection=identity, paths=batch))
+                    request_async(payload, lambda reply: answered(batch, reply))
+                    return
+            except ValueError:
+                pass  # An individual path exceeds the wire limit.
+            self.pending.discard(absolute)
+
+        def answered(batch, reply):
+            if cache is not self.cache:
+                return
+            rows = states_for(reply, batch)
+            if not rows:
+                self.pending.discard(absolute)
+                return
+            for row in rows:
+                full = os.path.join(identity["mount"], row["path"]) if row["path"] else identity["mount"]
+                cache[full] = row
+                if len(cache) > 512:
+                    cache.pop(next(iter(cache)))
+            fetch()
+
+        GLib.idle_add(fetch)
+
+    def selection(self, files):
         if not files or len(files) > 200:
             return None
-        paths = [local_path(file) for file in files]
+        paths = tuple(local_path(file) for file in files)
         if None in paths or len(set(paths)) != len(paths):
             return None
-        if time.monotonic() >= self.expires:
-            self.status = None
-            self.expires = time.monotonic() + STATUS_TTL
-            self.status = request(request_line("status"), min(deadline, time.monotonic() + 0.1))
+        self.recent = paths
+        self._prime()
         return locate(self.status, paths)
 
     def get_file_menu_items(self, window, files):
         try:
-            deadline = time.monotonic() + TIMEOUT
-            selected = self.selection(files, deadline)
+            selected = self.selection(files)
             if not selected:
                 return []
             identity, paths = selected
-            states = []
-            for batch in path_batches(identity, paths):
-                payload = request_line(PATHS, dict(selection=identity, paths=batch))
-                rows = states_for(request(payload, deadline), batch)
-                if not rows:
-                    return []
-                states.extend(rows)
+            if any(path not in self.cache for path in self.recent):
+                self._warm(self.recent)
+                return []
+            states = [self.cache[path] for path in self.recent]
             items = []
 
             def add(name, label, action):
                 def activate(_item):
-                    self.expires = 0
+                    self._reset()
                     action()
 
                 item = Thunarx.MenuItem(name="CirroveThunar::" + name, label=label,
@@ -380,11 +481,8 @@ class CirroveThunar(GObject.GObject, Thunarx.MenuProvider, Thunarx.PropertyPageP
 
             provider = identity["provider"]
             if len(paths) == 1 and supports_browser(provider):
-                caps = request(request_line("capabilities"), deadline).get("capabilities")
-                if not isinstance(caps, dict):
-                    return items
-                browser = caps.get("item-web-url")
-                sharing = caps.get("item-sharing")
+                browser = self.caps.get("item-web-url")
+                sharing = self.caps.get("item-sharing")
                 if type(browser) is int and browser >= 1:
                     line = request_line("item-web-url", dict(selection=identity, path=paths[0]))
                     add("browser", _("Open in Browser"),
@@ -404,7 +502,7 @@ class CirroveThunar(GObject.GObject, Thunarx.MenuProvider, Thunarx.PropertyPageP
         if len(files) != 1:
             return []
         try:
-            selected = self.selection(files, time.monotonic() + 0.1)
+            selected = self.selection(files)
             if not selected:
                 return []
             identity, paths = selected
@@ -436,7 +534,7 @@ class CirroveThunar(GObject.GObject, Thunarx.MenuProvider, Thunarx.PropertyPageP
                 source.set_sensitive(True)
 
             source.set_sensitive(False)
-            request_async(payload, refreshed)
+            request_async(payload, lambda reply: GLib.idle_add(refreshed, reply))
 
         button.connect("clicked", refresh)
         page.show_all()

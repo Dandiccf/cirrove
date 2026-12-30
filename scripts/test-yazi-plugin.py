@@ -350,7 +350,7 @@ MOCK = r"""
 local api, hooks, state, emitted, commands, notes = arg[2], {}, {}, {}, {}, {}
 local current = {cwd="/Work", hovered={url="/Work/a"}}
 local now, renders, sync = 10, 0, false
-local failure, navigate
+local failure, navigate, populate
 cx = {active={current=current, selected={}}}
 ps = {sub=function(event, fn) hooks[event]=fn end}
 Status = {RIGHT=1, children_add=function(self, fn, order, side)
@@ -390,6 +390,7 @@ function Command(bin)
         output=function()
             if failure and bin=="/usr/bin/python3" then return nil,{code=failure} end
             if navigate then current.cwd=navigate end
+            if populate then current.window=populate hooks.hover() end
             assert(args[4]=="--socket" and args[5]=="/fake.sock")
             assert(args[1]=="-B" and args[2]:match("/plugins/cirrove.yazi/helper.py$"))
             for i,v in ipairs(args) do
@@ -459,6 +460,36 @@ local before=#emitted
 run("refresh")
 assert(#emitted==before+1 and renders==1, "discard a late result and refresh the new folder")
 check("/Local/a")
+
+-- A listing can arrive after the initial poll at the same offset and time.
+navigate=nil
+current.cwd, current.offset, current.window="/Work", 0, {}
+run("refresh")
+before=#emitted
+hooks.hover()
+assert(#emitted==before)
+current.window={{url="/Work/a"}}
+hooks.hover()
+assert(#emitted==before+1, "populating an empty window must bypass the TTL")
+assert(hooks["ind-sort"](opt)==opt and #emitted==before+1)
+run("refresh")
+assert(commands[#commands][8]=="/Work/a")
+hooks.hover()
+assert(#emitted==before+1, "unchanged window should reuse the poll")
+current.window={{url="/Work/b"}}
+assert(hooks["ind-sort"](opt)==opt)
+assert(#emitted==before+2, "replacement at the same offset and size must refresh")
+run("refresh")
+assert(commands[#commands][8]=="/Work/b")
+current.window={}
+populate={{url="/Work/c"}}
+before=#emitted
+local painted=renders
+run("refresh")
+assert(#emitted==before+1 and renders==painted, "a listing arrived while polling the empty window")
+populate=nil
+run("refresh")
+assert(commands[#commands][8]=="/Work/c" and renders==painted+1)
 """
 
 

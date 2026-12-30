@@ -2,6 +2,7 @@
 """Exercise the GTK 3 extension, including GIO callbacks, without a desktop."""
 import ast
 from collections import deque
+import gc
 import gettext
 import importlib.util
 import json
@@ -13,10 +14,11 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import quote
+import weakref
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "packaging/nemo/cirrove.py"
-SOCKET = "/nonexistent/cirrove-nemo-fixture.sock"
+SOCKET = "/run/user/987654/cirrove/control.sock"
 sys.dont_write_bytecode = True
 
 
@@ -185,9 +187,9 @@ def load():
     spec = importlib.util.spec_from_file_location("cirrove_nemo", SOURCE)
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}), \
-            patch.dict(os.environ, LANGUAGE="C"):
+            patch.dict(os.environ, LANGUAGE="C"), patch.object(os, "getuid", return_value=987654):
+        os.environ.pop("XDG_RUNTIME_DIR", None)
         spec.loader.exec_module(module)
-    module.SOCKET = SOCKET
     return module
 
 
@@ -415,14 +417,38 @@ class Extension(unittest.TestCase):
     def test_events_invalidate_one_account_and_lag_expires_all(self):
         self.start([account(), account(label="Home", account_id="b", mount_path="/home/test")])
         first, second = self.update(), self.update(File("/home/test/log"))
-        for level in (0, 1, 1):
+        for level in (0, 1, 1, 2):
             daemon.stream.event(event="account", account_id="a", kept_generation=level)
             loop.drain()
             self.assertEqual((first.invalidations, second.invalidations), (level, 0))
         daemon.stream.event(event="lagged")
         loop.drain()
+        self.assertEqual(first.invalidations, 3)
         self.assertEqual(second.invalidations, 1)
         self.assertFalse(self.menu())
+
+    def test_invalidate_every_displayed_file_after_metadata_eviction(self):
+        for event in (dict(event="account", account_id="a", kept_generation=1), dict(event="lagged")):
+            with self.subTest(event=event["event"]):
+                self.start()
+                daemon.states = {str(i): state(str(i), pinned="direct", resident=100) for i in range(513)}
+                files = [self.update(File("/mnt/test/" + name)) for name in daemon.states]
+                self.assertTrue(all(f.emblems == [ext.EMBLEMS["kept"]] for f in files))
+                self.assertEqual(len(self.ext.shown), 512)
+                daemon.stream.event(**event)
+                loop.drain()
+                self.assertEqual(sum(f.invalidations == 1 for f in files), 513)
+
+    def test_legacy_repaint_tracks_both_handles_without_retaining_them(self):
+        original = self.update(File())
+        self.ext.update_file_info(self.file)
+        daemon.stream.event(event="account", account_id="a", kept_generation=1)
+        loop.drain()
+        self.assertEqual((original.invalidations, self.file.invalidations), (1, 1))
+        released = weakref.ref(self.update(File()))
+        gc.collect()
+        self.assertIsNone(released())
+        self.assertIn(self.file.path, self.ext.shown)
 
     def test_disconnect_and_mount_change_expire_badges(self):
         for disconnect in (False, True):
@@ -556,6 +582,13 @@ class Extension(unittest.TestCase):
         self.start(caps={"paths-cached-selected": 1})
         self.update()
         self.assertEqual(set(self.menu()), {"pin"})
+
+    def test_share_without_runtime_dir(self):
+        with patch.dict(os.environ):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            self.activate("manage_sharing", self.update())
+            self.assertEqual(self.launch.call_args.args[0],
+                             ["cirrove", "share", "--socket", SOCKET, "--dialog", "--", self.file.path])
 
     def test_browser_validation(self):
         check = ext.trusted_browser_url

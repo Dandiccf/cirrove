@@ -4,13 +4,14 @@ Only the GTK 3 widgets for the properties tab live in Nemo. The sharing window
 runs in a separate process. Never resolve a path through the mounted filesystem
 to paint a badge or build a menu.
 """
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 import gettext
 import json
 import os
 import re
 import subprocess
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 import gi
 
@@ -349,6 +350,9 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         self.drives = {}
         self.caps = set()
         self.shown = {}
+        # Metadata is bounded, but Nemo can still display evicted paths or
+        # several FileInfo objects for the same path in different views.
+        self.displayed = defaultdict(WeakSet)
         self.pending = {}
         self.queue = deque()
         self.warming = set()
@@ -375,9 +379,18 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         self.delay = min(60000, self.delay * 2)
 
     def _invalidate(self, account=None):
-        for path, (mount, file, state) in list(self.shown.items()):
+        for path, (mount, state) in list(self.shown.items()):
             if account is None or mount["account"] == account:
                 self.shown.pop(path, None)
+        # A second generation can arrive before Nemo repaints the first.
+        # Retire the old account bindings only on a full mount reset.
+        if account is None:
+            groups = self.displayed.values()
+            self.displayed = defaultdict(WeakSet)
+        else:
+            groups = [self.displayed.get(account, ())]
+        for files in groups:
+            for file in list(files):
                 if not file.is_gone():
                     file.invalidate_extension_info()
 
@@ -457,7 +470,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         # invalidate once the reply is cached, then paint from it on re-entry.
         path = local_path(file)
         if path in self.shown:
-            self._paint(file, self.shown[path][2])
+            self._paint(file, *self.shown[path])
         else:
             self._warm(file, path)
         return Nemo.OperationResult.COMPLETE
@@ -484,7 +497,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
             if not mount or local_path(file) != path:
                 if handle is None:
                     self.warming.discard(path)
-                self._complete(file, handle, None)
+                self._complete(file, handle, None, None)
             else:
                 self._ask(file, path, handle, mount)
         return False
@@ -511,15 +524,15 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
                 if state:
                     if len(self.shown) >= REMEMBERED:
                         self.shown.pop(next(iter(self.shown)))
-                    self.shown[path] = (mount, file, state)
+                    self.shown[path] = (mount, state)
             if handle is None:
                 self.warming.discard(path)
-            self._complete(file, handle, state)
+            self._complete(file, handle, mount, state)
             self._drain()
 
         request_async("paths-cached-selected", dict(selection=mount, paths=[relative]), answered)
 
-    def _complete(self, file, handle, state):
+    def _complete(self, file, handle, mount, state):
         if handle is None:
             if state:
                 file.invalidate_extension_info()
@@ -528,14 +541,14 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         if token:
             provider, closure = token
             try:
-                self._paint(file, state)
+                self._paint(file, mount, state)
             finally:
                 Nemo.InfoProvider.update_complete_invoke(
                     closure, provider, handle, Nemo.OperationResult.COMPLETE)
 
-    @staticmethod
-    def _paint(file, state):
+    def _paint(self, file, mount, state):
         if state:
+            self.displayed[mount["account"]].add(file)
             if state.get("pinned") and not state.get("cached_only"):
                 file.add_emblem(EMBLEMS["kept" if settled(state) else "fetching"])
             file.add_string_attribute("cirrove_status", describe(state))
@@ -552,7 +565,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         if not entry:
             self._warm(files[0], path)
             return []
-        mount, _file, state = entry
+        mount, state = entry
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, border_width=12)
         for row, (label, text) in enumerate(properties(state, mount)):
             grid.attach(Gtk.Label(label=label, xalign=1), 0, row, 1, 1)
@@ -583,7 +596,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         for file, path, relative in entries:
             if path not in self.shown:
                 self._warm(file, path)
-        states = [self.shown[path][2] for path in paths if path in self.shown]
+        states = [self.shown[path][1] for path in paths if path in self.shown]
         if len(states) == len(files) and all(relative for _, _, relative in entries):
             direct = all(s.get("pinned") == "direct" for s in states)
             if direct:
@@ -640,7 +653,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
             entry = self.shown.get(path)
             if not entry:
                 return
-            body = dict(mount, path=relative, recursive=entry[2]["kind"] == "folder")
+            body = dict(mount, path=relative, recursive=entry[1]["kind"] == "folder")
             if len(encode_request_line(verb, body)) > CONTROL_REQUEST_LIMIT:
                 return
             changes.append((file, path, body))
