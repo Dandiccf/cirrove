@@ -1,7 +1,7 @@
 //! Atomic non-secret account configuration. Tokens are exclusively in Secret Service.
 mod nextcloud;
 pub mod plugin;
-pub use nextcloud::connect_nextcloud;
+pub use nextcloud::{connect_nextcloud, connect_nextcloud_with_socket};
 
 use crate::private_dir;
 use anyhow::{Context, Result, bail};
@@ -58,6 +58,7 @@ impl Account {
     async fn require_settings_support(
         &self,
         state: &Path,
+        socket: Option<&Path>,
         access: AccessMode,
         tenant: &str,
     ) -> Result<()> {
@@ -68,10 +69,13 @@ impl Account {
             AppRegistration::Google { .. } if !tenant.is_empty() => {
                 crate::GOOGLE_WORKSPACE_DOMAIN_CAPABILITY
             }
+            AppRegistration::Nextcloud { .. } if access == AccessMode::ReadWrite => {
+                crate::NEXTCLOUD_WRITES_CAPABILITY
+            }
             AppRegistration::Plugin { .. } => crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY,
             _ => return Ok(()),
         };
-        require_default_daemon_capability(state, capability).await
+        require_daemon_capability(state, socket, capability).await
     }
 
     fn validate_dropbox_collection(&self) -> Result<()> {
@@ -787,26 +791,32 @@ pub async fn reauthenticate(
     label: String,
     access: Option<AccessMode>,
 ) -> Result<()> {
+    reauthenticate_with_socket(state, label, access, None).await
+}
+
+pub async fn reauthenticate_with_socket(
+    state: PathBuf,
+    label: String,
+    access: Option<AccessMode>,
+    socket: Option<&Path>,
+) -> Result<()> {
     let original = Settings::load(&state)?
         .accounts
         .into_iter()
         .find(|a| a.label == label)
         .context("unknown account label")?;
     let requested = access.unwrap_or(original.access);
-    if matches!(original.registration, AppRegistration::Nextcloud { .. }) {
-        if requested == AccessMode::ReadWrite && original.access != requested {
-            require_default_daemon_capability(&state, crate::NEXTCLOUD_WRITES_CAPABILITY).await?;
-        }
-        return nextcloud::reauthenticate(&state, &original, requested).await;
-    }
     if matches!(original.registration, AppRegistration::Plugin { .. }) {
         bail!("plugin sign-in requires connect-plugin");
     }
     // Suspending the account also publishes settings. Reject known
     // incompatibilities before disabling the mount or starting sign-in.
     original
-        .require_settings_support(&state, requested, &original.identity.tenant_id)
+        .require_settings_support(&state, socket, requested, &original.identity.tenant_id)
         .await?;
+    if matches!(original.registration, AppRegistration::Nextcloud { .. }) {
+        return nextcloud::reauthenticate(&state, &original, requested, socket).await;
+    }
     let (_operation, desired) = suspend_validated_account(&state, &original)?;
     if desired.enabled != original.enabled {
         println!(
@@ -888,7 +898,7 @@ pub async fn reauthenticate(
             AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
         }
         original
-            .require_settings_support(&state, requested, &identity.tenant_id)
+            .require_settings_support(&state, socket, requested, &identity.tenant_id)
             .await?;
         complete_reauth(
             desired,
@@ -1494,6 +1504,14 @@ impl PendingConnection {
     /// Save the account with this drive. A drive not in the list is looked up,
     /// so a caller who knows an id can name one the listing missed.
     pub async fn finish(self, drive_id: &str) -> Result<Account> {
+        self.finish_with_socket(drive_id, None).await
+    }
+
+    pub async fn finish_with_socket(
+        self,
+        drive_id: &str,
+        socket: Option<&Path>,
+    ) -> Result<Account> {
         let cancel = CancellationToken::new();
         let (drive, root_id, poll_seconds) = match &self.provider {
             ConnectionProvider::Microsoft(graph) => {
@@ -1574,31 +1592,48 @@ impl PendingConnection {
             poll_seconds,
             cache_bytes: 5 * 1024 * 1024 * 1024,
         };
-        account
-            .require_settings_support(&self.state, account.access, &account.identity.tenant_id)
-            .await?;
-        // Store the grant before acquiring the settings lock. Keyring awaits
-        // and cleanup never span a shared filesystem configuration lock.
-        save_credentials(&DesktopVault, &account.credential_id, &self.credentials).await?;
-        let saved = (|| -> Result<()> {
-            let _lock = config_lock(&self.state)?;
-            let mut settings = Settings::load(&self.state)?;
-            if settings
-                .accounts
-                .iter()
-                .any(|a| a.label == account.label || a.mount_path == account.mount_path)
-            {
-                bail!("account settings changed during sign-in; try another label or path");
-            }
-            settings.accounts.push(account.clone());
-            settings.save(&self.state)
-        })();
-        if let Err(error) = saved {
-            let _ = DesktopVault.remove(&account.credential_id).await;
-            return Err(error);
-        }
-        Ok(account)
+        save_oauth_connection(
+            &self.state,
+            socket,
+            account,
+            &self.credentials,
+            &DesktopVault,
+        )
+        .await
     }
+}
+
+async fn save_oauth_connection(
+    state: &Path,
+    socket: Option<&Path>,
+    account: Account,
+    credentials: &cirrove_auth::Credentials,
+    vault: &dyn CredentialVault,
+) -> Result<Account> {
+    account
+        .require_settings_support(state, socket, account.access, &account.identity.tenant_id)
+        .await?;
+    // Store the grant before acquiring the settings lock. Keyring awaits
+    // and cleanup never span a shared filesystem configuration lock.
+    save_credentials(vault, &account.credential_id, credentials).await?;
+    let saved = (|| -> Result<()> {
+        let _lock = config_lock(state)?;
+        let mut settings = Settings::load(state)?;
+        if settings
+            .accounts
+            .iter()
+            .any(|a| a.label == account.label || a.mount_path == account.mount_path)
+        {
+            bail!("account settings changed during sign-in; try another label or path");
+        }
+        settings.accounts.push(account.clone());
+        settings.save(state)
+    })();
+    if let Err(error) = saved {
+        let _ = vault.remove(&account.credential_id).await;
+        return Err(error);
+    }
+    Ok(account)
 }
 /// Persist an already authenticated native Apple session as a read-only drive.
 /// The caller collects the password and trusted-device code locally; neither
@@ -1842,7 +1877,19 @@ pub async fn begin_connect_dropbox_shared_with_access(
     mount_path: PathBuf,
     access: AccessMode,
 ) -> Result<PendingConnection> {
-    require_default_daemon_capability(&state, dropbox_share_capability(access)).await?;
+    begin_connect_dropbox_shared_with_socket(state, label, client_id, mount_path, access, None)
+        .await
+}
+
+pub async fn begin_connect_dropbox_shared_with_socket(
+    state: PathBuf,
+    label: String,
+    client_id: String,
+    mount_path: PathBuf,
+    access: AccessMode,
+    socket: Option<&Path>,
+) -> Result<PendingConnection> {
+    require_daemon_capability(&state, socket, dropbox_share_capability(access)).await?;
     begin_connect_with_secret(
         state,
         label,
@@ -1862,32 +1909,50 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
     }
 }
 
-/// Older running daemons reject settings containing these connection types.
-/// A custom state directory may use an independent socket, so only check the
-/// default runtime here. The desktop also checks its own selected socket.
-async fn require_default_daemon_capability(state: &Path, capability: &str) -> Result<()> {
-    let (Ok(default_state), Ok(socket)) = (crate::state_dir(), crate::socket_path()) else {
-        return Ok(());
-    };
-    let same_state = state == default_state
-        || state
-            .canonicalize()
-            .ok()
-            .zip(default_state.canonicalize().ok())
-            .is_some_and(|(selected, default)| selected == default);
-    if !same_state {
-        return Ok(());
-    }
+/// Check every endpoint that can be serving these settings. A custom state
+/// directory must never inherit an unrelated default daemon's capabilities.
+async fn require_daemon_capability(
+    state: &Path,
+    socket: Option<&Path>,
+    capability: &str,
+) -> Result<()> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
 
-    match crate::capabilities(&socket).await {
-        Ok(capabilities) if capabilities.capabilities.get(capability) == Some(&1) => Ok(()),
-        Err(_) if crate::status(&socket).await.is_err() => Ok(()),
-        _ => bail!(
-            "this connection needs the current Cirrove service; restart it with \
-             `systemctl --user restart cirroved.service` and try again"
-        ),
+    let mut sockets = vec![state.join("control.sock")];
+    if let Some(socket) = socket {
+        sockets.push(socket.to_owned());
     }
+    if crate::state_dir().is_ok_and(|default| {
+        state == default
+            || state
+                .canonicalize()
+                .ok()
+                .zip(default.canonicalize().ok())
+                .is_some_and(|(selected, default)| selected == default)
+    }) && let Ok(runtime) = crate::socket_path()
+    {
+        sockets.push(runtime);
+    }
+    sockets.sort_unstable();
+    sockets.dedup();
+
+    for socket in sockets {
+        match crate::capabilities(&socket).await {
+            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => {}
+            // Only a missing socket or a stale listener permits offline enrollment.
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused)) => {}
+            _ => bail!(
+                "this connection needs the current Cirrove service; restart it with \
+                 `systemctl --user restart cirroved.service` and try again"
+            ),
+        }
+    }
+    Ok(())
 }
+
 pub async fn begin_connect_google(
     state: PathBuf,
     label: String,
@@ -3233,27 +3298,11 @@ impl OfflineRecovery {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn older_daemon_refuses_only_incompatible_account_settings() -> Result<()> {
+    const OLD_DAEMON: &[u8] = br#"{"version":"0.8.0","capabilities":{"dropbox-mounted-shares":1}}"#;
+
+    fn mock_daemon(socket: &Path, reply: &'static [u8]) -> Result<tokio::task::JoinHandle<()>> {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        // Isolate both default paths from the host and concurrent tests.
-        if std::env::var_os("CIRROVE_TEST_OLD_DAEMON").is_none() {
-            let temp = tempfile::tempdir()?;
-            let status = std::process::Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "accounts::tests::older_daemon_refuses_only_incompatible_account_settings",
-                ])
-                .env("CIRROVE_TEST_OLD_DAEMON", "1")
-                .env("XDG_RUNTIME_DIR", temp.path())
-                .env("XDG_STATE_HOME", temp.path())
-                .status()?;
-            assert!(status.success());
-            return Ok(());
-        }
-        let state = crate::state_dir()?;
-        private_dir(&state)?;
-        let listener = tokio::net::UnixListener::bind(crate::socket_path()?)?;
+        let listener = tokio::net::UnixListener::bind(socket)?;
         let server = tokio::spawn(async move {
             loop {
                 let (mut client, _) = listener.accept().await.unwrap();
@@ -3263,14 +3312,34 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(line, "capabilities\n");
-                client
-                    .write_all(
-                        br#"{"version":"0.8.0","capabilities":{"dropbox-mounted-shares":1}}"#,
-                    )
-                    .await
-                    .unwrap();
+                client.write_all(reply).await.unwrap();
             }
         });
+        Ok(server)
+    }
+
+    #[tokio::test]
+    async fn older_daemon_refuses_only_incompatible_account_settings() -> Result<()> {
+        // Isolate both default paths from the host and concurrent tests.
+        if std::env::var_os("CIRROVE_TEST_OLD_DAEMON").is_none() {
+            let temp = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "accounts::tests::older_daemon_refuses_only_incompatible_account_settings",
+                ])
+                .env("CIRROVE_TEST_OLD_DAEMON", "1")
+                .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
+                .env("XDG_STATE_HOME", temp.path())
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+        let state = crate::state_dir()?;
+        private_dir(&state)?;
+        let socket = crate::socket_path()?;
+        private_dir(socket.parent().unwrap())?;
+        let server = mock_daemon(&socket, OLD_DAEMON)?;
         // An invalid label stops sign-in even if the early guard regresses.
         let enrollment = begin_connect_dropbox_shared_with_access(
             state.clone(),
@@ -3289,19 +3358,19 @@ mod tests {
         };
         account.drive.drive_type = DROPBOX_MOUNTED_SHARE_TYPE.into();
         account
-            .require_settings_support(&state, AccessMode::ReadOnly, "123")
+            .require_settings_support(&state, None, AccessMode::ReadOnly, "123")
             .await?;
         let upgrade = account
-            .require_settings_support(&state, AccessMode::ReadWrite, "123")
+            .require_settings_support(&state, None, AccessMode::ReadWrite, "123")
             .await;
         account.registration = AppRegistration::Google {
             client_id: "fixture".into(),
         };
         account
-            .require_settings_support(&state, AccessMode::ReadOnly, "")
+            .require_settings_support(&state, None, AccessMode::ReadOnly, "")
             .await?;
         let workspace = account
-            .require_settings_support(&state, AccessMode::ReadOnly, "company.example")
+            .require_settings_support(&state, None, AccessMode::ReadOnly, "company.example")
             .await;
         account.registration = AppRegistration::Plugin {
             provider_id: "ext.test.store".into(),
@@ -3309,11 +3378,181 @@ mod tests {
             config: Default::default(),
         };
         let plugin = account
-            .require_settings_support(&state, AccessMode::ReadOnly, "")
+            .require_settings_support(&state, None, AccessMode::ReadOnly, "")
             .await;
         server.abort();
         assert_eq!([upgrade, workspace, plugin].map(|r| r.is_err()), [true; 3]);
         assert!(!state.join("accounts.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_state_daemon_refuses_incompatible_settings() -> Result<()> {
+        check_custom_daemon(false).await
+    }
+
+    #[tokio::test]
+    async fn custom_socket_daemon_refuses_incompatible_settings() -> Result<()> {
+        check_custom_daemon(true).await
+    }
+
+    async fn check_custom_daemon(explicit: bool) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("state");
+        private_dir(&state)?;
+        let custom = temp.path().join("custom.sock");
+        let socket = explicit.then_some(custom.as_path());
+        let local = state.join("control.sock");
+        let server = mock_daemon(socket.unwrap_or(&local), OLD_DAEMON)?;
+        let settings = state.join("accounts.json");
+        let vault = ReauthVault::default();
+        let credentials = serde_json::from_value(serde_json::json!({
+            "access_token":"fixture", "refresh_token":"fixture", "expires_at":0
+        }))?;
+        let mut google = fixture_account(AccessMode::ReadOnly);
+        google.registration = AppRegistration::Google {
+            client_id: "123-fixture.apps.googleusercontent.com".into(),
+        };
+        google.identity.tenant_id = "company.example".into();
+        google.drive.drive_type = "my_drive".into();
+        google.drive.id.clone_from(&google.root_id);
+        let mut share = fixture_account(AccessMode::ReadWrite);
+        share.registration = AppRegistration::Dropbox {
+            client_id: "public-fixture-key".into(),
+        };
+        share.identity.tenant_id = "123".into();
+        share.identity.subject = "dbid:fixture".into();
+        share
+            .identity
+            .graph_user_id
+            .clone_from(&share.identity.subject);
+        share.drive.id = "456".into();
+        share.drive.drive_type = DROPBOX_MOUNTED_SHARE_TYPE.into();
+        share.root_id = "id:mounted-fixture".into();
+
+        let refused = |error: Option<anyhow::Error>| {
+            error.is_some_and(|e| e.to_string().contains("current Cirrove service"))
+        };
+        let mut failures = Vec::new();
+        let result = begin_connect_dropbox_shared_with_socket(
+            state.clone(),
+            String::new(),
+            "public-fixture-key".into(),
+            temp.path().join("mount"),
+            AccessMode::ReadWrite,
+            socket,
+        )
+        .await;
+        if !refused(result.err()) {
+            failures.push("Dropbox share preflight".into());
+        }
+        for account in [&google, &share] {
+            let result =
+                save_oauth_connection(&state, socket, account.clone(), &credentials, &vault).await;
+            if !refused(result.err()) {
+                failures.push(format!("{} enrollment", account.registration.provider_id()));
+            }
+        }
+        let input = plugin::Connection {
+            provider_id: "ext.test.store".into(),
+            label: "store".into(),
+            mount_path: temp.path().join("mount"),
+            access: AccessMode::ReadOnly,
+            collection: None,
+            fields: Default::default(),
+        };
+        let result = plugin::connect_with_socket(&state, input, &vault, socket).await;
+        if !refused(result.err()) {
+            failures.push("plugin enrollment".into());
+        }
+        let result = connect_nextcloud_with_socket(
+            state.clone(),
+            String::new(),
+            String::new(),
+            temp.path().join("mount"),
+            AccessMode::ReadWrite,
+            CancellationToken::new(),
+            socket,
+        )
+        .await;
+        if !refused(result.err()) {
+            failures.push("Nextcloud enrollment".into());
+        }
+        if settings.exists() || !vault.0.lock().unwrap().is_empty() {
+            failures.push("settings or credentials were published".into());
+        }
+        for mut account in [google, share] {
+            let requested = account.access;
+            account.access = AccessMode::ReadOnly;
+            account.enabled = true;
+            Settings {
+                version: 2,
+                accounts: vec![account.clone()],
+            }
+            .save(&state)?;
+            let before = std::fs::read(&settings)?;
+            // Stop a regressed guard at the operation lock, before any real sign-in.
+            let _busy = account_operation(&state, &account.id)?;
+            let result = reauthenticate_with_socket(
+                state.clone(),
+                account.label.clone(),
+                Some(requested),
+                socket,
+            )
+            .await;
+            assert_eq!(std::fs::read(&settings)?, before);
+            if !refused(result.err()) {
+                failures.push(format!(
+                    "{} reauthentication",
+                    account.registration.provider_id()
+                ));
+            }
+        }
+        server.abort();
+        assert!(
+            failures.is_empty(),
+            "missing capability refusal for {failures:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_socket_must_be_compatible_alongside_the_state_socket() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path();
+        let socket = state.join("custom.sock");
+        let explicit = mock_daemon(&socket, OLD_DAEMON)?;
+        let local = mock_daemon(&state.join("control.sock"), br#"{"capabilities":{}}"#)?;
+        require_daemon_capability(
+            state,
+            Some(&socket),
+            crate::DROPBOX_MOUNTED_SHARES_CAPABILITY,
+        )
+        .await
+        .expect_err("the local daemon cannot read mounted shares");
+        local.abort();
+        explicit.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_socket_only_missing_or_refused_endpoints_are_offline() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path();
+        let socket = state.join("custom.sock");
+        let check = || {
+            require_daemon_capability(
+                state,
+                Some(&socket),
+                crate::GOOGLE_WORKSPACE_DOMAIN_CAPABILITY,
+            )
+        };
+        check().await?;
+        drop(tokio::net::UnixListener::bind(&socket)?);
+        check().await?;
+        let server = mock_daemon(&state.join("control.sock"), b"invalid")?;
+        assert!(check().await.is_err());
+        server.abort();
         Ok(())
     }
 

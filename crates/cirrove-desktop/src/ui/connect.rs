@@ -86,6 +86,7 @@ pub(super) fn provider_guides() -> [(String, &'static str); 5] {
 }
 
 struct Form {
+    socket: PathBuf,
     dialog: adw::Dialog,
     stack: gtk::Stack,
     name: adw::EntryRow,
@@ -295,7 +296,12 @@ pub(super) fn present(ui: &Rc<Window>) {
     let Some(window) = ui.window.upgrade() else {
         return;
     };
-    let Backend::Live { runtime, state, .. } = &ui.backend else {
+    let Backend::Live {
+        runtime,
+        state,
+        socket,
+    } = &ui.backend
+    else {
         ui.notify(&gettext(
             "Connecting a drive needs the running service. This is the interface preview.",
         ));
@@ -566,6 +572,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     stack.add_named(&drives_page, Some("drives"));
 
     let form = Rc::new(Form {
+        socket: socket.clone(),
         dialog: dialog.clone(),
         stack,
         name,
@@ -865,6 +872,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
         else if dropbox { gettext("Your browser opens the Dropbox sign-in.") }
         else { gettext("Your browser opens the Microsoft sign-in. Choose the account there; this window continues when it is done.") },
     );
+    let socket = form.socket.clone();
     let state_for_finish = state.to_path_buf();
     let state = state_for_finish.clone();
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -907,8 +915,8 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                         _ = cancel.cancelled() => Err(anyhow::anyhow!("Dropbox sign-in cancelled")),
                         result = async {
                             if dropbox_shared {
-                                return accounts::begin_connect_dropbox_shared_with_access(
-                                    state, label, app.client_id().to_owned(), folder, access,
+                                return accounts::begin_connect_dropbox_shared_with_socket(
+                                    state, label, app.client_id().to_owned(), folder, access, Some(&socket),
                                 ).await;
                             }
                             accounts::begin_connect(state, label, app, folder, access).await
@@ -985,6 +993,7 @@ fn begin_nextcloud(
     let state = state.to_path_buf();
     let label = form.name.text().trim().to_owned();
     let server = form.nextcloud_server.text().trim().to_owned();
+    let socket = form.socket.clone();
     let access = if form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
@@ -995,8 +1004,14 @@ fn begin_nextcloud(
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current()
-            .block_on(accounts::connect_nextcloud(
-                state, label, server, folder, access, cancel,
+            .block_on(accounts::connect_nextcloud_with_socket(
+                state,
+                label,
+                server,
+                folder,
+                access,
+                cancel,
+                Some(&socket),
             ))
             .map_err(|error| format!("{error:#}"));
         let _ = send.send(result);
@@ -1249,13 +1264,14 @@ fn finish(
     };
     form.stack.set_visible_child_name("form");
     form.set_busy(true, &gettext("Saving the connection…"));
+    let socket = form.socket.clone();
     let dropbox = form.provider.selected() == DROPBOX_PROVIDER;
     let state = state.to_path_buf();
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current()
             .block_on(async {
-                let account = pending.finish(&drive_id).await?;
+                let account = pending.finish_with_socket(&drive_id, Some(&socket)).await?;
                 if !account.enabled {
                     accounts::set_enabled_by_id(&state, &account.id, true)?;
                 }

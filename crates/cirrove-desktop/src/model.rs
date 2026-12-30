@@ -160,7 +160,9 @@ pub struct AccountCard {
     pub recovery_only: bool,
     /// Active daemon can list and export retained local bytes without admitting writes.
     pub local_recovery: bool,
+    /// Whether the desktop can request a change to the saved access mode.
     pub supports_writes: bool,
+    pub supports_reauthentication: bool,
     pub provider_id: &'static str,
     pub(crate) check_copy_folders: Option<CopyFolderCheck>,
     /// Ordinary writes do not imply an irreversible provider deletion API.
@@ -333,6 +335,22 @@ impl KeptOffline {
     }
 }
 impl AccountCard {
+    pub fn identity_title(&self) -> String {
+        match self.provider_id {
+            "googledrive" => gettext("Google account"),
+            "icloud" => gettext("Apple Account"),
+            "dropbox" => gettext("Dropbox account"),
+            "nextcloud" => gettext("Nextcloud account"),
+            "onedrive" => gettext("Microsoft account"),
+            // Plugin cards already carry the registered display name as their title.
+            _ => self.title.clone(),
+        }
+    }
+
+    pub fn show_sign_in(&self) -> bool {
+        self.supports_reauthentication && self.state == ConnectionState::SignInRequired
+    }
+
     /// The access level to request if the user activates the consent button.
     pub fn access_change(&self) -> Option<cirrove_auth::AccessMode> {
         (self.controls_available && self.supports_writes).then_some(if self.writable {
@@ -856,7 +874,12 @@ impl Overview {
                         s.local_recovery
                             || (s.mounted && account.access == cirrove_auth::AccessMode::ReadWrite)
                     }),
+                    supports_reauthentication: !matches!(
+                        account.registration,
+                        cirrove_auth::AppRegistration::Plugin { .. }
+                    ),
                     supports_writes: match account.registration {
+                        cirrove_auth::AppRegistration::Plugin { .. } => false,
                         cirrove_auth::AppRegistration::Nextcloud { .. } => nextcloud_writes,
                         _ if account.is_dropbox_mounted_share() => dropbox_writable_mounted_shares,
                         _ => true,

@@ -392,6 +392,48 @@ fn refused_changes_are_named_and_not_only_counted() {
     assert!(card.failed_paths.is_empty());
 }
 
+fn plugin_card(access: cirrove_auth::AccessMode) -> cirrove_desktop::model::AccountCard {
+    let mut snapshot = demo::snapshot().unwrap();
+    let account = &mut snapshot.settings.as_mut().unwrap().accounts[0];
+    account.registration = cirrove_auth::AppRegistration::Plugin {
+        provider_id: "ext.test.store".into(),
+        display_name: "Store & Archive".into(),
+        config: Default::default(),
+    };
+    account.access = access;
+    let status = &mut snapshot.status.as_mut().unwrap().accounts[0];
+    status.provider = "ext.test.store".into();
+    status.state = "sign_in_required".into();
+    Overview::from_snapshot(snapshot).accounts.remove(0)
+}
+
+#[test]
+fn plugin_identity_uses_the_registered_display_name() {
+    let card = plugin_card(cirrove_auth::AccessMode::ReadOnly);
+    assert_eq!(card.provider_id, "ext.test.store");
+    assert_eq!(card.identity_title(), "Store & Archive");
+}
+
+#[test]
+fn plugin_sign_in_warning_keeps_mount_controls_without_offering_sign_in() {
+    let card = plugin_card(cirrove_auth::AccessMode::ReadOnly);
+    assert_eq!(card.state, ConnectionState::SignInRequired);
+    assert!(card.controls_available && card.mounted);
+    assert_eq!(card.action_label(), "Unmount");
+    assert!(!card.show_sign_in());
+}
+
+#[test]
+fn plugin_access_is_displayed_without_an_oauth_mode_change() {
+    use cirrove_auth::AccessMode::{ReadOnly, ReadWrite};
+    for access in [ReadOnly, ReadWrite] {
+        let card = plugin_card(access);
+        assert_eq!(card.writable, access == ReadWrite);
+        assert!(!card.supports_writes);
+        assert_eq!(card.access_change(), None);
+    }
+}
+
 #[test]
 fn google_accounts_have_their_own_identity_and_offer_write_consent() {
     for provider in ["googledrive", "onedrive"] {

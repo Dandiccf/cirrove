@@ -1873,7 +1873,7 @@ impl Window {
         // Offered wherever the state says so, in the preview too: the preview
         // shows what the window does, and the actions themselves are what
         // check for a live service.
-        let sign_in_required = card.state == ConnectionState::SignInRequired;
+        let sign_in_required = card.show_sign_in();
         // Avoid squeezing the account name between two wide action labels.
         // Keep the same mount control available in the expanded status row.
         if sign_in_required != row.mount.is_ancestor(&row.status) {
@@ -1897,13 +1897,7 @@ impl Window {
         row.location
             .set_subtitle(&card.mount_path.to_string_lossy());
         row.identity
-            .set_title(&glib::markup_escape_text(&match card.provider_id {
-                "googledrive" => gettext("Google account"),
-                "icloud" => gettext("Apple Account"),
-                "dropbox" => gettext("Dropbox account"),
-                "nextcloud" => gettext("Nextcloud account"),
-                _ => gettext("Microsoft account"),
-            }));
+            .set_title(&glib::markup_escape_text(&card.identity_title()));
         // Keep the full drive name available to keyboard users even when
         // the single-line header only shows its beginning.
         row.identity
@@ -2477,16 +2471,22 @@ impl Window {
         self.start_reauthentication(id, access);
     }
     fn start_reauthentication(self: &Rc<Self>, id: &str, access: Option<cirrove_auth::AccessMode>) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card(id).filter(|card| card.supports_reauthentication) else {
             return;
         };
-        let Backend::Live { runtime, state, .. } = &self.backend else {
+        let Backend::Live {
+            runtime,
+            state,
+            socket,
+        } = &self.backend
+        else {
             return;
         };
         if !self.begin_operation(id, n("Signing in in your browser…")) {
             return;
         }
         let state = state.clone();
+        let socket = socket.clone();
         let label = card.label.clone();
         let google = card.provider_id == "googledrive";
         let dropbox = card.provider_id == "dropbox";
@@ -2497,7 +2497,12 @@ impl Window {
         // about that needs to be Send.
         runtime.spawn_blocking(move || {
             let result = tokio::runtime::Handle::current()
-                .block_on(accounts::reauthenticate(state, label, access))
+                .block_on(accounts::reauthenticate_with_socket(
+                    state,
+                    label,
+                    access,
+                    Some(&socket),
+                ))
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });

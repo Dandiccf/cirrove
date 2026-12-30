@@ -203,11 +203,23 @@ pub(super) fn seal(account: &Account, mut secrets: SealedPluginSecrets) -> Resul
 
 pub async fn connect(
     state: &Path,
+    input: Connection,
+    vault: &dyn CredentialVault,
+) -> Result<Account> {
+    connect_with_socket(state, input, vault, None).await
+}
+
+pub async fn connect_with_socket(
+    state: &Path,
     mut input: Connection,
     vault: &dyn CredentialVault,
+    socket: Option<&Path>,
 ) -> Result<Account> {
     ensure!(valid_label(&input.label), "invalid account label");
     private_dir(state)?;
+    // Refuse an incompatible service before launching the plugin. Recheck
+    // after verification in case the service changed during enrollment.
+    require_daemon_capability(state, socket, crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY).await?;
     let trusted = resolve(state, &input.provider_id)?;
     let registration = input.fields.prepare(trusted.manifest())?;
     let write_enabled = input.access == AccessMode::ReadWrite;
@@ -302,7 +314,7 @@ pub async fn connect(
         cache_bytes: 5 * 1024 * 1024 * 1024,
     };
     account
-        .require_settings_support(state, account.access, &account.identity.tenant_id)
+        .require_settings_support(state, socket, account.access, &account.identity.tenant_id)
         .await?;
     let snapshot = seal(&account, session.secrets)?;
     save_native_connection_with(state, &account, snapshot, vault, |settings, state| {

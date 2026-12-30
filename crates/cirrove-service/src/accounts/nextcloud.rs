@@ -181,8 +181,20 @@ pub async fn connect_nextcloud(
     access: AccessMode,
     cancel: CancellationToken,
 ) -> Result<Account> {
+    connect_nextcloud_with_socket(state, label, server, mount_path, access, cancel, None).await
+}
+
+pub async fn connect_nextcloud_with_socket(
+    state: PathBuf,
+    label: String,
+    server: String,
+    mount_path: PathBuf,
+    access: AccessMode,
+    cancel: CancellationToken,
+    socket: Option<&Path>,
+) -> Result<Account> {
     if access == AccessMode::ReadWrite {
-        require_default_daemon_capability(&state, crate::NEXTCLOUD_WRITES_CAPABILITY).await?;
+        require_daemon_capability(&state, socket, crate::NEXTCLOUD_WRITES_CAPABILITY).await?;
     }
     let instance = Instance::parse(&server)?;
     if !valid_label(&label) {
@@ -235,6 +247,9 @@ pub async fn connect_nextcloud(
     };
     let binding = Binding::for_account(&account)?;
     check_home(&account, &binding, &password, &cancel).await?;
+    account
+        .require_settings_support(&state, socket, access, &account.identity.tenant_id)
+        .await?;
     let encoded = encode(binding, &password)?;
     tokio::select! {
         _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
@@ -249,6 +264,7 @@ pub(super) async fn reauthenticate(
     state: &Path,
     original: &Account,
     access: AccessMode,
+    socket: Option<&Path>,
 ) -> Result<()> {
     let binding = Binding::for_account(original)?;
     let cancel = CancellationToken::new();
@@ -257,6 +273,9 @@ pub(super) async fn reauthenticate(
         bail!("a different Nextcloud account signed in");
     }
     check_home(original, &binding, &password, &cancel).await?;
+    original
+        .require_settings_support(state, socket, access, &original.identity.tenant_id)
+        .await?;
     let (_operation, desired) = suspend_validated_account(state, original)?;
     let directory = state.join("accounts").join(&original.id);
     let _owner = tokio::time::timeout(Duration::from_secs(30), async {
