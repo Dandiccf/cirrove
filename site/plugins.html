@@ -32,7 +32,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">v0.9.0</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1">v0.9.1</a>
         </div>
         <nav aria-label="Primary navigation">
           <a href="index.html">Overview</a>
@@ -48,7 +48,7 @@
     <main>
       <section class="hero" aria-labelledby="plugin-heading">
         <div class="hero-copy">
-          <p class="eyebrow">External Provider Plugin Platform · v1 · Cirrove 0.9.0</p>
+          <p class="eyebrow">External Provider Plugin Platform · v1 · Cirrove 0.9.1</p>
           <h1 id="plugin-heading">Your storage API.<br><span>A Linux folder.</span></h1>
           <p class="lede">
             Write a small program that lists items and reads file ranges.
@@ -61,7 +61,7 @@
           </div>
           <ul class="hero-highlights">
             <li>Read-only first</li>
-            <li>Seven file managers in 0.9.1</li>
+            <li>Seven file managers</li>
             <li>Rust SDK</li>
             <li>Language-independent wire format</li>
           </ul>
@@ -146,7 +146,7 @@
             badges. Folio shows cached availability in Columns view. After adding
             or moving a mount, rerun <code>scripts/install-folio.py</code> and
             press F5 to refresh Folio’s static mount paths.</p>
-          <p><strong>Coming in 0.9.1</strong> · Nemo adds emblems, a column and GTK3
+          <p>Nemo adds emblems, a column and GTK3
             Properties. Thunar offers mount-specific menus and a GTK3 Properties
             tab without file-icon emblems. Yazi shows non-blocking status and
             per-file labels. Its hotkeys work over SSH, showing verified URLs
@@ -226,7 +226,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Explore cirrove-s3 on GitHub ↗</a>
         </div>
         <div class="boundary-list">
-          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora 0.9.0 packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
+          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora 0.9.1 packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
           <p><strong>One provider ID.</strong> The reference plugin <code>ext.cirrove.s3</code> targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.</p>
           <p><strong>Synthetic coverage only.</strong> Test identity, pagination and conditional commits on each service. Start read-only. S3 deletes may be irreversible, and a copy followed by deletion changes object identity. Keep mounted moves disabled.</p>
         </div>

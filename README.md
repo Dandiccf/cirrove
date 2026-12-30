@@ -21,13 +21,13 @@ transfers in one place.
 
 ## Cloud services
 
-Cirrove 0.9.0 includes five built-in services. Connections start read-only
+Cirrove 0.9.1 includes five built-in services. Connections start read-only
 unless you opt in to changes. The [compatibility matrix](docs/compatibility.md)
-separates bounded live trials from synthetic tests. New operations such as
-OneDrive folder moves, writes to Dropbox shares and Nextcloud group folders,
-and native sharing links have fixture coverage only.
+separates bounded live trials from synthetic tests. OneDrive folder moves,
+writes to Dropbox shares and Nextcloud group folders, and native sharing links
+have fixture coverage only.
 
-| Service and setup | Core features | New in 0.9.0 |
+| Service and setup | Core features | Features and limits |
 | --- | --- | --- |
 | [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary folders within a drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
 | [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain links with `allowFileDiscovery: false` and mounted shortcut write protection. Conditional folder trash checks the strong ETag after the child scan. A concurrent addition can still race removal. |
@@ -37,10 +37,10 @@ and native sharing links have fixture coverage only.
 
 ## External Provider Plugins & Coding-Agent Specification
 
-**New in Cirrove 0.9.0.** A v1 provider runs in its own
-process and supplies metadata and file ranges. Cirrove handles FUSE, the
-local index, cache, offline pins and recovery. The host pins the executable’s
-SHA-256, clears inherited environment variables and supports a Bubblewrap
+A v1 provider runs in its own process and supplies metadata and file
+ranges. Cirrove handles FUSE, the local index, cache, offline pins and
+recovery. The host pins the executable’s SHA-256, clears inherited
+environment variables and supports a Bubblewrap
 (`bwrap`) sandbox. The daemon brokers keyring access.
 **Review the publisher before verification.**
 A plugin sees the credentials and data you supply. Check that `bwrap` works
@@ -49,7 +49,7 @@ namespace probe fails. Verification runs the executable before reporting
 isolation. Installation and connection are CLI-only. GTK4 shows status for
 connected accounts.
 
-**One provider, seven file managers in 0.9.1.** A mounted
+**One provider, seven file managers.** A mounted
 `ext.<vendor>.<name>` provider automatically inherits the installed
 [integrations](#file-manager-plugins) for GNOME Files, KDE Dolphin, Nemo,
 Thunar, Folio, Strata and Yazi, plus the Omarchy top-bar panel. Provider
@@ -81,7 +81,7 @@ writes on each endpoint separately. Deletion can be irreversible.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0).
+The commands below use the x86_64 packages from [Cirrove 0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -95,15 +95,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.9.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.1-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.1-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
 to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.1-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
@@ -142,8 +142,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.9.0-1_amd64.deb \
-  ./cirrove-desktop_0.9.0-1_amd64.deb
+sudo apt install ./cirrove_0.9.1-1_amd64.deb \
+  ./cirrove-desktop_0.9.1-1_amd64.deb
 ```
 
 ### Fedora
@@ -164,11 +164,11 @@ for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
-sudo dnf install ./cirrove-0.9.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.9.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.9.1-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.9.1-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.1-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -214,21 +214,23 @@ For a source or developer installation, see the
 
 ### File manager plugins
 
-The upcoming **0.9.1** release adds Nemo, Thunar and Yazi to the four
-integrations in 0.9.0. All seven support **Keep Offline**, **Stop Keeping
-Offline**, **Open in Browser** and **Manage Sharing…** where the provider,
-account and selection allow them. A folder badge marks a pin. Check individual
-files before going offline.
+**Cirrove 0.9.1 adds Nemo, Thunar and Yazi.** All seven integrations
+support **Keep Offline**, **Stop Keeping Offline**, **Open in Browser** and
+**Manage Sharing…** where the provider, account and selection allow them.
+A folder badge marks a pin. Check individual files before going offline.
+
+The three new integrations have synthetic test coverage. Live file-manager
+sessions and cloud accounts still need validation.
 
 | File manager | Availability and details | Sharing | Installation |
 | --- | --- | --- | --- |
 | [GNOME Files (Nautilus)](docs/desktop.md#files) | Fetching and kept emblems, Cirrove column and Properties (Alt+Enter) | GTK4 dialog | `cirrove-desktop` and the Nautilus Python loader |
 | [KDE Dolphin](docs/desktop.md) | Fetching and kept emblems | Qt6 dialog | Two native KF6 C++ plugins in `cirrove-dolphin` on Arch and Fedora |
-| [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) · 0.9.1 | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
-| [Xfce Thunar](docs/thunar.md) · 0.9.1 | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
+| [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
+| [Xfce Thunar](docs/thunar.md) | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
 | [Folio (Omarchy)](docs/folio.md) | Cloud sidebar, cached-only details in Columns view and German translations | GTK4 or browser | Run `scripts/install-folio.py` and press F5 after adding or moving a mount. Actions take one item. |
 | [Strata](docs/strata.md) | Custom provider icons, fetching and kept badges, Show availability | GTK4 or browser | Run `scripts/install-strata.py` with a provider-enabled build. Stock 0.20.1 lacks that API. |
-| [Yazi (terminal)](docs/yazi.md) · 0.9.1 | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
+| [Yazi (terminal)](docs/yazi.md) | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
 
 GNOME Files also has **Check OneDrive access…** and checked permanent deletion
 for eligible files. In Dolphin and other managers, use the CLI commands

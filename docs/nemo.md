@@ -17,7 +17,7 @@ Install the Python extension loader for your distribution.
 
 On Linux Mint, APT may select `python-nemo`, which provides `nemo-python`.
 
-The 0.9.1 desktop package installs `/usr/share/nemo-python/extensions/cirrove.py`.
+The `cirrove-desktop` package installs `/usr/share/nemo-python/extensions/cirrove.py`.
 If it is absent, try the extension from the Cirrove checkout with the
 command below. Keep only one copy installed.
 

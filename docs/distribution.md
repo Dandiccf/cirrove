@@ -1,14 +1,17 @@
 # Distribution and installation plan
 
-[0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0) is the regular
-release. The core package adds the [v1 provider plugin platform](plugin-authoring.md)
-and the S3-compatible reference plugin, `ext.cirrove.s3`. The built-in
-providers gain OneDrive folder moves and GTK4 SharePoint site selection,
-Google Drawings exports and Workspace domain links, Dropbox shared-folder
-writes and view-only links, Nextcloud permission checks and a root ETag
-watch, and **Open in Browser** for experimental iCloud Drive.
-The [compatibility matrix](compatibility.md) records synthetic coverage for
-these additions. S3 endpoints still need separate live trials.
+[Cirrove 0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1) adds
+[Nemo](nemo.md), [Xfce Thunar](thunar.md) and [Yazi](yazi.md), bringing the
+total to [seven file manager integrations](desktop.md#seven-file-manager-integrations).
+The desktop package installs the Nemo and Thunar extensions. The core package
+includes the Yazi plugin and its opt-in installer. The three new integrations
+have synthetic test coverage. Live sessions and cloud accounts still need
+separate validation.
+
+The core package includes the [v1 provider plugin platform](plugin-authoring.md)
+and the S3-compatible reference plugin, `ext.cirrove.s3`. See the
+[compatibility matrix](compatibility.md) for provider coverage and limits.
+S3 endpoints still need separate live trials.
 
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
@@ -106,8 +109,8 @@ access to their session D-Bus. Avoid root-running account services.
 
 Both the signed Ubuntu 24.04 APT channel (`https://dandiccf.github.io/cirrove-apt`)
 and the offline Fedora COPR channel (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
-`--enable-net off`) are live across `0.8.0-1` (`N-1`) and `0.9.0-1` (`N`)
-(following initial validation across `0.5.1-1` and `0.6.0-1`); see
+`--enable-net off`) have published `0.8.0-1` and `0.9.0-1` following initial
+validation with `0.5.1-1` and `0.6.0-1`. See
 [apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md)
 and [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
 COPR is a Fedora community build/update service, not inclusion in Fedora's
@@ -343,16 +346,16 @@ headless host should be able to install the daemon without a desktop library:
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, optional Yazi plugin (0.9.1), licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
-| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, desktop and `/etc/xdg/autostart` entries, hicolor icons, translations, AppStream metainfo, Files extension under `/usr/share/nautilus-python/extensions/`, Nemo and Thunar extensions (0.9.1), optional Omarchy bar panel, licence | `cirrove`, `gtk4` and `libadwaita`. Optional extras include GNOME AppIndicator, `nautilus-python`, `nemo-python`, `thunarx-python` and Python 3 for the panel installer. |
+| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, optional Yazi plugin, licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
+| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, desktop and `/etc/xdg/autostart` entries, hicolor icons, translations, AppStream metainfo, Files extension under `/usr/share/nautilus-python/extensions/`, Nemo and Thunar extensions, optional Omarchy bar panel, licence | `cirrove`, `gtk4` and `libadwaita`. Optional extras include GNOME AppIndicator, `nautilus-python`, `nemo-python`, `thunarx-python` and Python 3 for the panel installer. |
 | `cirrove-dolphin` | KF6 context-menu and overlay-icon plugins under Qt's plugin directory, licence | `cirrove-desktop` for the shared icons and translations, plus Qt 6, KIO and KI18n; optional unless Dolphin integration is wanted |
 
 The optional integrations use these package paths.
 
-- Starting in **0.9.1**, `cirrove` ships the [Yazi](yazi.md) installer at
+- `cirrove` ships the [Yazi](yazi.md) installer at
   `/usr/lib/cirrove/cirrove-yazi-plugin` and the plugin sources under
   `/usr/share/cirrove/yazi/cirrove.yazi/`.
-- Starting in **0.9.1**, `cirrove-desktop` installs the [Nemo](nemo.md) and
+- `cirrove-desktop` installs the [Nemo](nemo.md) and
   [Thunar](thunar.md) extensions at `/usr/share/nemo-python/extensions/cirrove.py`
   and `/usr/share/thunarx-python/extensions/cirrove.py`, respectively.
 - `cirrove-desktop` ships the [Omarchy bar panel](desktop.md#native-omarchy-bar-panel)
@@ -579,13 +582,13 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.9.0 is the current regular release. The supported-release policy is the latest
-regular release and the one before it for one release cycle. This currently
-includes 0.8.0. The x86_64
-targets are Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and
-current Arch. See the [user guide](user-guide.md#supported-versions).
+0.9.1 is the current regular release. Cirrove supports the previous release,
+0.9.0, for one release cycle. The x86_64 targets are Ubuntu 24.04 (GTK 4.14,
+libadwaita 1.5), current Fedora and current Arch. See the
+[user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
+Fedora 42 identifies the build environment for the 0.9.1, 0.9.0, 0.8.0, 0.7.0,
+0.6.0, 0.5.1 and 0.5.0 RPMs. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

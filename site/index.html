@@ -30,7 +30,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">v0.9.0</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1">v0.9.1</a>
         </div>
         <nav aria-label="Primary navigation">
           <a aria-current="page" href="#why">Why Cirrove</a>
@@ -61,7 +61,7 @@
             and zero Cirrove relay servers.
           </p>
           <div class="actions">
-            <a class="button primary" href="#install">Install Cirrove 0.9.0</a>
+            <a class="button primary" href="#install">Install Cirrove 0.9.1</a>
             <a class="button secondary" href="https://github.com/Dandiccf/cirrove">View Source on GitHub</a>
             <a class="button secondary" href="privacy.html">Google Data &amp; Privacy</a>
           </div>
@@ -77,7 +77,7 @@
             <div class="window-bar">
               <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
               <span>~/Cloud — 5 mounted drives ready</span>
-              <span>cirroved 0.9.0</span>
+              <span>cirroved 0.9.1</span>
             </div>
             <ul class="mount-list">
               <li class="mount-item">
@@ -240,9 +240,9 @@
           <p class="eyebrow">Supported Providers</p>
           <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
-            Cirrove 0.9.0 starts read-only unless you allow changes. New operations
-            such as OneDrive folder moves, writes to Dropbox shares and Nextcloud
-            group folders, and native sharing links have synthetic coverage only.
+            Cirrove 0.9.1 starts read-only unless you allow changes. OneDrive
+            folder moves, writes to Dropbox shares and Nextcloud group folders,
+            and native sharing links have synthetic coverage only.
             See the
             <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/compatibility.md">compatibility matrix</a>
             for results from real accounts.
@@ -395,12 +395,12 @@
 
       <section class="callout" id="plugins" aria-labelledby="plugins-heading">
         <div>
-          <p class="eyebrow">Provider API v1 · Available since 0.9.0</p>
+          <p class="eyebrow">Provider API v1 · Cirrove 0.9.1</p>
           <h2 id="plugins-heading">One provider, seven file managers, no UI code</h2>
           <p>
             Mount a storage plugin once. It automatically inherits the installed
-            <a href="#desktop">GNOME Files, KDE Dolphin, Folio and Strata integrations</a>,
-            plus Nemo, Thunar and Yazi in the upcoming <strong>0.9.1</strong> release.
+            <a href="#desktop">integrations for GNOME Files, KDE Dolphin, Nemo,
+            Thunar, Folio, Strata and Yazi</a>.
             Users can keep files offline in all seven. The Omarchy top-bar panel
             follows drive readiness and transfers. After adding or moving a mount,
             rerun <code>scripts/install-folio.py</code> and press F5 to refresh
@@ -471,7 +471,7 @@
       <!-- Installation Hub -->
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="section-intro">
-          <p class="eyebrow">Install Cirrove 0.9.0</p>
+          <p class="eyebrow">Install Cirrove 0.9.1</p>
           <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; Fedora</h2>
           <p>
             Every official GitHub Release binary carries a cryptographic GitHub
@@ -537,7 +537,7 @@ sudo dnf install cirrove-dolphin</code></pre>
             <p>
               <em>Note:</em> Public COPR source RPMs omit bundled OAuth client
               secrets by policy; install the
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">GitHub Release RPMs</a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1">GitHub Release RPMs</a>
               if you want built-in Google OAuth credentials without supplying a
               custom Desktop OAuth JSON.
             </p>
@@ -547,19 +547,19 @@ sudo dnf install cirrove-dolphin</code></pre>
             <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
             <p>
               Download the attested packages and
-              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.1/SHA256SUMS"><code>SHA256SUMS</code></a>
               from
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">Cirrove 0.9.0 on GitHub Releases</a>,
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1">Cirrove 0.9.1 on GitHub Releases</a>,
               verify checksums, and install with <code>pacman</code>:
             </p>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code>sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./cirrove-0.9.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.1-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.1-1-x86_64.pkg.tar.zst
 
 # Optional KDE Dolphin integration:
-# sudo pacman -U ./cirrove-dolphin-0.9.0-1-x86_64.pkg.tar.zst
+# sudo pacman -U ./cirrove-dolphin-0.9.1-1-x86_64.pkg.tar.zst
 
 # Optional native Omarchy Quickshell bar panel:
 /usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
@@ -576,7 +576,7 @@ sudo pacman -U ./cirrove-0.9.0-1-x86_64.pkg.tar.zst \
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code># Verify SLSA v1 build provenance from Dandiccf/cirrove main CI
-gh attestation verify cirrove-0.9.0-1-x86_64.pkg.tar.zst \
+gh attestation verify cirrove-0.9.1-1-x86_64.pkg.tar.zst \
   --repo Dandiccf/cirrove \
   --source-ref refs/heads/main \
   --signer-workflow Dandiccf/cirrove/.github/workflows/ci.yml \
@@ -598,8 +598,8 @@ cirrove update</code></pre>
             Choose <strong>Keep Offline</strong>, <strong>Open in Browser</strong>
             or <strong>Manage Sharing…</strong> from a menu or a terminal shortcut.
             Available actions depend on the provider, account and selection.
-            Nemo, Thunar and Yazi arrive in <strong>0.9.1</strong>. The current
-            downloads are for 0.9.0.
+            Cirrove 0.9.1 adds Nemo, Thunar and Yazi. These three integrations
+            have synthetic test coverage and still need validation in live sessions.
           </p>
         </div>
 
@@ -624,7 +624,7 @@ cirrove update</code></pre>
             </p>
           </article>
           <article class="desktop-card">
-            <h3>Nemo · Linux Mint and Cinnamon (0.9.1)</h3>
+            <h3>Nemo · Linux Mint and Cinnamon</h3>
             <p>
               The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/nemo.md">Nemo extension</a>
               shows fetching and kept emblems and a Cirrove column. Open
@@ -633,7 +633,7 @@ cirrove update</code></pre>
             </p>
           </article>
           <article class="desktop-card">
-            <h3>Xfce Thunar (0.9.1)</h3>
+            <h3>Xfce Thunar</h3>
             <p>
               The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/thunar.md">Thunar extension</a>
               adds right-click actions only inside Cirrove mounts. Press Alt+Enter
@@ -662,7 +662,7 @@ cirrove update</code></pre>
             </p>
           </article>
           <article class="desktop-card">
-            <h3>Yazi · Terminal and SSH (0.9.1)</h3>
+            <h3>Yazi · Terminal and SSH</h3>
             <p>
               On Omarchy, Hyprland or over SSH, use the non-blocking status bar
               and optional <code>Linemode:cirrove</code> labels. Run
