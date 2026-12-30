@@ -269,7 +269,7 @@ class Installer(Sandbox):
         p = subprocess.run([INSTALLER, action, *options], env=self.env, capture_output=True,
                            text=True, timeout=4)
         self.assertEqual(p.returncode == 0, ok, p.stderr)
-        return p.stdout
+        return p.stdout if ok else p.stderr
 
     def test_lifecycle_and_user_configuration(self):
         for file in ("init.lua", "keymap.toml"):
@@ -306,7 +306,8 @@ class Installer(Sandbox):
         self.assertTrue((self.dest / "main.lua").is_file())
 
     def test_unmanaged_and_tampered(self):
-        self.dest.mkdir(parents=True)
+        self.dest.parent.mkdir(mode=0o700)
+        self.dest.mkdir(mode=0o700)
         main = self.dest / "main.lua"
         main.write_text("mine")
         for action in ("enable", "disable"):
@@ -321,20 +322,89 @@ class Installer(Sandbox):
             self.assertEqual((self.dest / "helper.py").read_text(), "changed")
             self.assertTrue(main.is_file())
 
-    def test_symlinks_and_unsafe_directories(self):
-        self.config.chmod(0o770)
-        self.install("enable", ok=False)
-        self.config.chmod(0o700)
-        self.dest.parent.symlink_to(self.root)
-        self.install("enable", ok=False)
-        self.dest.parent.unlink()
+    def test_writable_source_ancestors(self):
+        share = self.root / "usr/share"
+        source = share / "cirrove/yazi/cirrove.yazi"
+        shutil.copytree(PLUGIN, source)
+        source.chmod(0o755)
+        for mode in (0o775, 0o777):
+            with self.subTest(mode=oct(mode)):
+                share.chmod(mode)
+                self.install("enable", "--source-dir", source)
+                self.assertEqual((self.dest / "main.lua").read_bytes(), (source / "main.lua").read_bytes())
+                self.install("disable")
+
+    def test_symlinked_home_and_writable_config_parent(self):
+        home = self.root / "real_home"
+        home.mkdir()
+        link = self.root / "home_link"
+        link.symlink_to(home)
+        config = link / "user/yazi"
+        config.mkdir(parents=True, mode=0o700)
+        config.parent.chmod(0o775)
+        self.install("enable", "--config-dir", config)
+        self.assertTrue((home / "user/yazi/plugins/cirrove.yazi/main.lua").is_file())
+
+    def test_missing_config_parent(self):
+        config = self.root / "missing/yazi"
+        self.install("enable", "--config-dir", config)
+        for path in (config.parent, config, config / "plugins"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((config / "plugins/cirrove.yazi/main.lua").is_file())
+
+    def test_unsafe_destination_directories(self):
         self.install("enable")
-        target = self.dest / "helper.py"
-        target.unlink()
-        target.symlink_to(PLUGIN / "helper.py")
-        for action in ("enable", "disable"):
-            self.install(action, ok=False)
-            self.assertTrue(target.is_symlink())
+        for path in (self.config, self.dest.parent, self.dest):
+            for mode in (0o770, 0o775):
+                with self.subTest(path=path, mode=oct(mode)):
+                    path.chmod(mode)
+                    self.assertIn(f"Unsafe directory {path}.", self.install("enable", ok=False))
+                    path.chmod(0o700)
+            with self.subTest(symlink=path):
+                config = self.root / f"linked-{path.name}"
+                link = config / path.relative_to(self.config)
+                if path != self.config:
+                    config.mkdir(mode=0o700)
+                if path == self.dest:
+                    link.parent.mkdir(mode=0o700)
+                link.symlink_to(path)
+                error = self.install("enable", "--config-dir", config, ok=False)
+                self.assertIn(f"Unsafe directory {link}.", error)
+
+    def test_unsafe_source_directory(self):
+        source = self.root / "source"
+        shutil.copytree(PLUGIN, source)
+        for mode in (0o775, 0o777):
+            with self.subTest(mode=oct(mode)):
+                source.chmod(mode)
+                error = self.install("enable", "--source-dir", source, ok=False)
+                self.assertIn(f"Unsafe directory {source}.", error)
+        source.chmod(0o755)
+        link = self.root / "linked-source"
+        link.symlink_to(source)
+        error = self.install("enable", "--source-dir", link, ok=False)
+        self.assertIn(f"Unsafe directory {link}.", error)
+
+    def test_unsafe_plugin_files(self):
+        self.install("enable")
+        source = self.root / "source"
+        shutil.copytree(PLUGIN, source)
+        for directory in (source, self.dest):
+            for name in ("main.lua", "helper.py"):
+                target = directory / name
+                with self.subTest(target=target):
+                    target.chmod(0o664)
+                    error = self.install("enable", "--source-dir", source, ok=False)
+                    self.assertIn(f"Unsafe plugin file {target}.", error)
+                    target.unlink()
+                    target.symlink_to(PLUGIN / name)
+                    error = self.install("enable", "--source-dir", source, ok=False)
+                    self.assertIn(f"Unsafe plugin file {target}.", error)
+                    if directory == self.dest:
+                        self.install("disable", ok=False)
+                    self.assertTrue(target.is_symlink())
+                    target.unlink()
+                    shutil.copy(PLUGIN / name, target)
 
 
 class Lua(Sandbox):
