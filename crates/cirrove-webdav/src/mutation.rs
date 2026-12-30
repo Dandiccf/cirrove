@@ -25,6 +25,11 @@ impl WebDav {
             Intent::Relocate { .. } => {
                 return Err(Error::Unsupported("WebDAV relocation is disabled"));
             }
+            // RFC 4918 §9.6.1 makes collection DELETE recursive even if a
+            // racing addition did not change the collection's ETag.
+            Intent::RemoveFolder { .. } => {
+                return Err(Error::Unsupported("WebDAV folder removal is disabled"));
+            }
             Intent::TrashNativeDocument { .. } => {
                 return Err(Error::Unsupported("native document"));
             }
@@ -78,32 +83,22 @@ impl MutationProvider for WebDav {
                 let tag = res
                     .headers()
                     .get("etag")
-                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
                     .filter(|s| model::strong(s))
                     .map(str::to_owned);
                 Ok(Receipt::Upsert(model::node(&path, true, 0, tag, 0)))
             }
-            Intent::RemoveFolder { before } | Intent::RemoveFile { before } => {
-                let (path, folder) = model::parse_id(&before.id)?;
-                // WebDAV DELETE can be recursive. Recheck type, revision and
-                // the entire immediate listing just before the conditional call.
-                let (current, children) =
-                    self.find(path, folder, folder, cancel)
-                        .await
-                        .map_err(|e| match e {
-                            ProviderError::NotFound | ProviderError::VersionChanged => {
-                                Error::Conflict
-                            }
-                            _ => e.into(),
-                        })?;
-                if !children.is_empty()
-                    || current.etag != before.etag
-                    || current.size != before.size
-                {
+            Intent::RemoveFile { before } => {
+                let (path, _) = model::parse_id(&before.id)?;
+                let current = self.stat(path, false, cancel).await.map_err(|e| match e {
+                    ProviderError::NotFound | ProviderError::VersionChanged => Error::Conflict,
+                    _ => e.into(),
+                })?;
+                if current.etag != before.etag || current.size != before.size {
                     return Err(Error::Conflict);
                 }
                 let req = self
-                    .request(Method::DELETE, path, folder)?
+                    .request(Method::DELETE, path, false)?
                     .header("if-match", before.etag.as_deref().ok_or(Error::Invalid)?);
                 let res = dav::send(req, cancel).await.map_err(dispatched)?;
                 if !matches!(res.status().as_u16(), 200 | 204) {

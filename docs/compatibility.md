@@ -23,7 +23,7 @@ and the limits of each test.
 | Nextcloud | [Home files](nextcloud.md) on one isolated 34.0.7 server for reads, ordinary-file writes, [chunked new-file uploads (> 10 MiB) and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass), one conflict, an offline pin across restart and Deleted files. | Chunked upload resume, root ETag watch, permission-checked share and group folder writes, and verified `/f/<id>` or `/index.php/f/<id>` browser handoff. | Folder rename, folder move and folder removal are refused (Nextcloud's SabreDAV rejects `If-Match` on collections). Direct OCS sharing-link creation is refused (Nextcloud OCS addresses shares by mutable path without `oc:fileid` or `If-Match`). Deletion and occupied-file replacement by rename require personal storage. Other server versions are untested. |
 | iCloud Drive (experimental) | [Six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) for native sign-in, reads, opt-in ordinary-file writes, recovery and explicit iWork archive copies, plus [mounted ordinary-folder rename, cross-parent move (including into the drive root) and post-child-removal folder Trash](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-3--isolated-icloud-drive-icloud-pass-after-folder-trash-etag-fix). | Open in Browser checks the selection and opens the Drive landing page. Elapsed-session handling (the live trial used a deliberate rejection). | Linux applications cannot save native iWork formats. Permanent deletion, item-specific deep links and cloud sharing actions are unsupported. Natural Apple session expiry and arbitrary document fidelity are unproved. The transport is undocumented. |
 | [S3 reference plugin](../crates/cirrove-s3) and external providers | No live trial recorded. | Protocol v1 subprocess, host checks, synthetic mounts and S3 loopback tests. | S3 mounted relocation and native sharing are unsupported. No provider-wide write guarantee. |
-| [WebDAV storage](webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | No live trial recorded. | HTTPS snapshots, range reads, conditional writes, browser URLs and Bubblewrap conformance on loopback. | No mounted rename, move or native sharing. Weak or missing ETags prevent range reads, overwrites and deletion. |
+| [WebDAV storage](webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | No live trial recorded. | HTTPS snapshots, range reads, conditional writes, browser URLs and Bubblewrap conformance on loopback. | No mounted rename, move, folder removal or native sharing. Weak or missing ETags prevent range reads, overwrites and file deletion. |
 
 New connections start read-only unless you choose **Allow changes** or
 `--write-access`. Ordinary folders can move within one writable OneDrive,
@@ -41,9 +41,11 @@ S3, WebDAV and reviewed third-party bundles. Verification remains CLI-only.
 Plugin `oauth2_pkce` sign-in is unavailable.
 
 The [WebDAV fixtures](../crates/cirrove-webdav/tests/plugin.rs)
-check exact ranges, ETags, lost replies and observed-empty folder removal.
-Check each server's behavior before allowing changes. A child added after
-the empty listing can be lost to a recursive delete.
+check exact ranges, ETags, conditional upload read-back and lost replies.
+The [mount test](../crates/cirrove-service/tests/webdav_plugin_end_to_end.rs)
+checks that removing an empty directory returns `EOPNOTSUPP` without a
+collection `DELETE`. RFC 4918 makes that operation recursive, and a new
+child may leave the collection ETag unchanged.
 
 Version 0.8.0 already includes CLI SharePoint discovery (`--sharepoint-site`),
 read-only Google Drive shortcut projection, paginated empty-folder checks

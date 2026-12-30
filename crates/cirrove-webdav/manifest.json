@@ -14,7 +14,7 @@
     "folder_rename": false,
     "folder_move": false,
     "file_remove": true,
-    "empty_folder_remove": true,
+    "empty_folder_remove": false,
     "browser_url": true
   },
   "auth": {

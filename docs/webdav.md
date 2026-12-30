@@ -79,15 +79,25 @@ also provides `cirrove plugin verify` for local conformance checks.
 | Open in Browser | Cirrove opens the selected resource on the configured HTTPS origin. The browser may ask for credentials or download the file. The plugin creates no sharing link. |
 | Create a file or folder | A new file uses `PUT` with `If-None-Match: *`. Folder creation uses `MKCOL` at a vacant destination. |
 | Replace or delete a file | Conditional `PUT` and `DELETE` use `If-Match` with the observed strong ETag. Cirrove refuses weak or missing validators to avoid overwriting another writer's change. |
-| Delete a folder | The plugin requires a complete listing showing an empty folder and a matching strong collection ETag, then sends conditional `DELETE`. |
+| Delete a folder | Disabled even for an empty folder (`empty_folder_remove: false`). [RFC 4918 §9.6.1](https://www.rfc-editor.org/rfc/rfc4918.html#section-9.6.1) makes collection `DELETE` recursive. A new child can appear without changing the collection ETag. |
 
-**WebDAV deletion can be recursive and irreversible.** Another client can add
-a file between the listing and deletion. Keep a server read-only if its
-collection ETag does not change when children change, or if it ignores
-preconditions. Check range responses and stale-condition rejection on an
-isolated test collection before enabling writes. Successful sign-in only
-checks access to the root. If an upload loses its reply, inspect the remote
-file and retained local edit before retrying.
+**Strong ETags.** The plugin accepts one quoted UTF-8 string of at most
+1,024 bytes including the quotes. Under [RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3),
+the contents may be empty (`""`) or contain bytes `0x21`, `0x23–0x7E` and
+`0x80–0xFF`. Commas, colons and asterisks inside quotes are valid. Spaces,
+embedded quotes, ASCII control characters, bare `*`, lists and weak tags
+are rejected. Cirrove's shared write checks also refuse replacement and
+file deletion when a quoted tag contains `*`.
+
+**Upload confirmation.** If a successful `PUT` lacks a strong ETag, Cirrove
+looks up the file's size and current strong ETag, then downloads the entire
+file with `If-Match`. The byte count and SHA-256 must match the staged edit.
+If verification fails or the upload reply is lost, the outcome is uncertain.
+Check the remote file and retained edit before retrying.
+
+File deletion may be irreversible. Check range responses and stale-condition
+rejection on an isolated test collection before enabling writes. Successful
+sign-in only checks access to the root.
 
 Generic WebDAV lacks a portable immutable item ID across moves. Within the
 verified account and collection, the plugin derives item IDs from the kind

@@ -136,17 +136,16 @@ pub fn relative(base: &Url, href: &str) -> Result<String> {
     }
     Ok(path)
 }
-// Some servers split If-Match on commas even inside a quoted tag.
-// Accept only a single unambiguous validator, never a list or wildcard.
+// RFC 9110 §8.8.3. Keep the quotes, including for the empty opaque tag.
+// XML and the plugin protocol carry the validator as a UTF-8 string.
 pub fn strong(tag: &str) -> bool {
     tag.len() <= 1024
         && tag
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .is_some_and(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'*' | b','))
+                s.bytes()
+                    .all(|b| matches!(b, 0x21 | 0x23..=0x7e | 0x80..=0xff))
             })
 }
 pub fn node(path: &str, folder: bool, size: u64, etag: Option<String>, modified_unix: u64) -> Node {

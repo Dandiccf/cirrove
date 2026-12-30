@@ -634,11 +634,18 @@ and clear sensitive buffers using safe secret containers.
    removed and recreated with identical bytes. Neither observation proves
    that the operation never ran, so neither permits `not_applied`.
 
-The official `cirrove-s3` reference target is `ext.cirrove.s3` for AWS S3,
-Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO. Check the
-matching [source revision](https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3)
-for available implementations. Do not infer identity or conditional write
-semantics from service branding.
+Both bundled reference implementations use `cirrove-plugin-sdk`.
+
+- [`crates/cirrove-s3`](https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3)
+  (`ext.cirrove.s3`, bundled in 0.9.1) targets AWS S3, Cloudflare R2,
+  Backblaze B2, Hetzner Object Storage and MinIO.
+- [`crates/cirrove-webdav`](https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-webdav)
+  (`ext.cirrove.webdav`, coming in 0.9.2) targets one HTTPS collection.
+  It disables relocation because item IDs change and refuses folder removal
+  because RFC 4918 collection `DELETE` is recursive.
+
+Check the revision matching your host and verify conditional writes on each
+endpoint before relying on them.
 
 ## 4. Mandatory RED → GREEN verification and certification
 
@@ -687,9 +694,13 @@ mutating dispatches. Exercise the positive fault path before enabling any flag.
 
 ### CLI verification and deployment
 
-Installation and connection are **CLI-only** in Cirrove 0.9.1.
-The GTK4 status window shows connected plugin accounts. Enrollment forms
-and interactive publisher trust dialogs are planned.
+In Cirrove 0.9.1, installation and connection are **CLI-only**. GTK4 shows
+connected plugin accounts. In 0.9.2, **Connect a drive** also offers bundled
+plugins and **Install plugin folder…** for reviewed third-party bundles.
+GTK4 builds connection and re-authentication forms from declarative `fields`.
+Users can update credentials on a saved drive and switch between read-only
+and **Allow changes** where supported. Verification stays on the CLI.
+Plugin `oauth2_pkce` sign-in remains unavailable.
 
 | Action | CLI syntax |
 | --- | --- |

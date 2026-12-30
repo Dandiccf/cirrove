@@ -269,6 +269,8 @@ class PluginDocs(unittest.TestCase):
                 self.assertTrue(conforms(manifest, SCHEMA))
                 for capability in ("file_relocate", "folder_rename", "folder_move"):
                     self.assertIs(manifest["capabilities"][capability], False, capability)
+                if provider == "webdav":
+                    self.assertIs(manifest["capabilities"]["empty_folder_remove"], False)
 
     def test_schema_boundaries(self):
         base = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)
