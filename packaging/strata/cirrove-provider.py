@@ -3,12 +3,14 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 LIMIT = 200
 FRAME = 1024 * 1024
@@ -18,7 +20,7 @@ CONTROL_LINE_LIMIT = 8192
 # The daemon asks the provider for an item's page and gives up after nine
 # seconds. Wait a little longer, so its reason arrives instead of a timeout.
 BROWSER_TIMEOUT = 11.0
-BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
+SHARING_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 
 
 def request_line(verb, body):
@@ -55,22 +57,46 @@ def exchange(address, verb, body=None):
     return reply
 
 
+def plugin_provider(provider):
+    # Match the two lowercase, 1..32 character segments in the plugin protocol.
+    segment = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
+    return isinstance(provider, str) and re.fullmatch(rf"ext\.{segment}\.{segment}", provider) is not None
+
+
+def supports_sharing(provider):
+    return provider in SHARING_PROVIDERS or plugin_provider(provider)
+
+
+def supports_browser(provider):
+    return provider == "icloud" or supports_sharing(provider)
+
+
 def trusted_browser_url(url, provider, server=None):
     """Repeat the daemon's origin check before anything reaches a browser.
 
     Compared as text on purpose: the daemon sends a normalized address, so
     anything a URL parser would have to repair is refused instead. ``server`` is
-    the configured Nextcloud instance from the same reply.
+    the configured Nextcloud base or the verified plugin origin from the reply.
     """
     def plain(value):
         return (isinstance(value, str) and len(value) <= 2048 and value.startswith("https://")
                 and value.isascii() and value.isprintable() and not set(value) & set(' \\"<>'))
 
-    if not plain(url):
+    if not plain(url) or not supports_browser(provider):
         return False
     host, slash, path = url[len("https://"):].partition("/")
     if not host or not slash or any(char in host for char in "@?#"):
         return False
+    if provider == "icloud":
+        return url in ("https://www.icloud.com/iclouddrive", "https://www.icloud.com/iclouddrive/")
+    if plugin_provider(provider):
+        if server != "https://" + host or any(c in host for c in "%^|") or host.endswith(":"):
+            return False
+        try:
+            parsed = urlsplit(url)
+            return bool(parsed.hostname) and parsed.port != 0
+        except ValueError:
+            return False
     if provider == "nextcloud":
         steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
         return (plain(server) and server.endswith("/") and url.startswith(server)
@@ -83,7 +109,8 @@ def trusted_browser_url(url, provider, server=None):
                     "dropbox": ("www.dropbox.com",)}.get(provider, ())
 
 
-trusted_sharing_url = trusted_browser_url
+def trusted_sharing_url(url, provider, server=None):
+    return supports_sharing(provider) and trusted_browser_url(url, provider, server)
 
 
 def launch_browser(url):
@@ -150,7 +177,7 @@ def open_in_browser(address, account, relative, launch=launch_browser, timeout=B
 
 def open_item_sharing_in_browser(address, account, relative, launch=launch_browser, timeout=BROWSER_TIMEOUT):
     """Fallback when no local graphical cirrove-desktop dialog is available."""
-    identity = browser_identity(account)
+    identity = sharing_identity(account)
     if not identity:
         return NOT_SHARED
     body = dict(selection=identity, path=relative)
@@ -251,7 +278,11 @@ def pin_identity(account):
 
 
 def browser_identity(account):
-    return pin_identity(account) if account.get("provider") in BROWSER_PROVIDERS else None
+    return pin_identity(account) if supports_browser(account.get("provider")) else None
+
+
+def sharing_identity(account):
+    return pin_identity(account) if supports_sharing(account.get("provider")) else None
 
 
 def pin_request(account, relative, state):
@@ -279,14 +310,14 @@ def badge(state):
     return "kept" if state.get("kind") == "folder" or state.get("resident", 0) >= state.get("size", 0) else "fetching"
 
 
-def browser_target(accounts, paths, enabled):
+def browser_target(accounts, paths, enabled, identity=browser_identity):
     if not enabled or len(paths) != 1:
         return None
     located = locate(accounts, paths[0])
     if not located:
         return None
     account, relative = located
-    if not browser_identity(account) or (relative and not all(relative.split("/"))):
+    if not identity(account) or (relative and not all(relative.split("/"))):
         return None
     return account, relative
 
@@ -418,7 +449,7 @@ class Provider:
                 accounts, generation = self.mounts(fresh=True)
                 with self.lock:
                     enabled = self.sharing if generation == self.generation else False
-                target = browser_target(accounts if enabled else [], paths, enabled)
+                target = browser_target(accounts if enabled else [], paths, enabled, sharing_identity)
                 if not target:
                     reply["message"] = "This selection is no longer eligible. Reopen the menu after Cirrove refreshes."
                 elif self.launch_dialog(self.address, paths[0]):
@@ -429,7 +460,7 @@ class Provider:
                 return reply
             accounts, entries = self.states_with_accounts(paths, fresh=method in ("menu", "activate"))
             target = browser_target(accounts, paths, self.browser)
-            share_target = browser_target(accounts, paths, self.sharing)
+            share_target = browser_target(accounts, paths, self.sharing, sharing_identity)
             actions = menu(entries, len(paths), bool(target), bool(share_target))
             if method == "query":
                 reply["decorations"] = [{"path": p, "badge": badge(s), "description": describe(s)} for p, _, _, s in entries]

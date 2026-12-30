@@ -83,6 +83,10 @@ impl Plugin {
 #[test]
 fn framed_roundtrip_and_redacted_errors() {
     let mut p = Plugin::start(false);
+    assert!(matches!(
+        p.rpc(handshake("https://s3.example.test", false), &secrets()),
+        R::HandshakeOk { .. }
+    ));
     let reply = p.rpc(
         RpcRequest::VerifyAccount {
             config: Default::default(),
@@ -111,13 +115,17 @@ fn oversized_frames_rejected_before_body() {
                 .write_all(&(MAX_HEADER_BYTES as u32 + 1).to_be_bytes())
                 .expect("len");
         } else {
-            input.write_all(&[0, 0, 0, 2, b'{', b'}']).expect("header");
+            let header = br#"{"id":1,"request":{"op":"shutdown"}}"#;
+            input
+                .write_all(&(header.len() as u32).to_be_bytes())
+                .expect("len");
+            input.write_all(header).expect("header");
             input
                 .write_all(&(MAX_PAYLOAD_BYTES as u32 + 1).to_be_bytes())
                 .expect("len");
         }
         let output = p.0.wait_with_output().expect("exit");
-        assert!(!output.status.success() && output.stderr.is_empty());
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
     }
 }
 
@@ -1032,4 +1040,46 @@ fn deeply_nested_snapshot_stays_inside_frame_limit() {
     assert_eq!(changes.len(), 492);
     p.finish();
     mock.done();
+}
+
+#[test]
+fn handshake_precedes_account_verification_and_name_checks() {
+    let mock = Mock::new(1, |_, _| Reply::list(""));
+    let mut p = Plugin::start(true);
+    let verify = || Q::VerifyAccount {
+        config: config(&mock.endpoint),
+        write_enabled: false,
+    };
+    expect_error(p.rpc(verify(), &secrets()), Code::Authentication);
+    expect_error(
+        p.rpc(Q::ValidateName { name: "ok".into() }, &[]),
+        Code::Authentication,
+    );
+    assert!(matches!(
+        p.rpc(handshake(&mock.endpoint, false), &secrets()),
+        R::HandshakeOk { .. }
+    ));
+    assert!(matches!(
+        p.rpc(verify(), &secrets()),
+        R::VerifiedAccount { .. }
+    ));
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn verifier_canary_does_not_relax_credential_schema() {
+    let mut p = Plugin::start(false);
+    for invalid in [
+        br#"{"cirrove_canary":"unused"}"#.as_slice(),
+        br#"{"secret_access_key":"a","cirrove_canary":"unused","other":"extra"}"#,
+        br#"{"secret_access_key":"a","cirrove_canary":"a","cirrove_canary":"b"}"#,
+        br#"["a","b"]"#,
+    ] {
+        expect_error(
+            p.rpc(handshake("https://s3.example.test", false), invalid),
+            Code::Authentication,
+        );
+    }
+    p.finish();
 }

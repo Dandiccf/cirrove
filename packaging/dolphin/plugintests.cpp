@@ -140,8 +140,7 @@ void checkAction(KAbstractFileItemActionPlugin *plugin,
     return;
   }
   // Only a provider with a web page costs the capability question.
-  require(requests.removeAll("capabilities") ==
-              (expected["provider"] == "icloud" ? 0 : 1),
+  require(requests.removeAll("capabilities") == 1,
           "one local capability question for a supported item");
   require(requests.size() == 3 && requests[0] == "status" &&
               requests[1].startsWith("paths-selected "),
@@ -277,7 +276,20 @@ void checkBrowser(KAbstractFileItemActionPlugin *plugin) {
                 1,
                 {}},
            Case{"onedrive", 0, {name}, good, 0, {}},
-           Case{"icloud", 1, {name}, good, 0, {}},
+           Case{"icloud",
+                1,
+                {name},
+                {{"url", "https://www.icloud.com/iclouddrive"}},
+                1,
+                {}},
+           Case{"ext.acme.cloud",
+                1,
+                {name},
+                {{"url", "https://cloud.test/a"},
+                 {"server", "https://cloud.test"}},
+                1,
+                {}},
+           Case{"ext.invalid", 1, {name}, good, 0, {}},
            Case{"onedrive", 1, {name, "other"}, good, 0, {}},
        }) {
     account["provider"] = test.provider;
@@ -394,6 +406,13 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
   QWidget parent;
   KFileItemList items{KFileItem(
       QUrl::fromLocalFile("/cloud/team/Budget.xlsx"), "text/plain", S_IFREG)};
+  for (const auto *provider : {"icloud", "dropbox", "ext.acme.cloud"}) {
+    account["provider"] = provider;
+    const auto menu = plugin->actions(KFileItemListProperties(items), &parent);
+    require(menu.size() == (account["provider"] == "icloud" ? 0 : 1),
+            "sharing must exclude iCloud and include plugins and Dropbox");
+  }
+  account["provider"] = "onedrive";
   const auto actions =
       plugin->actions(KFileItemListProperties(items), &parent);
   QAction *manageAction = nullptr;

@@ -61,15 +61,16 @@ public:
     }
 
     auto result = offlineActions(identity, selection, parentWidget);
-    if (selection.size() == 1 &&
-        opensInBrowser(identity.value(QStringLiteral("provider")).toString())) {
+    const auto provider = identity.value(QStringLiteral("provider")).toString();
+    if (selection.size() == 1 && opensInBrowser(provider)) {
       const auto reply = requestSync(QStringLiteral("capabilities"));
       if (reply) {
         if (supportsCapability(*reply, QStringLiteral("item-web-url"))) {
           result.append(browserAction(identity, selection.first().relative,
                                       parentWidget));
         }
-        if (supportsCapability(*reply, QStringLiteral("item-sharing"))) {
+        if (managesSharing(provider) &&
+            supportsCapability(*reply, QStringLiteral("item-sharing"))) {
           result.append(sharingAction(identity, selection.first().relative,
                                       parentWidget));
         }

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cirrove\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 19:33+0100\n"
+"POT-Creation-Date: 2026-12-30 08:38+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -115,8 +115,8 @@ msgid "Provider is limiting requests"
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/model.rs:41
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1325
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1547
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1384
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1606
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1407
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1438
 msgid "Sign in again"
@@ -440,123 +440,135 @@ msgstr ""
 msgid "iCloud Drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:137
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:351
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:139
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:378
 msgid "Choose an empty folder"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:266
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:152
+msgid "Enter either a drive ID or a SharePoint site URL, not both."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:157
+msgid ""
+"Enter a SharePoint site URL such as https://contoso.sharepoint.com/sites/"
+"Engineering."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:293
 msgid ""
 "Connecting a drive needs the running service. This is the interface preview."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:311
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:338
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:915
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:918
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:970
 msgid "Connect a drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:329
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:356
 msgid "Provider"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:335
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:362
 msgid "Name"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:337
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:364
 msgid ""
 "Use up to 48 characters for the name. A–Z, a–z, 0–9, hyphens and underscores "
 "are allowed."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:350
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:377
 msgid "Folder in Files"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:360
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:630
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:387
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:680
 msgid "Microsoft sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:363
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:390
 msgid "Setup guide"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:367
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:394
 msgid "Application (client) ID (optional)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:371
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:398
 msgid "Tenant (optional)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:375
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:402
 msgid "Drive ID (optional)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:376
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:403
 msgid ""
 "Enter a Microsoft Graph drive ID for a SharePoint library or leave blank to "
 "list drives."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:379
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:406
 msgid "Enter a drive ID instead of a link or path."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:392
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:419
+msgid "SharePoint site URL (optional)"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:434
 msgid "Apple Account email"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:396
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1306
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:438
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1365
 msgid "Apple Account password"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:400
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1309
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:442
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1368
 msgid "Trusted-device code"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:404
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:446
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1453
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1917
 msgid "Allow changes"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:406
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:448
 msgid "Files saved in this drive are uploaded. Off, the drive is read-only."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:410
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:452
 msgid "Use another Google OAuth app"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:412
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:454
 msgid "Using the Google app from an existing connection"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:414
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:456
 msgid "Using the Cirrove Google app (approved testers only for now)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:428
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:470
 msgid "Connect a Dropbox shared folder"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:429
-msgid ""
-"Choose a shared folder already mounted in your Dropbox. Shared folders are "
-"read-only in Cirrove."
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:472
+msgid "Choose a shared folder already mounted in your Dropbox."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:433
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:477
 msgid "Nextcloud server URL"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:453
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:499
 msgid ""
 "Google grants account-wide Drive access: read-only, or read/write with Allow "
 "changes. Cirrove mounts only your chosen drive. Your name, email, file "
@@ -565,7 +577,7 @@ msgid ""
 "discarded."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:461
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:507
 msgid ""
 "Experimental iCloud Drive. Read-only is the default. Allow changes enables "
 "ordinary-file edits; native document packages remain protected. Access is "
@@ -575,242 +587,246 @@ msgid ""
 "undocumented; this connection is still under validation."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:476
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:619
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:522
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:669
 msgid "Sign in with Microsoft"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:611
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1099
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:661
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1158
 msgid "Sign in to iCloud"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:613
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:663
 msgid "Sign in with Google"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:615
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:665
 msgid "Sign in with Dropbox"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:617
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:667
 msgid "Sign in to Nextcloud"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:622
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:672
 msgid "Apple sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:624
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:674
 msgid "Google sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:626
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:676
 msgid "Dropbox sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:628
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:678
 msgid "Nextcloud sign-in"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:633
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:683
 msgid ""
 "Use your regular Apple Account password. A trusted-device code may be "
 "required. Allow changes applies only to ordinary files."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:635
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:685
 msgid ""
 "My Drive and Shared Drives can be connected. Allow changes enables edits to "
 "ordinary files. Google Docs and Sheets appear as read-only export packages."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:638
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:688
 msgid ""
 "Approve access in your browser. Allow changes lets Cirrove save and manage "
 "ordinary files in your Dropbox drive."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:640
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:690
 msgid "Dropbox sign-in is unavailable in this build."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:643
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:693
 msgid ""
 "Enter your Nextcloud server's HTTPS address and approve access in your "
 "browser. Allow changes controls whether Cirrove saves files to this drive."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:674
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:711
 msgid "Google Desktop OAuth client JSON"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:722
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:760
 msgid "Folder for this drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:794
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:840
 msgid ""
 "Your browser opens the Google sign-in. Choose the account there; this window "
 "continues when it is done."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:795
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:841
 msgid "Your browser opens the Dropbox sign-in."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:796
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:842
 msgid ""
 "Your browser opens the Microsoft sign-in. Choose the account there; this "
 "window continues when it is done."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:873
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:927
 msgid "Your Dropbox drive could not be found."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:888
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:944
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:947
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1003
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:2533
 msgid "The sign-in did not finish."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:911
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:970
 msgid "Your browser opens the Nextcloud sign-in."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:934
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1086
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1193
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:993
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1145
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1252
 msgid ""
 "Connected {0} with changes allowed for ordinary files. Its files appear in "
 "{1}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:936
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1089
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1196
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:995
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1148
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1255
 msgid "Connected {0} read-only. Its files appear in {1}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:969
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1028
 msgid "Apple received too many sign-in requests (HTTP {}). Try again later."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:970
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1029
 msgid "Apple returned a sign-in server error (HTTP {}). Try again later."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:972
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1031
 msgid ""
 "Apple did not start sign-in (HTTP {}). Try again later or check your account "
 "on iCloud.com."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:975
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1034
 msgid ""
 "Apple did not complete sign-in (HTTP {}). Check your Apple Account password "
 "and try again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1004
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1443
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1063
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1502
 msgid "Verifying trusted-device code…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1006
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1445
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1065
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1504
 msgid "Signing in to iCloud…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1025
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1464
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1084
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1523
 msgid "Requesting trusted-device code…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1041
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1476
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1100
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1535
 msgid "Checking iCloud Drive access…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1044
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1103
 msgid "Saving session and mounting drive…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1078
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1137
 msgid "Verify code and connect"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1102
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1554
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1161
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1613
 msgid "The iCloud sign-in did not finish."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1113
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1172
 msgid "Choose a drive"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1115
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1174
 msgid "Files from the drive you select will appear in the chosen folder."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1139
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1198
 msgid "Dropbox shared folder · Read-only"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1168
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1199
+msgid "Dropbox shared folder · Changes allowed"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1227
 msgid "Saving the connection…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1201
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1260
 msgid "Connected {}. Its files appear in {}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1209
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1268
 msgid "The connection could not be saved."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1287
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1533
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1346
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1592
 msgid "This connection changed. Close this dialog and try again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1294
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1353
 msgid "Sign in to iCloud again"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1302
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1361
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1900
 msgid "Apple Account"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1401
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1460
 msgid ""
 "After sign-in, Cirrove will keep this drive read-only. Pending local changes "
 "are retained. This is a local Cirrove policy, not a narrower Apple "
 "permission."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1404
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1463
 msgid ""
 "After sign-in, Cirrove will allow ordinary-file changes and resume pending "
 "changes. Native document packages remain protected. This is a local Cirrove "
 "policy, not a narrower Apple permission."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1479
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1538
 msgid "Saving session and reconnecting drive…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1512
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1571
 msgid "Verify code"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1519
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1578
 msgid "iCloud is signed in again with changes allowed for ordinary files."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1521
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:1580
 msgid "iCloud is signed in again with read-only access."
 msgstr ""
 
@@ -1266,7 +1282,7 @@ msgid "Cloud account"
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui.rs:1444
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:353
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:356
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1384
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:333
 msgid "Access"
@@ -2156,43 +2172,47 @@ msgstr ""
 msgid "Dropbox"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:52
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:47
+msgid "External plugin ({})"
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:55
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1368
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:320
 msgid "People in your organization"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:53
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:56
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1368
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:321
 msgid "Anyone with the link"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:59
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:62
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1380
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:330
 msgid "Can view"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:60
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:63
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1380
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:330
 msgid "Can edit"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:67
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:70
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:536
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:146
 msgid "Anyone with this link will be able to view this item."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:70
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:73
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:534
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:145
 msgid "Anyone with this link will be able to edit this item."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:73
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:76
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:532
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:141
 msgid ""
@@ -2200,7 +2220,7 @@ msgid ""
 "this link."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:76
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:79
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:530
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:139
 msgid ""
@@ -2208,19 +2228,19 @@ msgid ""
 "this link."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:81
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:84
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:540
 #, python-brace-format
 msgid "{} No expiration date."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:83
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:86
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:539
 #, python-brace-format
 msgid "{} Expires on {}."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:93
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:96
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:397
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:159
 msgid ""
@@ -2228,7 +2248,7 @@ msgid ""
 "browser to view or manage drive-level access."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:96
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:99
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:399
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:163
 msgid ""
@@ -2236,7 +2256,7 @@ msgid ""
 "to create sharing links here, or open this item in the browser."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:99
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:102
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:401
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:168
 msgid ""
@@ -2245,17 +2265,14 @@ msgid ""
 "item in Nextcloud in your browser to manage sharing safely."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:102
-#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:403
-#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:174
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:105
 msgid ""
-"Creating Dropbox shared links requires the Dropbox sharing.write permission, "
-"which Cirrove does not request by default so existing read and file-write "
-"grants need no extra scope. Open this item in Dropbox in your browser to "
-"create or manage shared links."
+"Creating Dropbox links requires the sharing.read and sharing.write "
+"permissions. Open this item in Dropbox to manage sharing with your current "
+"permissions."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:105
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:108
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:405
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:181
 msgid ""
@@ -2263,7 +2280,7 @@ msgid ""
 "this item in the browser to manage notebook sharing."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:108
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:111
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:407
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:186
 msgid ""
@@ -2271,7 +2288,7 @@ msgid ""
 "sharing on its target."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:111
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:114
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:409
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:190
 msgid ""
@@ -2279,7 +2296,7 @@ msgid ""
 "it in the browser to view current access."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:117
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:120
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:412
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1360
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:196
@@ -2288,31 +2305,31 @@ msgid ""
 "manage sharing."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:126
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:129
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:418
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:203
 msgid "The sharing request is not valid."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:127
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:130
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:420
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:206
 msgid "This Cirrove service manages no accounts."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:128
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:131
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:422
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:209
 msgid "This drive is mounted for recovery only."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:130
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:133
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:424
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:212
 msgid "The drive or selection changed. Select the item again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:133
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:136
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:426
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1586
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:112
@@ -2321,45 +2338,45 @@ msgid ""
 "This item has not been uploaded to the cloud yet. Try again after the upload."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:136
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:139
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:428
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:219
 msgid "This provider does not support cloud sharing links in Cirrove."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:138
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:141
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:430
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:223
 msgid "The item was not found in the cloud."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:140
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:143
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:432
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:226
 msgid "Sign in to this account again to manage sharing."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:143
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:146
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:434
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:229
 msgid "This account does not have permission to change sharing for this item."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:146
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:809
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:149
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:812
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:436
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:233
 msgid "Sharing link creation is restricted by provider or server policy."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:149
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:152
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:438
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:237
 msgid ""
 "Turn on Allow changes on this connection before creating a sharing link."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:152
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:155
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:440
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:241
 msgid ""
@@ -2367,13 +2384,13 @@ msgid ""
 "again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:155
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:158
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:442
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:245
 msgid "The provider returned an address that could not be verified."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:158
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:161
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:444
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:249
 msgid ""
@@ -2381,27 +2398,27 @@ msgid ""
 "item's sharing settings in the browser before trying again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:161
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:164
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:446
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:254
 msgid "Sharing could not be checked with the provider. Try again."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:165
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:190
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:866
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:168
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:193
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:869
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:448
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:256
 msgid "Cirrove could not create the sharing link."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:167
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:192
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:618
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:170
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:195
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:621
 msgid "Cirrove could not check sharing options."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:177
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:180
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1511
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1630
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:486
@@ -2409,7 +2426,7 @@ msgstr ""
 msgid "The selected path is too long for a Cirrove sharing request."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:180
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:183
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1356
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1542
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:305
@@ -2417,8 +2434,8 @@ msgstr ""
 msgid "This Cirrove service cannot manage cloud sharing. Update Cirrove first."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:182
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:188
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:185
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:191
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:564
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1535
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:107
@@ -2429,82 +2446,82 @@ msgstr ""
 msgid "Cirrove service is not reachable"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:254
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:257
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1296
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:272
 msgid "Manage Sharing"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:288
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:291
 msgid "Checking sharing options…"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:300
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:303
 msgid "Sharing Unavailable"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:313
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:316
 msgid "Try Again"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:322
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:325
 msgid "Selected Item"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:327
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:330
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1336
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:291
 msgid "Open Sharing in Browser"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:335
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:338
 msgid "Sharing Link Options"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:349
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:352
 msgid "Create a Sharing Link"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:352
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:355
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1372
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:324
 msgid "Audience"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:355
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:358
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1394
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:339
 msgid "Expiration date (YYYY-MM-DD)"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:386
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:389
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1477
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:383
 msgid "Create Sharing Link"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:401
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:404
 msgid "Sharing Link Created"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:425
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:428
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1437
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:401
 msgid "Copy Link"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:426
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:429
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1438
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:403
 msgid "Open Link"
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:676
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:679
 msgid "Required by server policy (at most {} days ahead)."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:679
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:801
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:682
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:804
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:371
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1398
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:348
@@ -2512,38 +2529,38 @@ msgstr ""
 msgid "An expiration date is required by server policy."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:681
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:684
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1400
 #, python-brace-format
 msgid "Optional future UTC date (at most {} days ahead)."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:684
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:687
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1404
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:349
 msgid "Optional future UTC date in YYYY-MM-DD format."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:758
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:891
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:761
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:894
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:1347
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:297
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:447
 msgid "Could not open the browser."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:805
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:808
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:390
 #, python-brace-format
 msgid "Choose an expiration date within {} days."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:812
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:815
 #: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:471
 msgid "Enter a valid future UTC expiration date as YYYY-MM-DD."
 msgstr ""
 
-#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:880
+#: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/share.rs:883
 msgid "Copied sharing link to clipboard"
 msgstr ""
 
@@ -2636,6 +2653,15 @@ msgstr ""
 
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:388
 msgid "Choose an expiration date after today."
+msgstr ""
+
+#: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:403
+#: /home/dandiccf/Work/cirrove/packaging/dolphin/actionplugin.cpp:174
+msgid ""
+"Creating Dropbox shared links requires the Dropbox sharing.write permission, "
+"which Cirrove does not request by default so existing read and file-write "
+"grants need no extra scope. Open this item in Dropbox in your browser to "
+"create or manage shared links."
 msgstr ""
 
 #: /home/dandiccf/Work/cirrove/packaging/nautilus/cirrove.py:449

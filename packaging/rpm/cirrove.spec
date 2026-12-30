@@ -1,5 +1,5 @@
 # Three packages from one build, the same split as packaging/arch/PKGBUILD:
-# cirrove (daemon, CLI, user unit), cirrove-desktop (window, tray, entries,
+# cirrove (daemon, CLI, S3 plugin, user unit), cirrove-desktop (window, tray, entries,
 # icons, metainfo, Files extension), and cirrove-dolphin (KF6 plugins).
 # scripts/build-rpm-package.sh rewrites
 # Version with the commit it builds and supplies the tarball.
@@ -9,6 +9,7 @@
 # and requires the build root to supply both Rust tools.
 
 %global debug_package %{nil}
+%global s3_plugin /usr/lib/cirrove/plugins/ext.cirrove.s3
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
@@ -42,12 +43,13 @@ Requires:       fuse3
 # button reported "could not start the browser".
 Requires:       xdg-utils
 Recommends:     gnome-keyring
+Recommends:     bubblewrap
 Suggests:       %{name}-desktop
 
 %description
 Cirrove mounts cloud drives as folders. It downloads files when you open them
 and uploads changes in the background on writable connections. This package
-provides the daemon, user service and command line.
+provides the daemon, user service, command line and S3 provider plugin.
 
 %package        desktop
 Summary:        Settings window, tray and desktop integration for Cirrove
@@ -93,6 +95,8 @@ cmake --build target/dolphin --parallel
 %install
 install -Dm755 target/release/cirroved %{buildroot}%{_bindir}/cirroved
 install -Dm755 target/release/cirrove %{buildroot}%{_bindir}/cirrove
+install -Dm755 target/release/cirrove-provider-s3 -t %{buildroot}%{s3_plugin}
+install -Dm644 crates/cirrove-s3/manifest.json -t %{buildroot}%{s3_plugin}
 # The unit in the tree runs %%h/.local/bin/cirroved for a developer install; a
 # package puts the binary in /usr/bin and the unit must say so.
 mkdir -p %{buildroot}%{_userunitdir}
@@ -122,6 +126,11 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_bindir}/cirroved
 %{_bindir}/cirrove
 %{_userunitdir}/cirroved.service
+%dir /usr/lib/cirrove
+%dir /usr/lib/cirrove/plugins
+%dir %{s3_plugin}
+%{s3_plugin}/cirrove-provider-s3
+%{s3_plugin}/manifest.json
 
 %files desktop
 %license LICENSE

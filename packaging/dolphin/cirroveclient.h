@@ -47,8 +47,9 @@ QJsonObject pinBody(QJsonObject identity, const QString &relative,
                     bool recursive);
 
 bool opensInBrowser(const QString &provider);
+bool managesSharing(const QString &provider);
 // Repeats the daemon's origin check before anything reaches a browser. `server`
-// is the configured Nextcloud instance from the same reply.
+// is the configured Nextcloud base or verified plugin origin from the reply.
 std::optional<QUrl> trustedBrowserUrl(const QString &raw,
                                       const QString &provider,
                                       const QString &server);

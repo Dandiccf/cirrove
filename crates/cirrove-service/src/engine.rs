@@ -1759,6 +1759,28 @@ impl Engine {
             );
             let provider = self.provider.clone();
             let scope = self.scope(&collection);
+            if provider.unknown_directories_require_fetch() {
+                // A root-only feed cannot update active listings. Observe its
+                // generations independently so a slow changes() call cannot
+                // delay the directory worker. State-only updates do not wake it.
+                let engine = self.clone();
+                let mut updates = hints.clone();
+                let scope = scope.clone();
+                let cancel = cancel.clone();
+                self.tasks.spawn(async move {
+                    let mut generation = 0;
+                    loop {
+                        tokio::select! { biased;
+                            _ = cancel.cancelled() => return,
+                            next = updates.wait_for(|hint| hint.generation != generation) => {
+                                let Ok(hint) = next else { return };
+                                generation = hint.generation;
+                            }
+                        }
+                        engine.activity.hint(&scope);
+                    }
+                });
+            }
             let watch_cancel = cancel.clone();
             self.tasks
                 .spawn(watch_changes(provider, scope, sender, watch_cancel));

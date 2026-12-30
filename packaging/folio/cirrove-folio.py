@@ -7,7 +7,8 @@ import os
 
 from cirrove_provider import (Provider, browser_identity, describe, exchange, launch_browser,
                               launch_share_dialog, locate, open_in_browser,
-                              open_item_sharing_in_browser, pin_identity, pin_request, valid_path)
+                              open_item_sharing_in_browser, pin_identity, pin_request,
+                              sharing_identity, valid_path)
 
 GERMAN_DETAILS = {
     "On demand": "Bei Bedarf",
@@ -53,7 +54,7 @@ def run(provider, command, path=None, language="en", launch=launch_browser, laun
         actions = ["pin", "unpin"] if any(pin_identity(account) for account in accounts) else []
         if provider.browser and any(browser_identity(account) for account in accounts):
             actions.append("open-in-browser")
-        if provider.sharing and any(browser_identity(account) for account in accounts):
+        if provider.sharing and any(sharing_identity(account) for account in accounts):
             actions.append("manage-sharing")
         return {"actions": actions}
     if not valid_path(path):
@@ -75,7 +76,7 @@ def run(provider, command, path=None, language="en", launch=launch_browser, laun
         located = locate(accounts, path)
         if not located:
             return {"error": "Choose an item in a mounted Cirrove drive."}
-        if not provider.sharing or not browser_identity(located[0]):
+        if not provider.sharing or not sharing_identity(located[0]):
             return {"error": "Cirrove cannot manage sharing for items on this drive."}
         if launch_dialog(provider.address, path):
             return {"notice": "Opened sharing options in Cirrove."}

@@ -9,6 +9,7 @@ const CAPACITY: usize = 32;
 const LEASE: Duration = Duration::from_secs(60);
 const INTERVAL: Duration = Duration::from_secs(5);
 const SPACING: Duration = Duration::from_secs(2);
+const HINT_SPACING: Duration = Duration::from_millis(250);
 
 type Key = (String, String);
 struct Entry {
@@ -16,11 +17,13 @@ struct Entry {
     used: Instant,
     due: Instant,
     running: bool,
+    hinted: bool,
     failures: u32,
 }
 struct State {
     entries: HashMap<Key, Entry>,
     next_start: Instant,
+    earliest_start: Instant,
 }
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct DirectoryFreshness {
@@ -64,6 +67,7 @@ impl State {
                 used: now,
                 due: now,
                 running: false,
+                hinted: false,
                 failures: 0,
             },
         );
@@ -74,8 +78,18 @@ impl State {
             .entries
             .iter()
             .filter(|(_, e)| !e.running)
-            .min_by_key(|(_, e)| e.due)
-            .map(|(key, e)| (key.clone(), e.due.max(self.next_start)));
+            .map(|(key, entry)| {
+                let due = if entry.hinted {
+                    self.earliest_start
+                } else {
+                    entry.due.max(self.next_start).max(self.earliest_start)
+                };
+                (key, due, entry.due)
+            })
+            // Keep the original deadline as a tie breaker so a stream of
+            // hints cannot starve the other folders in the same collection.
+            .min_by_key(|(_, due, original)| (*due, *original))
+            .map(|(key, due, _)| (key.clone(), due));
         let Some((key, due)) = entry else {
             return (None, None);
         };
@@ -86,7 +100,12 @@ impl State {
             return (None, None);
         };
         entry.running = true;
-        self.next_start = now + SPACING;
+        // An expedited fetch must not keep pushing back unrelated polls.
+        if !entry.hinted {
+            self.next_start = now + SPACING;
+        }
+        entry.hinted = false;
+        self.earliest_start = now + HINT_SPACING;
         (
             Some(DirectoryJob {
                 scope: entry.scope.clone(),
@@ -119,6 +138,7 @@ impl State {
                 entry.due = now + INTERVAL;
             }
             Some(Err(error)) => {
+                entry.hinted = false;
                 entry.failures = entry.failures.saturating_add(1);
                 let delay = match error {
                     ProviderError::Throttled(delay) => *delay + Duration::from_secs(1),
@@ -132,6 +152,7 @@ impl State {
                     ProviderError::Throttled(_) | ProviderError::Authentication
                 ) {
                     self.next_start = self.next_start.max(entry.due);
+                    self.earliest_start = self.earliest_start.max(entry.due);
                 }
             }
         }
@@ -148,12 +169,28 @@ impl Default for DirectoryActivity {
             state: Mutex::new(State {
                 entries: HashMap::new(),
                 next_start: Instant::now(),
+                earliest_start: Instant::now(),
             }),
             changed: Notify::new(),
         }
     }
 }
 impl DirectoryActivity {
+    /// A root change says nothing about which active folder changed. Queue
+    /// at most one recheck per lease, including a hint during a running fetch.
+    /// Never extend a lease or bypass a failed folder's retry deadline.
+    pub fn hint(&self, scope: &Scope) {
+        if let Ok(mut state) = self.state.lock() {
+            state.prune(Instant::now());
+            for entry in state.entries.values_mut() {
+                if entry.scope == *scope && entry.failures == 0 {
+                    entry.hinted = true;
+                }
+            }
+        }
+        self.changed.notify_one();
+    }
+
     pub fn touch(&self, scope: &Scope, parent: &str) {
         if parent.is_empty() || parent.len() > 4096 || scope.collection.len() > 4096 {
             return;
@@ -235,6 +272,7 @@ mod tests {
         State {
             entries: HashMap::new(),
             next_start: now,
+            earliest_start: now,
         }
     }
     #[test]
@@ -280,6 +318,30 @@ mod tests {
         }
         assert!(s.take(now + Duration::from_secs(24)).0.is_some());
     }
+    #[tokio::test(start_paused = true)]
+    async fn hints_are_scoped_and_do_not_starve_periodic_work_or_extend_leases() {
+        let activity = DirectoryActivity::default();
+        let other = Scope {
+            collection: "other".into(),
+            ..scope()
+        };
+        let cancel = CancellationToken::new();
+        activity.touch(&scope(), "busy");
+        let first = activity.next(&cancel).await.expect("first job");
+        activity.finish(&first, Some(&Ok(())));
+        activity.touch(&other, "quiet");
+        for step in 1..=8 {
+            tokio::time::advance(HINT_SPACING).await;
+            activity.hint(&scope());
+            let job = activity.next(&cancel).await.expect("scheduled job");
+            assert_eq!(job.parent, if step == 8 { "quiet" } else { "busy" });
+            activity.finish(&job, Some(&Ok(())));
+        }
+        tokio::time::advance(LEASE - SPACING).await;
+        activity.hint(&scope());
+        assert_eq!(activity.status().active, 0);
+    }
+
     #[test]
     fn failed_directory_does_not_block_other_folders_or_renew_its_own_lease() {
         let now = Instant::now();

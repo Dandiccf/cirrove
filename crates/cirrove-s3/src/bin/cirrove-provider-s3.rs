@@ -7,12 +7,12 @@ use cirrove_plugin_protocol::{
     MAX_HEADER_BYTES, MAX_PAYLOAD_BYTES, PROTOCOL_VERSION, RequestEnvelope, ResponseEnvelope,
     RpcRequest as Req, RpcResponse as Res, WireError, WireErrorCode as Code,
     WireMutationReconciliation as Mutation, WireUploadReconciliation as Upload,
-    WireUploadStep as Step,
+    WireUploadStep as Step, read_frame_sync,
 };
 use cirrove_s3::{MANIFEST, PLUGIN_PROVIDER_ID, S3};
 use secrecy::ExposeSecret;
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, Write},
     process::ExitCode,
 };
 
@@ -138,28 +138,6 @@ impl Plugin {
                     deletion,
                 }
             }
-            Req::VerifyAccount {
-                config,
-                write_enabled,
-            } => {
-                let s =
-                    connect("verification", &config, &payload, write_enabled).map_err(provider)?;
-                Res::VerifiedAccount {
-                    account: s.verify(cancel).await.map_err(provider)?,
-                    has_updated_secret_payload: false,
-                }
-            }
-            Req::ValidateName { name } => {
-                let problem = cirrove_s3::name_problem(&name);
-                Res::NameValidation {
-                    too_long: matches!(problem, Some(NameProblem::TooLong)).then_some(true),
-                    invalid_reason: if let Some(NameProblem::Invalid(s)) = problem {
-                        Some(s.into())
-                    } else {
-                        None
-                    },
-                }
-            }
             Req::Shutdown | Req::Cancel { .. } => Res::Ack,
             req => {
                 let s = self
@@ -167,6 +145,28 @@ impl Plugin {
                     .as_ref()
                     .ok_or_else(|| error(Code::Authentication))?;
                 match req {
+                    Req::VerifyAccount {
+                        config,
+                        write_enabled,
+                    } => {
+                        let s = connect("verification", &config, &payload, write_enabled)
+                            .map_err(provider)?;
+                        Res::VerifiedAccount {
+                            account: s.verify(cancel).await.map_err(provider)?,
+                            has_updated_secret_payload: false,
+                        }
+                    }
+                    Req::ValidateName { name } => {
+                        let problem = cirrove_s3::name_problem(&name);
+                        Res::NameValidation {
+                            too_long: matches!(problem, Some(NameProblem::TooLong)).then_some(true),
+                            invalid_reason: if let Some(NameProblem::Invalid(s)) = problem {
+                                Some(s.into())
+                            } else {
+                                None
+                            },
+                        }
+                    }
                     Req::Node { scope, id } => Res::NodeOk {
                         node: s.node(&scope, &id, cancel).await.map_err(provider)?,
                     },
@@ -281,26 +281,16 @@ impl Plugin {
 }
 
 type Frame = (RequestEnvelope, Vec<u8>);
-fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
-    fn section(reader: &mut impl Read, len: [u8; 4], limit: usize) -> io::Result<Vec<u8>> {
-        let n = u32::from_be_bytes(len) as usize;
-        if n > limit {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut bytes = vec![0; n];
-        reader.read_exact(&mut bytes)?;
-        Ok(bytes)
-    }
-    let mut len = [0; 4];
-    if reader.read(&mut len[..1])? == 0 {
+fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
+    if reader.fill_buf()?.is_empty() {
         return Ok(None);
     }
-    reader.read_exact(&mut len[1..])?;
-    let header = section(reader, len, MAX_HEADER_BYTES)?;
-    reader.read_exact(&mut len)?;
-    let payload = section(reader, len, MAX_PAYLOAD_BYTES)?;
-    let req = serde_json::from_slice(&header).map_err(|_| io::ErrorKind::InvalidData)?;
-    Ok(Some((req, payload)))
+    match read_frame_sync(reader) {
+        // A malformed frame poisons this stream. Close it without sending a
+        // reply or trying to resynchronise, as required by the host verifier.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(None),
+        result => result.map(Some),
+    }
 }
 fn send(id: u64, response: Res, payload: &[u8]) -> io::Result<()> {
     let header = serde_json::to_vec(&ResponseEnvelope { id, response })?;
