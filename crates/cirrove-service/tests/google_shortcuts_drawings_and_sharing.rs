@@ -239,7 +239,14 @@ impl Remote {
             }
             ("POST", "/drive/v3/files/art/permissions") => {
                 assert!(param("supportsAllDrives") == Some("true"));
+                assert!(
+                    param("fields")
+                        .unwrap()
+                        .split(',')
+                        .any(|f| f == "allowFileDiscovery")
+                );
                 let grant = payload();
+                assert_eq!(grant["allowFileDiscovery"], false);
                 if grant["type"] == "domain" {
                     assert!(param("fields").unwrap().split(',').any(|f| f == "domain"));
                 }
@@ -608,19 +615,19 @@ async fn workspace_and_consumer_grants_are_verified_once_after_the_revision_chec
             DOMAIN,
             ShareAudience::Organization,
             ShareAccess::View,
-            json!({"type":"domain","domain":DOMAIN,"role":"reader"}),
+            json!({"type":"domain","domain":DOMAIN,"role":"reader","allowFileDiscovery":false}),
         ),
         (
             DOMAIN,
             ShareAudience::Organization,
             ShareAccess::Edit,
-            json!({"type":"domain","domain":DOMAIN,"role":"writer"}),
+            json!({"type":"domain","domain":DOMAIN,"role":"writer","allowFileDiscovery":false}),
         ),
         (
             "gmail.com",
             ShareAudience::Anyone,
             ShareAccess::View,
-            json!({"type":"anyone","role":"reader"}),
+            json!({"type":"anyone","role":"reader","allowFileDiscovery":false}),
         ),
     ] {
         params.audience = audience;
@@ -641,10 +648,10 @@ async fn workspace_and_consumer_grants_are_verified_once_after_the_revision_chec
     }
     params.audience = ShareAudience::Organization;
     for receipt in [
-        json!({"type":"domain","domain":"other.example","role":"reader"}),
-        json!({"type":"domain","role":"reader"}),
-        json!({"type":"anyone","domain":DOMAIN,"role":"reader"}),
-        json!({"type":"domain","domain":DOMAIN,"role":"writer"}),
+        json!({"type":"domain","domain":"other.example","role":"reader","allowFileDiscovery":false}),
+        json!({"type":"domain","role":"reader","allowFileDiscovery":false}),
+        json!({"type":"anyone","domain":DOMAIN,"role":"reader","allowFileDiscovery":false}),
+        json!({"type":"domain","domain":DOMAIN,"role":"writer","allowFileDiscovery":false}),
     ] {
         f.remote.lock().unwrap().receipt = Some(receipt);
         let prepared = f
@@ -664,6 +671,49 @@ async fn workspace_and_consumer_grants_are_verified_once_after_the_revision_chec
     let remote = f.remote.lock().unwrap();
     assert_eq!(remote.writes, 7);
     assert_eq!(remote.exports, 0);
+}
+
+#[tokio::test]
+async fn discoverable_or_unverified_grants_are_uncertain_without_replay() {
+    let f = fixture(vec![file("art", DRAWING)]).await;
+    let cancel = CancellationToken::new();
+    let options = f
+        .drive
+        .item_sharing(&scope(), "art", DOMAIN, &cancel)
+        .await
+        .unwrap()
+        .native
+        .unwrap();
+    let mut outcomes = Vec::new();
+    for (audience, receipt) in [
+        (
+            ShareAudience::Organization,
+            json!({"type":"domain","domain":DOMAIN,"role":"reader"}),
+        ),
+        (
+            ShareAudience::Anyone,
+            json!({"type":"anyone","role":"reader"}),
+        ),
+    ] {
+        let params = ShareLinkParams {
+            confirmation: options.confirmation.clone(),
+            audience,
+            access: ShareAccess::View,
+            expires_on: None,
+        };
+        let mut discoverable = receipt.clone();
+        discoverable["allowFileDiscovery"] = json!(true);
+        for reply in [receipt, discoverable] {
+            f.remote.lock().unwrap().receipt = Some(reply);
+            let result = f
+                .drive
+                .create_share_link(&scope(), DOMAIN, &params, &cancel)
+                .await;
+            outcomes.push(matches!(result, Err(ShareError::Uncertain)));
+            assert_eq!(f.remote.lock().unwrap().grants.len(), outcomes.len());
+        }
+    }
+    assert_eq!(outcomes, [true; 4]);
 }
 
 async fn removal(f: &Fixture, id: &str) -> MutationRequest {
@@ -800,38 +850,9 @@ async fn real_rmdir_checks_all_pages_before_resolving_the_conditional_folder_eta
         file("art", DRAWING),
     ])
     .await;
-    let engine = Engine::new(
-        account(root.clone()),
-        f.drive.clone(),
-        temp.path().join("state"),
-    )
-    .await
-    .unwrap();
-    let journal = UploadJournal::open(&temp.path().join("journal"), ACCOUNT, 1024 * 1024).unwrap();
-    let session = Arc::new(
-        WritableSession::mount(
-            engine.clone(),
-            Arc::new(Mutex::new(journal)),
-            f.drive.clone(),
-            Arc::new(NoCredentials),
-        )
-        .await
-        .unwrap(),
-    );
+    let session = mount_fixture(&f, &root, temp.path()).await;
     let mounted = session.clone();
     let outcome = tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !engine
-                .health()
-                .await
-                .iter()
-                .any(|feed| feed.last_success.is_some())
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("initial feed");
         assert_eq!(
             fs::remove_dir(root.join("full [full]"))
                 .unwrap_err()
@@ -872,4 +893,109 @@ async fn real_rmdir_checks_all_pages_before_resolving_the_conditional_folder_eta
     .await;
     Arc::into_inner(session).unwrap().shutdown().await.unwrap();
     outcome.unwrap();
+}
+
+async fn mount_fixture(
+    f: &Fixture,
+    root: &std::path::Path,
+    state: &std::path::Path,
+) -> Arc<WritableSession> {
+    let engine = Engine::new(
+        account(root.to_owned()),
+        f.drive.clone(),
+        state.join("state"),
+    )
+    .await
+    .unwrap();
+    let journal = UploadJournal::open(&state.join("journal"), ACCOUNT, 1024 * 1024).unwrap();
+    let session = Arc::new(
+        WritableSession::mount(
+            engine.clone(),
+            Arc::new(Mutex::new(journal)),
+            f.drive.clone(),
+            Arc::new(NoCredentials),
+        )
+        .await
+        .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !engine
+            .health()
+            .await
+            .iter()
+            .any(|feed| feed.last_success.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("initial feed");
+    session
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires /dev/fuse; synthetic Google HTTP only"]
+async fn real_google_shortcuts_refuse_file_edits_and_namespace_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("mount");
+    fs::create_dir(&root).unwrap();
+    let binary = |id, parent| {
+        let mut item = file(id, "text/plain");
+        item["parents"] = json!([parent]);
+        item["size"] = json!("0");
+        item["headRevisionId"] = json!("rev1");
+        item
+    };
+    let mut files = shortcuts();
+    let mut sub = file("sub", FOLDER);
+    sub["parents"] = json!(["empty"]);
+    files.extend([
+        file("empty", FOLDER),
+        binary("note", "root-id"),
+        binary("draft", "root-id"),
+        binary("child", "empty"),
+        binary("other", "empty"),
+        sub,
+    ]);
+    let f = fixture(files).await;
+    let session = mount_fixture(&f, &root, temp.path()).await;
+    let alias = root.join("binary [binary]");
+    let folder = root.join("folder [folder]");
+    let child = folder.join("child [child]");
+    let draft = root.join("draft [draft]");
+    let result = tokio::task::spawn_blocking(move || {
+        assert!(alias.is_file() && child.is_file() && draft.is_file());
+        assert!(fs::File::open(&alias).is_ok());
+        [
+            fs::OpenOptions::new().write(true).open(&alias).map(drop),
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&alias)
+                .map(drop),
+            fs::rename(&draft, &alias),
+            fs::File::create_new(folder.join("new")).map(drop),
+            fs::create_dir(folder.join("dir")),
+            fs::OpenOptions::new().write(true).open(&child).map(drop),
+            fs::rename(&draft, &child),
+            fs::rename(&child, folder.join("other [other]")),
+            fs::rename(&child, folder.join("renamed")),
+            fs::remove_file(&child),
+            fs::remove_dir(folder.join("sub [sub]")),
+        ]
+        .map(|result| result.err().and_then(|e| e.raw_os_error()))
+    })
+    .await;
+    let uploads = session.uploads(0, 10).await.unwrap();
+    let mutations = session.mutations(0, 10).await.unwrap();
+    Arc::into_inner(session).unwrap().shutdown().await.unwrap();
+    let errors = result.unwrap();
+    assert!(
+        errors
+            .iter()
+            .all(|e| matches!(e, Some(libc::EACCES | libc::EOPNOTSUPP))),
+        "{errors:?}"
+    );
+    assert!(uploads.is_empty() && mutations.is_empty());
+    assert_eq!(f.remote.lock().unwrap().writes, 0);
 }

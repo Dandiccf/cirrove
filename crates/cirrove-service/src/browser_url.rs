@@ -174,8 +174,7 @@ pub fn validate_browser_url(provider: &str, server: Option<&str>, raw: &str) -> 
         // so a sibling such as `/nextcloud-other` cannot match the prefix.
         "nextcloud" => {
             let base = cirrove_nextcloud::Instance::parse(server?).ok()?;
-            let base = Url::parse(base.as_str()).ok()?;
-            url.origin() == base.origin() && url.path().starts_with(base.path())
+            base.is_browser_url(raw) || raw.strip_prefix(base.as_str()) == Some("apps/files/")
         }
         id if is_valid_plugin_id(id) => {
             url.port() != Some(0) && server? == url.origin().ascii_serialization()

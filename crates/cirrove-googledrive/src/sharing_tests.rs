@@ -93,8 +93,7 @@ async fn drive_fixture(
 async fn google_sharing_checks_can_share_trashed_and_version_before_granting() {
     let cancel = CancellationToken::new();
     let get_url = "/drive/v3/files/doc-1?supportsAllDrives=true&fields=id%2Cname%2CmimeType%2CdriveId%2Ctrashed%2Cversion%2CwebViewLink%2Ccapabilities%28canShare%29";
-    let post_url =
-        "/drive/v3/files/doc-1/permissions?supportsAllDrives=true&fields=id%2Ctype%2Crole";
+    let post_url = "/drive/v3/files/doc-1/permissions?supportsAllDrives=true&fields=id%2Ctype%2Crole%2CallowFileDiscovery";
     let doc_v7 = json!({
         "id": "doc-1",
         "name": "Roadmap",
@@ -141,8 +140,8 @@ async fn google_sharing_checks_can_share_trashed_and_version_before_granting() {
             "POST",
             post_url,
             200,
-            json!({"id": "anyoneWithLink", "type": "anyone", "role": "reader"}),
-            Some(json!({"type": "anyone", "role": "reader"})),
+            json!({"id": "anyoneWithLink", "type": "anyone", "role": "reader", "allowFileDiscovery": false}),
+            Some(json!({"type": "anyone", "role": "reader", "allowFileDiscovery": false})),
         ),
         ("GET", get_url, 200, doc_v8, None),
     ])
@@ -297,7 +296,7 @@ async fn google_sharing_enforces_drive_id_collection_and_marks_post_failures_unc
             (200, valid_my_drive),
             (
                 200,
-                json!({"id": "anyoneWithLink", "type": "anyone", "role": "writer"}),
+                json!({"id": "anyoneWithLink", "type": "anyone", "role": "writer", "allowFileDiscovery": false}),
             ),
         ] {
             let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())

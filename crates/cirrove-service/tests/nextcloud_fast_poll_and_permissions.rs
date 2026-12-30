@@ -57,6 +57,7 @@ impl Item {
         let (mount, flags) = match path.split('/').next().unwrap() {
             "Group" => ("group", if self.data.is_some() { "RMWNV" } else { "RMCK" }),
             "Shared" => ("shared", if self.data.is_some() { "RSWNV" } else { "RSCK" }),
+            "rename-only" => ("", "RDN"),
             "ReadOnly" => ("shared", "RS"),
             _ => ("", "RGDNVWCK"),
         };
@@ -401,6 +402,43 @@ async fn mutations(session: &WritableSession, expected: &[MutationState]) {
 }
 
 #[test]
+fn nextcloud_file_routes_require_exact_ascii_ids_in_both_handoffs() {
+    let base = "https://nc.example:8443/cloud/";
+    let instance = Instance::parse(base).unwrap();
+    for route in ["f/", "index.php/f/"] {
+        for suffix in [
+            "42",
+            "",
+            "42/",
+            "42/extra",
+            "42?query",
+            "42#fragment",
+            "４２",
+            "%34",
+            "42a",
+            "42/../42",
+        ] {
+            let url = format!("{base}{route}{suffix}");
+            let valid = suffix == "42";
+            assert_eq!(instance.is_browser_url(&url), valid);
+            assert_eq!(instance.is_sharing_url(&url), valid);
+            assert_eq!(
+                cirrove_service::browser_url::validate_browser_url("nextcloud", Some(base), &url)
+                    .is_some(),
+                valid,
+                "{route}{suffix}"
+            );
+            assert_eq!(
+                cirrove_service::sharing::validate_sharing_url("nextcloud", Some(base), &url)
+                    .is_some(),
+                valid,
+                "{route}{suffix}"
+            );
+        }
+    }
+}
+
+#[test]
 fn browser_and_sharing_urls_preserve_exact_origin_and_install_prefix() {
     let instance = Instance::parse("https://nc.example:8443/cloud").unwrap();
     for suffix in ["f/42", "index.php/f/42"] {
@@ -542,4 +580,42 @@ async fn real_read_only_share_vetoes_writable_open() {
     session.shutdown().await.unwrap();
     assert_eq!(error, Some(libc::EACCES));
     assert_eq!(f.dav.lock().unwrap().writes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires kernel FUSE"]
+async fn real_rename_only_file_refuses_content_before_staging_but_allows_rename() {
+    let f = Fixture::new().await;
+    f.dav.lock().unwrap().items.insert(
+        "rename-only".into(),
+        Item {
+            id: 7,
+            rev: 1,
+            data: Some("test".into()),
+        },
+    );
+    let (session, _) = f.mount().await;
+    let file = f.account.mount_path.join("rename-only");
+    let mut errors = Vec::new();
+    for truncate in [false, true] {
+        let result = tokio::fs::OpenOptions::new()
+            .write(true)
+            .truncate(truncate)
+            .open(&file)
+            .await;
+        errors.push(result.err().and_then(|e| e.raw_os_error()));
+    }
+    let staged = session.uploads(0, 10).await.unwrap();
+    if errors == [Some(libc::EACCES); 2] {
+        tokio::fs::rename(file, f.account.mount_path.join("renamed"))
+            .await
+            .unwrap();
+        mutations(&session, &[MutationState::Applied]).await;
+    }
+    session.shutdown().await.unwrap();
+    assert_eq!(errors, [Some(libc::EACCES); 2]);
+    assert!(staged.is_empty());
+    let dav = f.dav.lock().unwrap();
+    assert_eq!(dav.writes, 1);
+    assert_eq!(dav.items["renamed"].data.as_deref(), Some("test"));
 }

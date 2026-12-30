@@ -243,23 +243,6 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
     if !cirrove_core::sharing::valid_raw_https_url(raw) {
         return None;
     }
-    let after_scheme = raw.strip_prefix("https://")?;
-    if provider == "nextcloud" {
-        let raw_path = after_scheme
-            .split_once('/')
-            .map_or("", |(_, tail)| tail)
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .replace("%2e", ".");
-        if raw_path
-            .split('/')
-            .any(|segment| matches!(segment, "." | ".."))
-        {
-            return None;
-        }
-    }
     let url = Url::parse(raw).ok()?;
     if url.as_str().len() > MAX_URL
         || url.scheme() != "https"
@@ -277,8 +260,14 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
         "dropbox" => url.port().is_none() && host == "www.dropbox.com",
         "nextcloud" => {
             let base = cirrove_nextcloud::Instance::parse(server?).ok()?;
-            let base = Url::parse(base.as_str()).ok()?;
-            url.origin() == base.origin() && url.path().starts_with(base.path())
+            base.is_sharing_url(raw)
+                || raw.strip_prefix(base.as_str()) == Some("apps/files/")
+                || raw
+                    .strip_prefix(base.as_str())
+                    .and_then(|path| path.strip_prefix("s/"))
+                    .is_some_and(|token| {
+                        !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
         }
         _ => false,
     };
@@ -964,6 +953,9 @@ pub fn select_mounted_path(
         .context("this path is not inside a mounted Cirrove drive")?;
     if account.recovery_only {
         anyhow::bail!("{}", Refusal::RecoveryOnly);
+    }
+    if !supports_provider(&account.provider) {
+        anyhow::bail!("{}", Refusal::UnsupportedProvider);
     }
     let mount = normalize_lexical(&account.mount_path);
     let relative = resolved

@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use cirrove_core::{
     CancellationToken, Change, ChangePage, CheckoutState, Checkpoint, Cursor, DirectoryPage,
     ItemAccessState, MetadataProvider, Node, NodeKind, Priority, ProviderError, ReadProvider,
-    RequestBudget, Scope, TokenSource,
+    RequestBudget, Scope, TokenSource, WriteTargetOperation,
     notifications::{ChangeHintSender, WatchEnd},
 };
 use dav::Entry;
@@ -436,9 +436,22 @@ impl ReadProvider for NextcloudProvider {
         node: &Node,
         cancel: &CancellationToken,
     ) -> Result<(), ProviderError> {
+        self.validate_write_target_for(scope, node, WriteTargetOperation::EditContent, cancel)
+            .await
+    }
+
+    async fn validate_write_target_for(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        operation: WriteTargetOperation,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
         self.check_scope(scope)?;
-        // This admission hook covers edits, moves and removals alike. Veto a
-        // read-only file here and check the exact operation again at dispatch.
+        // DAV cannot condition a collection mutation on the folder's ETag.
+        if node.kind != NodeKind::File {
+            return Err(ProviderError::Permission);
+        }
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             result = tokio::time::timeout(Duration::from_millis(2500), async {
@@ -453,15 +466,14 @@ impl ReadProvider for NextcloudProvider {
             Ok(entry) if entry.collection || entry.etag != node.etag => {
                 Err(ProviderError::VersionChanged)
             }
-            Ok(entry)
-                if entry
-                    .permissions
-                    .as_ref()
-                    .is_some_and(|p| !p.contains(['W', 'N', 'V', 'D'])) =>
-            {
-                Err(ProviderError::Permission)
-            }
-            Ok(_) => Ok(()),
+            Ok(entry) => match operation {
+                WriteTargetOperation::EditContent => entry.require('W'),
+                WriteTargetOperation::Rename => entry.require('N'),
+                WriteTargetOperation::Move => entry.require('V'),
+                // Deleting a received share may unshare it or bypass Trash.
+                WriteTargetOperation::Remove if entry.in_personal_home(false) => entry.require('D'),
+                WriteTargetOperation::Remove => Err(ProviderError::Permission),
+            },
         }
     }
 

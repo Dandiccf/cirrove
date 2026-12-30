@@ -3050,3 +3050,25 @@ async fn dropbox_folder_local_location_is_checked_independently_of_the_remote_pa
     dir.name = "Moved".into();
     assert!(!check_local_revision(&f.engine, &f.scope(), &dir, &dir.id, Some(&remote)).await);
 }
+
+#[test]
+fn sharing_selection_refuses_icloud_before_dialog_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut status: crate::Status = serde_json::from_value(serde_json::json!({
+        "version": "fixture", "milestone": "", "indexed_feeds": 0, "indexed_items": 0, "active_mounts": 1
+    })).unwrap();
+    status.accounts.push(crate::manager::AccountStatus {
+        provider: "icloud".into(),
+        mount_path: dir.path().to_owned(),
+        mounted: true,
+        ..Default::default()
+    });
+    let path = dir.path().join("item");
+    assert!(browser_url::supports_provider("icloud"));
+    assert_eq!(
+        select_mounted_path(&status, &path).unwrap_err().to_string(),
+        Refusal::UnsupportedProvider.to_string()
+    );
+    status.accounts[0].provider = "googledrive".into();
+    assert!(select_mounted_path(&status, &path).is_ok());
+}

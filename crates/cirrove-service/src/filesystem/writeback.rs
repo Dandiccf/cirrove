@@ -22,6 +22,7 @@ use crate::journal::{
     JournalError, NamespaceCollision, NamespaceObject, RetainedAncestors, UploadJournal,
     WorkingFile, project_retained_namespace,
 };
+use cirrove_core::WriteTargetOperation;
 use handoff::EditLeaseGuard;
 pub(super) use handoff::FileLease;
 use std::sync::Weak;
@@ -1174,7 +1175,17 @@ impl Writeback {
             None
         };
         let admission = self
-            .admit_write(engine, &scope, &node, &engine.cancel)
+            .admit_write(
+                engine,
+                &scope,
+                &node,
+                if moving {
+                    WriteTargetOperation::Move
+                } else {
+                    WriteTargetOperation::Rename
+                },
+                &engine.cancel,
+            )
             .await?;
         let (node, folder_snapshot) = self
             .observed_folder_source(engine, &scope, &node, &engine.cancel)
@@ -1288,8 +1299,15 @@ impl Writeback {
         let admission = if write_admission {
             let node = view.node.as_ref().ok_or(Errno::EINVAL)?;
             Some(
-                self.admit_write_path(engine, &view.scope, node, pathname, cancel)
-                    .await?,
+                self.admit_write_path(
+                    engine,
+                    &view.scope,
+                    node,
+                    pathname,
+                    WriteTargetOperation::EditContent,
+                    cancel,
+                )
+                .await?,
             )
         } else {
             None // Retaining bytes for existing read handles is not a new edit.

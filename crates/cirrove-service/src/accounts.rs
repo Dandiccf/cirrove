@@ -53,6 +53,27 @@ impl Account {
             && self.drive.drive_type == DROPBOX_MOUNTED_SHARE_TYPE
     }
 
+    // Reauthentication may change both access and the verified Google domain.
+    // Check the values that will be published, before storing any credentials.
+    async fn require_settings_support(
+        &self,
+        state: &Path,
+        access: AccessMode,
+        tenant: &str,
+    ) -> Result<()> {
+        let capability = match &self.registration {
+            AppRegistration::Dropbox { .. } if self.is_dropbox_mounted_share() => {
+                dropbox_share_capability(access)
+            }
+            AppRegistration::Google { .. } if !tenant.is_empty() => {
+                crate::GOOGLE_WORKSPACE_DOMAIN_CAPABILITY
+            }
+            AppRegistration::Plugin { .. } => crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY,
+            _ => return Ok(()),
+        };
+        require_default_daemon_capability(state, capability).await
+    }
+
     fn validate_dropbox_collection(&self) -> Result<()> {
         if !cirrove_auth::dropbox::valid_home_namespace(&self.identity.tenant_id)
             || !self.identity.subject.starts_with("dbid:")
@@ -781,6 +802,11 @@ pub async fn reauthenticate(
     if matches!(original.registration, AppRegistration::Plugin { .. }) {
         bail!("plugin sign-in requires connect-plugin");
     }
+    // Suspending the account also publishes settings. Reject known
+    // incompatibilities before disabling the mount or starting sign-in.
+    original
+        .require_settings_support(&state, requested, &original.identity.tenant_id)
+        .await?;
     let (_operation, desired) = suspend_validated_account(&state, &original)?;
     if desired.enabled != original.enabled {
         println!(
@@ -861,6 +887,9 @@ pub async fn reauthenticate(
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud uses native sign-in"),
             AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
         }
+        original
+            .require_settings_support(&state, requested, &identity.tenant_id)
+            .await?;
         complete_reauth(
             desired,
             &original,
@@ -1545,6 +1574,9 @@ impl PendingConnection {
             poll_seconds,
             cache_bytes: 5 * 1024 * 1024 * 1024,
         };
+        account
+            .require_settings_support(&self.state, account.access, &account.identity.tenant_id)
+            .await?;
         // Store the grant before acquiring the settings lock. Keyring awaits
         // and cleanup never span a shared filesystem configuration lock.
         save_credentials(&DesktopVault, &account.credential_id, &self.credentials).await?;
@@ -1810,7 +1842,7 @@ pub async fn begin_connect_dropbox_shared_with_access(
     mount_path: PathBuf,
     access: AccessMode,
 ) -> Result<PendingConnection> {
-    require_default_daemon_capability(&state, crate::DROPBOX_MOUNTED_SHARES_CAPABILITY).await?;
+    require_default_daemon_capability(&state, dropbox_share_capability(access)).await?;
     begin_connect_with_secret(
         state,
         label,
@@ -1821,6 +1853,13 @@ pub async fn begin_connect_dropbox_shared_with_access(
         DriveSelection::DropboxShares,
     )
     .await
+}
+
+fn dropbox_share_capability(access: AccessMode) -> &'static str {
+    match access {
+        AccessMode::ReadOnly => crate::DROPBOX_MOUNTED_SHARES_CAPABILITY,
+        AccessMode::ReadWrite => crate::DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY,
+    }
 }
 
 /// Older running daemons reject settings containing these connection types.
@@ -3193,6 +3232,90 @@ impl OfflineRecovery {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn older_daemon_refuses_only_incompatible_account_settings() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        // Isolate both default paths from the host and concurrent tests.
+        if std::env::var_os("CIRROVE_TEST_OLD_DAEMON").is_none() {
+            let temp = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "accounts::tests::older_daemon_refuses_only_incompatible_account_settings",
+                ])
+                .env("CIRROVE_TEST_OLD_DAEMON", "1")
+                .env("XDG_RUNTIME_DIR", temp.path())
+                .env("XDG_STATE_HOME", temp.path())
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+        let state = crate::state_dir()?;
+        private_dir(&state)?;
+        let listener = tokio::net::UnixListener::bind(crate::socket_path()?)?;
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut client)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                assert_eq!(line, "capabilities\n");
+                client
+                    .write_all(
+                        br#"{"version":"0.8.0","capabilities":{"dropbox-mounted-shares":1}}"#,
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        // An invalid label stops sign-in even if the early guard regresses.
+        let enrollment = begin_connect_dropbox_shared_with_access(
+            state.clone(),
+            String::new(),
+            "public-fixture-key".into(),
+            state.join("unused"),
+            AccessMode::ReadWrite,
+        )
+        .await
+        .err()
+        .expect("older service cannot enroll a writable share");
+        assert!(enrollment.to_string().contains("current Cirrove service"));
+        let mut account = fixture_account(AccessMode::ReadOnly);
+        account.registration = AppRegistration::Dropbox {
+            client_id: "fixture".into(),
+        };
+        account.drive.drive_type = DROPBOX_MOUNTED_SHARE_TYPE.into();
+        account
+            .require_settings_support(&state, AccessMode::ReadOnly, "123")
+            .await?;
+        let upgrade = account
+            .require_settings_support(&state, AccessMode::ReadWrite, "123")
+            .await;
+        account.registration = AppRegistration::Google {
+            client_id: "fixture".into(),
+        };
+        account
+            .require_settings_support(&state, AccessMode::ReadOnly, "")
+            .await?;
+        let workspace = account
+            .require_settings_support(&state, AccessMode::ReadOnly, "company.example")
+            .await;
+        account.registration = AppRegistration::Plugin {
+            provider_id: "ext.test.store".into(),
+            display_name: "Store".into(),
+            config: Default::default(),
+        };
+        let plugin = account
+            .require_settings_support(&state, AccessMode::ReadOnly, "")
+            .await;
+        server.abort();
+        assert_eq!([upgrade, workspace, plugin].map(|r| r.is_err()), [true; 3]);
+        assert!(!state.join("accounts.json").exists());
+        Ok(())
+    }
 
     #[test]
     fn same_name_drive_choices_show_the_bound_ids_in_provider_order() {

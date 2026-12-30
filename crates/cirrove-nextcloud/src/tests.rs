@@ -581,3 +581,51 @@ async fn watch_returns_transport_errors_to_the_supervisor() {
         server.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn write_admission_requires_the_requested_operation_on_the_current_file() {
+    use cirrove_core::WriteTargetOperation::*;
+    let cases = [
+        ("RDN", EditContent, false),
+        ("RDN", Rename, true),
+        ("RDN", Move, false),
+        ("RDN", Remove, true),
+        ("RW", EditContent, true),
+        ("RW", Rename, false),
+        ("RV", Move, true),
+        ("RW", Remove, false),
+        ("RSD", Remove, false),
+        ("RMD", Remove, false),
+    ];
+    let mut steps = vec![
+        dav(
+            "SEARCH",
+            "/cloud/remote.php/dav/",
+            None,
+            multistatus(&[file(OLD, "75")]),
+        ),
+        dav("PROPFIND", OLD, Some("0"), multistatus(&[file(OLD, "75")])),
+    ];
+    for (flags, _, _) in cases {
+        let row = file(OLD, "75").replace("<d:prop>", &format!(
+            r#"<d:prop xmlns:nc="http://nextcloud.org/ns"><oc:permissions>{flags}</oc:permissions><nc:mount-type/><nc:is-mount-root>false</nc:is-mount-root>"#
+        ));
+        steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[row])));
+    }
+    let (provider, scope, task) = fixture(steps).await;
+    let cancel = CancellationToken::new();
+    let node = provider.node(&scope, "75", &cancel).await.unwrap();
+    for (flags, operation, allowed) in cases {
+        let result = provider
+            .validate_write_target_for(&scope, &node, operation, &cancel)
+            .await;
+        assert!(
+            matches!(
+                (allowed, result),
+                (true, Ok(())) | (false, Err(ProviderError::Permission))
+            ),
+            "{flags} {operation:?}"
+        );
+    }
+    task.await.unwrap();
+}

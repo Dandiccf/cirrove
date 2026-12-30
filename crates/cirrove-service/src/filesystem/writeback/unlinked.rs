@@ -97,7 +97,13 @@ impl Writeback {
         let scope = view.scope.as_ref().clone();
         let source = view.node.as_ref().ok_or(Errno::EINVAL)?.as_ref().clone();
         let admission = self
-            .admit_write(&inner.engine, &scope, &source, &inner.cancel)
+            .admit_write(
+                &inner.engine,
+                &scope,
+                &source,
+                WriteTargetOperation::Remove,
+                &inner.cancel,
+            )
             .await?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let mut j = writer.journal.lock().map_err(|_| Errno::EIO)?;
@@ -190,6 +196,15 @@ impl Writeback {
         let writer = self.clone();
         let scope = view.scope.as_ref().clone();
         let source = view.node.as_ref().ok_or(Errno::EINVAL)?.as_ref().clone();
+        let admission = self
+            .admit_write(
+                &inner.engine,
+                &scope,
+                &source,
+                WriteTargetOperation::Remove,
+                &inner.cancel,
+            )
+            .await?;
         let (source, folder_snapshot) = self
             .observed_folder_source(&inner.engine, &scope, &source, &inner.cancel)
             .await?;
@@ -202,6 +217,7 @@ impl Writeback {
             if let Some(check) = check {
                 check.recheck(&j).map_err(error)?;
             }
+            admission.recheck(&j).map_err(error)?;
             Self::recheck_folder_source(&j, folder_snapshot.as_ref()).map_err(|e| {
                 if matches!(e, JournalError::Stale) {
                     Errno::EBUSY

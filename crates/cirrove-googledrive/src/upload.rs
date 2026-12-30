@@ -2915,6 +2915,9 @@ impl GoogleDrive {
         dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
         self.upload_call(cancel, Duration::from_secs(125), async {
+            if before.kind == NodeKind::Folder {
+                self.require_empty_folder(&before.id).await?;
+            }
             let (file, etag) = self.file_with_strong_etag(&before.id).await?;
             let current = self.validation_mutation_node(file, etag)?;
             if current.etag != before.etag
@@ -2923,9 +2926,6 @@ impl GoogleDrive {
                 || current.kind != before.kind
             {
                 return Err(UploadError::Conflict);
-            }
-            if before.kind == NodeKind::Folder {
-                self.require_empty_folder(&before.id).await?;
             }
             let mut url = self.url(&["files", &before.id])?;
             url.query_pairs_mut().append_pair("fields", files::FIELDS);
@@ -5474,14 +5474,6 @@ mod tests {
     #[tokio::test]
     async fn validation_mutation_refuses_to_trash_a_nonempty_folder() {
         let (provider, server) = fixture(|_| {
-            let mut before = Exchange::json(
-                "GET",
-                "/drive/v3/files/generated-folder-id",
-                200,
-                named_folder_at("generated-folder-id", "root-id", "folder", "3"),
-            );
-            before.query = vec![("fields", files::FIELDS)];
-            before.response_headers = "ETag: \"folder-3\"\r\n".into();
             let mut children = Exchange::json(
                 "GET",
                 "/drive/v3/files",
@@ -5491,7 +5483,7 @@ mod tests {
                 }),
             );
             children.query = vec![("q", "'generated-folder-id' in parents and trashed = false")];
-            vec![before, children]
+            vec![children]
         })
         .await;
         assert!(matches!(
@@ -5510,14 +5502,6 @@ mod tests {
     #[tokio::test]
     async fn validation_mutation_checks_every_child_page_before_folder_trash() {
         let (provider, server) = fixture(|_| {
-            let mut before = Exchange::json(
-                "GET",
-                "/drive/v3/files/generated-folder-id",
-                200,
-                named_folder_at("generated-folder-id", "root-id", "folder", "3"),
-            );
-            before.query = vec![("fields", files::FIELDS)];
-            before.response_headers = "ETag: \"folder-3\"\r\n".into();
             let mut first_page = Exchange::json(
                 "GET",
                 "/drive/v3/files",
@@ -5537,7 +5521,7 @@ mod tests {
                 ("q", "'generated-folder-id' in parents and trashed = false"),
                 ("pageToken", "next-page"),
             ];
-            vec![before, first_page, second_page]
+            vec![first_page, second_page]
         })
         .await;
         assert!(matches!(
@@ -5578,7 +5562,7 @@ mod tests {
             trash.query = vec![("fields", files::FIELDS)];
             trash.headers = vec!["if-match: \"folder-3\"".into()];
             trash.body = Some(ExpectedBody::Json(json!({"trashed":true})));
-            vec![before, children, trash]
+            vec![children, before, trash]
         })
         .await;
         assert!(matches!(

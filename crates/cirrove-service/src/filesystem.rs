@@ -158,6 +158,14 @@ struct View {
     ancestry: Arc<Vec<(String, String)>>,
 }
 impl View {
+    // Projection resolves the target ID, but Google shortcut routes remain read-only.
+    fn check_write_route(&self) -> Result<(), Errno> {
+        if self.scope.provider == cirrove_googledrive::PROVIDER_ID && !self.alias.is_empty() {
+            return Err(Errno::EACCES);
+        }
+        Ok(())
+    }
+
     /// Take from a node exactly what a live view keeps. Everything else stays
     /// in the store, which is where it already is.
     fn remember(&mut self, node: &Node, writable: bool) {
@@ -662,6 +670,19 @@ impl Inner {
         }
         state.in_flight_opens += 1;
         Ok(OpenAdmission(self.clone()))
+    }
+
+    async fn validate_name(&self, name: &str) -> Result<(), Errno> {
+        match self
+            .engine
+            .provider
+            .validate_name_async(name, &self.cancel)
+            .await
+        {
+            Ok(None) => Ok(()),
+            Ok(Some(problem)) => Err(name_errno(problem)),
+            Err(error) => Err(errno(&error)),
+        }
     }
 
     fn admit_edit(&self) -> Result<tokio_util::task::task_tracker::TaskTrackerToken, Errno> {
@@ -1442,10 +1463,6 @@ impl Filesystem for CloudFs {
             reply.error(Errno::EINVAL);
             return;
         };
-        if let Some(problem) = self.inner.engine.provider.name_problem(&name) {
-            reply.error(name_errno(problem));
-            return;
-        }
         if parent.0 == ROOT_INODE && is_trash_directory(&name) {
             reply.error(Errno::EOPNOTSUPP);
             return;
@@ -1474,6 +1491,8 @@ impl Filesystem for CloudFs {
             };
             let _admission = admission;
             let result = async {
+                parent.check_write_route()?;
+                inner.validate_name(&name).await?;
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }
@@ -1545,10 +1564,6 @@ impl Filesystem for CloudFs {
             reply.error(Errno::EINVAL);
             return;
         };
-        if let Some(problem) = self.inner.engine.provider.name_problem(&name) {
-            reply.error(name_errno(problem));
-            return;
-        }
         let gate = self.inner.writes.clone();
         let admission = match self.inner.admit_edit() {
             Ok(admission) => admission,
@@ -1574,6 +1589,8 @@ impl Filesystem for CloudFs {
             };
             let _admission = admission;
             let result = async {
+                parent.check_write_route()?;
+                inner.validate_name(&name).await?;
                 let nodes = inner.children(&parent).await.map_err(|e| errno(&e))?;
                 if nodes
                     .iter()
@@ -1678,11 +1695,6 @@ impl Filesystem for CloudFs {
             return;
         };
         let (name, newname) = (name.to_owned(), newname.to_owned());
-        // The old name is whatever it is; the new one is the one being chosen.
-        if let Some(problem) = self.inner.engine.provider.name_problem(&newname) {
-            reply.error(name_errno(problem));
-            return;
-        }
         let gate = self.inner.writes.clone();
         let admission = match self.inner.admit_edit() {
             Ok(admission) => admission,
@@ -1714,6 +1726,8 @@ impl Filesystem for CloudFs {
             };
             let _admission = admission;
             let result = async {
+                parent.check_write_route()?;
+                destination.check_write_route()?;
                 if parent.scope != destination.scope || parent.alias != destination.alias {
                     return Err(Errno::EXDEV);
                 }
@@ -1750,7 +1764,10 @@ impl Filesystem for CloudFs {
                         }
                         inner.folder_move_cycle(&source, &destination)?;
                     }
+                } else if !inner.engine.provider.supports_file_relocate() {
+                    return Err(Errno::EOPNOTSUPP);
                 }
+                inner.validate_name(&newname).await?;
                 // OneDrive checks the affected items before taking leases.
                 let _lease = if parent.scope.provider == cirrove_onedrive::PROVIDER_ID {
                     None
@@ -1901,6 +1918,7 @@ impl Filesystem for CloudFs {
             };
             let _admission = admission;
             let result = async {
+                parent.check_write_route()?;
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }
@@ -1971,6 +1989,7 @@ impl Filesystem for CloudFs {
             };
             let _admission = admission;
             let result = async {
+                parent.check_write_route()?;
                 if parent.kind != NodeKind::Folder {
                     return Err(Errno::ENOTDIR);
                 }

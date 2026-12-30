@@ -301,6 +301,9 @@ pub async fn connect(
         poll_seconds: 60,
         cache_bytes: 5 * 1024 * 1024 * 1024,
     };
+    account
+        .require_settings_support(state, account.access, &account.identity.tenant_id)
+        .await?;
     let snapshot = seal(&account, session.secrets)?;
     save_native_connection_with(state, &account, snapshot, vault, |settings, state| {
         // Removal and commit use the same lock. Never publish under a changed pin.

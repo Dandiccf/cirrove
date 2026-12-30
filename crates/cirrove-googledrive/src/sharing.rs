@@ -15,8 +15,8 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const SHARING_FIELDS: &str =
     "id,name,mimeType,driveId,trashed,version,webViewLink,capabilities(canShare)";
-const PERMISSION_FIELDS: &str = "id,type,role";
-const DOMAIN_PERMISSION_FIELDS: &str = "id,type,role,domain";
+const PERMISSION_FIELDS: &str = "id,type,role,allowFileDiscovery";
+const DOMAIN_PERMISSION_FIELDS: &str = "id,type,role,domain,allowFileDiscovery";
 const MAX_SHARE_REPLY_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -347,8 +347,8 @@ impl GoogleDrive {
                     if domain.is_some() { DOMAIN_PERMISSION_FIELDS } else { PERMISSION_FIELDS },
                 )?;
                 let permission = match domain {
-                    Some(domain) => serde_json::json!({"type":"domain", "domain":domain, "role":expected_role}),
-                    None => serde_json::json!({"type":"anyone", "role":expected_role}),
+                    Some(domain) => serde_json::json!({"type":"domain", "domain":domain, "role":expected_role, "allowFileDiscovery":false}),
+                    None => serde_json::json!({"type":"anyone", "role":expected_role, "allowFileDiscovery":false}),
                 };
                 let payload = serde_json::to_vec(&permission)
                     .map_err(|_| ProviderError::Protocol("invalid Google permission payload"))?;
@@ -395,12 +395,14 @@ impl GoogleDrive {
         match status {
             StatusCode::OK | StatusCode::CREATED => {
                 #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
                 struct CreatedPermission {
                     id: String,
                     #[serde(rename = "type")]
                     kind: String,
                     role: String,
                     domain: Option<String>,
+                    allow_file_discovery: Option<bool>,
                 }
                 let bytes = transport::body(response, MAX_SHARE_REPLY_BYTES)
                     .await
@@ -417,7 +419,11 @@ impl GoogleDrive {
                     }
                     None => created.kind == "anyone" && created.domain.is_none(),
                 };
-                if created.id.is_empty() || !audience_matches || created.role != expected_role {
+                if created.id.is_empty()
+                    || !audience_matches
+                    || created.role != expected_role
+                    || created.allow_file_discovery != Some(false)
+                {
                     return Err(ShareError::Uncertain);
                 }
                 Ok(())
