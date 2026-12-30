@@ -1,9 +1,10 @@
-cirrove (1.0.0~dev-1) unstable; urgency=medium
+cirrove (0.9.0-1) unstable; urgency=medium
 
-  * Development build from the tree. scripts/build-deb-package.sh rewrites
-    this version with the commit it builds.
+  * Maximize built-in cloud providers: add writable OneDrive/SharePoint folder rename and cross-parent move, OneDrive Personal keep-both --check destination preview and GTK4 SharePoint site URL discovery; add Google Drawings (.gdraw) export packages, Workspace domain sharing with allowFileDiscovery=false verification and mounted shortcut write protection; add confirmed view-only Dropbox link creation and opt-in writable mounted shared folders; add Nextcloud root-ETag fast change watching, operation-specific <oc:permissions> enforcement and iCloud Drive Open in Browser support across CLI and all four file managers.
+  * Add the official v1 out-of-process External Provider Plugin Platform (cirrove-plugin-protocol, cirrove-plugin-sdk, cirrove-plugin-host) with Bubblewrap sandboxing, SHA-256 binary pinning, Secret Service credential brokerage, origin allowlists, 33-check conformance/Canary verification (cirrove plugin, cirrove connect-plugin), and the packaged pure-Rust S3-compatible reference plugin (cirrove-provider-s3 / ext.cirrove.s3).
+  * Publish comprehensive plugin authoring docs, JSON Schema, cirrove.org/plugins.html and the standalone AI coding-agent specification (PLUGIN_AGENT_SPEC.md), enforce SO_PEERCRED/daemon.lock running-daemon capability checks across custom sockets and state directories, complete German translations, and update zbus to 6.11.0 (RUSTSEC-2026-0740).
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Tue, 29 Dec 2026 22:40:00 +0100
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Wed, 30 Dec 2026 11:40:00 +0100
 
 cirrove (0.8.0-1) unstable; urgency=medium
 

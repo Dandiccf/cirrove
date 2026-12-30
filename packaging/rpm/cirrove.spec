@@ -13,7 +13,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        1.0.0~dev
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -154,6 +154,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Wed Dec 30 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.0-1
+- Add writable OneDrive/SharePoint folder rename and move, Personal keep-both preview and GTK4 SharePoint site URL discovery; Google Drawings (.gdraw) exports, Workspace domain sharing and shortcut write protection; confirmed Dropbox view links and writable mounted shared folders; Nextcloud root-ETag watching, WebDAV permission enforcement and iCloud Open in Browser; and the v1 external provider plugin platform with the packaged S3-compatible plugin (ext.cirrove.s3) and coding-agent specification.
+
 * Tue Dec 29 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.8.0-1
 - Add Manage Sharing across GNOME Files, KDE Dolphin, Folio, Strata, native GTK4 dialog and cirrove share for confirmed OneDrive/Google Drive sharing links and verified Nextcloud/Dropbox browser sharing handoffs, bundle Cirrove's public Microsoft Entra sign-in registration (cirrove.org) with optional custom client/tenant overrides, and complete German sharing localization.
 
