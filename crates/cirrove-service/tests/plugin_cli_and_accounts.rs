@@ -168,6 +168,9 @@ fn settings_v2_preserve_external_identity_and_pin_in_use_plugins() -> Result<()>
 
 #[derive(Default)]
 struct Vault {
+    pause_load: std::sync::atomic::AtomicBool,
+    read_grant: tokio::sync::Notify,
+    resume_load: tokio::sync::Notify,
     entries: std::sync::Mutex<std::collections::BTreeMap<String, secrecy::SecretString>>,
     after_save: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -185,7 +188,15 @@ impl cirrove_auth::CredentialVault for Vault {
         Ok(())
     }
     async fn load(&self, key: &str) -> Result<Option<secrecy::SecretString>> {
-        Ok(self.entries.lock().expect("vault").get(key).cloned())
+        let captured = self.entries.lock().expect("vault").get(key).cloned();
+        if self
+            .pause_load
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.read_grant.notify_one();
+            self.resume_load.notified().await;
+        }
+        Ok(captured)
     }
     async fn remove(&self, key: &str) -> Result<()> {
         self.entries.lock().expect("vault").remove(key);
@@ -866,25 +877,240 @@ mod management {
         Ok(())
     }
 
-    fn incompatible_daemon(state: &Path, switch_during_reply: bool) -> Result<()> {
+    #[tokio::test]
+    async fn recheck_same_inode_connect() -> Result<()> {
+        same_inode_restart(Change::Connect).await
+    }
+
+    #[tokio::test]
+    async fn recheck_same_inode_access() -> Result<()> {
+        same_inode_restart(Change::Access).await
+    }
+
+    #[tokio::test]
+    async fn recheck_same_inode_reauth() -> Result<()> {
+        same_inode_restart(Change::Reauth).await
+    }
+
+    async fn same_inode_restart(change: Change) -> Result<()> {
+        use cirrove_service::accounts::daemon_lock;
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let path = state.clone();
+        let old = if matches!(change, Change::Connect) {
+            None
+        } else {
+            Some(connected(tmp.path(), &state, &vault).await?)
+        };
+        let (send, mut receive) = tokio::sync::oneshot::channel();
+        *vault.after_save.lock().expect("vault") = Some(Box::new(move || {
+            let addr = path.join("control.sock");
+            let listener = tokio::net::UnixListener::bind(&addr).expect("initial socket");
+            let lock = daemon_lock(&path).expect("initial daemon");
+            let inode = lock.metadata().expect("lock metadata").ino();
+            tokio::spawn(async move {
+                // Existing accounts also probe before suspension.
+                let probes = if matches!(change, Change::Connect) {
+                    1
+                } else {
+                    2
+                };
+                let reply = serde_json::to_vec(&cirrove_service::Capabilities::current())
+                    .expect("capability reply");
+                for _ in 0..probes {
+                    let (mut stream, _) = listener.accept().await.expect("accept probe");
+                    let mut buf = [0; 13];
+                    stream.read_exact(&mut buf).await.expect("read probe");
+                    assert_eq!(&buf, b"capabilities\n");
+                    stream.write_all(&reply).await.expect("reply to probe");
+                }
+                drop(listener);
+                fs2::FileExt::unlock(&lock).expect("release initial daemon lock");
+                drop(lock);
+                // Current-thread runtime. Replace the server before polling the client again.
+                let mut new_server = Command::new("python3")
+                    .arg("-c")
+                    .arg(
+                        r#"
+import fcntl, os, select, socket, sys
+with open('daemon.lock', 'r+') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.unlink('control.sock')
+    s = socket.socket(socket.AF_UNIX)
+    s.bind('control.sock')
+    s.listen()
+    sys.stdout.write('y')
+    sys.stdout.flush()
+    while True:
+        ready, _, _ = select.select([s, sys.stdin], [], [], 8)
+        if s not in ready:
+            break
+        with s.accept()[0] as c:
+            c.recv(64)
+            c.sendall(b'{"version":"0.8.0","capabilities":{}}')
+"#,
+                    )
+                    .current_dir(&path)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("start replacement daemon");
+                let mut signal = [0];
+                new_server
+                    .stdout
+                    .take()
+                    .expect("ready pipe")
+                    .read_exact(&mut signal)
+                    .expect("replacement daemon ready");
+                assert_eq!(signal, [b'y']);
+                assert_eq!(
+                    inode,
+                    fs::metadata(path.join("daemon.lock"))
+                        .expect("replacement lock metadata")
+                        .ino()
+                );
+                assert!(daemon_lock(&path).is_err());
+                send.send(new_server).expect("return replacement daemon");
+            });
+        }));
+        let result = publish_change(tmp.path(), &state, &vault, change, old.as_ref()).await;
+        let mut new_server = receive.try_recv()?;
+        drop(new_server.stdin.take());
+        assert!(new_server.wait()?.success());
+        assert!(
+            result.is_err(),
+            "accepted previous daemon reply after same-inode restart"
+        );
+        assert_rejected(&state, &vault, old, result)
+    }
+
+    #[tokio::test]
+    async fn recheck_stale_launch() -> Result<()> {
+        stale_startup(false).await
+    }
+
+    #[tokio::test]
+    async fn recheck_stale_rotation() -> Result<()> {
+        stale_startup(true).await
+    }
+
+    async fn stale_startup(rotate: bool) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let initial = connected(tmp.path(), &state, &vault).await?;
+        let old = if rotate {
+            initial
+        } else {
+            plugin::set_access_with_socket(&state, &initial.id, ReadWrite, &vault, None).await?
+        };
+
+        // Hold the old secret in the keyring response while publication completes.
+        vault
+            .pause_load
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let launch = plugin::provider(&state, &old, &vault, false);
+        tokio::pin!(launch);
+        tokio::select! {
+            _ = &mut launch => panic!("provider should be waiting for grant"),
+            _ = vault.read_grant.notified() => {}
+        }
+        let updated = if rotate {
+            plugin::reauthenticate_with_socket(
+                &state,
+                &old.id,
+                fields("new"),
+                &vault,
+                None,
+                &CancellationToken::new(),
+            )
+            .await?
+        } else {
+            plugin::set_access_with_socket(&state, &old.id, ReadOnly, &vault, None).await?
+        };
+        assert_eq!(updated.access, ReadOnly);
+        assert_ne!(old.credential_id, updated.credential_id);
+        assert_saved(
+            &state,
+            &vault,
+            &updated,
+            if rotate { "rotated" } else { "write" },
+        )?;
+        vault.resume_load.notify_one();
+        assert!(launch.await.is_err(), "startup accepted a retired grant");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recheck_startup_owner_blocks_downgrade_until_release() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let old = connected(tmp.path(), &state, &vault).await?;
+        let write =
+            plugin::set_access_with_socket(&state, &old.id, ReadWrite, &vault, None).await?;
+        let (provider, owner) = plugin::provider_with_owner(&state, &write, &vault, false).await?;
+
+        tokio::time::pause();
+        let downgrade = plugin::set_access_with_socket(&state, &old.id, ReadOnly, &vault, None);
+        tokio::pin!(downgrade);
+        tokio::select! {
+            _ = &mut downgrade => panic!("downgrade completed before startup released ownership"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+        let suspended = &Settings::load(&state)?.accounts[0];
+        assert!(!suspended.enabled);
+        assert_eq!(suspended.credential_id, write.credential_id);
+        tokio::time::resume();
+        drop(owner);
+        let read = downgrade.await?;
+        assert_eq!(read.access, ReadOnly);
+        assert!(read.enabled);
+        provider.shutdown().await;
+        assert_saved(&state, &vault, &read, "write")
+    }
+
+    enum Replacement {
+        LockFile,
+        LockDescriptor,
+        Socket,
+    }
+
+    fn incompatible_daemon(state: &Path, mut switch: Option<Replacement>) -> Result<()> {
         use cirrove_service::accounts::daemon_lock;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let state = state.to_owned();
-        let listener = tokio::net::UnixListener::bind(state.join("control.sock"))?;
+        let mut listener = tokio::net::UnixListener::bind(state.join("control.sock"))?;
         let mut lock = daemon_lock(&state)?;
         tokio::spawn(async move {
-            let mut switch = switch_during_reply;
+            let mut _unlocked = None;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = [0; 13];
                 stream.read_exact(&mut request).await.expect("request");
                 assert_eq!(&request, b"capabilities\n");
-                let reply = if switch {
-                    // A current daemon answered, but a different inode is
-                    // already held when the client takes the settings lock.
-                    fs::rename(state.join("daemon.lock"), state.join("previous.lock"))
-                        .expect("replace");
-                    lock = daemon_lock(&state).expect("replacement daemon");
-                    switch = false;
+                let reply = if let Some(replacement) = switch.take() {
+                    match replacement {
+                        Replacement::LockFile => {
+                            fs::rename(state.join("daemon.lock"), state.join("previous.lock"))
+                                .expect("replace");
+                            lock = daemon_lock(&state).expect("replacement daemon");
+                        }
+                        Replacement::LockDescriptor => {
+                            // Leave the original descriptor open on the same inode.
+                            fs2::FileExt::unlock(&lock).expect("release flock");
+                            _unlocked = Some(lock);
+                            lock = daemon_lock(&state).expect("new owner");
+                        }
+                        Replacement::Socket => {
+                            let socket = state.join("control.sock");
+                            fs::remove_file(&socket).expect("unlink listener");
+                            listener = tokio::net::UnixListener::bind(socket).expect("rebind");
+                        }
+                    }
                     serde_json::to_vec(&cirrove_service::Capabilities::current()).expect("reply")
                 } else {
                     br#"{"version":"0.8.0","capabilities":{}}"#.to_vec()
@@ -903,7 +1129,7 @@ mod management {
         let cancel = CancellationToken::new();
         let pending =
             plugin::begin_connect_with_socket(&state, input(tmp.path()), None, &cancel).await?;
-        incompatible_daemon(&state, false)?;
+        incompatible_daemon(&state, None)?;
         // A root launch would encounter a changed executable first.
         fs::write(tmp.path().join("run"), "changed")?;
         let vault = Vault::default();
@@ -923,7 +1149,7 @@ mod management {
         Access,
     }
 
-    async fn daemon_during_save(change: Change, switch: bool) -> Result<()> {
+    async fn daemon_during_save(change: Change, switch: Option<Replacement>) -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let state = setup(tmp.path(), true)?;
         let vault = Vault::default();
@@ -937,15 +1163,26 @@ mod management {
                 cirrove_service::accounts::config_lock(&path).expect("vault outside lock");
             incompatible_daemon(&path, switch).expect("start service");
         }));
+        let result = publish_change(tmp.path(), &state, &vault, change, original.as_ref()).await;
+        assert_rejected(&state, &vault, original, result)
+    }
+
+    async fn publish_change(
+        dir: &Path,
+        state: &Path,
+        vault: &Vault,
+        change: Change,
+        original: Option<&Account>,
+    ) -> Result<Account> {
         let cancel = CancellationToken::new();
-        let result = match change {
-            Change::Connect => connected(tmp.path(), &state, &vault).await,
+        match change {
+            Change::Connect => connected(dir, state, vault).await,
             Change::Reauth => {
                 plugin::reauthenticate_with_socket(
-                    &state,
-                    &original.as_ref().expect("account").id,
+                    state,
+                    &original.expect("account").id,
                     fields("new"),
-                    &vault,
+                    vault,
                     None,
                     &cancel,
                 )
@@ -953,20 +1190,28 @@ mod management {
             }
             Change::Access => {
                 plugin::set_access_with_socket(
-                    &state,
-                    &original.as_ref().expect("account").id,
+                    state,
+                    &original.expect("account").id,
                     ReadWrite,
-                    &vault,
+                    vault,
                     None,
                 )
                 .await
             }
-        };
+        }
+    }
+
+    fn assert_rejected(
+        state: &Path,
+        vault: &Vault,
+        original: Option<Account>,
+        result: Result<Account>,
+    ) -> Result<()> {
         assert!(result.is_err_and(|e| e.to_string().contains("current Cirrove service")));
         assert!(vault.after_save.lock().expect("vault").is_none());
         if let Some(old) = original {
-            assert_saved(&state, &vault, &old, "read")?;
-            assert!(Settings::load(&state)?.accounts[0].enabled);
+            assert_saved(state, vault, &old, "read")?;
+            assert!(Settings::load(state)?.accounts[0].enabled);
         } else {
             assert!(!state.join("accounts.json").exists());
             assert!(vault.entries.lock().expect("vault").is_empty());
@@ -976,22 +1221,32 @@ mod management {
 
     #[tokio::test]
     async fn connect_rechecks_daemon_after_staging() -> Result<()> {
-        daemon_during_save(Change::Connect, false).await
+        daemon_during_save(Change::Connect, None).await
     }
 
     #[tokio::test]
     async fn reauth_rechecks_daemon_after_staging() -> Result<()> {
-        daemon_during_save(Change::Reauth, false).await
+        daemon_during_save(Change::Reauth, None).await
     }
 
     #[tokio::test]
     async fn access_rechecks_daemon_after_staging() -> Result<()> {
-        daemon_during_save(Change::Access, false).await
+        daemon_during_save(Change::Access, None).await
     }
 
     #[tokio::test]
     async fn replacement_daemon_invalidates_in_flight_response() -> Result<()> {
-        daemon_during_save(Change::Connect, true).await
+        daemon_during_save(Change::Connect, Some(Replacement::LockFile)).await
+    }
+
+    #[tokio::test]
+    async fn recheck_same_process_new_flock() -> Result<()> {
+        daemon_during_save(Change::Connect, Some(Replacement::LockDescriptor)).await
+    }
+
+    #[tokio::test]
+    async fn recheck_same_process_rebound_socket() -> Result<()> {
+        daemon_during_save(Change::Connect, Some(Replacement::Socket)).await
     }
 
     #[tokio::test]
@@ -1021,6 +1276,9 @@ mod management {
         let suspended = &Settings::load(&state)?.accounts[0];
         assert!(!suspended.enabled);
         assert_eq!(suspended.credential_id, write.credential_id);
+        // A parallel fork can retain this descriptor until exec. Give it
+        // real time to close instead of advancing the whole timeout at once.
+        tokio::time::resume();
         drop(owner);
         let read = downgrade.await?;
         assert_eq!(read.access, ReadOnly);
