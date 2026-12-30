@@ -1,3 +1,10 @@
+cirrove (1.0.0~dev-1) unstable; urgency=medium
+
+  * Development build from the tree. scripts/build-deb-package.sh rewrites
+    this version with the commit it builds.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Wed, 30 Dec 2026 13:55:52 +0100
+
 cirrove (0.9.0-1) unstable; urgency=medium
 
   * Maximize built-in cloud providers: add writable OneDrive/SharePoint folder rename and cross-parent move, OneDrive Personal keep-both --check destination preview and GTK4 SharePoint site URL discovery; add Google Drawings (.gdraw) export packages, Workspace domain sharing with allowFileDiscovery=false verification and mounted shortcut write protection; add confirmed view-only Dropbox link creation and opt-in writable mounted shared folders; add Nextcloud root-ETag fast change watching, operation-specific <oc:permissions> enforcement and iCloud Drive Open in Browser support across CLI and all four file managers.
