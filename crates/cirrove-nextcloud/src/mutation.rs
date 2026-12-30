@@ -205,14 +205,42 @@ impl NextcloudProvider {
         }
     }
 
-    async fn mutation_source(&self, before: &Node) -> Result<Entry> {
+    async fn mutation_source(&self, intent: &MutationIntent) -> Result<Entry> {
+        let before = intent.before().ok_or(MutationError::Invalid)?;
         let entry = self.resolve(&before.id).await.map_err(preflight)?;
-        // A share mount root can be unshared by DAV removal, and external
-        // storage moves can be implemented as copy followed by deletion.
-        if !entry.in_personal_home(false) {
-            return Err(MutationError::Unsupported(
-                "Nextcloud could not confirm an item in personal home storage",
-            ));
+        let personal = entry.in_personal_home(false);
+        match intent {
+            MutationIntent::Relocate { parent, name, .. } => {
+                let same_parent = before.parent_id.as_ref() == Some(parent);
+                // validate_replacement uses a same-location probe for the
+                // occupied victim. Keep two-file cleanup personal-only.
+                let replacement = same_parent && name == &before.name;
+                if !personal && (replacement || entry.permissions.is_none()) {
+                    return Err(MutationError::Unsupported(
+                        "Nextcloud cannot verify personal storage for this operation",
+                    ));
+                }
+                entry.require(if replacement {
+                    'W'
+                } else if same_parent {
+                    'N'
+                } else {
+                    'V'
+                })?;
+            }
+            MutationIntent::RemoveFile { .. } => {
+                // A share may be unshared or bypass the signed-in user's trash.
+                if !personal && entry.permissions.is_none() {
+                    return Err(MutationError::Unsupported(
+                        "Nextcloud could not confirm an item in personal home storage",
+                    ));
+                }
+                entry.require('D')?;
+                if !personal {
+                    return Err(ProviderError::Permission.into());
+                }
+            }
+            _ => return Err(MutationError::Invalid),
         }
         let (_, path) = entry.path.split_last().ok_or(MutationError::Conflict)?;
         let parent = if path.is_empty() {
@@ -238,26 +266,28 @@ impl NextcloudProvider {
         &self,
         parent: &str,
         name: &str,
-        home_only: bool,
+        right: Option<char>,
     ) -> Result<Vec<String>> {
-        let entry = match (parent, home_only) {
-            (ROOT_ID, false) => None,
-            (ROOT_ID, true) => Some(self.stat(&[], true).await.map_err(preflight)?),
-            _ => Some(self.resolve(parent).await.map_err(preflight)?),
-        };
-        let mut path = if let Some(entry) = entry {
-            if !entry.collection {
-                return Err(MutationError::Conflict);
-            }
-            if home_only && !entry.in_personal_home(parent == ROOT_ID) {
-                return Err(MutationError::Unsupported(
-                    "Nextcloud MOVE requires a verified personal-home destination",
-                ));
-            }
-            entry.path
+        let entry = if parent == ROOT_ID {
+            self.stat(&[], true).await.map_err(preflight)?
         } else {
-            Vec::new()
+            self.resolve(parent).await.map_err(preflight)?
         };
+        if !entry.collection {
+            return Err(MutationError::Conflict);
+        }
+        if right == Some('C')
+            && entry.permissions.is_none()
+            && !entry.in_personal_home(parent == ROOT_ID)
+        {
+            return Err(MutationError::Unsupported(
+                "Nextcloud MOVE requires verified destination storage or create permission",
+            ));
+        }
+        if let Some(flag) = right {
+            entry.require(flag)?;
+        }
+        let mut path = entry.path;
         path.push(name.to_owned());
         Ok(path)
     }
@@ -301,7 +331,7 @@ impl NextcloudProvider {
         name: &str,
         dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
-        let path = self.namespace_target(parent, name, false).await?;
+        let path = self.namespace_target(parent, name, Some('K')).await?;
         let target = self.file_url(&path, false)?;
         let response = self
             .namespace_request(
@@ -357,15 +387,16 @@ impl NextcloudProvider {
                 parent,
                 name,
             } => {
-                let source = self.mutation_source(before).await?;
-                let path = self.namespace_target(parent, name, true).await?;
+                let source = self.mutation_source(intent).await?;
+                let right = (before.parent_id.as_ref() != Some(parent)).then_some('C');
+                let path = self.namespace_target(parent, name, right).await?;
                 // Compare whole components, excluding the new leaf name.
                 if source.collection && path[..path.len() - 1].starts_with(&source.path) {
                     return Err(MutationError::Invalid);
                 }
                 Ok(Action::Move { source, path })
             }
-            MutationIntent::RemoveFile { before } | MutationIntent::RemoveFolder { before } => {
+            MutationIntent::RemoveFile { .. } => {
                 let trash = self.instance.endpoint(&[
                     "remote.php",
                     "dav",
@@ -385,7 +416,7 @@ impl NextcloudProvider {
                         error => error,
                     })?;
                 Ok(Action::Remove {
-                    source: self.mutation_source(before).await?,
+                    source: self.mutation_source(intent).await?,
                     trash,
                 })
             }
@@ -526,11 +557,11 @@ impl MutationProvider for NextcloudProvider {
         cancel: &CancellationToken,
     ) -> Result<Option<String>> {
         self.check_mutation(request)?;
-        if let Some(before) = request.intent.before() {
+        if request.intent.before().is_some() {
             let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
             tokio::select! { biased;
                 _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
-                result = self.mutation_source(before) => result?,
+                result = self.mutation_source(&request.intent) => result?,
             };
         }
         Ok(None)

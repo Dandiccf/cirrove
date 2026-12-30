@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::tests::{NEW, OLD, dav, exchange, fixture, multistatus, row};
+use crate::tests::{HOME, NEW, OLD, dav, exchange, fixture, multistatus, root, row};
 use cirrove_core::{Scope, upload::UploadRepresentation};
 use std::io::{Seek, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,6 +89,7 @@ async fn create_checks_absence_at_put_and_verifies_the_receipt() {
         "<oc:fileid>76</oc:fileid><oc:id>00000076test</oc:id>",
     );
     let (provider, scope, task) = fixture(vec![
+        dav("PROPFIND", HOME, Some("0"),multistatus(&[root()])),
         exchange("PUT", NEW, 201, concat!(
             "ETag: \"created\"\r\nOC-FileId: 00000076test\r\n",
             "X-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n",
@@ -396,7 +397,11 @@ async fn create_stream_distinguishes_unsent_failures_from_a_lost_put() {
         }
     }
 
-    let (mut provider, scope, task) = fixture(vec![exchange("PUT", NEW, 503, "", "")]).await;
+    let (mut provider, scope, task) = fixture(vec![
+        dav("PROPFIND", HOME, Some("0"), multistatus(&[root()])),
+        exchange("PUT", NEW, 503, "", ""),
+    ])
+    .await;
     let request = request(
         scope,
         UploadIntent::Create {
@@ -474,6 +479,7 @@ async fn put_create_requires_both_matching_dav_ids_even_with_matching_hash_and_e
             "ETag: \"created\"\r\nOC-FileId: 00000076test\r\nX-Hash-SHA256: 3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\r\n"
         };
         let (provider, scope, task) = fixture(vec![
+            dav("PROPFIND", HOME, Some("0"), multistatus(&[root()])),
             exchange("PUT", NEW, 201, headers, ""),
             dav("PROPFIND", NEW, Some("0"), multistatus(&[created])),
         ])
@@ -741,4 +747,99 @@ async fn v3_rejects_altered_chunk_geometry_and_stream_downgrade() {
         "large v3 stream was accepted"
     );
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn create_and_replace_require_distinct_dav_permissions() {
+    use crate::tests::file;
+    let mask =
+        |row: String| row.replace("<d:prop>", "<d:prop><oc:permissions>RSNK</oc:permissions>");
+    for create in [false, true] {
+        let (steps, intent) = if create {
+            (
+                vec![dav(
+                    "PROPFIND",
+                    HOME,
+                    Some("0"),
+                    multistatus(&[mask(root())]),
+                )],
+                UploadIntent::Create {
+                    parent: ROOT_ID.into(),
+                    name: "New Report.txt".into(),
+                },
+            )
+        } else {
+            (
+                vec![
+                    dav("SEARCH", SEARCH, None, multistatus(&[file(OLD, "75")])),
+                    dav(
+                        "PROPFIND",
+                        OLD,
+                        Some("0"),
+                        multistatus(&[mask(file(OLD, "75"))]),
+                    ),
+                ],
+                UploadIntent::Replace {
+                    item: "75".into(),
+                    expected_etag: "\"rev1\"".into(),
+                },
+            )
+        };
+        let (provider, scope, server) = fixture(steps).await;
+        let req = request(scope, intent, b"data");
+        let checkpoint = prepared(&provider, &req).await;
+        let result = provider
+            .upload_stream(
+                &req,
+                &checkpoint,
+                payload(b"data"),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(UploadError::Provider(ProviderError::Permission)
+                    | UploadError::CreateNotSent(ProviderError::Permission))
+            ),
+            "upload did not fail with Permission"
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn chunk_allocation_rechecks_parent_permission_after_checkpoint() {
+    let denied = root().replace("<d:prop>", "<d:prop><oc:permissions>RKM</oc:permissions>");
+    let (provider, scope, server) = fixture(vec![dav(
+        "PROPFIND",
+        HOME,
+        Some("0"),
+        multistatus(&[denied]),
+    )])
+    .await;
+    let provider = provider.with_test_chunk_size(3);
+    let cancel = CancellationToken::new();
+    let req = request(
+        scope,
+        UploadIntent::Create {
+            parent: ROOT_ID.into(),
+            name: "big".into(),
+        },
+        b"data",
+    );
+    let UploadStep::Allocate(cp) = provider.begin_upload(&req, &cancel).await.unwrap() else {
+        panic!("expected allocation");
+    };
+    let result = provider
+        .allocate_upload_for_operation("op", &req, &cp, &cancel)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(UploadError::Provider(ProviderError::Permission))
+        ),
+        "chunk allocation missed parent denial"
+    );
+    server.await.unwrap();
 }

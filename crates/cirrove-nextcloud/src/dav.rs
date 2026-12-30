@@ -1,5 +1,5 @@
 use super::{Instance, valid_id};
-use cirrove_core::{Node, NodeKind, ProviderError};
+use cirrove_core::{ItemRights, Node, NodeKind, ProviderError};
 use reqwest::Url;
 use roxmltree::{Document, Node as XmlNode};
 use std::time::UNIX_EPOCH;
@@ -9,7 +9,7 @@ const OC: &str = "http://owncloud.org/ns";
 const NC: &str = "http://nextcloud.org/ns";
 const MAX_ROWS: usize = 16_384;
 const PROPERTIES: &str = concat!(
-    "<oc:fileid/><oc:id/><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/>",
+    "<oc:fileid/><oc:id/><oc:permissions/><oc:etag/><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/>",
     "<nc:mount-type/><nc:is-mount-root/><oc:owner-id/>",
 );
 
@@ -36,6 +36,7 @@ pub(super) fn search_body(user: &str, id: &str) -> String {
 pub(super) struct Entry {
     pub id: String,
     pub dav_id: Option<String>,
+    pub permissions: Option<String>,
     pub owner_id: Option<String>,
     pub path: Vec<String>,
     pub collection: bool,
@@ -53,8 +54,31 @@ enum MountType {
 }
 
 impl Entry {
+    pub fn rights(&self) -> Option<ItemRights> {
+        self.permissions.as_ref().map(|p| ItemRights {
+            add: self.collection && p.contains('C') && p.contains('K'),
+            edit: p.contains(['W', 'N']),
+            delete: p.contains('D'),
+        })
+    }
+
+    pub fn require(&self, flag: char) -> Result<(), ProviderError> {
+        match &self.permissions {
+            Some(p) if !p.contains(flag) => Err(ProviderError::Permission),
+            None if self.mount_type == Some(MountType::NonLocal) => Err(ProviderError::Permission),
+            _ => Ok(()),
+        }
+    }
+
+    fn shared_or_mounted(&self) -> bool {
+        self.permissions
+            .as_ref()
+            .is_some_and(|p| p.contains(['S', 'M']))
+    }
+
     pub fn in_personal_home(&self, allow_mount_root: bool) -> bool {
-        self.mount_type == Some(MountType::Local)
+        !self.shared_or_mounted()
+            && self.mount_type == Some(MountType::Local)
             && self
                 .mount_root
                 .is_some_and(|mount_root| !mount_root || allow_mount_root)
@@ -162,10 +186,39 @@ pub(super) fn parse_multi_status(
                 "false" => Some(false),
                 _ => None,
             });
+        // A successful empty mask explicitly grants nothing. Missing
+        // properties (including 404 propstats) are a separate case.
+        let mut masks = properties
+            .iter()
+            .flat_map(|prop| prop.children())
+            .filter(|node| node.has_tag_name((OC, "permissions")));
+        let permissions = if let Some(mask) = masks.next() {
+            let flags = mask.text().unwrap_or("").trim();
+            if masks.next().is_some()
+                || !mask.children().all(|n| n.is_text())
+                || flags.len() > 64
+                || !flags.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                return Err(ProviderError::Protocol("invalid Nextcloud permissions"));
+            }
+            Some(flags.to_owned())
+        } else {
+            None
+        };
         let etag = property((DAV, "getetag"))
             .and_then(|prop| prop.text())
             .map(str::trim)
             .filter(|value| strong_etag(value))
+            .or_else(|| {
+                // A collection change token is never a file If-Match validator.
+                if !collection {
+                    return None;
+                }
+                property((OC, "etag"))
+                    .and_then(|prop| prop.text())
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty() && *tag != "\"\"" && tag.len() <= 1024)
+            })
             .map(str::to_owned);
         let size = if collection {
             0
@@ -188,6 +241,7 @@ pub(super) fn parse_multi_status(
         entries.push(Entry {
             id,
             dav_id,
+            permissions,
             owner_id: property((OC, "owner-id"))
                 .and_then(|owner| owner.text())
                 .filter(|value| !value.is_empty() && value.len() <= 256)

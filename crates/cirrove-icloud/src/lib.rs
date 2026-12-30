@@ -177,6 +177,13 @@ use zeroize::Zeroizing;
 
 const AUTH: &str = "https://idmsa.apple.com/appleauth/auth";
 const SETUP: &str = "https://setup.icloud.com/setup/ws/1";
+const DRIVE_PAGE: &str = "https://www.icloud.com/iclouddrive";
+
+/// Only the fixed Drive landing page. Never accept downloads or sharing links.
+pub fn is_browser_url(raw: &str) -> bool {
+    raw.strip_suffix('/').unwrap_or(raw) == DRIVE_PAGE
+}
+
 const ICLOUD_ORIGIN: &str = "https://www.icloud.com";
 // Public widget identifier embedded in the iCloud web authentication flow;
 // this is not an OAuth client secret or an rclone credential.
@@ -235,6 +242,16 @@ impl std::fmt::Display for StorageRefused {
     }
 }
 impl std::error::Error for StorageRefused {}
+
+/// A missing resource on an exact metadata lookup, never a download failure.
+#[derive(Debug)]
+struct MissingItem;
+impl std::fmt::Display for MissingItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("iCloud item not found")
+    }
+}
+impl std::error::Error for MissingItem {}
 
 /// Exact folder metadata identifies a recoverable item outside the active tree.
 #[derive(Debug)]
@@ -1160,6 +1177,9 @@ impl ICloudReadSession {
             })?;
         self.headers.absorb(response.headers());
         if !response.status().is_success() {
+            if response.status() == StatusCode::NOT_FOUND && folder_id != ROOT_ID {
+                return Err(MissingItem.into());
+            }
             // Apple folder-metadata validation can refuse a saved session with
             // 421. Keep this reauthentication boundary local to the existing
             // authenticated listing endpoint. Generic and signed-content 421
@@ -1506,6 +1526,9 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud item lookup failed"))?;
         if !response.status().is_success() {
+            if response.status() == StatusCode::NOT_FOUND {
+                return Err(MissingItem.into());
+            }
             return Err(drive_request_failure(
                 response.status(),
                 "iCloud item lookup",

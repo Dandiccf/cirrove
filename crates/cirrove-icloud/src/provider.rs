@@ -297,7 +297,7 @@ impl ICloudDrive {
 fn map_read_error(error: &anyhow::Error) -> ProviderError {
     if error.downcast_ref::<SessionRejected>().is_some() {
         ProviderError::Authentication
-    } else if error.downcast_ref::<crate::InactiveFolder>().is_some() {
+    } else if error.is::<crate::InactiveFolder>() || error.is::<crate::MissingItem>() {
         ProviderError::NotFound
     } else if error.downcast_ref::<IncompleteFolder>().is_some() {
         ProviderError::Protocol("incomplete iCloud folder listing")
@@ -614,6 +614,28 @@ impl ReadProvider for ICloudDrive {
         Duration::from_secs(100)
     }
 
+    async fn item_web_url(
+        &self,
+        scope: &Scope,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        self.check_scope(scope)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        if id != ROOT_ID {
+            // Generated archive children and app containers are local projections.
+            if !id.starts_with("FILE::com.apple.CloudDocs::")
+                && !id.starts_with("FOLDER::com.apple.CloudDocs::")
+            {
+                return Err(ProviderError::NotFound);
+            }
+            self.node(scope, id, cancel).await?;
+        }
+        Ok(Some(format!("{}/", crate::DRIVE_PAGE)))
+    }
+
     async fn node(
         &self,
         scope: &Scope,
@@ -855,6 +877,110 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
+    fn browser_url_accepts_only_the_drive_landing_page() {
+        for url in [
+            "https://www.icloud.com/iclouddrive",
+            "https://www.icloud.com/iclouddrive/",
+        ] {
+            assert!(crate::is_browser_url(url), "Drive page rejected");
+            for suffix in ["?query", "#fragment", "/other", " ", "\n"] {
+                assert!(!crate::is_browser_url(&format!("{url}{suffix}")));
+            }
+        }
+        for url in [
+            "http://www.icloud.com/iclouddrive",
+            "https://user@www.icloud.com/iclouddrive",
+            "https://www.icloud.com.evil.test/iclouddrive",
+            "https://www.icloud.com/other/../iclouddrive",
+        ] {
+            assert!(!crate::is_browser_url(url));
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_page_verifies_scope_and_active_remote_identity() {
+        const ID: &str = "FOLDER::com.apple.CloudDocs::sub";
+        let endpoint = folder_fixture(ID,
+            r#"[{"drivewsid":"FOLDER::com.apple.CloudDocs::sub","zone":"com.apple.CloudDocs","parentId":"FOLDER::com.apple.CloudDocs::root","name":"Folder","type":"FOLDER","etag":"v1","numberOfItems":0,"items":[]}]"#
+        ).await;
+        let scope = Scope {
+            account: "fixture".into(),
+            provider: PROVIDER_ID.into(),
+            collection: COLLECTION.into(),
+        };
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(endpoint.parse().unwrap());
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        let cancel = CancellationToken::new();
+        let mut foreign = scope.clone();
+        foreign.account.push('x');
+        assert!(
+            matches!(
+                drive.item_web_url(&foreign, ROOT_ID, &cancel).await,
+                Err(ProviderError::Permission)
+            ),
+            "foreign scope was not refused"
+        );
+        for id in [ROOT_ID, ID] {
+            let url = drive.item_web_url(&scope, id, &cancel).await.unwrap();
+            assert!(url.as_deref() == Some("https://www.icloud.com/iclouddrive/"));
+        }
+        assert!(matches!(
+            drive
+                .item_web_url(&scope, crate::write_transport::TRASH_ROOT, &cancel)
+                .await,
+            Err(ProviderError::NotFound)
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            drive.item_web_url(&scope, ROOT_ID, &cancel).await,
+            Err(ProviderError::Cancelled)
+        ));
+    }
+
+    #[tokio::test]
+    async fn browser_page_refuses_missing_file() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(
+            format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut reader = tokio::io::BufReader::new(&mut peer);
+            use tokio::io::AsyncBufReadExt;
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /retrieveItemDetails "));
+            peer.write_all(
+                b"HTTP/1.1 404 Missing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        });
+        let scope = Scope {
+            account: "fixture".into(),
+            provider: PROVIDER_ID.into(),
+            collection: COLLECTION.into(),
+        };
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        let result = drive
+            .item_web_url(
+                &scope,
+                "FILE::com.apple.CloudDocs::missing",
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ProviderError::NotFound)),
+            "missing file did not return NotFound"
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
     fn icloud_advertises_ordinary_folder_rename_and_move() {
         let scope = Scope {
             account: uuid::Uuid::new_v4().to_string(),
@@ -965,6 +1091,10 @@ mod tests {
     }
 
     async fn listing_fixture(body: &'static str) -> String {
+        folder_fixture(ROOT_ID, body).await
+    }
+
+    async fn folder_fixture(id: &'static str, body: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -996,7 +1126,7 @@ mod tests {
                 let payload: serde_json::Value =
                     serde_json::from_slice(&request[header_end..header_end + content_length])
                         .unwrap();
-                assert_eq!(payload[0]["drivewsid"], ROOT_ID);
+                assert_eq!(payload[0]["drivewsid"], id);
                 assert_eq!(payload[0]["partialData"], false);
                 assert_eq!(payload[0]["includeHierarchy"], false);
                 break;

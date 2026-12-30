@@ -398,3 +398,186 @@ async fn home_verification_requires_a_single_owned_collection_at_depth_zero() {
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn watch_ignores_empty_and_repeated_tags_and_propagates_throttling() {
+    use cirrove_core::notifications::{ChangeHintSender, NotificationState};
+    let mut steps = Vec::new();
+    for tag in ["", "one", "one", "", "two", "two", "three"] {
+        let home = row(HOME, "3", "<d:collection/>", tag, 0);
+        steps.push(dav("PROPFIND", HOME, Some("0"), multistatus(&[home])));
+    }
+    let mut throttle = dav("PROPFIND", HOME, Some("0"), String::new());
+    throttle.status = 429;
+    throttle.response_headers = "Retry-After: 7\r\n";
+    steps.push(throttle);
+    let (provider, scope, server) = fixture(steps).await;
+    let (hints, receiver) = ChangeHintSender::channel();
+    let result = provider
+        .with_watch_interval(Duration::from_millis(10))
+        .watch_changes(&scope, hints, &CancellationToken::new())
+        .await;
+    assert!(
+        matches!(result,Err(ProviderError::Throttled(wait)) if wait==Duration::from_secs(7)),
+        "watch did not propagate Retry-After"
+    );
+    server.await.unwrap();
+    let hint = *receiver.borrow();
+    assert_eq!(hint.state, NotificationState::Connected);
+    assert_eq!(hint.generation, 3);
+}
+
+#[tokio::test]
+async fn watch_cancels_during_long_sleep_and_releases_background_slot() {
+    use cirrove_core::notifications::ChangeHintSender;
+    let home = root().replace(
+        "<d:getetag>&quot;home&quot;</d:getetag>",
+        "<oc:etag>home</oc:etag>",
+    );
+    let (provider, scope, server) =
+        fixture(vec![dav("PROPFIND", HOME, Some("0"), multistatus(&[home]))]).await;
+    let (hints, mut receiver) = ChangeHintSender::channel();
+    let cancel = CancellationToken::new();
+    let watch = provider.watch_changes(&scope, hints, &cancel);
+    let stop = async {
+        assert!(
+            receiver.changed().await.is_ok(),
+            "watch ended before baseline"
+        );
+        assert_eq!(receiver.borrow().generation, 1);
+        let _slot = provider
+            .budget
+            .acquire(Priority::Background, &cancel)
+            .await
+            .unwrap();
+        cancel.cancel();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(watch, stop) })
+            .await
+            .unwrap();
+    assert!(matches!(result, Err(ProviderError::Cancelled)));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn access_reports_only_successful_permissions_including_empty_masks() {
+    use cirrove_core::ItemRights;
+    let mask = |row: String, flags: &str| {
+        row.replace(
+            "<d:prop>",
+            &format!("<d:prop><oc:permissions>{flags}</oc:permissions>"),
+        )
+    };
+    let (provider, scope, task) = fixture(vec![
+        dav(
+            "PROPFIND",
+            HOME,
+            Some("0"),
+            multistatus(&[mask(root(), "RGCKM")]),
+        ),
+        dav(
+            "SEARCH",
+            "/cloud/remote.php/dav/",
+            None,
+            multistatus(&[file(OLD, "75")]),
+        ),
+        dav(
+            "PROPFIND",
+            OLD,
+            Some("0"),
+            multistatus(&[mask(file(OLD, "75"), "RNDCSK")]),
+        ),
+        dav(
+            "PROPFIND",
+            OLD,
+            Some("0"),
+            multistatus(&[mask(file(OLD, "75"), "")]),
+        ),
+        dav("PROPFIND", OLD, Some("0"), multistatus(&[file(OLD, "75")])),
+    ])
+    .await;
+    for (id, rights) in [
+        (
+            ROOT_ID,
+            Some(ItemRights {
+                add: true,
+                edit: false,
+                delete: false,
+            }),
+        ),
+        (
+            "75",
+            Some(ItemRights {
+                add: false,
+                edit: true,
+                delete: true,
+            }),
+        ),
+        (
+            "75",
+            Some(ItemRights {
+                add: false,
+                edit: false,
+                delete: false,
+            }),
+        ),
+        ("75", None),
+    ] {
+        let (node, state) = provider
+            .access_metadata(&scope, id, "", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(node.id, id);
+        assert_eq!(state.item_rights, rights);
+    }
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_front_controller_is_used_for_verified_web_and_sharing_pages() {
+    let entry = || multistatus(&[file(OLD, "75")]);
+    let (provider, scope, task) = fixture(vec![
+        dav("SEARCH", "/cloud/remote.php/dav/", None, entry()),
+        dav("PROPFIND", OLD, Some("0"), entry()),
+        dav("PROPFIND", OLD, Some("0"), entry()),
+    ])
+    .await;
+    let provider = provider.with_index_php_urls(true);
+    let cancel = CancellationToken::new();
+    let web = provider.item_web_url(&scope, "75", &cancel).await.unwrap();
+    assert!(
+        web.as_deref()
+            .is_some_and(|url| url.ends_with("/cloud/index.php/f/75")),
+        "configured browser page missing"
+    );
+    let sharing = provider
+        .item_sharing(&scope, "75", "", &cancel)
+        .await
+        .unwrap();
+    assert!(sharing.url == web);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn watch_returns_transport_errors_to_the_supervisor() {
+    use cirrove_core::notifications::ChangeHintSender;
+    for status in [401, 503] {
+        let mut step = dav("PROPFIND", HOME, Some("0"), String::new());
+        step.status = status;
+        let (provider, scope, server) = fixture(vec![step]).await;
+        let (hints, receiver) = ChangeHintSender::channel();
+        let result = provider
+            .watch_changes(&scope, hints, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                (status, result),
+                (401, Err(ProviderError::Authentication)) | (503, Err(ProviderError::Unavailable))
+            ),
+            "watch lost transport failure"
+        );
+        assert_eq!(receiver.borrow().generation, 0);
+        server.await.unwrap();
+    }
+}
