@@ -22,10 +22,17 @@ use std::{
     rc::Rc,
 };
 
+#[path = "plugin_connect.rs"]
+mod plugin_connect;
+pub(super) use plugin_connect::{
+    change_plugin_access, choose_plugin_folder, present_plugin_reauth,
+};
+
 const GOOGLE_PROVIDER: u32 = 1;
 const ICLOUD_PROVIDER: u32 = 2;
 const DROPBOX_PROVIDER: u32 = 3;
 const NEXTCLOUD_PROVIDER: u32 = 4;
+const FIRST_PLUGIN: u32 = NEXTCLOUD_PROVIDER + 1;
 
 fn microsoft_sign_in_description() -> String {
     if cirrove_auth::microsoft::uses_public_client_id() {
@@ -101,6 +108,7 @@ struct Form {
     microsoft_site: adw::EntryRow,
     site_hint: gtk::Label,
     provider: adw::ComboRow,
+    plugins: plugin_connect::Plugins,
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
@@ -162,6 +170,7 @@ impl Form {
     /// Sign-in waits for a usable name, folder and provider configuration.
     fn check(&self) {
         let provider_ready = match self.provider.selected() {
+            FIRST_PLUGIN.. => self.plugins.ready(),
             GOOGLE_PROVIDER => true,
             ICLOUD_PROVIDER => {
                 !self.apple_id.text().trim().is_empty()
@@ -246,7 +255,11 @@ impl Form {
     }
 
     fn supports_writes(&self) -> bool {
-        !self.dropbox_shared.is_active() || self.dropbox_writable_mounted_shares
+        if self.provider.selected() >= FIRST_PLUGIN {
+            self.plugins.supports_writes()
+        } else {
+            !self.dropbox_shared.is_active() || self.dropbox_writable_mounted_shares
+        }
     }
 
     fn set_busy(&self, busy: bool, message: &str) {
@@ -271,6 +284,7 @@ impl Form {
             row.set_sensitive(!busy);
         }
         self.provider.set_sensitive(!busy);
+        self.plugins.set_sensitive(!busy);
         self.dropbox_shared.set_sensitive(choosing);
         self.google_client.set_sensitive(!busy);
         self.apple_id
@@ -308,6 +322,9 @@ pub(super) fn present(ui: &Rc<Window>) {
         return;
     };
     let overview = ui.current();
+    let external_plugins_supported = overview
+        .as_ref()
+        .is_some_and(|view| view.external_plugins_supported);
     let nextcloud_writes = overview.as_ref().is_none_or(|view| view.nextcloud_writes);
     let dropbox_mounted_shares = overview
         .as_ref()
@@ -370,11 +387,11 @@ pub(super) fn present(ui: &Rc<Window>) {
     let page = adw::PreferencesPage::new();
     let drive = adw::PreferencesGroup::new();
     let guides = provider_guides();
+    let providers = gtk::StringList::new(&guides.each_ref().map(|(name, _)| name.as_str()));
     let provider = adw::ComboRow::builder()
         .title(gettext("Provider"))
-        .model(&gtk::StringList::new(
-            &guides.each_ref().map(|(name, _)| name.as_str()),
-        ))
+        .use_markup(false)
+        .model(&providers)
         .build();
     drive.add(&provider);
     let name = adw::EntryRow::builder().title(gettext("Name")).build();
@@ -401,6 +418,8 @@ pub(super) fn present(ui: &Rc<Window>) {
     drive.add(&folder);
     drive.add(&name_hint);
     page.add(&drive);
+    let plugins =
+        plugin_connect::Plugins::new(&page, &drive, providers, external_plugins_supported);
     let sign = adw::PreferencesGroup::builder()
         .title(gettext("Microsoft sign-in"))
         .description(microsoft_sign_in_description())
@@ -569,7 +588,7 @@ pub(super) fn present(ui: &Rc<Window>) {
 
     // Page two: the drives, once the account is known.
     let (drives_page, drives) = drive_page();
-    stack.add_named(&drives_page, Some("drives"));
+    stack.add_named(&drives_page, Some("choose"));
 
     let form = Rc::new(Form {
         socket: socket.clone(),
@@ -587,6 +606,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         microsoft_site,
         site_hint,
         provider,
+        plugins,
         google_client,
         google_client_path: RefCell::new(None),
         existing_google_account,
@@ -615,6 +635,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         form.dialog.connect_closed(move |_| {
             cancel.cancel();
             if let Some(form) = weak.upgrade() {
+                form.plugins.clear();
                 form.apple_password.set_text("");
                 form.apple_code.set_text("");
                 form.icloud_session.borrow_mut().take();
@@ -634,9 +655,14 @@ pub(super) fn present(ui: &Rc<Window>) {
     }
     {
         let form = form.clone();
+        let ui = ui.clone();
         let dropbox_suggested_name = Cell::new(false);
         form.provider.clone().connect_selected_notify(move |_| {
             let selected = form.provider.selected();
+            let plugin = selected >= FIRST_PLUGIN;
+            form.plugins.select(&form, selected);
+            plugin_connect::check_folder(&form, &ui);
+            guide.set_visible(!plugin);
             let google = selected == GOOGLE_PROVIDER;
             let icloud = selected == ICLOUD_PROVIDER;
             let dropbox = selected == DROPBOX_PROVIDER;
@@ -661,7 +687,7 @@ pub(super) fn present(ui: &Rc<Window>) {
                 footer.set_visible(!disclose);
             }
             form.dialog.set_content_height(if disclose { 760 } else { 600 });
-            let microsoft = !google && !icloud && !dropbox && !nextcloud;
+            let microsoft = selected == 0;
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
             form.microsoft_drive.set_visible(microsoft);
@@ -684,11 +710,13 @@ pub(super) fn present(ui: &Rc<Window>) {
             form.writable.set_active(false);
             form.name.set_sensitive(true);
             form.folder.set_sensitive(true);
-            form.writable.set_sensitive(true);
+            form.writable.set_sensitive(form.supports_writes());
             form.google_client.set_visible(google);
             form.google_disclosure.set_visible(google);
             form.icloud_disclosure.set_visible(icloud);
-            form.sign_in.set_label(&if icloud {
+            form.sign_in.set_label(&if plugin {
+                gettext("Connect")
+            } else if icloud {
                 gettext("Sign in to iCloud")
             } else if google {
                 gettext("Sign in with Google")
@@ -699,7 +727,9 @@ pub(super) fn present(ui: &Rc<Window>) {
             } else {
                 gettext("Sign in with Microsoft")
             });
-            sign.set_title(&if icloud {
+            sign.set_title(&if plugin {
+                gettext("Access")
+            } else if icloud {
                 gettext("Apple sign-in")
             } else if google {
                 gettext("Google sign-in")
@@ -710,7 +740,9 @@ pub(super) fn present(ui: &Rc<Window>) {
             } else {
                 gettext("Microsoft sign-in")
             });
-            sign.set_description(Some(&if icloud {
+            sign.set_description(Some(&if plugin {
+                gettext("Allow changes only if you trust this plugin to modify files on this drive.")
+            } else if icloud {
                 gettext("Use your regular Apple Account password. A trusted-device code may be required. Allow changes applies only to ordinary files.")
             } else if google {
                 gettext("My Drive and Shared Drives can be connected. Allow changes enables edits to ordinary files. Google Docs and Sheets appear as read-only export packages.")
@@ -756,9 +788,11 @@ pub(super) fn present(ui: &Rc<Window>) {
     }
     {
         let form = form.clone();
-        form.name
-            .clone()
-            .connect_changed(move |_| form.update_default_folder());
+        let ui = ui.clone();
+        form.name.clone().connect_changed(move |_| {
+            form.update_default_folder();
+            plugin_connect::check_folder(&form, &ui);
+        });
     }
     for row in [
         &form.client,
@@ -786,12 +820,14 @@ pub(super) fn present(ui: &Rc<Window>) {
     {
         let form = form.clone();
         let window = window.clone();
+        let ui = ui.clone();
         form.folder.clone().connect_activated(move |_| {
             let chooser = gtk::FileDialog::builder()
                 .title(gettext("Folder for this drive"))
                 .modal(true)
                 .build();
             let form = form.clone();
+            let ui = ui.clone();
             chooser.select_folder(Some(&window), None::<&gio::Cancellable>, move |result| {
                 if let Ok(file) = result
                     && let Some(path) = file.path()
@@ -799,6 +835,7 @@ pub(super) fn present(ui: &Rc<Window>) {
                     form.folder.set_subtitle(&path.to_string_lossy());
                     *form.folder_path.borrow_mut() = Some(path);
                     form.folder_is_custom.set(true);
+                    plugin_connect::check_folder(&form, &ui);
                     form.check();
                 }
             });
@@ -821,12 +858,19 @@ pub(super) fn present(ui: &Rc<Window>) {
             }
         });
     }
+    if external_plugins_supported {
+        plugin_connect::discover(&form, ui);
+    }
     form.check();
     dialog.present(Some(&window));
 }
 
 fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, state: &Path) {
     let selected = form.provider.selected();
+    if selected >= FIRST_PLUGIN {
+        plugin_connect::begin(form, ui);
+        return;
+    }
     if selected == NEXTCLOUD_PROVIDER {
         begin_nextcloud(form, ui, runtime, state);
         return;
@@ -973,7 +1017,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                 );
                 *form.pending.borrow_mut() = Some(pending);
                 form.set_busy(false, "");
-                form.stack.set_visible_child_name("drives");
+                form.stack.set_visible_child_name("choose");
             }
             Ok(Err(error)) => form.set_busy(false, &error),
             Err(_) => form.set_busy(false, &gettext("The sign-in did not finish.")),
