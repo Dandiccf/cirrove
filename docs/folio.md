@@ -8,36 +8,37 @@ Cloud location to open the drives. A folder pin includes descendants. Folio's v1
 provides a details row for availability. File badges would require a Folio API
 extension.
 
-In development builds Folio provides the path when an action is activated.
+Folio provides the path when an action is activated.
 Cirrove binds the request to the account and mount reported at that time.
 It cannot compare that selection with the account at menu opening.
 The service must support `pin-selected` and `unpin-selected`. A refusal
 does not trigger a retry with a label alone.
 
-Development builds also add **Open in Browser** for one file or folder in a
-OneDrive, Google Drive, Nextcloud or Dropbox mount. The command sends
-`item-web-url` with the selected mount and path. The service resolves the item,
-including one renamed or moved here, and returns the address of its page. The
-plugin checks that the address belongs to that provider, or to the configured
-Nextcloud server, and passes it to the default browser. It creates no sharing
-link and changes no permissions. Folio reports an item that is still waiting
-for its first upload, and any other refusal, in its own notice.
+**Open in Browser** works for one file or folder on OneDrive, Google Drive,
+Nextcloud, Dropbox, experimental iCloud Drive or an external provider that
+implements `browser_url`. The plugin sends the selected mount and path to
+`item-web-url`. The service resolves the item, including one renamed or moved
+here. For iCloud it checks the item and returns the Drive landing page.
+The plugin checks the address against the provider, configured Nextcloud
+server or verified plugin origin before opening the default browser. It
+creates no sharing link and changes no permissions. Folio shows a notice
+if the item is waiting for its first upload or the request is refused.
 
-The action appears while the service reports the `item-web-url` capability. Run
-the installer once more after updating from a plugin without it. iCloud mounts
-do not get the entry.
+The action requires the service’s `item-web-url` capability. Run the
+installer once more after updating from a plugin without it.
 
-Development builds also add **Manage Sharing…** (`manage-sharing`, German
-**Freigabe verwalten…**) for one selected file or folder in a OneDrive, Google
-Drive, Nextcloud or Dropbox mount while the service reports `item-sharing: 1`
-(not on iCloud mounts). When a graphical display (`WAYLAND_DISPLAY` or
-`DISPLAY`) and `cirrove-desktop` are available, activating the entry opens the
+**Manage Sharing…** (`manage-sharing`, German
+**Freigabe verwalten…**) appears for one selected file or folder on OneDrive,
+Google Drive, Nextcloud, Dropbox or external provider mounts when the
+service reports `item-sharing: 1`. iCloud has no sharing action. With a
+graphical display (`WAYLAND_DISPLAY` or
+`DISPLAY`) and `cirrove-desktop` available, activating the entry opens the
 native `cirrove-desktop --socket <socket> --share <path>` window so you can
 inspect restrictions, open the provider's sharing page, or confirm creating a
 sharing link. When `cirrove-desktop` is unavailable, the plugin queries
-`item-sharing`, verifies that the returned address belongs to the provider or
-configured Nextcloud server, and opens that sharing page in the default browser
-without changing permissions. Rerun `scripts/install-folio.py` and press **F5**
+`item-sharing`, verifies that the returned address belongs to the provider,
+configured Nextcloud server or approved plugin origin, and opens that
+page in the browser without changing permissions. Rerun `scripts/install-folio.py` and press **F5**
 in Folio after upgrading from an earlier plugin manifest so `manage-sharing` is
 registered.
 

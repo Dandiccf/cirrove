@@ -62,7 +62,7 @@ applies:
   Behind it: keeping something offline is a job rather than a request, because
   a fetch outlives the three-second control exchange; see
   [ADR 0011](adr/0011-long-work-is-a-job.md).
-  In development builds the [window and service](validation.md#selected-mount-for-offline-files-22-december-2026)
+  The [window and service](validation.md#selected-mount-for-offline-files-22-december-2026)
   check the selected connection and mount when keeping a new file.
   Upgrade both together. An older daemon can refuse the new request.
 - **Recent activity**, at the bottom, when there is any: what arrived,
@@ -289,7 +289,7 @@ shows what Cirrove keeps offline and offers to change it:
   offline, Kept offline (folder) for a pin inherited from a folder above, or
   the fetch percentage;
 - **Check OneDrive access…** for a single file, folder or folder
-  background in development builds with GTK alert dialogs. At the mount
+  background with GTK alert dialogs. At the mount
   root the extension sends `.` only to the access inquiry. It expects
   the primary drive and an empty shortcut route. The action requests
   `item-access` only on activation, checks `status` before and after the
@@ -307,16 +307,18 @@ shows what Cirrove keeps offline and offers to change it:
   offered only when every selected item is pinned in its own right: an
   inherited pin belongs to the folder above, which the user did not select.
 - **Open in Browser** for one selected file or folder in a OneDrive, Google
-  Drive, Nextcloud or Dropbox mount (development builds). It appears when
-  `capabilities` reports `item-web-url: 1`. The click sends `item-web-url` with
-  the mount identity and relative path. The service finds the item, which can
+  Drive, Nextcloud, Dropbox, experimental iCloud Drive or external provider
+  mount. iCloud opens the Drive landing page. Plugins need `browser_url`.
+  The action requires `item-web-url: 1` from the daemon. The click sends
+  `item-web-url` with the mount identity and relative path. The service finds the item, which can
   take one provider request, and answers within seven seconds. Files waits for
-  it without blocking and checks the scheme, the host and, for Nextcloud, the
-  configured server again before it starts the browser. No sharing link is
+  it without blocking. Before starting the browser, Files rechecks the scheme
+  and host, including the configured Nextcloud server or verified plugin
+  origin where applicable. No sharing link is
   created. An item without a cloud identity yet, and every other refusal, opens
   a dialog. The CLI equivalent is `cirrove open-in-browser PATH`.
 - **Manage Sharing…** for one selected file or folder in a OneDrive, Google
-  Drive, Nextcloud or Dropbox mount (development builds). It appears when
+  Drive, Nextcloud, Dropbox or external provider mount. It appears when
   `capabilities` reports `item-sharing: 1`. Clicking it queries `item-sharing`
   asynchronously without mutating permissions and opens a GTK4 dialog showing
   the item, **Open Sharing in Browser**, and either the provider/mount

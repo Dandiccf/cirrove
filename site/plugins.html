@@ -32,6 +32,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">v0.9.0</a>
         </div>
         <nav aria-label="Primary navigation">
           <a href="index.html">Overview</a>
@@ -47,10 +48,9 @@
     <main>
       <section class="hero" aria-labelledby="plugin-heading">
         <div class="hero-copy">
-          <p class="eyebrow">External Provider Plugin Platform · v1 · 0.9.0 development builds</p>
+          <p class="eyebrow">External Provider Plugin Platform · v1 · Cirrove 0.9.0</p>
           <h1 id="plugin-heading">Your storage API.<br><span>A Linux folder.</span></h1>
           <p class="lede">
-            Plugin support is in development for the release after 0.8.0.
             Write a small program that lists items and reads file ranges.
             Cirrove turns those answers into a browsable mount, caches the bytes
             people open and keeps selected files available offline.
@@ -61,6 +61,7 @@
           </div>
           <ul class="hero-highlights">
             <li>Read-only first</li>
+            <li>Four file managers, no UI code</li>
             <li>Rust SDK</li>
             <li>Language-independent wire format</li>
           </ul>
@@ -125,9 +126,23 @@
             <p>When conditional writes are supported and authorized, the crash-safe writeback journal retains pending edits. Users can recover eligible conflicts with <code>export-save</code> or <code>keep-both</code>.</p>
           </article>
           <article class="desktop-card">
-            <h3>Linux desktop integration</h3>
-            <p>Installed integrations bring status and supported actions to GNOME Files, KDE Dolphin, Folio and Strata. The Omarchy bar panel follows connections and transfers.</p>
+            <h3>Desktop integration without UI code</h3>
+            <p>Each <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider runs in a separate process with Bubblewrap isolation when available. Third-party provider code never loads into a file manager or desktop shell. Check the <a href="#security">sandbox requirements</a> before running it.</p>
           </article>
+        </div>
+      </section>
+
+      <section class="section split" id="desktop" aria-labelledby="desktop-heading">
+        <div>
+          <p class="eyebrow">One adapter · Four file managers</p>
+          <h2 id="desktop-heading">Your first mount already has a desktop UI</h2>
+          <p>The installed <a href="index.html#desktop">GNOME Files, KDE Dolphin, Folio and Strata integrations</a> all offer <strong>Keep Offline</strong> and <strong>Stop Keeping Offline</strong>. The Omarchy bar panel tracks readiness, transfers and conflicts automatically.</p>
+          <p>Files adds cloud properties. Files, Dolphin and provider-enabled Strata show live fetching and kept badges. Folio shows availability in Columns view. After adding or moving a mount, rerun <code>scripts/install-folio.py</code> from the checkout and press F5 to refresh Folio’s static mount paths.</p>
+        </div>
+        <div class="boundary-list">
+          <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All four integrations can then open a supported item’s page.</p>
+          <p><strong>Manage Sharing…</strong> With <code>browser_url</code>, answer <code>item_sharing</code> with a browser page. For native links, set <code>"native_sharing": true</code> and implement sharing inquiry, preparation and dispatch. The existing GTK4 and Qt6 dialogs handle confirmation for eligible writable accounts.</p>
+          <p><strong>Two origin checks.</strong> The host validates returned URLs against approved HTTPS origins. The desktop client checks the origin again before opening a browser page.</p>
         </div>
       </section>
 
@@ -198,9 +213,9 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Explore cirrove-s3 on GitHub ↗</a>
         </div>
         <div class="boundary-list">
-          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora development packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
+          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora 0.9.0 packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
           <p><strong>One provider ID.</strong> The reference plugin <code>ext.cirrove.s3</code> targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.</p>
-          <p><strong>Separate endpoint checks.</strong> Test identity, pagination and conditional commits on each service. Start read-only. S3 deletes may be irreversible, and a copy followed by deletion changes object identity. Keep mounted moves disabled.</p>
+          <p><strong>Synthetic coverage only.</strong> Test identity, pagination and conditional commits on each service. Start read-only. S3 deletes may be irreversible, and a copy followed by deletion changes object identity. Keep mounted moves disabled.</p>
         </div>
       </section>
 

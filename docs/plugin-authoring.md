@@ -574,7 +574,7 @@ can misuse its credentials even inside a filesystem sandbox.
 
 ## Verify, install and connect
 
-Installation and connection are **CLI-only** in 0.9.0 development builds.
+Installation and connection are **CLI-only** in Cirrove 0.9.0.
 The GTK4 status window shows connected plugin accounts. Enrollment forms
 and interactive publisher trust dialogs are planned.
 

@@ -12,8 +12,8 @@ tests against a synthetic provider and has never met the real service;
 Live evidence here means bounded trials on specific accounts. It is not a
 reliability guarantee for any provider. The last column is not a promise.
 Planned work is on the [roadmap](roadmap.md#6--additional-providers).
-This table includes the development tree. The [post-0.8.0 changes](#development-coverage)
-target 0.9.0 and are absent from the 0.8.0 downloads.
+See [synthetic coverage for 0.9.0](#development-coverage) for the new features
+and the limits of each test.
 
 | Provider | Implemented and checked live | Implemented, fixtures only | Refused, missing or not yet shown |
 | --- | --- | --- | --- |
@@ -29,17 +29,19 @@ New connections start read-only unless you choose **Allow changes** or
 Google Drive, Dropbox or iCloud Drive collection. Nextcloud and the S3
 reference plugin refuse folder relocation. Document packages stay protected.
 
-## Development coverage
+<a id="development-coverage"></a>
+
+## Synthetic coverage for 0.9.0
 
 Version 0.8.0 already includes CLI SharePoint discovery (`--sharepoint-site`),
 read-only Google Drive shortcut projection, paginated empty-folder checks
-and conditional folder trash. The table covers changes targeting 0.9.0.
+and conditional folder trash. The table covers additions in 0.9.0.
 
 A kernel FUSE fixture uses a real Linux mount backed by synthetic data.
 A loopback test can exercise the HTTP adapter or plugin
 without mounting anything. Neither supplies live-account evidence.
 
-| Development feature | Synthetic coverage and limits |
+| 0.9.0 feature | Synthetic coverage and limits |
 | --- | --- |
 | OneDrive and SharePoint | [Kernel FUSE](../crates/cirrove-service/tests/onedrive_folder_relocation.rs) covers child identity across same-drive folder moves and restart, stale ETags, loss of a PATCH response and pre-queue rights refusals. The GTK4 site URL row uses [site discovery](../crates/cirrove-onedrive/src/lib.rs). The [Personal `keep-both --check` fixture](../crates/cirrove-service/src/manager.rs) checks the parent without SharePoint rights masks. |
 | Google Drive | [Loopback and kernel tests](../crates/cirrove-service/tests/google_shortcuts_drawings_and_sharing.rs) cover mounted shortcut write protection and read-only `.gdraw` exports (SVG, PNG, PDF). Workspace `domain` grants target `allowFileDiscovery: false`. Mounted `rmdir` now resolves the strong v2 ETag after scanning the last child page. A new child can still race the final trash request. |
@@ -71,11 +73,11 @@ Keep mounted moves disabled and start with read-only credentials.
 | | Status | Where |
 | --- | --- | --- |
 | The account's own OneDrive (drive type `business`) | real | everything |
-| The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both` worked in that trial. The Personal preview (`keep-both --check`) was unavailable then and has synthetic coverage in development builds. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
+| The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both` worked in that trial. The Personal preview (`keep-both --check`) was unavailable then and has synthetic coverage only in 0.9.0. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
 | Dropbox Home and notification-driven updates | real | [Dropbox setup and validation](dropbox.md) |
-| Dropbox mounted shared folders | fixture, separate connections, read-only in 0.8.0 with opt-in writes in development builds | [Dropbox setup and validation](dropbox.md) |
+| Dropbox mounted shared folders | fixture, separate connections, read-only by default with opt-in writes in 0.9.0 | [Dropbox setup and validation](dropbox.md) |
 | Nextcloud home files and ordinary-file writes | real, isolated Nextcloud 34.0.7 with local opt-in | [Nextcloud setup and validation](nextcloud.md) |
-| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. The CLI accepts `--sharepoint-site` in 0.8.0. Development builds add the GTK4 site URL row. | [Account selection](../crates/cirrove-service/src/accounts.rs) |
+| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. The CLI has accepted `--sharepoint-site` since 0.8.0. The GTK4 site URL field in 0.9.0 has fixture coverage only. | [Account selection](../crates/cirrove-service/src/accounts.rs) |
 | SharePoint document libraries as separate drives | [Real read-only team library](benchmarks/microsoft-drive-selection-2026-12-22.md#observations-from-the-direct-mount) mounted by ID with matching root after reauthentication. [File comparisons](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) passed after a collaborator update and restart. | [Connection code](../crates/cirrove-service/src/accounts.rs) |
 | A linked folder into another drive | real -- the development account's `Dokumente` is a shortcut to a second collection's root, so every recorded run has gone through one; traversed, read, kept offline, written to and deleted through the link on 2026-09-16 | validation.md § a linked folder into a second drive |
 | Duplicate links, moved or deleted links, link cycles | Live moves and removals of shortcuts and targets. Three pending saves reached their original files. A recycled target left an exportable local conflict. [Fresh mounts after the fix](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results) read the moved child on first open in both modes. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A forced lookup of the hidden cyclic return produced EIO. | [Two Business drives and SharePoint](benchmarks/microsoft-shortcuts-2026-12-24.md) |
@@ -101,7 +103,7 @@ activates the second of two identically named libraries and then the same
 library after rebuilding the list with only one choice. Both activations
 return the library ID. The test stops before saving an account.
 
-The development window and CLI share the direct Microsoft lookup.
+The window and CLI share the direct Microsoft lookup.
 The isolated [window test](../crates/cirrove-desktop/tests/window.rs)
 checks the optional field, a rejected URL and switching providers.
 The [adapter test](../crates/cirrove-onedrive/src/lib.rs) separately checks
@@ -195,7 +197,7 @@ sending that range. This covers loss of read access. If only write access
 is withdrawn, a metadata read may still succeed. The provider must decide
 whether to accept the replacement.
 
-The development worker uses a conditional content PUT for fresh
+The worker uses a conditional content PUT for fresh
 nonempty replacements up to 320 KiB on a linked Business drive with
 a confirmed matching tenant. It chooses the transport before sending
 the edit. In [one Business tenant](benchmarks/microsoft-conditional-content-2026-12-24.md), three stale
@@ -206,7 +208,7 @@ Primary-drive files, larger files and already staged sessions retain
 their existing paths. These observations do not establish group access
 for another operation or tenant.
 
-In the development adapter, HTTP 403 from the upload session stops
+In the adapter, HTTP 403 from the upload session stops
 automatic attempts. This includes session inspection, fragment transfer
 and final commit. A denied session does not establish which permission
 changed. The [local retry test](validation.md#onedrive-refused-session-writes-22-december-2026)
@@ -223,7 +225,7 @@ during replacement, creation, relocation and recycling. A mismatch can
 stop a legitimate guest operation. An omitted ID establishes no rights.
 Real cross-tenant behavior remains unverified.
 
-Before creating a folder or file, the [development adapter](validation.md#onedrive-creation-under-a-restricted-parent-22-december-2026)
+Before creating a folder or file, the [adapter](validation.md#onedrive-creation-under-a-restricted-parent-22-december-2026)
 checks the destination folder by ID. It also checks that folder before
 each new file fragment. This requires metadata access to the folder,
 including for a write-only drop location. Cirrove does not enumerate
@@ -272,8 +274,8 @@ rename, the recovered copy used the current file name.
 
 A [Business shortcut trial](benchmarks/microsoft-pin-revision-2026-12-25.md)
 showed how an ordinary read after a replacement can cache a file
-without protecting its new version against eviction. The development
-service reports this difference to the CLI, Files and Dolphin. Repeating
+without protecting its new version against eviction. The service reports
+this difference to the CLI, Files and Dolphin. Repeating
 the pin protected the new version. Both online restarts read it without
 another content GET on the pinned connection.
 
@@ -316,7 +318,7 @@ unknown result distinct from confirmed write access. In particular, a write
 grant on a source does not establish access to a destination folder.
 
 Microsoft's [pendingOperations](https://learn.microsoft.com/en-us/graph/api/resources/pendingoperations?view=graph-rest-1.0)
-can report a pending content update. The development service requests
+can report a pending content update. The service requests
 this field on explicit access checks and before permanent deletion.
 A reported update [withholds the deletion target](validation.md#onedrive-pending-content-updates-22-december-2026)
 even when the version still matches. This is a Cirrove precaution.
@@ -333,13 +335,13 @@ reply and never retry without the selection. An older service that
 cannot confirm the mount cannot supply a deletion prompt to them.
 The standalone CLI diagnostic still accepts unbound inquiries.
 
-Development builds expose [item-access](user-guide.md) on demand. The
+Cirrove exposes [item-access](user-guide.md) on demand. The
 [adapter](../crates/cirrove-onedrive/src/permissions.rs) checks the selected
 account, drive and item, follows at most 16 pages per traversal on that item's endpoint,
 and matches the signed-in Graph user ID. Direct here describes the named
 principal. The result excludes group, link, invitation and expired grants.
 
-For a work or school identity, development builds request the related
+For a work or school identity, Cirrove requests the related
 [list item fields](https://learn.microsoft.com/en-us/graph/api/listitem-get?view=graph-rest-1.0)
 in the same drive item inquiry. The [observed field](benchmarks/microsoft-conditional-content-2026-12-24.md#caller-comparison)
 `PermMask` is optional. SharePoint [library roots omitted the whole list item](benchmarks/microsoft-lockdown-and-move-bits-2026-12-26.md#trial-3-results--sharepoint-library-root-add-preflight-signals)
@@ -455,7 +457,7 @@ result does not enable permanent deletion.
 
 The [Files dialog](benchmarks/microsoft-conditional-content-2026-12-24.md#files-access-dialog)
 offers a fresh inquiry with group membership after the initial result.
-The development service returns an opaque `item_identity` for the
+The service returns an opaque `item_identity` for the
 resolved selection. Files sends it back as `expected_item` together
 with the original connection and mount. Before requesting grants or
 membership the service compares the account, drive, item, path,
@@ -465,7 +467,7 @@ Files also checks the returned identity before displaying the result.
 Older services without this comparison get no group follow-up from
 Files. Closing the first dialog skips the group lookup.
 
-Files and the development CLI also [report a named edit link](benchmarks/microsoft-conditional-content-2026-12-24.md#named-edit-link-diagnostic)
+Files and the CLI also [report a named edit link](benchmarks/microsoft-conditional-content-2026-12-24.md#named-edit-link-diagnostic)
 when a current users-scoped edit link with a Write role lists the
 signed-in work or school account. It checks the V2 recipient ID and
 any reported recipient tenant. It does not open the link. The notice
@@ -488,7 +490,7 @@ replacements succeeded. The displayed roles cannot predict this outcome.
 
 The [loopback tests](../crates/cirrove-onedrive/src/group_tests.rs)
 cover [up to 100 distinct groups](validation.md#onedrive-group-batches-22-december-2026)
-in development builds. A 101st candidate suppresses the membership
+per item. A 101st candidate suppresses the membership
 query. A missing batch, unexpected continuation or an ID repeated
 or returned for another batch invalidates the entire group result.
 Unmatched tenants, unconfirmed membership and unexpected response
@@ -520,7 +522,7 @@ permanent deletion. Direct and group evidence use the
 The directory lookup runs separately. Membership or permissions can
 change between requests, including between pages. Graph can omit grants. Live group and operation checks remain open.
 
-The development service accepts a single dot for the root in `item-access`.
+The service accepts a single dot for the root in `item-access`.
 It uses the configured drive and root IDs and requires an ordinary folder.
 It reads the role and verifies the folder again, including on a writable
 mount. The root has no shortcut route and yields no deletion target.
@@ -604,7 +606,7 @@ covers a read-only destination, two write grants, a different drive, a
 reassigned account label and a destination that is not a folder. The
 diagnostic makes no changes to the mount's move policy.
 
-Development mounts now apply [operation-specific checks](architecture.md)
+Writable mounts apply [operation-specific checks](architecture.md)
 before local changes on Business and document library connections. A
 [repeated trial](benchmarks/microsoft-move-rights-2026-12-24.md#local-creation-check-result)
 refused three restricted creations before they could enter the queue.
@@ -619,7 +621,7 @@ Edit without Delete left a file and an empty folder in place.
 Delete without Edit allowed ordinary recycling in the same library.
 The test did not cover retention rules or permanent deletion.
 
-The development OneDrive worker independently [checks current metadata
+The OneDrive worker independently [checks current metadata
 before dispatch](validation.md#onedrive-move-and-recycle-checks-22-december-2026).
 An unreadable source or destination stops a queued move. For a
 [cross-folder move](benchmarks/microsoft-folder-relocation-2026-12-24.md#cross-parent-results),
@@ -635,7 +637,7 @@ a reported SharePoint mask triggers checks for Edit and Delete on
 the file and Add on its current parent during admission and again at
 dispatch. The worker reads the parent by ID without listing children.
 An inaccessible parent can therefore hold a queued rename even when
-the file is accessible. Development workers on organizational connections
+the file is accessible. Workers on organizational connections
 configured for rights checks also read the current parent when the source
 mask is missing. The checks do not establish
 effective permissions before a file manager offers its actions.
@@ -658,8 +660,8 @@ the original ordinary folder. A missing drive ID during reconciliation
 leaves the change for review. A failed operation stays local until an
 explicit retry or another applicable recovery action.
 
-OneDrive 0.8.0 refuses mounted folder relocation. Development builds
-accept ordinary folders within a drive, subject to the source and parent
+Cirrove 0.9.0 supports renaming and moving ordinary folders within a
+single writable OneDrive collection, subject to the source and parent
 checks above. A positive mask cannot authorize a move across drives or
 turn a shortcut or notebook into an ordinary folder.
 
@@ -704,7 +706,7 @@ of who has the checkout. It makes no prediction about Microsoft's deletion
 decision. Published and unknown states confer no rights and leave existing
 checks in place. Directory listings do not request this information.
 
-Development builds request publication and SharePoint IDs in the existing
+Cirrove requests publication and SharePoint IDs in the existing
 metadata GET before replacing file contents. For an explicit checkout,
 the [replacement check](validation.md#onedrive-replacement-during-checkout-22-december-2026)
 requires the holder's Graph user ID to match the connection. A reported
@@ -742,7 +744,7 @@ compliance metadata is returned to the client. The query runs on demand
 and again before permanent deletion. Browsing and badges do not query labels.
 
 [Replacement uploads](validation.md#onedrive-retention-before-replacement-22-december-2026)
-in the development service check the label on the resolved drive and item
+in the service check the label on the resolved drive and item
 after verifying the file and its recorded location. A configured work or
 school connection makes one additional Graph read before a content PUT
 or session creation, each fragment and the final commit. There is no
@@ -778,7 +780,7 @@ additional consent. Microsoft's delegated permissions table lists
 with delegated `Files.ReadWrite.All`, creation succeeded but an owner
 replacement retry stopped because the policy was unavailable. The [follow-up](benchmarks/microsoft-folder-only-2026-12-24.md#label-endpoint-comparison)
 found HTTP 200 with only the exact Graph retention label context.
-The development adapter treats that response as unknown policy, like
+The adapter treats that response as unknown policy, like
 a missing label. The drive and item must match. A partial label, null
 settings or a mismatched context fails even if the response contains
 otherwise valid policy flags. [Two users](benchmarks/microsoft-retention-2026-12-24.md#read-only-result)
@@ -870,7 +872,7 @@ with the latest displayed account at each dialog transition. In an
 mount path or root during confirmation stopped dispatch. An unchanged
 mount allowed the simulated request for a linked file. These client checks
 cannot detect changes that the service has yet to report.
-In development builds the writable service checks for
+The writable service checks for
 [pending local changes](validation.md#onedrive-pending-saves-and-permanent-deletion-22-december-2026)
 after the remote inquiry and again during checked deletion. An unsaved
 working revision or unfinished operation for the resolved account,
@@ -915,8 +917,8 @@ Check the drive before trying again.
 | Remote creates, edits, moves and deletions reaching the mount | real -- and now also driven server-side through Graph rather than by Cirrove: folder create visible in 4 s, file create 6 s, a 31 to 111 byte edit 16.4 s with stat's size and the bytes read agreeing at every sample, rename and delete under 2 s, move 16 s | validation.md § change notification, benchmarks/remote-change-propagation.json |
 | Saving, renaming, moving, creating and deleting from the mount | real -- 192 changes applied on the live account, zero stuck at last count | write-validation.md |
 | Deletion into the provider's recycle bin | Earlier live behavior. The [new label checks](validation.md#onedrive-recycle-bin-policy-22-december-2026) have synthetic coverage only. | ADR 0008 |
-| Permanent deletion as a second gesture | fixture for confirmed individual files on writable OneDrive. Folders refused. Development builds also refuse missing or ambiguous versions locally. The mount defaults to the recycle bin. | [Service checks](../crates/cirrove-service/src/engine/deletion.rs), [OneDrive](../crates/cirrove-onedrive/src/mutation.rs) |
-| Cloud sharing inquiry and confirmed link creation (**Manage Sharing…**, `cirrove-desktop --share`, `cirrove share`) | fixture -- confirmed `create-share-link` on eligible writable OneDrive, Google Drive and (in development) Dropbox mounts. Browser handoff on Nextcloud and Dropbox. No native grants on iCloud or read-only connections | [Service sharing](../crates/cirrove-service/src/sharing.rs), [Desktop dialog](../crates/cirrove-desktop/tests/window.rs), file-manager plugin tests |
+| Permanent deletion as a second gesture | fixture for confirmed individual files on writable OneDrive. Folders refused. Cirrove also refuses missing or ambiguous versions locally. The mount defaults to the recycle bin. | [Service checks](../crates/cirrove-service/src/engine/deletion.rs), [OneDrive](../crates/cirrove-onedrive/src/mutation.rs) |
+| Cloud sharing inquiry and confirmed link creation (**Manage Sharing…**, `cirrove-desktop --share`, `cirrove share`) | fixture -- confirmed `create-share-link` on eligible writable OneDrive, Google Drive and Dropbox mounts (view-only links on Dropbox). Browser handoff on Nextcloud and Dropbox. No native grants on iCloud or read-only connections | [Service sharing](../crates/cirrove-service/src/sharing.rs), [Desktop dialog](../crates/cirrove-desktop/tests/window.rs), file-manager plugin tests |
 | OneDrive folder removal | live for observed-empty folders. Unsettled folders are refused. A concurrent addition can race the provider deletion. | [Live trials](validation.md#a-folders-etag-moves-right-after-it-is-created-and-a-fix-relied-on-it-not-moving) |
 | Conflict: a change the cloud refused, discarded from the window or CLI | real -- fourteen folder removals stranded by a chaining fault, cleared with `discard-stuck` | ADR 0005 correction, mutations tests |
 | Conflict: two versions of one OneDrive file, both kept | real on linked Business files and in one Personal trial with equal file sizes | [Business](benchmarks/microsoft-recovery-rights-2026-12-24.md#result), [Personal](benchmarks/microsoft-personal-live-2026-12-26.md#step-by-step-outcomes) |
@@ -1007,9 +1009,9 @@ case exposed and corrected a mismatch between FUSE's writable-name overlay and
 control-socket path resolution; its negative regression control and installed
 live retest are recorded. The September folder rename and move results predate the
 per-adapter capability checks. A [December trial](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-2--isolated-google-drive-google-personal--cirrove-calista-workspace-pass)
-exercised the enabled mount on two My Drive accounts. The 0.8.0 `rmdir` path
-already paginates the child scan and trashes conditionally. Development
-builds resolve the strong v2 ETag after the scan.
+exercised the enabled mount on two My Drive accounts. Since 0.8.0, `rmdir` scans every
+child page and trashes conditionally. In 0.9.0 it resolves the strong v2
+ETag after the scan. These checks have synthetic coverage only.
 The list and PATCH remain separate requests. Drive also offers no atomic
 sibling-name reservation. See
 [Google Drive](google-drive.md), the

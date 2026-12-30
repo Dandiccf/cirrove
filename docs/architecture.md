@@ -46,9 +46,9 @@ flowchart LR
     Manager --> Engine
 ```
 
-## External provider plugins in development builds
+## External provider plugins
 
-The v1 platform targets 0.9.0. A provider with an
+Cirrove 0.9.0 includes the v1 platform. A provider with an
 `ext.<vendor>.<name>` ID implements the [wire protocol](plugin-authoring.md#wire-protocol-v1)
 in a subprocess. The [Rust SDK](../crates/cirrove-plugin-sdk) supplies the
 framing and dispatch types. The [host](../crates/cirrove-plugin-host) adapts
@@ -165,7 +165,7 @@ acquiring the edit lease or at journal publication.
 | Replace another file by rename | Delete on source, edit on victim |
 | Unlink or remove an empty directory | Delete on item |
 
-Development builds enable mounted same-parent rename and cross-parent
+Cirrove 0.9.0 enables mounted same-parent rename and cross-parent
 move for ordinary OneDrive folders within one drive. The GTK4 SharePoint
 site URL row exposes the library discovery available in 0.8.0 through
 `cirrove connect --sharepoint-site`.
@@ -249,7 +249,7 @@ editing or claim compatibility with native notebook applications.
 
 The same provider-neutral parent-metadata hook expands generated provider
 representations without teaching the engine Google item types. Google Docs,
-Sheets, Slides and, in development builds, Drawings are read-only package
+Sheets, Slides and Drawings are read-only package
 folders. The source package lists a browser link and available formats
 without downloading content. A `.gdraw` folder offers SVG, PNG and PDF.
 Drive shortcuts retain their own identity and a separate target reference.
@@ -951,7 +951,7 @@ and original ETag before issuing a conditional DELETE; a fabricated local file t
 cannot turn this path into recursive folder deletion. Shortcuts and root changes
 are rejected by the current mutation contract.
 
-In the development OneDrive adapter, the worker reads the source by
+In the OneDrive adapter, the worker reads the source by
 drive and item ID before each ordinary rename, move or removal. It checks
 the returned drive, item, name, parent, kind and ETag. For moves between
 folders it also reads the destination ID in the same drive and requires
@@ -1040,8 +1040,8 @@ deletion outcome uncertain. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin
 
 Google's mutation adapter implements exact-ID conditional folder relocation and
 observed-empty folder trash. Version 0.8.0 already paginates the child scan
-and trashes conditionally. Development builds resolve the strong v2 ETag
-after the empty scan and use it for the conditional trash PATCH. A nonempty
+and trashes conditionally. Cirrove 0.9.0 resolves the strong v2 ETag
+after the empty scan and uses it for the conditional trash PATCH. A nonempty
 folder fails with `ENOTEMPTY`. A stale condition leaves a conflict. The scan
 and PATCH are separate requests, so a new child can still race `rmdir`.
 
@@ -1066,7 +1066,7 @@ the service rechecks the engine, writer ownership and visible mount after
 the Graph checks within the original deadline. No status lock spans a
 provider call. A change after the last check can still race dispatch.
 
-## Change hints, permissions and browser actions in development builds
+## Change hints, permissions and browser actions
 
 Nextcloud polls the root with a `Depth: 0` WebDAV PROPFIND. A changed
 collection ETag (strong `getetag` or fallback `oc:etag`) wakes refresh.
@@ -1620,7 +1620,7 @@ metadata through the existing handoff path without owning working bytes.
 Folder rename and cross-parent moves within one collection are mounted only where
 the provider adapter declares support; every other provider refuses them with
 `EOPNOTSUPP`. Google Drive, Dropbox and [iCloud Drive](icloud-write-integration.md#ordinary-folder-rename-and-move-in-regular-mounts)
-declare support, joined by OneDrive in development builds.
+declare support, joined by OneDrive in 0.9.0.
 A folder's destination must be captured by the journal. The one exception is the
 mount's own root in the same collection, which has no parent and is never captured.
 

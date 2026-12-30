@@ -1,13 +1,15 @@
 # Distribution and installation plan
 
-[0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0) is the regular
-release. It adds **Manage Sharing…** across GNOME Files, KDE Dolphin, Folio,
-Strata, Cirrove's native Manage Sharing window and `cirrove share` (creating
-explicitly confirmed sharing links on writable OneDrive and Google Drive mounts
-and verified browser sharing handoffs on Nextcloud and Dropbox), bundles
-Cirrove's public Microsoft Entra desktop registration (`cirrove.org`) for
-1-click OneDrive sign-in, launches `https://cirrove.org/` with public privacy,
-data-removal and terms pages, and completes German sharing localization.
+[0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0) is the regular
+release. The core package adds the [v1 provider plugin platform](plugin-authoring.md)
+and the S3-compatible reference plugin, `ext.cirrove.s3`. The built-in
+providers gain OneDrive folder moves and GTK4 SharePoint site selection,
+Google Drawings exports and Workspace domain links, Dropbox shared-folder
+writes and view-only links, Nextcloud permission checks and a root ETag
+watch, and **Open in Browser** for experimental iCloud Drive.
+The [compatibility matrix](compatibility.md) records synthetic coverage for
+these additions. S3 endpoints still need separate live trials.
+
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
 
@@ -104,7 +106,7 @@ access to their session D-Bus. Avoid root-running account services.
 
 Both the signed Ubuntu 24.04 APT channel (`https://dandiccf.github.io/cirrove-apt`)
 and the offline Fedora COPR channel (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
-`--enable-net off`) are live across `0.7.0-1` (`N-1`) and `0.8.0-1` (`N`)
+`--enable-net off`) are live across `0.8.0-1` (`N-1`) and `0.9.0-1` (`N`)
 (following initial validation across `0.5.1-1` and `0.6.0-1`); see
 [apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md)
 and [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
@@ -341,8 +343,8 @@ headless host should be able to install the daemon without a desktop library:
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, licence | `fuse3` (for `fusermount3`) and `xdg-utils` (for `xdg-open`, which is how signing in opens a browser); optionally a Secret Service keyring |
-| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, the desktop entry, the tray's `/etc/xdg/autostart` entry, the hicolor icons, the AppStream metainfo, the Files extension under `/usr/share/nautilus-python/extensions/`, licence | `cirrove`, `gtk4`, `libadwaita`; optionally the GNOME AppIndicator extension and `nautilus-python` for the Files badges and menu |
+| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, licence | `fuse3` (for `fusermount3`) and `xdg-utils` (for `xdg-open`, which is how signing in opens a browser); optionally a Secret Service keyring and Bubblewrap for plugin isolation |
+| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, the desktop entry, the tray's `/etc/xdg/autostart` entry, the hicolor icons, the AppStream metainfo, the Files extension under `/usr/share/nautilus-python/extensions/`, optional Omarchy Quickshell panel, licence | `cirrove`, `gtk4`, `libadwaita`; optionally the GNOME AppIndicator extension and `nautilus-python` for the Files badges and menu |
 | `cirrove-dolphin` | KF6 context-menu and overlay-icon plugins under Qt's plugin directory, licence | `cirrove-desktop` for the shared icons and translations, plus Qt 6, KIO and KI18n; optional unless Dolphin integration is wanted |
 
 The PKGBUILD is written for a tagged release and downloads the tarball by
@@ -562,13 +564,13 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.8.0 is the current regular release. The supported-release policy is the latest
+0.9.0 is the current regular release. The supported-release policy is the latest
 regular release and the one before it for one release cycle. This currently
-includes 0.7.0. The x86_64
+includes 0.8.0. The x86_64
 targets are Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and
 current Arch. See the [user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
+Fedora 42 identifies the build environment for the 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

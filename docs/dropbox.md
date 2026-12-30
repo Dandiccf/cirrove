@@ -16,8 +16,8 @@ you want to create and edit files. An existing read-only connection can use
 To connect a shared folder already mounted in your Dropbox, enable **Connect a
 Dropbox shared folder** before signing in. Select the folder after sign-in.
 Cirrove creates a separate connection to the selected namespace and preserves
-the existing home connection. **In 0.8.0, shared-folder mounts are read-only.**
-Development builds targeting **0.9.0** also let you select **Allow changes**
+the existing home connection.
+In **0.9.0**, you can also select **Allow changes**
 in GTK4 for an eligible mounted share. Dropbox still enforces the member's
 rights. Shares you have yet to add to Dropbox and team spaces are outside this
 setup. Only synthetic tests cover mounted shares. The live test account had
@@ -32,7 +32,7 @@ cirrove connect-dropbox --label Dropbox \
 
 For an already mounted shared folder, pass its Dropbox path to
 `--shared-folder`, for example `--shared-folder '/Shared projects'`.
-In **0.9.0 development builds**, opt in to changes on that connection
+Opt in to changes on that connection
 by combining `--shared-folder` and `--write-access`.
 
 ```bash
@@ -57,8 +57,8 @@ recovered from Dropbox Deleted Files under the account's retention policy.
 
 With **Allow changes** on a home drive, you can create nested folders, rename
 files and folders (including changes in capitalization), and move them between
-folders in the same home. Development builds support these operations within
-one separately connected writable share as well.
+folders in the same home. Cirrove also supports these operations within
+one separately connected writable share.
 The mount still refuses folder removal because Dropbox deletes folders
 recursively. Use Dropbox directly to delete a folder.
 
@@ -117,11 +117,11 @@ the other version byte-for-byte in the conflict journal.
 ## Browser and sharing actions
 
 **Open in Browser** resolves the verified Dropbox page for an uploaded file
-or folder. In **0.8.0**, **Manage Sharing…** in Files, Dolphin, Folio and
-Strata, `cirrove-desktop --share` and `cirrove share` hand off to Dropbox
-in the browser. The four-scope writable grant covers file changes only.
+or folder. Choose **Manage Sharing…** in Files, Dolphin, Folio or Strata,
+or use `cirrove-desktop --share` or `cirrove share`. Cirrove offers a
+browser page or confirmed view-only links depending on the grant.
 
-### OAuth grants and sharing in 0.9.0 development builds
+### OAuth grants and sharing in 0.9.0
 
 Read-only sign-in still requests `account_info.read`, `files.metadata.read`
 and `files.content.read`. New writable sign-ins request six scopes, adding
@@ -173,7 +173,7 @@ For a separately registered test app, choose **Scoped access** and
 Enable public clients and register `http://localhost:53683/` as a redirect URI.
 Enable `account_info.read`, `files.metadata.read`, and `files.content.read`.
 Enable `files.content.write` for writable connections. For the six-scope
-development flow, also enable `sharing.read` and `sharing.write`. Use
+writable flow, also enable `sharing.read` and `sharing.write`. Use
 `CIRROVE_DROPBOX_APP_KEY` at build time or `connect-dropbox --app-key` on the CLI
 to select the test app.
 
