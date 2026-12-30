@@ -8,9 +8,9 @@ mod transport;
 mod upload;
 
 use cirrove_core::{ProviderError, Scope};
-use cirrove_plugin_protocol::{PluginCollectionChoice, VerifiedPluginAccount};
+use cirrove_plugin_protocol::{PluginCollectionChoice, SealedPluginSecrets, VerifiedPluginAccount};
 pub use model::name_problem;
-use secrecy::SecretString;
+use secrecy::ExposeSecret;
 use std::collections::BTreeMap;
 use url::Url;
 
@@ -29,13 +29,6 @@ pub struct S3 {
     scope: Scope,
     prefix: String,
     write_enabled: bool,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Secrets {
-    secret_access_key: String,
-    session_token: Option<String>,
 }
 
 impl S3 {
@@ -133,20 +126,29 @@ impl S3 {
         if prefix.len() >= 1024 {
             return Err(INVALID);
         }
-        let secrets: Secrets =
-            serde_json::from_slice(payload).map_err(|_| ProviderError::Authentication)?;
-        let token = secrets.session_token.filter(|s| !s.is_empty());
-        if secrets.secret_access_key.is_empty()
+        let SealedPluginSecrets(mut secrets) =
+            SealedPluginSecrets::decode(payload).map_err(|_| ProviderError::Authentication)?;
+        // The host inserts its diagnostic canary alongside the real fields.
+        // Never send it to S3 or accept other undeclared credential keys.
+        secrets.remove("cirrove_canary");
+        let secret = secrets
+            .remove("secret_access_key")
+            .ok_or(ProviderError::Authentication)?;
+        let token = secrets
+            .remove("session_token")
+            .filter(|s| !s.expose_secret().is_empty());
+        if !secrets.is_empty()
+            || secret.expose_secret().is_empty()
             || token
                 .as_ref()
-                .is_some_and(|s| !s.bytes().all(|b| b.is_ascii_graphic()))
+                .is_some_and(|s| !s.expose_secret().bytes().all(|b| b.is_ascii_graphic()))
         {
             return Err(ProviderError::Authentication);
         }
         let signer = sigv4::Signer {
             access: access.into(),
-            secret: SecretString::from(secrets.secret_access_key),
-            token: token.map(SecretString::from),
+            secret,
+            token,
             region: region.into(),
         };
         let client = reqwest::Client::builder()
