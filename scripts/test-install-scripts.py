@@ -15,14 +15,18 @@ so a new file added to one is a failure here rather than a duplicate on
 someone's desktop.
 """
 
+import gettext
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "scripts/install-developer.sh"
@@ -171,6 +175,57 @@ class Inverses(unittest.TestCase):
                 self.assertTrue((data / "locale/de/LC_MESSAGES/cirrove.mo").is_file())
             switch_data(home, data)
             self.assertEqual(remaining_files(home), set())
+
+    @unittest.skipUnless(shutil.which("msgfmt", path="/usr/bin:/bin"), "needs gettext tools")
+    def test_installed_extensions_find_custom_data_home_translations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            data = home / "custom data"
+            commands = home / "commands"
+            release = home / "target/release"
+            commands.mkdir()
+            release.mkdir(parents=True)
+            # Only expose the tools needed to install data. Stub preflight, service
+            # and desktop commands, including env which would reset PATH for Nautilus.
+            for name in ("dirname", "install", "basename", "msgfmt", "ls", "wc", "seq", "sed"):
+                (commands / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
+            for name in ("python3", "systemctl", "pkill", "sleep", "setsid", "env", "git"):
+                (commands / name).symlink_to("/usr/bin/true")
+            for name in ("pacman", "pgrep"):
+                (commands / name).symlink_to("/usr/bin/false")
+            for name in ("cirroved", "cirrove", "cirrove-desktop", "cirrove-tray"):
+                (release / name).symlink_to("/usr/bin/true")
+            env = dict(HOME=str(home), XDG_DATA_HOME=str(data), PATH=str(commands),
+                       CARGO_TARGET_DIR=str(release.parent), LANGUAGE="de",
+                       LC_ALL="de_DE.UTF-8", LANG="de_DE.UTF-8")
+            subprocess.run(["/bin/bash", INSTALL, "--no-build"], env=env, check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertTrue((data / "locale/de/LC_MESSAGES/cirrove.mo").is_file())
+            self.assertFalse((home / ".local/share/locale").exists())
+
+            # Load the installed modules without GTK or file-manager typelibs.
+            bases = SimpleNamespace(**{name: type(name, (), {}) for name in (
+                "GObject", "InfoProvider", "MenuProvider", "ColumnProvider",
+                "PropertyPageProvider", "NameAndDescProvider")})
+            repo = SimpleNamespace(GObject=bases, Nemo=bases, Thunarx=bases,
+                                   Gio=None, GLib=None, Gtk=None)
+            gi = SimpleNamespace(require_version=lambda *args: None, repository=repo)
+            translation = gettext.translation
+
+            def installed_translation(domain, localedir):
+                # A packaged catalogue on the test host must never mask a miss.
+                if pathlib.Path(localedir) != data / "locale":
+                    raise FileNotFoundError
+                return translation(domain, localedir=localedir)
+
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}), \
+                    patch.object(gettext, "translation", installed_translation):
+                for loader in ("nautilus", "nemo", "thunarx"):
+                    with self.subTest(loader=loader):
+                        path = data / f"{loader}-python/extensions/cirrove.py"
+                        extension = runpy.run_path(str(path))
+                        self.assertEqual(extension["_"]("Keep offline"), "Offline behalten")
 
     def test_switch_cleans_legacy_and_custom_data_together(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -30,7 +30,9 @@ APP_ID = "io.github.Dandiccf.Cirrove"
 
 
 def _catalogue():
+    data_home = os.environ.get("XDG_DATA_HOME")
     for directory in (os.environ.get("CIRROVE_LOCALE_DIR"),
+                      os.path.join(data_home, "locale") if data_home else None,
                       os.path.expanduser("~/.local/share/locale"), "/usr/share/locale"):
         if directory:
             try:
