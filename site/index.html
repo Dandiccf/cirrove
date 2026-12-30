@@ -395,14 +395,14 @@
 
       <section class="callout" id="plugins" aria-labelledby="plugins-heading">
         <div>
-          <p class="eyebrow">Cirrove 0.9.0 · Provider API v1</p>
-          <h2 id="plugins-heading">One provider, four file managers, no UI code</h2>
+          <p class="eyebrow">Provider API v1 · Available since 0.9.0</p>
+          <h2 id="plugins-heading">One provider, seven file managers, no UI code</h2>
           <p>
-            Mount a new provider and the installed integrations pick it up.
-            GNOME Files, KDE Dolphin and Strata show live offline badges.
-            GNOME Files adds cloud properties and Folio shows availability in
-            Columns view. All four offer <strong>Keep Offline</strong>, and the
-            Omarchy panel follows the drive. After adding or moving a mount,
+            Mount a storage plugin once. It automatically inherits the installed
+            <a href="#desktop">GNOME Files, KDE Dolphin, Folio and Strata integrations</a>,
+            plus Nemo, Thunar and Yazi in the upcoming <strong>0.9.1</strong> release.
+            Users can keep files offline in all seven. The Omarchy top-bar panel
+            follows drive readiness and transfers. After adding or moving a mount,
             rerun <code>scripts/install-folio.py</code> and press F5 to refresh
             Folio’s static list of paths.
           </p>
@@ -417,7 +417,7 @@
           <p>
             Each <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider runs in a
             separate process. No third-party provider code loads into a file
-            manager or desktop shell. Cirrove pins the executable’s SHA-256,
+            manager, desktop shell or terminal shell. Cirrove pins the executable’s SHA-256,
             clears the environment and brokers keyring access. Bubblewrap
             (<code>bwrap</code>) isolates the filesystem when available.
             If its namespace probe fails, the plugin runs with your filesystem access.
@@ -593,9 +593,11 @@ cirrove update</code></pre>
           <p class="eyebrow">Desktop integration</p>
           <h2 id="desktop-heading">Work with cloud files from your file manager</h2>
           <p>
-            Right-click a file to keep it offline, open its provider page or
-            manage sharing. Available actions depend on the provider, account
-            and selection.
+            Choose <strong>Keep Offline</strong>, <strong>Open in Browser</strong>
+            or <strong>Manage Sharing…</strong> from a menu or a terminal shortcut.
+            Available actions depend on the provider, account and selection.
+            Nemo, Thunar and Yazi arrive in <strong>0.9.1</strong>. The current
+            downloads are for 0.9.0.
           </p>
         </div>
 
@@ -615,7 +617,26 @@ cirrove update</code></pre>
               <code>cirrove-dolphin</code> ships two native KF6 C++ plugins.
               <code>KOverlayIconPlugin</code> shows offline status and
               <code>KAbstractFileItemActionPlugin</code> adds right-click
-              actions with a Qt6 sharing dialog.
+              actions with a Qt6 sharing dialog. For OneDrive access checks
+              and checked permanent deletion, use the Cirrove CLI.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Nemo · Linux Mint and Cinnamon (0.9.1)</h3>
+            <p>
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/nemo.md">Nemo extension</a>
+              shows fetching and kept emblems and a Cirrove column. Open
+              GTK3 Properties for cached bytes and pin coverage. Sharing opens
+              in a separate GTK4 window.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Xfce Thunar (0.9.1)</h3>
+            <p>
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/thunar.md">Thunar extension</a>
+              adds right-click actions only inside Cirrove mounts. Press Alt+Enter
+              for the GTK3 Properties tab. The <code>thunarx-3</code> API has no
+              dynamic file-icon emblems.
             </p>
           </article>
           <article class="desktop-card">
@@ -633,9 +654,21 @@ cirrove update</code></pre>
             <h3>Strata</h3>
             <p>
               The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/strata.md">Cirrove provider</a>
-              adds custom badge icons, selection actions and
+              adds custom provider icons, status badges, selection actions and
               <strong>Show availability</strong>. It requires a Strata build
               with the external provider API. Stock Strata 0.20.1 lacks that API.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Yazi · Terminal and SSH (0.9.1)</h3>
+            <p>
+              On Omarchy, Hyprland or over SSH, use the non-blocking status bar
+              and optional <code>Linemode:cirrove</code> labels. Run
+              <code>/usr/lib/cirrove/cirrove-yazi-plugin enable</code> from the core
+              package and add the <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/yazi.md#configure-yazi">Yazi hotkeys</a>
+              for <code>pin</code>, <code>unpin</code>, <code>open-in-browser</code>
+              and <code>share</code>. Without a display, Yazi shows the verified
+              address or sharing status in the terminal.
             </p>
           </article>
         </div>
@@ -644,40 +677,49 @@ cirrove update</code></pre>
           <table class="matrix-table">
             <thead>
               <tr>
-                <th scope="col">Control</th>
-                <th scope="col">GNOME Files</th>
-                <th scope="col">KDE Dolphin</th>
-                <th scope="col">Folio</th>
-                <th scope="col">Strata</th>
+                <th scope="col">File manager</th>
+                <th scope="col">Availability and details</th>
+                <th scope="col">Keep Offline / Stop Keeping Offline</th>
+                <th scope="col">Open in Browser</th>
+                <th scope="col">Manage Sharing…</th>
+                <th scope="col">OneDrive access check and checked permanent delete</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <th scope="row">Live sync and offline status</th>
-                <td>Fetching / kept emblems</td>
-                <td>Fetching / kept emblems</td>
-                <td>Availability row (F5 to refresh)</td>
-                <td>Fetching / kept badges</td>
+                <th scope="row">GNOME Files</th>
+                <td>Emblems, column and Properties</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>Menu for eligible items</td>
               </tr>
               <tr>
-                <th scope="row">Keep Offline / Stop Keeping Offline</th>
-                <td>Yes</td><td>Yes</td><td>One item at a time</td><td>Yes</td>
+                <th scope="row">KDE Dolphin</th>
+                <td>Emblems</td>
+                <td>Yes</td><td>Yes</td><td>Qt6 dialog</td><td>CLI only</td>
               </tr>
               <tr>
-                <th scope="row">Open in Browser</th>
-                <td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td>
+                <th scope="row">Nemo</th>
+                <td>Emblems, column and GTK3 Properties</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>CLI only</td>
               </tr>
               <tr>
-                <th scope="row">Manage Sharing…</th>
-                <td>GTK4 dialog</td><td>Qt6 dialog</td><td>GTK4 or browser</td><td>GTK4 or browser</td>
+                <th scope="row">Thunar</th>
+                <td>GTK3 Properties tab</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>CLI only</td>
               </tr>
               <tr>
-                <th scope="row">OneDrive access check and checked permanent delete</th>
-                <td>Yes, deletion for eligible files only</td><td>—</td><td>—</td><td>—</td>
+                <th scope="row">Folio</th>
+                <td>Columns view (F5 to refresh)</td>
+                <td>One item</td><td>Yes</td><td>GTK4 or browser</td><td>CLI only</td>
               </tr>
               <tr>
-                <th scope="row">Cloud file properties / details</th>
-                <td>Cirrove column and Properties</td><td>—</td><td>Columns view</td><td>Show availability</td>
+                <th scope="row">Strata</th>
+                <td>Badges and Show availability</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 or browser</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Yazi</th>
+                <td>Status bar and line labels</td>
+                <td>Hotkeys</td><td>Browser or URL</td><td>GTK4 or status</td><td>CLI only</td>
               </tr>
             </tbody>
           </table>

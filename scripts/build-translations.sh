@@ -23,19 +23,15 @@ xgettext --language=C --from-code=UTF-8 \
   -o "$repo/po/cirrove.pot" \
   $(find "$repo/crates/cirrove-desktop/src" -name '*.rs' | sort) 2>/dev/null
 
-# The Files extension is Python and was left out of this entirely, so for as
-# long as it existed none of its strings could be translated: the owner looked
-# past an English "Keep offline" in a German menu three times on 2026-09-16
-# before finding it. Joined rather than regenerated, because xgettext takes one
-# language per run.
+# Join the three Python extensions into the desktop catalogue.
 xgettext --language=Python --from-code=UTF-8 --join-existing \
   --keyword=_ \
   --add-comments=TRANSLATORS --package-name=cirrove \
   -o "$repo/po/cirrove.pot" \
-  "$repo/packaging/nautilus/cirrove.py"
+  "$repo"/packaging/{nautilus,nemo,thunar}/cirrove.py
 
 # Dolphin is a KF6/C++ plugin and uses KI18n's i18n() with the same gettext
-# domain. Join it into the one catalogue so the two file managers use the same
+# domain. Join it into the one catalogue so the file managers use the same
 # words for the same operation.
 xgettext --language=C++ --from-code=UTF-8 --join-existing \
   --keyword=i18n \

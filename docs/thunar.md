@@ -1,6 +1,6 @@
 # Cirrove in Xfce Thunar
 
-Thunar can already browse a mounted Cirrove drive. This optional development
+Thunar can already browse a mounted Cirrove drive. This optional
 extension adds right-click actions and a **Cirrove** tab in File Properties.
 It runs in Thunar's GTK 3 process and uses the local Cirrove service.
 
@@ -22,8 +22,10 @@ The loader needs the Thunarx 3.0 and GTK 3.0 Python bindings.
   and review and install [thunarx-python from the AUR](https://aur.archlinux.org/packages/thunarx-python)
   if it is absent from your repositories.
 
-From this checkout, install one copy of the extension. For a system-wide
-installation, run
+The 0.9.1 desktop package installs the extension under
+`/usr/share/thunarx-python/extensions/`. If you already have that copy, skip
+both manual commands below. For an older package, install just one copy
+from this checkout. For a system-wide installation, run
 
 ```sh
 sudo install -Dm644 packaging/thunar/cirrove.py /usr/share/thunarx-python/extensions/cirrove.py
@@ -36,8 +38,9 @@ install -Dm644 packaging/thunar/cirrove.py "${XDG_DATA_HOME:-$HOME/.local/share}
 ```
 
 Finish any file operations, close Thunar with `thunar -q`, then reopen it.
-Repeat the copy and restart after updating the extension. To uninstall, remove
-only the copy of `cirrove.py` you installed and restart Thunar.
+For a manual installation, repeat the copy and restart after updating.
+To uninstall a manual copy, remove only the file you installed and restart
+Thunar.
 
 ## Use the actions
 

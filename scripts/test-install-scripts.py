@@ -38,6 +38,9 @@ HOME_LOCATIONS = {
     "metainfo": "~/.local/share/metainfo -- the AppStream metainfo",
     "icons": "~/.local/share/icons/hicolor -- the icons",
     "nautilus-python": "~/.local/share/nautilus-python/extensions -- the Files extension",
+    "nemo-python": "~/.local/share/nemo-python/extensions -- the Nemo extension",
+    "thunarx-python": "~/.local/share/thunarx-python/extensions -- the Thunar extension",
+    "yazi": "~/.local/lib/cirrove -- Yazi installer and plugin sources",
     "qt6/plugins": "~/.local/lib/qt6/plugins -- the Dolphin plugins",
     "environment.d": "~/.config/environment.d -- the user-local Qt plugin path",
 }
@@ -53,6 +56,9 @@ MARKERS = {
     "metainfo": [".local/share/metainfo"],
     "icons": [".local/share/icons"],
     "nautilus-python": ["nautilus-python"],
+    "nemo-python": ["nemo-python"],
+    "thunarx-python": ["thunarx-python"],
+    "yazi": ["cirrove-yazi-plugin"],
     "qt6/plugins": [".local/lib/qt6/plugins"],
     "environment.d": [".config/environment.d"],
 }
@@ -100,6 +106,42 @@ class Inverses(unittest.TestCase):
             "switch-to-package.sh leaves these behind, where they shadow the "
             "packaged files: " + "; ".join(missing),
         )
+
+    def test_file_manager_install_and_switch_in_a_private_home(self):
+        # Exercise only the file copies and removals, never service or GUI commands.
+        def block(script):
+            return script.read_text().split("# File manager extensions", 1)[1].split("\n\n", 1)[0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            env = dict(HOME=tmp, repo=str(ROOT), PATH="/usr/bin:/bin")
+            subprocess.run(["bash", "-eu", "-c", block(INSTALL)], env=env, check=True)
+            unrelated = set()
+            for manager, loader in [("nautilus", "nautilus"), ("nemo", "nemo"), ("thunar", "thunarx")]:
+                folder = home / f".local/share/{loader}-python/extensions"
+                source = ROOT / f"packaging/{manager}/cirrove.py"
+                self.assertEqual((folder / "cirrove.py").read_bytes(), source.read_bytes())
+                cache = folder / "__pycache__"
+                cache.mkdir()
+                (cache / "cirrove.cpython-312.pyc").touch()
+                (cache / "cirrove.cpython-314.opt-1.pyc").touch()
+                other = cache / "cirrove_other.cpython-312.pyc"
+                other.touch()
+                unrelated.add(other)
+            lib = home / ".local/lib/cirrove"
+            for name in ("cirrove-yazi-plugin", "cirrove.yazi/main.lua", "cirrove.yazi/helper.py"):
+                self.assertEqual((lib / name).read_bytes(), (ROOT / "packaging/yazi" / name).read_bytes())
+            self.assertFalse((home / ".config").exists())
+            # Cleanup must still catch orphaned bytecode after a manual removal.
+            (home / ".local/share/thunarx-python/extensions/cirrove.py").unlink()
+            personal = home / ".config/yazi/plugins/cirrove.yazi/main.lua"
+            personal.parent.mkdir(parents=True)
+            personal.write_text("-- personal")
+            unrelated.add(personal)
+            for _ in range(2):
+                subprocess.run(["bash", "-eu", "-c", block(SWITCH)], env=env, check=True)
+                self.assertEqual({p for p in home.rglob("*") if p.is_file()}, unrelated)
+                self.assertEqual(personal.read_text(), "-- personal")
 
     def test_the_developer_install_refuses_to_sit_beside_the_packages(self):
         self.assertIn("pacman -Qq cirrove", self.install)

@@ -1,6 +1,6 @@
 # Three packages from one build, the same split as packaging/arch/PKGBUILD:
-# cirrove (daemon, CLI, S3 plugin, user unit), cirrove-desktop (window, tray, entries,
-# icons, metainfo, Files extension), and cirrove-dolphin (KF6 plugins).
+# cirrove (daemon, CLI, S3 and Yazi plugins, user unit), cirrove-desktop (window, tray, entries,
+# icons, metainfo, Python extensions), and cirrove-dolphin (KF6 plugins).
 # scripts/build-rpm-package.sh rewrites
 # Version with the commit it builds and supplies the tarball.
 #
@@ -45,23 +45,26 @@ Requires:       xdg-utils
 Recommends:     gnome-keyring
 Recommends:     bubblewrap
 Suggests:       %{name}-desktop
+Suggests:       yazi
 
 %description
 Cirrove mounts cloud drives as folders. It downloads files when you open them
 and uploads changes in the background on writable connections. This package
-provides the daemon, user service, command line and S3 provider plugin.
+provides the daemon, user service, command line, S3 provider and optional Yazi plugin.
 
 %package        desktop
 Summary:        Settings window, tray and desktop integration for Cirrove
 Requires:       %{name} = %{version}-%{release}
 Requires:       gtk4 >= 4.14
 Requires:       libadwaita >= 1.5
+Suggests:       nemo-python
+Suggests:       thunarx-python
 Recommends:     nautilus-python
 Recommends:     gnome-shell-extension-appindicator
 
 %description    desktop
 The settings window, the tray, the desktop entry, the icons, the AppStream
-metainfo and the Files extension for Cirrove.
+metainfo and the GNOME Files, Nemo and Thunar extensions for Cirrove.
 
 %package        dolphin
 Summary:        Dolphin integration for Cirrove
@@ -97,6 +100,9 @@ install -Dm755 target/release/cirroved %{buildroot}%{_bindir}/cirroved
 install -Dm755 target/release/cirrove %{buildroot}%{_bindir}/cirrove
 install -Dm755 target/release/cirrove-provider-s3 -t %{buildroot}%{s3_plugin}
 install -Dm644 crates/cirrove-s3/manifest.json -t %{buildroot}%{s3_plugin}
+install -Dm755 packaging/yazi/cirrove-yazi-plugin -t %{buildroot}/usr/lib/cirrove/
+install -Dm755 packaging/yazi/cirrove.yazi/helper.py -t %{buildroot}%{_datadir}/cirrove/yazi/cirrove.yazi/
+install -Dm644 packaging/yazi/cirrove.yazi/main.lua -t %{buildroot}%{_datadir}/cirrove/yazi/cirrove.yazi/
 # The unit in the tree runs %%h/.local/bin/cirroved for a developer install; a
 # package puts the binary in /usr/bin and the unit must say so.
 mkdir -p %{buildroot}%{_userunitdir}
@@ -112,6 +118,8 @@ install -Dm644 packaging/icons/scalable/apps/*.svg -t %{buildroot}%{_datadir}/ic
 install -Dm644 packaging/icons/symbolic/apps/*.svg -t %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/
 install -Dm644 packaging/metainfo/%{app_id}.metainfo.xml -t %{buildroot}%{_metainfodir}/
 install -Dm644 packaging/nautilus/cirrove.py -t %{buildroot}%{_datadir}/nautilus-python/extensions/
+install -Dm644 packaging/nemo/cirrove.py -t %{buildroot}%{_datadir}/nemo-python/extensions/
+install -Dm644 packaging/thunar/cirrove.py -t %{buildroot}%{_datadir}/thunarx-python/extensions/
 # Translations. The window binds its catalogue relative to its own binary, so
 # /usr/bin/cirrove-desktop finds /usr/share/locale without being told.
 for po in po/*.po; do
@@ -127,6 +135,12 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_bindir}/cirrove
 %{_userunitdir}/cirroved.service
 %dir /usr/lib/cirrove
+/usr/lib/cirrove/cirrove-yazi-plugin
+%dir %{_datadir}/cirrove
+%dir %{_datadir}/cirrove/yazi
+%dir %{_datadir}/cirrove/yazi/cirrove.yazi
+%{_datadir}/cirrove/yazi/cirrove.yazi/helper.py
+%{_datadir}/cirrove/yazi/cirrove.yazi/main.lua
 %dir /usr/lib/cirrove/plugins
 %dir %{s3_plugin}
 %{s3_plugin}/cirrove-provider-s3
@@ -146,6 +160,8 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}*.svg
 %{_metainfodir}/%{app_id}.metainfo.xml
 %{_datadir}/nautilus-python/extensions/cirrove.py
+%{_datadir}/nemo-python/extensions/cirrove.py
+%{_datadir}/thunarx-python/extensions/cirrove.py
 %{_datadir}/locale/*/LC_MESSAGES/cirrove.mo
 
 %files dolphin

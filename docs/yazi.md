@@ -22,7 +22,7 @@ same machine. Check your mounts with `cirrove status`. Follow the
   user who owns the mount and the Cirrove service. No desktop is required for
   availability, offline actions or sharing status.
 
-For builds that ship the Yazi installer, run this as your normal user.
+The 0.9.1 core package includes the installer. Run it as your normal user.
 
 ```sh
 /usr/lib/cirrove/cirrove-yazi-plugin enable

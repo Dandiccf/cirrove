@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PO = sorted((ROOT / "po").glob("*.po"))
 SOURCES = sorted((ROOT / "crates/cirrove-desktop/src").rglob("*.rs"))
+PYTHON_SOURCES = [ROOT / f"packaging/{name}/cirrove.py" for name in ("nautilus", "nemo", "thunar")]
 CPP_SOURCES = [ROOT / "packaging/dolphin/actionplugin.cpp"]
 
 
@@ -56,7 +57,7 @@ def extract_from_source():
         )
         subprocess.run(
             ["xgettext", "--language=Python", "--from-code=UTF-8", "--join-existing",
-             "--keyword=_", "-o", pot.name, str(ROOT / "packaging/nautilus/cirrove.py")],
+             "--keyword=_", "-o", pot.name, *map(str, PYTHON_SOURCES)],
             check=True, capture_output=True,
         )
         return entries(pot.name)

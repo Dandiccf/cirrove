@@ -29,7 +29,6 @@ fi
 id=io.github.Dandiccf.Cirrove
 bin="$HOME/.local/bin"
 icons="$HOME/.local/share/icons/hicolor"
-ext="$HOME/.local/share/nautilus-python/extensions"
 unit="$HOME/.config/systemd/user/cirroved.service"
 dolphin_plugins="$HOME/.local/lib/qt6/plugins"
 dolphin_environment="$HOME/.config/environment.d/60-cirrove-dolphin.conf"
@@ -94,7 +93,17 @@ install -Dm644 "$repo"/packaging/icons/symbolic/apps/*.svg -t "$icons/symbolic/a
 # User hicolor overlays commonly have no index.theme. Without -t, GTK keeps
 # stale cache entries that can hide the packaged icons after a later switch.
 gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
-install -Dm644 "$repo/packaging/nautilus/cirrove.py" -t "$ext/"
+
+# File manager extensions
+share="$HOME/.local/share"
+install -Dm644 "$repo/packaging/nautilus/cirrove.py" -t "$share/nautilus-python/extensions/"
+install -Dm644 "$repo/packaging/nemo/cirrove.py" -t "$share/nemo-python/extensions/"
+install -Dm644 "$repo/packaging/thunar/cirrove.py" -t "$share/thunarx-python/extensions/"
+# The Yazi installer finds adjacent sources. Enabling them remains a user choice.
+lib="$HOME/.local/lib/cirrove"
+install -Dm755 "$repo/packaging/yazi/cirrove-yazi-plugin" -t "$lib/"
+install -Dm755 "$repo/packaging/yazi/cirrove.yazi/helper.py" -t "$lib/cirrove.yazi/"
+install -Dm644 "$repo/packaging/yazi/cirrove.yazi/main.lua" -t "$lib/cirrove.yazi/"
 
 # Qt does not include a user-local plugin directory in its default search path.
 # Put the plugins under ~/.local and add that directory for the next login.
@@ -142,7 +151,8 @@ echo
 echo "installed from $(cd "$repo" && git rev-parse --short HEAD):"
 systemctl --user show cirroved.service -p FragmentPath -p ExecStart -p ActiveState | sed 's/^/  /'
 echo "  tray: $(pgrep -x cirrove-tray >/dev/null && echo running || echo 'not running')"
-echo "  files extension: $ext/cirrove.py"
+echo "  Files, Nemo and Thunar extensions installed under $share. Reopen Nemo or Thunar after finishing file operations."
+echo "  optional Yazi setup: $lib/cirrove-yazi-plugin enable"
 if [[ -f $dolphin_plugins/kf6/kfileitemaction/cirrovefileitemaction.so ]]; then
   echo "  Dolphin plugins: $dolphin_plugins (available after the next login)"
 fi

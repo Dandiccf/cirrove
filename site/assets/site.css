@@ -724,6 +724,11 @@ pre {
   box-shadow: var(--shadow-sm);
 }
 
+.desktop-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
 .desktop-card p {
   margin: 0;
   color: var(--muted);

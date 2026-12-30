@@ -15,9 +15,9 @@ and what has been checked against a real account, and what has not, in
 
 ## Installing
 
-**Arch:** `cirrove` contains the service and command line,
-`cirrove-desktop` the settings window, tray and Files extension, and the
-optional `cirrove-dolphin` package the KF6 plugins. The
+**On Arch**, `cirrove` contains the service and command line.
+`cirrove-desktop` adds the settings window, tray and file manager extensions.
+The optional `cirrove-dolphin` package supplies the KF6 plugins. The
 [0.9.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0) provides
 installation and verification commands for each package family.
 
@@ -121,6 +121,14 @@ is running. You can use the Cirrove window while the icon is missing.
 
 For Dolphin on Arch or Fedora, install the separate `cirrove-dolphin`
 package. The Ubuntu 24.04 release packages omit this extension.
+
+**Coming in 0.9.1.** The desktop package includes [Nemo](nemo.md) and
+[Thunar](thunar.md) extensions. Install your file manager's Python loader
+separately and reopen the file manager. The core package includes the
+[Yazi installer](yazi.md). With Python 3 and Yazi installed, run
+`/usr/lib/cirrove/cirrove-yazi-plugin enable` as your usual user and add
+the printed setup line and key bindings. The installer leaves your settings
+files alone.
 
 ## File size and local disk usage
 
@@ -299,17 +307,35 @@ choose them ("Invalid argument" in most applications, "File name too long"
 past 255 characters) rather than accepting the file and failing to upload it
 an hour later.
 
-**Any file manager works.** The drive is a folder on your computer, so
-Dolphin, Konqueror, Thunar, a terminal or any program's Open dialog use it
-exactly like any other folder. GNOME Files adds state badges, the Cirrove
-column, a properties section and right-click **Keep offline**. Dolphin on KF6
-adds the same badges and right-click offline action; the column and properties
-section remain specific to Files. [Folio](folio.md) shows availability in
-Columns view. [Strata](strata.md) needs a provider-enabled build for its
-badges and **Show availability** action. Both integrations add offline controls.
+**Any file manager works.** Open a mounted drive like any other folder.
+With the three additions in 0.9.1, seven integrations offer offline controls,
+browser access and sharing for eligible items. Choose the one you use.
 
-**Opening an item in the browser.** Right-click one file
-or folder in Files, Dolphin, Folio or Strata and choose **Open in Browser**.
+- **GNOME Files (Nautilus)** shows emblems, a Cirrove column and Properties.
+  The OneDrive menu also checks access and offers checked permanent deletion
+  for eligible files.
+- **KDE Dolphin** uses native KF6 C++ plugins for emblems and actions, including
+  a Qt6 sharing dialog. Use `cirrove item-access` and `cirrove delete-permanently`
+  in a terminal for the OneDrive checks and permanent deletion.
+- **[Nemo](nemo.md)** on Linux Mint and Cinnamon adds emblems, a Cirrove
+  column and a GTK3 Properties tab.
+- **[Xfce Thunar](thunar.md)** shows actions inside Cirrove mounts. Press
+  Alt+Enter for the GTK3 Properties tab. The `thunarx-3` interface lacks
+  dynamic file-icon emblems.
+- **[Folio](folio.md)** on Omarchy lists drives under **Cloud** in the sidebar.
+  The plugin adds German translations, single-item actions and cached-only
+  file details in Columns view. Rerun `scripts/install-folio.py` and press
+  F5 after adding or moving a mount.
+- **[Strata](strata.md)** adds custom provider icons, availability badges
+  and **Show availability** with a provider-enabled build.
+- **[Yazi](yazi.md)** on Omarchy, Hyprland or SSH shows a non-blocking
+  status bar and optional `Linemode:cirrove` labels. Bind `pin` and `unpin`
+  to keep items offline or release them. Over SSH without a display,
+  `open-in-browser` shows the verified address and `share` shows sharing
+  status without creating a link.
+
+**Opening an item in the browser.** Right-click one file or folder and
+choose **Open in Browser**, or use the Yazi `open-in-browser` binding.
 In a terminal, name the item by its path:
 
 ```sh
@@ -334,7 +360,7 @@ Folio and Strata need their Cirrove integration.
   landing page. You may need to find the item again there.
 
 **Managing cloud sharing.** Right-click one file or folder
-in Files, Dolphin, Folio or Strata and choose **Manage Sharing…**, or use
+and choose **Manage Sharing…**, use the Yazi `share` binding or run
 `cirrove share` in a terminal:
 
 ```sh
@@ -1373,6 +1399,10 @@ Keep raw output private. `cirrove status` prints the service status as JSON.
 Both lack the report's privacy filter.
 
 ## Removing Cirrove
+
+If you enabled [Yazi](yazi.md#update-or-remove), remove its setup line and
+key bindings, then run `/usr/lib/cirrove/cirrove-yazi-plugin disable` before
+removing the core package. Package removal leaves user configuration alone.
 
 Removing the packages leaves connection settings, the index, cache and
 pending changes on disk. In 0.5.1 and earlier, the `cirroved.service` user unit

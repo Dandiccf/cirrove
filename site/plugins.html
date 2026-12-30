@@ -61,7 +61,7 @@
           </div>
           <ul class="hero-highlights">
             <li>Read-only first</li>
-            <li>Four file managers, no UI code</li>
+            <li>Seven file managers in 0.9.1</li>
             <li>Rust SDK</li>
             <li>Language-independent wire format</li>
           </ul>
@@ -127,20 +127,33 @@
           </article>
           <article class="desktop-card">
             <h3>Desktop integration without UI code</h3>
-            <p>Each <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider runs in a separate process with Bubblewrap isolation when available. Third-party provider code never loads into a file manager or desktop shell. Check the <a href="#security">sandbox requirements</a> before running it.</p>
+            <p>Each <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider runs in a separate process with Bubblewrap isolation when available. Third-party provider code never loads into a file manager, desktop shell or terminal shell. Check the <a href="#security">sandbox requirements</a> before running it.</p>
           </article>
         </div>
       </section>
 
       <section class="section split" id="desktop" aria-labelledby="desktop-heading">
         <div>
-          <p class="eyebrow">One adapter · Four file managers</p>
-          <h2 id="desktop-heading">Your first mount already has a desktop UI</h2>
-          <p>The installed <a href="index.html#desktop">GNOME Files, KDE Dolphin, Folio and Strata integrations</a> all offer <strong>Keep Offline</strong> and <strong>Stop Keeping Offline</strong>. The Omarchy bar panel tracks readiness, transfers and conflicts automatically.</p>
-          <p>Files adds cloud properties. Files, Dolphin and provider-enabled Strata show live fetching and kept badges. Folio shows availability in Columns view. After adding or moving a mount, rerun <code>scripts/install-folio.py</code> from the checkout and press F5 to refresh Folio’s static mount paths.</p>
+          <p class="eyebrow">One adapter · Seven file managers</p>
+          <h2 id="desktop-heading">Your storage plugin inherits the interface</h2>
+          <p>Mount one <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider and the installed
+            <a href="index.html#desktop">file manager integrations</a> automatically offer
+            <strong>Keep Offline</strong> and <strong>Stop Keeping Offline</strong>.
+            The Omarchy top-bar panel follows readiness, transfers and conflicts.
+            You write no desktop or terminal UI code.</p>
+          <p>GNOME Files and KDE Dolphin show fetching and kept emblems. Files adds
+            a column and Properties. Provider-enabled Strata adds custom icons and
+            badges. Folio shows cached availability in Columns view. After adding
+            or moving a mount, rerun <code>scripts/install-folio.py</code> and
+            press F5 to refresh Folio’s static mount paths.</p>
+          <p><strong>Coming in 0.9.1</strong> · Nemo adds emblems, a column and GTK3
+            Properties. Thunar offers mount-specific menus and a GTK3 Properties
+            tab without file-icon emblems. Yazi shows non-blocking status and
+            per-file labels. Its hotkeys work over SSH, showing verified URLs
+            and sharing status when there is no display.</p>
         </div>
         <div class="boundary-list">
-          <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All four integrations can then open a supported item’s page.</p>
+          <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All seven integrations can then request a supported item’s page.</p>
           <p><strong>Manage Sharing…</strong> With <code>browser_url</code>, answer <code>item_sharing</code> with a browser page. For native links, set <code>"native_sharing": true</code> and implement sharing inquiry, preparation and dispatch. The existing GTK4 and Qt6 dialogs handle confirmation for eligible writable accounts.</p>
           <p><strong>Two origin checks.</strong> The host validates returned URLs against approved HTTPS origins. The desktop client checks the origin again before opening a browser page.</p>
         </div>

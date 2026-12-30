@@ -49,10 +49,12 @@ namespace probe fails. Verification runs the executable before reporting
 isolation. Installation and connection are CLI-only. GTK4 shows status for
 connected accounts.
 
-**No provider UI code required.** Once mounted, the provider uses the same
-[file-manager plugins](#file-manager-plugins) and Omarchy panel as built-in
-drives. Third-party provider code stays outside the desktop shell and file
-managers. Implement and declare `browser_url` or `native_sharing` in
+**One provider, seven file managers in 0.9.1.** A mounted
+`ext.<vendor>.<name>` provider automatically inherits the installed
+[integrations](#file-manager-plugins) for GNOME Files, KDE Dolphin, Nemo,
+Thunar, Folio, Strata and Yazi, plus the Omarchy top-bar panel. Provider
+code stays in its own process, outside file managers and desktop and terminal
+shells. Implement and declare `browser_url` or `native_sharing` in
 `manifest.json` for browser pages or confirmed sharing links, respectively.
 The host checks returned URLs against approved HTTPS origins and the client
 checks the origin again before opening a page.
@@ -212,30 +214,31 @@ For a source or developer installation, see the
 
 ### File manager plugins
 
-| Control | GNOME Files (Nautilus) | KDE Dolphin | Folio | Strata |
-| --- | --- | --- | --- | --- |
-| Live sync and offline status | Fetching / kept emblems | Fetching / kept emblems | Availability row (refresh with F5) | Fetching / kept badges |
-| Keep Offline / Stop Keeping Offline | Yes | Yes | Single selection | Yes |
-| Open in Browser | Yes | Yes | Yes | Yes |
-| Manage Sharing… | GTK4 dialog | Qt6 dialog | GTK4 or browser | GTK4 or browser |
-| OneDrive access check and checked permanent delete | Yes, deletion for eligible files only | — | — | — |
-| Cloud file properties / details | Cirrove column and Properties | — | Columns view | Show availability |
+The upcoming **0.9.1** release adds Nemo, Thunar and Yazi to the four
+integrations in 0.9.0. All seven support **Keep Offline**, **Stop Keeping
+Offline**, **Open in Browser** and **Manage Sharing…** where the provider,
+account and selection allow them. A folder badge marks a pin. Check individual
+files before going offline.
 
-Actions depend on the provider, account and selection. A folder badge marks
-a pin. Check individual files before going offline.
+| File manager | Availability and details | Sharing | Installation |
+| --- | --- | --- | --- |
+| [GNOME Files (Nautilus)](docs/desktop.md#files) | Fetching and kept emblems, Cirrove column and Properties (Alt+Enter) | GTK4 dialog | `cirrove-desktop` and the Nautilus Python loader |
+| [KDE Dolphin](docs/desktop.md) | Fetching and kept emblems | Qt6 dialog | Two native KF6 C++ plugins in `cirrove-dolphin` on Arch and Fedora |
+| [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) · 0.9.1 | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
+| [Xfce Thunar](docs/thunar.md) · 0.9.1 | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
+| [Folio (Omarchy)](docs/folio.md) | Cloud sidebar, cached-only details in Columns view and German translations | GTK4 or browser | Run `scripts/install-folio.py` and press F5 after adding or moving a mount. Actions take one item. |
+| [Strata](docs/strata.md) | Custom provider icons, fetching and kept badges, Show availability | GTK4 or browser | Run `scripts/install-strata.py` with a provider-enabled build. Stock 0.20.1 lacks that API. |
+| [Yazi (terminal)](docs/yazi.md) · 0.9.1 | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
 
-- **[GNOME Files (Nautilus)](docs/desktop.md)** uses the Python/GObject
-  extension in `cirrove-desktop`. Press Alt+Enter to check cached bytes and pins.
-- **[KDE Dolphin](docs/desktop.md)** uses two native KF6 C++ plugins from
-  `cirrove-dolphin`, `KOverlayIconPlugin` for emblems and
-  `KAbstractFileItemActionPlugin` for the right-click menu.
-- **[Folio](docs/folio.md)** adds German translations, offline and browser
-  actions, sharing and cached-only availability lookups. After adding or moving
-  a mount, rerun `scripts/install-folio.py` from the checkout and press F5
-  to refresh the plugin’s list of mount paths.
-- **[Strata](docs/strata.md)** uses a separate provider helper with custom
-  icons and selection actions. Install it with `scripts/install-strata.py`
-  for a provider-enabled Strata build. Stock Strata 0.20.1 lacks that API.
+GNOME Files also has **Check OneDrive access…** and checked permanent deletion
+for eligible files. In Dolphin and other managers, use the CLI commands
+`cirrove item-access` and `cirrove delete-permanently` for those operations.
+
+For Yazi on Omarchy, Hyprland or over SSH, run
+`/usr/lib/cirrove/cirrove-yazi-plugin enable` as your user, then add the
+[setup line and hotkeys](docs/yazi.md#configure-yazi) for `pin`, `unpin`,
+`open-in-browser` and `share`. Without a display, Yazi shows the verified
+URL or sharing options in the terminal.
 
 ### Deep Omarchy Desktop Integration
 

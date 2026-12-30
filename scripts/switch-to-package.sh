@@ -43,11 +43,25 @@ if [[ -f $autostart ]]; then
   echo "removing $autostart (the package provides the /etc/xdg/autostart entry)"
   rm -f "$autostart"
 fi
-extension="$HOME/.local/share/nautilus-python/extensions/cirrove.py"
-if [[ -f $extension ]]; then
-  # Files loads both copies otherwise, and every menu item and badge appears twice.
-  echo "removing $extension (the package provides the one under /usr/share)"
-  rm -f "$extension"
+reload_files=false
+if [[ -f $HOME/.local/share/nautilus-python/extensions/cirrove.py ]]; then
+  reload_files=true
+fi
+
+# File manager extensions
+for loader in nautilus-python nemo-python thunarx-python; do
+  ext="$HOME/.local/share/$loader/extensions"
+  rm -f "$ext/cirrove.py"
+  if [[ -d $ext/__pycache__ && ! -L $ext/__pycache__ ]]; then
+    rm -f "$ext"/__pycache__/cirrove.*.pyc
+  fi
+done
+# Leave enabled Yazi plugins and personal configuration alone.
+lib="$HOME/.local/lib/cirrove"
+rm -f "$lib/cirrove-yazi-plugin" "$lib/cirrove.yazi/helper.py" "$lib/cirrove.yazi/main.lua"
+rmdir "$lib/cirrove.yazi" "$lib" 2>/dev/null || true
+
+if $reload_files; then
   # nautilus-python must find the distribution's Python, not a version manager.
   env PATH=/usr/bin:/bin nautilus -q 2>/dev/null || true
 fi

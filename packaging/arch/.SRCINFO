@@ -23,6 +23,8 @@ pkgname = cirrove
 	depends = gcc-libs
 	depends = glibc
 	depends = xdg-utils
+	optdepends = yazi: terminal file manager for the optional Cirrove plugin
+	optdepends = python: install and run the Yazi plugin
 	optdepends = bubblewrap: sandbox external providers including S3
 	optdepends = gnome-keyring: keep sign-in grants in a desktop keyring (or any Secret Service)
 	optdepends = cirrove-desktop: settings window, tray, and desktop integration
@@ -34,6 +36,8 @@ pkgname = cirrove-desktop
 	depends = libadwaita
 	optdepends = gnome-shell-extension-appindicator: show the tray icon on GNOME
 	optdepends = nautilus-python: badges and Keep offline in Files
+	optdepends = nemo-python: badges, properties and actions in Nemo
+	optdepends = thunarx-python: properties and actions in Thunar
 	optdepends = cirrove-dolphin: badges and Keep offline in Dolphin
 	optdepends = python: enable the optional native Omarchy bar widget
 

@@ -115,7 +115,7 @@ expect() {
   local listing
   listing=$(rpm -qlp "$pkg" 2>/dev/null)
   for path in "$@"; do
-    grep -qx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
+    grep -Fqx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
   done
 }
 id=io.github.Dandiccf.Cirrove
@@ -124,6 +124,9 @@ desktop=$(ls "$top"/RPMS/*/cirrove-desktop-"$ver"-*.rpm)
 dolphin=$(ls "$top"/RPMS/*/cirrove-dolphin-"$ver"-*.rpm)
 expect "$core" \
   /usr/bin/cirroved /usr/bin/cirrove \
+  /usr/lib/cirrove/cirrove-yazi-plugin \
+  /usr/share/cirrove/yazi/cirrove.yazi/main.lua \
+  /usr/share/cirrove/yazi/cirrove.yazi/helper.py \
   /usr/lib/systemd/user/cirroved.service
 expect "$desktop" \
   /usr/bin/cirrove-desktop /usr/bin/cirrove-tray \
@@ -134,6 +137,8 @@ expect "$desktop" \
   "/usr/share/icons/hicolor/scalable/apps/$id-kept.svg" \
   "/usr/share/icons/hicolor/scalable/apps/$id-fetching.svg" \
   "/usr/share/metainfo/$id.metainfo.xml" \
+  /usr/share/nemo-python/extensions/cirrove.py \
+  /usr/share/thunarx-python/extensions/cirrove.py \
   /usr/share/nautilus-python/extensions/cirrove.py
 expect "$dolphin" \
   /usr/lib64/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so \

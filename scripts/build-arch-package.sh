@@ -63,7 +63,7 @@ expect() {
   local listing
   listing=$(tar -tf "$pkg")
   for path in "$@"; do
-    grep -qx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
+    grep -Fqx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
   done
 }
 id=io.github.Dandiccf.Cirrove
@@ -72,6 +72,9 @@ desktop=$(ls "$out"/cirrove-desktop-"$ver"-*.pkg.tar.* | grep -v -- '-debug-')
 dolphin=$(ls "$out"/cirrove-dolphin-"$ver"-*.pkg.tar.* | grep -v -- '-debug-')
 expect "$core" \
   usr/bin/cirroved usr/bin/cirrove \
+  usr/lib/cirrove/cirrove-yazi-plugin \
+  usr/share/cirrove/yazi/cirrove.yazi/main.lua \
+  usr/share/cirrove/yazi/cirrove.yazi/helper.py \
   usr/lib/systemd/user/cirroved.service \
   usr/share/licenses/cirrove/LICENSE
 expect "$desktop" \
@@ -86,6 +89,8 @@ expect "$desktop" \
   "usr/share/icons/hicolor/scalable/apps/$id-fetching.svg" \
   "usr/share/icons/hicolor/symbolic/apps/$id-symbolic.svg" \
   "usr/share/metainfo/$id.metainfo.xml" \
+  usr/share/nemo-python/extensions/cirrove.py \
+  usr/share/thunarx-python/extensions/cirrove.py \
   usr/share/nautilus-python/extensions/cirrove.py \
   usr/lib/cirrove/cirrove-omarchy-panel \
   usr/share/cirrove/omarchy/cirrove.tray/manifest.json \
