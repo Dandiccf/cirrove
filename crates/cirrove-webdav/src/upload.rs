@@ -1,7 +1,7 @@
 use crate::{WebDav, dav, model};
 use async_trait::async_trait;
 use cirrove_core::{
-    CancellationToken, ProviderError,
+    CancellationToken, Node, ProviderError,
     upload::{
         Reconciliation, Result, UploadError as Error, UploadIntent, UploadProgress, UploadProvider,
         UploadRequest, UploadStep,
@@ -10,7 +10,7 @@ use cirrove_core::{
 use reqwest::Method;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 use tokio::{
     fs::File,
     io::{AsyncSeekExt, AsyncWriteExt},
@@ -25,9 +25,11 @@ pub struct Session {
     file: File,
     offset: u64,
     digest: Sha256,
+    touched: Instant,
 }
 impl Session {
-    fn step(&self, checkpoint: &str) -> UploadStep {
+    fn step(&mut self, checkpoint: &str) -> UploadStep {
+        self.touched = Instant::now();
         if self.offset == self.request.size {
             UploadStep::Commit(checkpoint.into())
         } else {
@@ -62,6 +64,63 @@ impl WebDav {
             }
         }
     }
+    // A later PROPFIND can already describe another writer's revision.
+    // Bind the entire read-back to that revision before publishing it.
+    async fn verify_put(
+        &self,
+        path: &str,
+        size: u64,
+        staged: [u8; 32],
+        cancel: &CancellationToken,
+    ) -> Result<Node> {
+        let node = self
+            .stat(path, false, cancel)
+            .await
+            .map_err(|_| Error::Uncertain)?;
+        // DAV metadata retains only strong validators.
+        let tag = node.etag.as_deref().ok_or(Error::Uncertain)?;
+        if node.size != size {
+            return Err(Error::Uncertain);
+        }
+        let req = self
+            .request(Method::GET, path, false)
+            .map_err(|_| Error::Uncertain)?
+            .header("if-match", tag);
+        let mut res = dav::send(req, cancel).await.map_err(|_| Error::Uncertain)?;
+        let headers = res.headers();
+        let mut tags = headers.get_all("etag").iter();
+        if res.status() != 200
+            || tags.next().is_some_and(|v| v != tag)
+            || tags.next().is_some()
+            || headers.contains_key("content-range")
+            || headers
+                .get_all("content-encoding")
+                .iter()
+                .any(|v| v != "identity")
+            || res.content_length().is_some_and(|n| n != size)
+        {
+            return Err(Error::Uncertain);
+        }
+        let mut remaining = size;
+        let mut digest = Sha256::new();
+        // Never accumulate the body. Reject the first excess byte, including
+        // on chunked responses where Content-Length cannot enforce the limit.
+        while let Some(chunk) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Uncertain),
+            chunk = res.chunk() => chunk.map_err(|_| Error::Uncertain)?,
+        } {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or(Error::Uncertain)?;
+            digest.update(chunk);
+        }
+        let actual: [u8; 32] = digest.finalize().into();
+        if remaining != 0 || actual != staged {
+            return Err(Error::Uncertain);
+        }
+        Ok(node)
+    }
     async fn take(&self, r: &UploadRequest, key: &str) -> Result<Session> {
         let mut uploads = self.uploads.lock().await;
         let session = uploads.get(key).ok_or(Error::Uncertain)?;
@@ -81,17 +140,25 @@ impl UploadProvider for WebDav {
     async fn begin_upload(&self, r: &UploadRequest, _: &CancellationToken) -> Result<UploadStep> {
         self.target(r)?;
         let file = File::from_std(tempfile::tempfile().map_err(|_| Error::InsufficientStorage)?);
-        let session = Session {
+        let mut session = Session {
             request: r.clone(),
             file,
             offset: 0,
             digest: Sha256::new(),
+            touched: Instant::now(),
         };
         let key = Uuid::new_v4().to_string();
         let step = session.step(&key);
         let mut uploads = self.uploads.lock().await;
-        if uploads.len() >= 32 {
-            return Err(ProviderError::Unavailable.into());
+        // Only undispatched sessions are in the table. A chunk holds the
+        // lock until staged and a commit takes its file before network I/O.
+        if uploads.len() >= 32
+            && let Some(oldest) = uploads
+                .iter()
+                .min_by_key(|(_, s)| s.touched)
+                .map(|(key, _)| key.clone())
+        {
+            uploads.remove(&oldest);
         }
         uploads.insert(key, session);
         Ok(step)
@@ -137,8 +204,8 @@ impl UploadProvider for WebDav {
         let path = self.target(r)?;
         let key = checkpoint.expose_secret();
         let step = || async {
-            let uploads = self.uploads.lock().await;
-            let session = uploads.get(key).ok_or(Error::Uncertain)?;
+            let mut uploads = self.uploads.lock().await;
+            let session = uploads.get_mut(key).ok_or(Error::Uncertain)?;
             if session.request != *r {
                 return Err(Error::CheckpointInvalid);
             }
@@ -149,7 +216,10 @@ impl UploadProvider for WebDav {
             (UploadIntent::Create { .. }, Err(ProviderError::NotFound)) => (),
             (UploadIntent::Replace { expected_etag, .. }, Ok(current))
                 if current.etag.as_ref() == Some(expected_etag) => {}
-            (_, Ok(_) | Err(ProviderError::NotFound)) => return Err(Error::Conflict),
+            (_, Ok(_) | Err(ProviderError::NotFound)) => {
+                self.take(r, key).await?;
+                return Err(Error::Conflict);
+            }
             (_, Err(e)) => return Err(e.into()),
         }
         step().await
@@ -163,7 +233,8 @@ impl UploadProvider for WebDav {
         let path = self.target(r)?;
         // Consume before dispatch. No code path puts this checkpoint back.
         let mut session = self.take(r, checkpoint.expose_secret()).await?;
-        if session.offset != r.size || hex::encode(session.digest.finalize()) != r.sha256 {
+        let staged: [u8; 32] = session.digest.finalize().into();
+        if session.offset != r.size || hex::encode(staged) != r.sha256 {
             return Err(Error::Invalid);
         }
         session
@@ -193,21 +264,18 @@ impl UploadProvider for WebDav {
         if !matches!(res.status().as_u16(), 200 | 201 | 204) {
             return Err(Error::Uncertain);
         }
-        let node = if let Some(tag) = res.headers().get("etag") {
-            let tag = tag.to_str().map_err(|_| Error::Uncertain)?;
-            if !model::strong(tag) || res.headers().get_all("etag").iter().count() != 1 {
-                return Err(Error::Uncertain);
-            }
+        let mut tags = res.headers().get_all("etag").iter();
+        let tag = tags
+            .next()
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
+        if tags.next().is_some() {
+            return Err(Error::Uncertain);
+        }
+        let node = if let Some(tag) = tag.filter(|tag| model::strong(tag)) {
             model::node(&path, false, r.size, Some(tag.into()), 0)
         } else {
-            let current = self
-                .stat(&path, false, cancel)
-                .await
-                .map_err(|_| Error::Uncertain)?;
-            if current.size != r.size || current.etag.is_none() {
-                return Err(Error::Uncertain);
-            }
-            current
+            drop(res);
+            self.verify_put(&path, r.size, staged, cancel).await?
         };
         Ok(UploadStep::Complete(node))
     }

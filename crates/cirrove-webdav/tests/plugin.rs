@@ -90,7 +90,14 @@ fn regression_out_of_scope_href() {
 fn regression_weak_revision_cannot_begin_replacement() {
     let s = Server::new(|_, _| panic!("unexpected HTTP"));
     let mut p = Plugin::new(&s, true);
-    for tag in ["W/\"old\"", "*", r#""""#, "\"a\", \"b\""] {
+    for tag in [
+        "W/\"old\"",
+        "*",
+        "\"a b\"",
+        "\"a\tb\"",
+        "\"a\x7f\"",
+        "\"a\", \"b\"",
+    ] {
         error(
             p.rpc(Q::BeginUpload {
                 request: upload(Some(tag), b"new"),
@@ -165,6 +172,7 @@ fn manifest_and_truncated_frames() {
         !m.capabilities.file_relocate
             && !m.capabilities.folder_move
             && !m.capabilities.folder_rename
+            && !m.capabilities.empty_folder_remove
     );
     for frame in [
         &b"\0\0"[..],
@@ -495,16 +503,22 @@ fn conditional_puts_and_missing_tag_receipt() {
             assert_eq!(r.headers["depth"], "0");
             return multi(file("a").replace("old", "created"));
         }
+        if i == 2 {
+            r.expect("GET", "a");
+            assert_eq!(r.headers["if-match"], "\"created\"");
+            assert!(!r.headers.contains_key("range"));
+            return Reply(200, String::new(), b"new".to_vec());
+        }
         r.expect("PUT", "a");
         assert!(r.body == b"new");
-        if i <= 2 {
+        if i <= 3 {
             assert_eq!(r.headers["if-none-match"], "*")
         } else {
             assert_eq!(r.headers["if-match"], "\"old\"")
         }
         match i {
             0 => Reply(201, String::new(), vec![]),
-            3 => Reply(204, "ETag: \"saved\"\r\n".into(), vec![]),
+            4 => Reply(204, "ETag: \"saved\"\r\n".into(), vec![]),
             _ => status(412),
         }
     });
@@ -519,7 +533,7 @@ fn conditional_puts_and_missing_tag_receipt() {
         error(commit(&mut p, &r, &key), Code::Conflict);
     }
     p.finish();
-    assert_eq!(s.count(), 5);
+    assert_eq!(s.count(), 6);
 }
 
 #[test]
@@ -555,7 +569,6 @@ fn staged_offsets_digest_inspection_and_abort() {
             step: Step::Continue { next_offset: 0, .. }
         }
     ));
-    error(p.rpc(inspect()), Code::Conflict);
     let chunk = |offset| Q::UploadChunk {
         request: r.clone(),
         checkpoint: checkpoint.clone(),
@@ -570,6 +583,13 @@ fn staged_offsets_digest_inspection_and_abort() {
         }),
         R::AbortedOk
     ));
+    error(p.rpc(inspect()), Code::Uncertain);
+    let checkpoint = stage(&mut p, &r, b"new");
+    let inspect = || Q::InspectUpload {
+        request: r.clone(),
+        checkpoint: checkpoint.clone(),
+    };
+    error(p.rpc(inspect()), Code::Conflict);
     error(p.rpc(inspect()), Code::Uncertain);
     let key = stage(&mut p, &r, b"bad");
     error(commit(&mut p, &r, &key), Code::Invalid);
@@ -586,7 +606,7 @@ fn staged_offsets_digest_inspection_and_abort() {
 }
 
 #[test]
-fn conditional_mkdir_and_nonrecursive_removals() {
+fn conditional_mkdir_and_file_removal() {
     let s = Server::new(|i, r| match i {
         0 => {
             r.expect("PROPFIND", "sub/");
@@ -598,28 +618,14 @@ fn conditional_mkdir_and_nonrecursive_removals() {
             Reply(201, "ETag: \"folder\"\r\n".into(), vec![])
         }
         2 => multi(folder("sub/")),
-        3 | 4 => {
-            r.expect("PROPFIND", "sub/");
-            assert_eq!(r.headers["depth"], "1");
-            if i == 3 {
-                multi(folder("sub/") + &file("sub/child"))
-            } else {
-                multi(folder("sub/"))
-            }
-        }
-        5 => {
-            r.expect("DELETE", "sub/");
-            assert_eq!(r.headers["if-match"], "\"folder\"");
-            status(204)
-        }
-        6 | 8 => {
+        3 | 5 => {
             r.expect("PROPFIND", "a");
             multi(file("a"))
         }
         _ => {
             r.expect("DELETE", "a");
             assert_eq!(r.headers["if-match"], "\"old\"");
-            status(if i == 7 { 412 } else { 204 })
+            status(if i == 4 { 412 } else { 204 })
         }
     });
     let mut p = Plugin::new(&s, true);
@@ -627,14 +633,6 @@ fn conditional_mkdir_and_nonrecursive_removals() {
         matches!(p.rpc(apply(mkdir())),R::MutationApplied{receipt:MutationReceipt::Upsert(n)} if n.id=="dir:sub")
     );
     error(p.rpc(apply(mkdir())), Code::Conflict);
-    error(p.rpc(apply(remove(true))), Code::Conflict);
-    assert_eq!(s.count(), 4);
-    assert!(matches!(
-        p.rpc(apply(remove(true))),
-        R::MutationApplied {
-            receipt: MutationReceipt::Removed { .. }
-        }
-    ));
     error(p.rpc(apply(remove(false))), Code::Conflict);
     assert!(matches!(
         p.rpc(apply(remove(false))),
@@ -642,7 +640,7 @@ fn conditional_mkdir_and_nonrecursive_removals() {
             receipt: MutationReceipt::Removed { .. }
         }
     ));
-    for intent in [mkdir(), remove(false), remove(true)] {
+    for intent in [mkdir(), remove(false)] {
         error(
             p.rpc(Q::ReconcileMutation {
                 request: mutation(intent),
@@ -651,7 +649,7 @@ fn conditional_mkdir_and_nonrecursive_removals() {
         );
     }
     p.finish();
-    assert_eq!(s.count(), 10);
+    assert_eq!(s.count(), 7);
 }
 
 #[test]
@@ -728,7 +726,11 @@ fn rejected_operations_make_no_requests() {
             } else {
                 Intent::RemoveFile { before }
             })),
-            Code::Invalid,
+            if folder {
+                Code::Unsupported
+            } else {
+                Code::Invalid
+            },
         );
     }
     p.finish();
@@ -1033,4 +1035,247 @@ fn abandoned_listings_cannot_exhaust_continuations() {
         Code::CursorExpired,
     );
     p.finish();
+}
+
+#[test]
+fn folder_removal_is_refused_before_http() {
+    let s = Server::new(|_, r| match r.method.as_str() {
+        "PROPFIND" => multi(folder("sub/")),
+        "DELETE" => status(204),
+        _ => panic!("unexpected method"),
+    });
+    let mut p = Plugin::new(&s, true);
+    let result = p.rpc(apply(remove(true)));
+    assert_eq!(s.count(), 0);
+    error(result, Code::Unsupported);
+    error(
+        p.rpc(Q::ReconcileMutation {
+            request: mutation(remove(true)),
+        }),
+        Code::Unsupported,
+    );
+    p.finish();
+    assert_eq!(s.count(), 0);
+}
+
+#[test]
+fn foreign_xml_cannot_supply_a_revision_or_resource_type() {
+    let s = Server::new(|_, _| {
+        let spoof = file("a")
+            .replace(
+                r#"<x:getetag>"old""#,
+                r#"<x:getetag xmlns:x="urn:foreign">"fake""#,
+            )
+            .replace(
+                "<x:resourcetype>",
+                r#"<x:resourcetype><x:collection xmlns:x="urn:foreign"/>"#,
+            );
+        multi(folder("") + &spoof)
+    });
+    let mut p = Plugin::new(&s, false);
+    let R::ChildrenPage { nodes, .. } = p.rpc(children()) else {
+        panic!("missing listing")
+    };
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].etag, None);
+    assert_eq!(nodes[0].kind, NodeKind::File);
+    p.finish();
+}
+
+#[test]
+fn strong_tags_preserve_quoted_punctuation_empty_and_utf8() {
+    let tags = [r#""""#, r#""a,*:é""#];
+    let s = Server::new(move |i, r| {
+        let tag = tags[i / 2];
+        let headers = format!("ETag: {tag}\r\n");
+        if i.is_multiple_of(2) {
+            r.expect("PUT", "a");
+            Reply(201, headers, vec![])
+        } else {
+            r.expect("GET", "a");
+            assert_eq!(r.headers["if-match"], tag);
+            Reply(200, headers, b"new".to_vec())
+        }
+    });
+    let mut p = Plugin::new(&s, true);
+    for tag in tags {
+        let r = upload(None, b"new");
+        let key = stage(&mut p, &r, b"new");
+        let R::UploadStepOk {
+            step: Step::Complete { node },
+        } = commit(&mut p, &r, &key)
+        else {
+            panic!("missing receipt")
+        };
+        assert_eq!(node.etag.as_deref(), Some(tag));
+        assert!(
+            p.call(
+                Q::ReadRange {
+                    scope: scope(),
+                    node,
+                    offset: 0,
+                    length: 3
+                },
+                &[]
+            )
+            .1 == b"new"
+        );
+    }
+    p.finish();
+    assert_eq!(s.count(), 2 * tags.len());
+}
+
+#[test]
+fn missing_put_tag_never_acknowledges_competing_or_unverifiable_bytes() {
+    let s = Server::new(|i, r| match i % 3 {
+        0 => {
+            r.expect("PUT", "a");
+            assert!(r.body == b"new");
+            Reply(204, String::new(), vec![])
+        }
+        1 => {
+            r.expect("PROPFIND", "a");
+            assert_eq!(r.headers["depth"], "0");
+            multi(file("a").replace("old", "candidate"))
+        }
+        _ => {
+            r.expect("GET", "a");
+            assert_eq!(r.headers["if-match"], "\"candidate\"");
+            let headers = "ETag: \"candidate\"\r\n";
+            match i / 3 {
+                0 => Reply(200, headers.into(), b"xyz".to_vec()),
+                1 => status(412),
+                2 => status(404),
+                3 => Reply(
+                    200,
+                    headers.replace("candidate", "changed"),
+                    b"new".to_vec(),
+                ),
+                4 => Reply(200, headers.into(), b"ne".to_vec()),
+                5 => Reply(200, headers.into(), b"new!".to_vec()),
+                6 => Reply(200, headers.repeat(2), b"new".to_vec()),
+                _ => panic!("extra read"),
+            }
+        }
+    });
+    let mut p = Plugin::new(&s, true);
+    let r = upload(Some("\"old\""), b"new");
+    for _ in 0..7 {
+        let key = stage(&mut p, &r, b"new");
+        let reply = commit(&mut p, &r, &key);
+        assert!(
+            !matches!(
+                reply,
+                R::UploadStepOk {
+                    step: Step::Complete { .. }
+                }
+            ),
+            "acknowledged unverified revision"
+        );
+        error(reply, Code::Uncertain);
+        error(
+            p.rpc(Q::InspectUpload {
+                request: r.clone(),
+                checkpoint: key,
+            }),
+            Code::Uncertain,
+        );
+    }
+    p.finish();
+    assert_eq!(s.count(), 21);
+}
+
+fn exercise_session_capacity(conflict: bool) {
+    let s = Server::new(|_, r| {
+        if r.method == "PROPFIND" {
+            return multi(file("a"));
+        }
+        r.expect("PUT", "a");
+        Reply(201, "ETag: \"fresh\"\r\n".into(), vec![])
+    });
+    let mut p = Plugin::new(&s, true);
+    let r = upload(None, b"");
+    let mut keys = Vec::new();
+    for index in 1..=40 {
+        let reply = p.rpc(Q::BeginUpload { request: r.clone() });
+        if let R::Error { error } = &reply {
+            panic!("begin #{index} failed with {:?}", error.code);
+        }
+        let R::UploadStepOk {
+            step: Step::ReadyToCommit { checkpoint },
+        } = reply
+        else {
+            panic!("missing checkpoint")
+        };
+        if conflict {
+            error(
+                p.rpc(Q::InspectUpload {
+                    request: r.clone(),
+                    checkpoint: checkpoint.clone(),
+                }),
+                Code::Conflict,
+            );
+        }
+        keys.push(checkpoint);
+    }
+    let fresh = stage(&mut p, &r, b"");
+    assert!(matches!(
+        commit(&mut p, &r, &fresh),
+        R::UploadStepOk {
+            step: Step::Complete { .. }
+        }
+    ));
+    let inspect = |index: usize| Q::InspectUpload {
+        request: r.clone(),
+        checkpoint: keys[index].clone(),
+    };
+    error(p.rpc(inspect(0)), Code::Uncertain);
+    if conflict {
+        error(p.rpc(inspect(39)), Code::Uncertain);
+    } else {
+        error(p.rpc(inspect(39)), Code::Conflict);
+    }
+    p.finish();
+    assert_eq!(s.count(), if conflict { 41 } else { 2 });
+}
+
+#[test]
+fn inspect_conflicts_release_upload_slots() {
+    exercise_session_capacity(true);
+}
+
+#[test]
+fn abandoned_uploads_cannot_exhaust_staging() {
+    exercise_session_capacity(false);
+}
+
+#[test]
+fn weak_put_tag_requires_full_readback_of_a_strong_candidate() {
+    let s = Server::new(|i, r| match i {
+        0 | 2 | 4 => {
+            r.expect("PUT", "a");
+            Reply(200, "ETag: W/\"weak\"\r\n".into(), vec![])
+        }
+        1 => multi(file("a").replace("\"old\"", "W/\"weak\"")),
+        3 => multi(file("a").replace(">3<", ">4<")),
+        5 => multi(file("a")),
+        6 => {
+            r.expect("GET", "a");
+            assert_eq!(r.headers["if-match"], "\"old\"");
+            Reply(200, "ETag: \"old\"\r\n".into(), b"new".to_vec())
+        }
+        _ => panic!("unexpected request"),
+    });
+    let mut p = Plugin::new(&s, true);
+    let r = upload(None, b"new");
+    for _ in 0..2 {
+        let key = stage(&mut p, &r, b"new");
+        error(commit(&mut p, &r, &key), Code::Uncertain);
+    }
+    let key = stage(&mut p, &r, b"new");
+    assert!(
+        matches!(commit(&mut p, &r, &key), R::UploadStepOk {step: Step::Complete {node}} if node.etag.as_deref()==Some("\"old\""))
+    );
+    p.finish();
+    assert_eq!(s.count(), 7);
 }

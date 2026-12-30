@@ -51,27 +51,34 @@ The collection ID is `webdav` and its root ID is `root`.
 - File and directory IDs use the scoped relative path with separate
   `file:` and `dir:` prefixes. Moving or renaming an item would change its
   ID, so the plugin refuses those operations.
-- Weak or unavailable validators allow metadata browsing only. Exact
-  range reads, replacements and removals require a strong ETag. Servers
-  must enforce conditional requests. Account verification reads the
-  root and cannot establish write authorization or conditional behavior.
+- Only elements in the `DAV:` XML namespace supply resource types and
+  properties. Exact range reads, replacements and file deletion require
+  a strong ETag. Root verification cannot establish write authorization
+  or whether a server enforces conditions.
+- A strong ETag is one quoted UTF-8 string up to 1,024 bytes with quotes.
+  [RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3)
+  permits zero or more bytes from `0x21`, `0x23–0x7E` and `0x80–0xFF` inside
+  the quotes. This includes `""` and quoted commas, colons and asterisks.
+  Spaces, embedded quotes, ASCII controls, lists, bare `*` and weak tags
+  are invalid. Shared core checks also refuse replacement and file deletion
+  with an asterisk anywhere in the validator.
 - With write consent, uploads stage in anonymous temporary files in
-  4 MiB chunks. The plugin checks the size and SHA-256 before a single
-  conditional PUT. Creation uses `If-None-Match: *` and replacement uses
-  `If-Match`. A successful PUT without an ETag requires a follow-up
-  metadata lookup with the expected size and a strong ETag. Another
-  writer can race that lookup.
-- Staging checkpoints live only in the current process. The plugin
-  consumes the checkpoint before sending PUT. A lost reply or restart
-  leaves the outcome uncertain, even if the original ETag reappears.
-  WebDAV supplies no general receipt that attributes a change to this
-  upload. Review the retained edit before retrying.
-- MKCOL requires a vacant destination. Removal checks the source again
-  and sends a conditional DELETE. Folder removal requires a complete
-  empty Depth 1 listing and a matching strong collection ETag. **WebDAV
-  DELETE can be recursive and irreversible.** A concurrent addition may
-  be deleted if the server does not change the collection ETag on child
-  changes or ignores the condition. Keep such endpoints read-only.
+  4 MiB chunks. The plugin checks size and SHA-256 before a single
+  conditional `PUT`. Creation uses `If-None-Match: *` and replacement uses
+  `If-Match`. Without a strong response ETag, the plugin obtains the size
+  and strong ETag via Depth 0 `PROPFIND` and streams a full `GET` with that
+  `If-Match`. A changed validator, wrong size or SHA-256 mismatch leaves
+  the outcome uncertain.
+- At most 32 staging sessions persist in the process. A new upload evicts
+  the least recently used idle session at capacity. An inspection conflict
+  retires its session. Commit consumes the checkpoint before dispatch.
+  A lost reply, expired checkpoint or restart leaves the outcome uncertain,
+  even if the original ETag reappears. Review the retained edit before retrying.
+- `MKCOL` requires a vacant destination. File deletion checks the source
+  again and sends `DELETE` with `If-Match`. Folder removal is disabled even
+  after an empty listing. [RFC 4918 §9.6.1](https://www.rfc-editor.org/rfc/rfc4918.html#section-9.6.1)
+  makes collection `DELETE` recursive, and a new child may leave the
+  collection ETag unchanged.
 
 ## Local verification
 

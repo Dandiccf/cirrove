@@ -53,7 +53,7 @@ and check conditional writes on each server. Deletion may be irreversible.
 | Bundled plugin | What you can connect |
 | --- | --- |
 | [S3-compatible storage](crates/cirrove-s3) (`ext.cirrove.s3`, included in 0.9.1) | A bucket and optional prefix on AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage or MinIO. |
-| [WebDAV storage](docs/webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | An RFC 4918 HTTPS collection or subfolder. Stream files on demand and pin them offline on servers with byte ranges and strong ETags. |
+| [WebDAV storage](docs/webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | An RFC 4918 HTTPS collection or subfolder. Stream and pin files with byte ranges and strong ETags. Renames and moves change item IDs, so the plugin refuses them. It also refuses folder deletion because RFC 4918 collection `DELETE` is recursive. |
 
 A v1 provider runs in its own process and supplies metadata and file
 ranges. Cirrove handles FUSE, the local index, cache, offline pins and

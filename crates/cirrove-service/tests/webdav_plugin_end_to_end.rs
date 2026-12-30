@@ -213,7 +213,6 @@ struct Dav {
     objects: BTreeMap<String, (String, Vec<u8>)>,
     ranges: Vec<(String, usize, usize)>,
     writes: Vec<(String, String)>,
-    listed_empty: bool,
     conflicts: usize,
 }
 
@@ -253,9 +252,6 @@ impl Dav {
                         {
                             xml.push_str(&entry(key, tag, body.len()));
                         }
-                    }
-                    if path == "empty/" {
-                        self.listed_empty = true;
                     }
                 }
                 _ => panic!("unexpected DAV depth"),
@@ -318,16 +314,7 @@ impl Dav {
             }
             "DELETE" => {
                 assert_eq!(headers["if-match"], self.objects[path].0);
-                if path.ends_with('/') {
-                    assert_eq!(path, "empty/");
-                    assert!(self.listed_empty);
-                    assert!(
-                        !self
-                            .objects
-                            .keys()
-                            .any(|k| k != path && k.starts_with(path))
-                    );
-                }
+                assert!(!path.ends_with('/'), "collection DELETE is recursive");
                 self.objects.remove(path);
                 Reply(204, String::new(), vec![])
             }
@@ -786,7 +773,7 @@ async fn real_webdav_plugin_mount() -> Result<()> {
     wait_mutations(&session, 1).await?;
     assert!(dav.lock().unwrap().objects["empty/"].1.is_empty());
     // The local projection may still be settling the acknowledged mkdir.
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let removal = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match tokio::fs::remove_dir(path.join("empty")).await {
                 Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
@@ -796,11 +783,11 @@ async fn real_webdav_plugin_mount() -> Result<()> {
             }
         }
     })
-    .await??;
-    wait_mutations(&session, 2).await?;
-    assert!(!dav.lock().unwrap().objects.contains_key("empty/"));
+    .await?;
+    assert_eq!(removal.unwrap_err().raw_os_error(), Some(libc::EOPNOTSUPP));
+    assert!(dav.lock().unwrap().objects.contains_key("empty/"));
     tokio::fs::remove_file(path.join("new.txt")).await?;
-    wait_mutations(&session, 3).await?;
+    wait_mutations(&session, 2).await?;
     assert!(!dav.lock().unwrap().objects.contains_key("new.txt"));
 
     let pid = plugin_pid()?;
@@ -835,7 +822,6 @@ async fn real_webdav_plugin_mount() -> Result<()> {
             ("PUT", "new.txt"),
             ("PUT", "file.txt"),
             ("MKCOL", "empty/"),
-            ("DELETE", "empty/"),
             ("DELETE", "new.txt"),
             ("PUT", "after.txt")
         ]

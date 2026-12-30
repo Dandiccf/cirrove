@@ -417,10 +417,10 @@
               <tr>
                 <td><strong>WebDAV storage (0.9.2)</strong></td>
                 <td><code>ext.cirrove.webdav</code> HTTPS collection or subfolder</td>
-                <td>Conditional create, replace and delete. No rename or move</td>
+                <td>Conditional file creation, replacement and deletion. Folder creation only. No rename or move</td>
                 <td>Unavailable</td>
                 <td>Resource on the configured HTTPS origin. No native sharing</td>
-                <td>Deletion can be recursive and irreversible. Start read-only.</td>
+                <td>Folder deletion is disabled because RFC 4918 collection <code>DELETE</code> is recursive. Start read-only.</td>
               </tr>
             </tbody>
           </table>

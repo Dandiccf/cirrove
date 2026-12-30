@@ -61,7 +61,7 @@ pub async fn bounded(
 }
 
 fn one<'a, 'b>(node: Xml<'a, 'b>, key: &str) -> Result<Xml<'a, 'b>> {
-    let mut fields = node.children().filter(|n| n.has_tag_name(key));
+    let mut fields = node.children().filter(|n| n.has_tag_name(("DAV:", key)));
     let field = fields.next().ok_or(BAD)?;
     if fields.next().is_some() {
         return Err(BAD);
@@ -76,7 +76,10 @@ fn text<'a>(node: Xml<'a, '_>) -> Result<&'a str> {
 }
 fn properties(row: Xml<'_, '_>, path: &str) -> Result<Node> {
     let mut props = Vec::new();
-    for stat in row.children().filter(|n| n.has_tag_name("propstat")) {
+    for stat in row
+        .children()
+        .filter(|n| n.has_tag_name(("DAV:", "propstat")))
+    {
         let status = text(one(stat, "status")?)?
             .split_ascii_whitespace()
             .nth(1)
@@ -91,7 +94,7 @@ fn properties(row: Xml<'_, '_>, path: &str) -> Result<Node> {
         let mut fields = props
             .iter()
             .flat_map(|p| p.children())
-            .filter(|n| n.has_tag_name(key));
+            .filter(|n| n.has_tag_name(("DAV:", key)));
         let first = fields.next();
         if fields.next().is_some() {
             return Err(BAD);
@@ -99,7 +102,9 @@ fn properties(row: Xml<'_, '_>, path: &str) -> Result<Node> {
         Ok(first)
     };
     let kind = field("resourcetype")?.ok_or(BAD)?;
-    let folder = kind.children().any(|n| n.has_tag_name("collection"));
+    let folder = kind
+        .children()
+        .any(|n| n.has_tag_name(("DAV:", "collection")));
     let size = if folder {
         0
     } else {
@@ -166,17 +171,21 @@ impl WebDav {
         )
         .map_err(|_| BAD)?;
         let root = doc.root_element();
-        if !root.has_tag_name("multistatus") {
+        if !root.has_tag_name(("DAV:", "multistatus")) {
             return Err(BAD);
         }
         let mut current = None;
         let mut nodes = Vec::new();
         let mut seen = HashSet::new();
         for row in root.children().filter(|n| n.is_element()) {
-            if row.has_tag_name("responsedescription") {
+            if row.tag_name().namespace() != Some("DAV:")
+                || row.has_tag_name(("DAV:", "responsedescription"))
+            {
                 continue;
             }
-            if !row.has_tag_name("response") || row.children().any(|n| n.has_tag_name("status")) {
+            if !row.has_tag_name(("DAV:", "response"))
+                || row.children().any(|n| n.has_tag_name(("DAV:", "status")))
+            {
                 return Err(BAD);
             }
             let href = text(one(row, "href")?)?;

@@ -674,3 +674,5 @@ Its [loopback tests](../crates/cirrove-webdav/tests/plugin.rs) exercise
 collection confinement, exact ranges, strong ETags and lost upload replies.
 A path-derived item ID changes on relocation, so the plugin disables file
 and folder moves and renames even if the server accepts `MOVE`.
+It also disables `empty_folder_remove`. RFC 4918 collection `DELETE` is
+recursive, and a new child may leave the collection ETag unchanged.

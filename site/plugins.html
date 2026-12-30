@@ -242,7 +242,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
         <div class="boundary-list">
           <p><strong>One HTTPS collection.</strong> The 0.9.2 core package adds <code>ext.cirrove.webdav</code> alongside S3. Use an RFC 4918 endpoint and an optional subfolder. The <a href="https://github.com/Dandiccf/cirrove/blob/main/crates/cirrove-webdav/manifest.json">manifest</a> shows how <code>cirrove-provider-webdav</code> declares public fields and a secret password.</p>
           <p><strong>On-demand reads and offline pins.</strong> The server must supply exact ranges and strong ETags. Browser links stay on the configured HTTPS origin. A rename or move would change the item ID, so both operations are disabled.</p>
-          <p><strong>Synthetic coverage only.</strong> Loopback tests exercise conditional uploads and deletion. Check how your server enforces conditions before allowing changes. Deleting a folder can remove new children added after the empty check.</p>
+          <p><strong>Synthetic coverage only.</strong> Loopback tests exercise conditional uploads and file deletion. The plugin refuses folder deletion because RFC 4918 collection <code>DELETE</code> is recursive and could remove a newly added child. Check how your server enforces conditions before allowing changes.</p>
         </div>
       </section>
 
