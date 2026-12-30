@@ -48,6 +48,25 @@ impl Instance {
         self.0.as_str()
     }
 
+    /// Match the exact canonical base, including its trailing slash. Check
+    /// the raw suffix so URL normalization cannot erase traversal or userinfo.
+    pub fn is_browser_url(&self, raw: &str) -> bool {
+        cirrove_core::sharing::valid_raw_https_url(raw) && self.is_file_page(raw)
+    }
+
+    pub fn is_sharing_url(&self, raw: &str) -> bool {
+        self.is_browser_url(raw)
+    }
+
+    pub(super) fn is_file_page(&self, raw: &str) -> bool {
+        raw.strip_prefix(self.as_str())
+            .and_then(|path| {
+                path.strip_prefix("f/")
+                    .or_else(|| path.strip_prefix("index.php/f/"))
+            })
+            .is_some_and(super::valid_id)
+    }
+
     pub fn endpoint(&self, segments: &[&str]) -> Result<Url, ProviderError> {
         let mut url = self.0.clone();
         {

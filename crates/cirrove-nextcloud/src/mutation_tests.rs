@@ -75,6 +75,7 @@ fn trash_status(id: Option<&str>) -> String {
 async fn mkdir_requires_response_id_from_the_created_collection() {
     for matches in [true, false] {
         let (provider, scope, task) = fixture(vec![
+            dav("PROPFIND", HOME, Some("0"), multistatus(&[root()])),
             exchange(
                 "MKCOL",
                 MKCOL,
@@ -363,7 +364,11 @@ async fn mkcol_marks_parent_errors_unsent_but_lost_writes_uncertain() {
         assert!(dispatch == CreateDispatch::Checking);
         task.await.unwrap();
     }
-    let (provider, scope, task) = fixture(vec![exchange("MKCOL", MKCOL, 503, "", "")]).await;
+    let (provider, scope, task) = fixture(vec![
+        dav("PROPFIND", HOME, Some("0"), multistatus(&[root()])),
+        exchange("MKCOL", MKCOL, 503, "", ""),
+    ])
+    .await;
     let request = request(
         scope,
         MutationIntent::CreateFolder {
@@ -396,7 +401,8 @@ async fn occupied_rename_checks_both_files_without_blocking_ordinary_shared_save
         (Some(""), "", true),
     ] {
         let source = mount(file(OLD, "75"), source_kind, Some(false));
-        let target = mount(file(NEW, "76"), Some(target_kind), Some(false));
+        let target = mount(file(NEW, "76"), Some(target_kind), Some(false))
+            .replace("<d:prop>", "<d:prop><oc:permissions>RW</oc:permissions>");
         let mut steps = vec![dav(
             "PROPFIND",
             HOME,
@@ -628,4 +634,110 @@ async fn folder_move_and_rmdir_remain_gated_without_server_collection_preconditi
         ));
     }
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_operation_rights_and_shared_deletes_are_refused_before_dispatch() {
+    for (right, mask) in [
+        ("rename", "RWVD"),
+        ("move", "RWND"),
+        ("delete", "RWNV"),
+        ("delete", "RSMWD"),
+    ] {
+        let entry = mount(file(OLD, "75"), Some(""), Some(false)).replace(
+            "<d:prop>",
+            &format!("<d:prop><oc:permissions>{mask}</oc:permissions>"),
+        );
+        let mut steps = Vec::new();
+        if right == "delete" {
+            steps.push(dav("PROPFIND", TRASH, Some("0"), trash_status(None)));
+        }
+        steps.push(dav(
+            "SEARCH",
+            DAV_ROOT,
+            None,
+            multistatus(std::slice::from_ref(&entry)),
+        ));
+        steps.push(dav("PROPFIND", OLD, Some("0"), multistatus(&[entry])));
+        let (provider, scope, server) = fixture(steps).await;
+        let intent = if right == "delete" {
+            MutationIntent::RemoveFile {
+                before: before_file(),
+            }
+        } else {
+            MutationIntent::Relocate {
+                before: before_file(),
+                parent: if right == "rename" { ROOT_ID } else { "76" }.into(),
+                name: "moved".into(),
+            }
+        };
+        let result = provider
+            .mutate(&request(scope, intent), &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(MutationError::Provider(ProviderError::Permission))
+            ),
+            "{right} did not fail with Permission"
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn destination_needs_create_for_move_and_mkdir_for_folder() {
+    for mkdir in [true, false] {
+        let mask = if mkdir { "RCM" } else { "RKM" };
+        let folder = mount(root(), Some(""), Some(true)).replace(
+            "<d:prop>",
+            &format!("<d:prop><oc:permissions>{mask}</oc:permissions>"),
+        );
+        let mut steps = Vec::new();
+        let intent = if mkdir {
+            MutationIntent::CreateFolder {
+                parent: ROOT_ID.into(),
+                name: "new".into(),
+            }
+        } else {
+            const NESTED: &str = "/cloud/remote.php/dav/files/canonical/sub/Report.txt";
+            const SUB: &str = "/cloud/remote.php/dav/files/canonical/sub/";
+            let source = mount(file(NESTED, "75"), Some(""), Some(false))
+                .replace("<d:prop>", "<d:prop><oc:permissions>RV</oc:permissions>");
+            steps.push(dav(
+                "SEARCH",
+                DAV_ROOT,
+                None,
+                multistatus(std::slice::from_ref(&source)),
+            ));
+            steps.push(dav("PROPFIND", NESTED, Some("0"), multistatus(&[source])));
+            steps.push(dav(
+                "PROPFIND",
+                SUB,
+                Some("0"),
+                multistatus(&[row(SUB, "55", "<d:collection/>", "folder", 0)]),
+            ));
+            let mut before = before_file();
+            before.parent_id = Some("55".into());
+            MutationIntent::Relocate {
+                before,
+                parent: ROOT_ID.into(),
+                name: "Report.txt".into(),
+            }
+        };
+        steps.push(dav("PROPFIND", HOME, Some("0"), multistatus(&[folder])));
+        let (provider, scope, server) = fixture(steps).await;
+        let result = provider
+            .mutate(&request(scope, intent), &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(MutationError::Provider(ProviderError::Permission)
+                    | MutationError::CreateNotSent(ProviderError::Permission))
+            ),
+            "destination denial did not stop dispatch"
+        );
+        server.await.unwrap();
+    }
 }

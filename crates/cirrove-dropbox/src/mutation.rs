@@ -1,4 +1,4 @@
-use super::{DropboxProvider, Entry, Item, MAX_PATH, ROOT_ID, parent_path, transport::WriteError};
+use super::{DropboxProvider, Entry, Item, MAX_PATH, parent_path, transport::WriteError};
 use async_trait::async_trait;
 use cirrove_core::mutation::{
     DeletionSupport, MutationError, MutationIntent, MutationProvider, MutationReceipt,
@@ -160,7 +160,7 @@ fn content_hash(entry: &Entry) -> Option<&str> {
 
 impl DropboxProvider {
     fn check_mutation(&self, request: &MutationRequest) -> Result<()> {
-        self.require_home()?;
+        self.require_write()?;
         self.check_scope(&request.scope)?;
         match &request.intent {
             MutationIntent::RemoveFolder { .. } => {
@@ -173,6 +173,9 @@ impl DropboxProvider {
         }
         request.validate()?;
         if let Some(before) = request.intent.before() {
+            if before.id == self.root_id() {
+                return Err(MutationError::Invalid);
+            }
             super::valid_id(&before.id).map_err(|_| MutationError::Invalid)?;
             if before.kind == NodeKind::File {
                 // A missing revision must never become an unconditional delete.
@@ -190,7 +193,7 @@ impl DropboxProvider {
         if let MutationIntent::CreateFolder { parent, name }
         | MutationIntent::Relocate { parent, name, .. } = &request.intent
         {
-            if parent != ROOT_ID {
+            if parent != self.root_id() {
                 super::valid_id(parent).map_err(|_| MutationError::Invalid)?;
             }
             target_name(name)?;
@@ -200,6 +203,7 @@ impl DropboxProvider {
 
     async fn check_source(&self, before: &Node) -> Result<Option<String>> {
         let entry = self.lookup(&before.id).await.map_err(preflight_error)?;
+        entry.item().sharing.check_writable()?;
         let hash = content_hash(&entry).map(str::to_owned);
         let observed = self
             .entry_with_parent(entry)
@@ -216,9 +220,11 @@ impl DropboxProvider {
         let hash = self.check_source(before).await?;
         if let MutationIntent::Relocate { parent, .. } = intent
             && before.parent_id.as_ref() != Some(parent)
-            && parent != ROOT_ID
+            && parent != self.root_id()
         {
-            self.home_folder(parent).await.map_err(preflight_error)?;
+            self.writable_folder(parent)
+                .await
+                .map_err(preflight_error)?;
         }
         Ok(hash)
     }
@@ -235,8 +241,7 @@ impl DropboxProvider {
             )
             .await
             .map_err(|error| write_error(error, dispatch))?;
-        item.sharing
-            .check_home()
+        self.check_location(&item.sharing)
             .map_err(|_| MutationError::Uncertain)?;
         let returned_parent =
             parent_path(item.path_lower.as_deref()).map_err(|_| MutationError::Uncertain)?;
@@ -244,7 +249,7 @@ impl DropboxProvider {
             return Err(MutationError::Uncertain);
         }
         let created = Entry::Folder { item }
-            .node(ROOT_ID)
+            .node_in(self.root_id(), self.share_namespace())
             .map_err(|_| MutationError::Uncertain)?
             .ok_or(MutationError::Uncertain)?;
         Ok(created)
@@ -279,14 +284,16 @@ impl DropboxProvider {
         name: &str,
         dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
-        if parent == ROOT_ID {
+        if parent == self.root_id() {
             return self
                 .create_at_root(name, dispatch)
                 .await
                 .map(MutationReceipt::Upsert);
         }
         let destination = child_path(parent, name)?;
-        self.home_folder(parent).await.map_err(preflight_error)?;
+        self.writable_folder(parent)
+            .await
+            .map_err(preflight_error)?;
         match self.lookup(&destination).await {
             Ok(_) => return Err(MutationError::Conflict),
             Err(ProviderError::NotFound) => {}
@@ -327,7 +334,7 @@ impl DropboxProvider {
         if before.parent_id.as_deref() == Some(parent) && before.name == name {
             return Ok(MutationReceipt::Upsert(before.clone()));
         }
-        let parent_arg = if parent == ROOT_ID { "" } else { parent };
+        let parent_arg = if parent == self.root_id() { "" } else { parent };
         let to_path = child_path(parent_arg, name)?;
         let case_only = before.parent_id.as_deref() == Some(parent)
             && before.name.to_lowercase() == name.to_lowercase();
@@ -405,8 +412,7 @@ impl DropboxProvider {
         let Entry::File { item, rev, .. } = response.metadata else {
             return Err(MutationError::Uncertain);
         };
-        item.sharing
-            .check_home()
+        self.check_location(&item.sharing)
             .map_err(|_| MutationError::Uncertain)?;
         if item.id != before.id || before.etag.as_deref() != Some(rev.as_str()) {
             return Err(MutationError::Uncertain);
@@ -423,7 +429,7 @@ impl MutationProvider for DropboxProvider {
 
     fn deletion(&self) -> DeletionSupport {
         DeletionSupport {
-            recycle_bin: self.mounted_share.is_none(),
+            recycle_bin: self.write_access,
             permanent: false,
         }
     }

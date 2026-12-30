@@ -212,26 +212,33 @@ impl NextcloudProvider {
         }
     }
 
+    async fn verify_create_parent(&self, parent: &str, path: &[String]) -> Result<()> {
+        let folder = self.stat(path, true).await.map_err(upload_lookup_error)?;
+        if !folder.collection || (parent != ROOT_ID && folder.id != parent) {
+            return Err(UploadError::Conflict);
+        }
+        folder.require('C')?;
+        if parent != ROOT_ID {
+            self.remember(&folder).await;
+        }
+        Ok(())
+    }
+
     async fn upload_destination(&self, checkpoint: Checkpoint) -> Result<Vec<String>> {
         match &checkpoint.request.intent {
             UploadIntent::Create { parent, name } => {
                 let mut path = match checkpoint.phase {
                     Phase::Stream if parent == ROOT_ID => Vec::new(),
-                    Phase::NestedStream(path) => {
-                        if path.is_empty() || path.iter().any(|part| !valid_segment(part)) {
-                            return Err(UploadError::CheckpointInvalid);
-                        }
-                        // The path can be reused between inspection and streaming.
-                        // This read leaves the PUT's dispatch marker untouched.
-                        let folder = self.stat(&path, true).await.map_err(upload_lookup_error)?;
-                        if !folder.collection || &folder.id != parent {
-                            return Err(UploadError::Conflict);
-                        }
-                        self.remember(&folder).await;
+                    Phase::NestedStream(path)
+                        if !path.is_empty() && path.iter().all(|part| valid_segment(part)) =>
+                    {
                         path
                     }
                     _ => return Err(UploadError::CheckpointInvalid),
                 };
+                // The path can be reused between inspection and streaming.
+                // This read leaves the PUT's dispatch marker untouched.
+                self.verify_create_parent(parent, &path).await?;
                 path.push(name.clone());
                 Ok(path)
             }
@@ -243,6 +250,7 @@ impl NextcloudProvider {
                 if entry.collection || entry_version(&entry) != Some(expected_etag) {
                     return Err(UploadError::Conflict);
                 }
+                entry.require('W')?;
                 Ok(entry.path)
             }
         }
@@ -580,6 +588,7 @@ impl UploadProvider for NextcloudProvider {
             if !entry.collection {
                 return Err(UploadError::Conflict);
             }
+            entry.require('C').map_err(UploadError::CreateNotSent)?;
             saved.phase = Phase::NestedStream(entry.path);
             return Ok(UploadStep::Stream(saved.secret()?));
         }

@@ -1,0 +1,114 @@
+use super::*;
+use anyhow::{Result, ensure};
+use url::Url;
+
+pub fn https_origin(raw: &str) -> Option<String> {
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
+        return None;
+    }
+    let parsed = Url::parse(raw).ok()?;
+    (parsed.has_host() && parsed.port() != Some(0)).then(|| parsed.origin().ascii_serialization())
+}
+
+impl PluginManifest {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.protocol_version == PROTOCOL_VERSION,
+            "unsupported protocol"
+        );
+        ensure!(
+            is_valid_plugin_id(&self.provider_id),
+            "invalid plugin identity"
+        );
+        let name = &self.executable;
+        ensure!(
+            !name.trim().is_empty()
+                && name.len() <= 255
+                && !name.starts_with('.')
+                && !name.contains("..")
+                && !name.contains(['/', '\\'])
+                && !name.chars().any(char::is_control),
+            "unsafe executable"
+        );
+        for origin in &self.allowed_url_origins {
+            ensure!(
+                https_origin(origin).as_ref() == Some(origin),
+                "invalid HTTPS origin"
+            );
+        }
+        let fields = match &self.auth {
+            PluginAuthSpec::Fields { fields } => fields,
+            PluginAuthSpec::Oauth2Pkce {
+                authorization_endpoint,
+                token_endpoint,
+                extra_fields,
+                ..
+            } => {
+                for url in [authorization_endpoint, token_endpoint] {
+                    ensure!(
+                        https_origin(url).is_some() && !url.contains('#'),
+                        "invalid OAuth endpoint"
+                    );
+                }
+                extra_fields
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        for field in fields {
+            let id = &field.id;
+            ensure!(
+                seen.insert(id)
+                    && id.len() <= 32
+                    && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && !field.label.trim().is_empty(),
+                "invalid authentication field"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unsafe_manifest() {
+        let manifest:PluginManifest=serde_json::from_value(serde_json::json!({
+"protocol_version":1,"provider_id":"ext.acme.test","display_name":"Test","vendor":"Acme","plugin_version":"1","executable":"test",
+"auth":{"kind":"fields","fields":[{"id":"api_key","label":"Key","secret":true}]},
+"capabilities":{"feed_mode":"incremental"},"allowed_url_origins":["https://example.org:8443"]
+})).expect("manifest");
+        manifest.validate().expect("valid");
+        let mut m = manifest.clone();
+        for name in ["", "../exec", ".hidden", "a/b", "a\\b", "a..b", "ab\0c"] {
+            m.executable = name.into();
+            assert!(m.validate().is_err());
+        }
+        m = manifest.clone();
+        for url in [
+            "https://example.org/",
+            "https://u@example.org",
+            "https://example.org?x",
+            "http://example.org",
+            "https://EXAMPLE.org",
+            "https://example.org:443",
+        ] {
+            m.allowed_url_origins = vec![url.into()];
+            assert!(m.validate().is_err());
+        }
+        m = manifest.clone();
+        if let PluginAuthSpec::Fields { fields } = &mut m.auth {
+            fields.push(fields[0].clone());
+        }
+        assert!(m.validate().is_err());
+        m = manifest.clone();
+        m.protocol_version = 2;
+        assert!(m.validate().is_err());
+        m = manifest;
+        m.provider_id = "onedrive".into();
+        assert!(m.validate().is_err());
+    }
+}

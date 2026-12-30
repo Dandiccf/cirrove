@@ -122,6 +122,7 @@ impl NextcloudProvider {
                     if !entry.collection {
                         return Err(UploadError::Conflict);
                     }
+                    entry.require('C').map_err(UploadError::CreateNotSent)?;
                     entry.path
                 };
                 path.push(name.clone());
@@ -145,27 +146,13 @@ impl NextcloudProvider {
     }
 
     async fn recheck_target(&self, request: &UploadRequest, t: &Transfer) -> Result<()> {
-        let valid = match &request.intent {
-            UploadIntent::Create { parent, .. } => {
-                let dir = &t.path[..t.path.len() - 1];
-                let folder = self.stat(dir, true).await.map_err(upload_lookup_error)?;
-                folder.collection && (parent == ROOT_ID || folder.id == *parent)
-            }
-            UploadIntent::Replace {
-                item,
-                expected_etag,
-            } => {
-                let file = self
-                    .stat(&t.path, false)
-                    .await
-                    .map_err(upload_lookup_error)?;
-                !file.collection && file.id == *item && entry_version(&file) == Some(expected_etag)
-            }
+        // Chunk checkpoints only support creates. Transfer::valid binds the
+        // directory components and leaf name to this request.
+        let UploadIntent::Create { parent, .. } = &request.intent else {
+            return Err(UploadError::Invalid);
         };
-        if !valid {
-            return Err(UploadError::Conflict);
-        }
-        Ok(())
+        self.verify_create_parent(parent, &t.path[..t.path.len() - 1])
+            .await
     }
 
     pub(super) async fn allocate_chunks(
