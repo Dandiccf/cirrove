@@ -28,7 +28,7 @@ fn access_request(item: &str) -> String {
         ),
     };
     format!(
-        "GET /v1.0/drives/{item}?%24select=id%2Cname%2CparentReference%2CeTag%2Cfile%2Cfolder%2Cpackage%2CremoteItem%2Cdeleted%2Cpublication%2CsharepointIds%2Csize%2CpendingOperations{expand} "
+        "GET /v1.0/drives/{item}?%24select=id%2Cname%2CparentReference%2CeTag%2Cfile%2Cfolder%2Cpackage%2CremoteItem%2Cdeleted%2Cpublication%2CsharepointIds%2Croot%2Csize%2CpendingOperations{expand} "
     )
 }
 

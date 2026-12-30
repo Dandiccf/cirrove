@@ -321,6 +321,7 @@ fn only_provider_pages_pass_validation() {
         ("googledrive", "https://drive.google.com/open?id=abc"),
         ("googledrive", "https://docs.google.com/document/d/abc/edit"),
         ("dropbox", "https://www.dropbox.com/home/a?preview=b"),
+        ("icloud", "https://www.icloud.com/iclouddrive"),
         ("nextcloud", "https://cloud.example.test/nextcloud/f/12"),
         (
             "nextcloud",
@@ -366,7 +367,7 @@ fn only_provider_pages_pass_validation() {
         ("onedrive", "https://contoso.sharepoint.com/a?tempauth=x"),
         ("dropbox", "https://dl.dropboxusercontent.com/a"),
         ("dropbox", "https://dropbox.com/a"),
-        ("icloud", "https://www.icloud.com/iclouddrive"),
+        ("icloud", "https://www.icloud.com/iclouddrive?token=x"),
         ("nextcloud", "https://cloud.example.test/f/12"),
         ("nextcloud", "https://cloud.example.test/nextcloud"),
         (
@@ -692,6 +693,7 @@ async fn an_untrusted_provider_address_never_reaches_a_client() {
         ("googledrive", "https://x.googleusercontent.com/secret-page"),
         ("dropbox", "https://dl.dropboxusercontent.com/secret-page"),
         ("nextcloud", "https://evil.example.test/secret-page"),
+        ("icloud", "https://www.icloud.com/secret-page"),
     ] {
         let f = Fixture::new(provider).await;
         f.list("drive", "root", &[file("item", "root", "a")]);
@@ -707,7 +709,7 @@ async fn an_untrusted_provider_address_never_reaches_a_client() {
     }
     // Unsupported providers are refused at mount validation before resolution,
     // and `item_url` independently refuses their addresses as untrusted.
-    let f = Fixture::new("icloud").await;
+    let f = Fixture::new("ext.invalid").await;
     f.list("drive", "root", &[file("item", "root", "a")]);
     f.page("drive", "item", "https://www.icloud.com/secret-page");
     let f = f.mounted().await;
@@ -1349,7 +1351,7 @@ async fn nextcloud_uncached_directory_during_recheck_reports_unavailable_not_abs
 }
 
 #[tokio::test]
-async fn unsupported_icloud_browser_request_never_fetches_cold_package_contents() {
+async fn icloud_browser_requests_only_open_drive_without_fetching_cold_package_contents() {
     for writable in [false, true] {
         let f = Fixture::new("icloud").await;
         let mut deck = folder("pkg-1", "root", "Deck.key");
@@ -1360,20 +1362,103 @@ async fn unsupported_icloud_browser_request_never_fetches_cold_package_contents(
         } else {
             f.mounted().await
         };
+        f.page("drive", "pkg-1", "https://www.icloud.com/iclouddrive");
+        assert_eq!(
+            f.url("Deck.key").await,
+            "https://www.icloud.com/iclouddrive"
+        );
+        assert_eq!(f.asked(), [key("drive", "pkg-1")]);
         let reply = f.ask("Deck.key/Index.zip").await;
         assert_eq!(
             reply.code,
-            Some(Refusal::UnsupportedProvider),
-            "cold iCloud package descendant was traversed before provider check (writable={writable})"
+            Some(Refusal::NotFound),
+            "uncached iCloud package descendant (writable={writable})"
         );
         assert_eq!(
             f.provider
                 .children_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
             0,
-            "unsupported iCloud browser request triggered package children fetch (writable={writable})"
+            "iCloud browser request triggered package children fetch (writable={writable})"
         );
         assert!(f.provider.looked_up.lock().unwrap().is_empty());
         assert!(f.asked().is_empty());
     }
+}
+
+#[tokio::test]
+async fn plugin_browser_pages_require_the_exact_verified_origin() {
+    let provider = "ext.vendor.storage";
+    let origin = "https://cloud.example.test:8443";
+    let page = format!("{origin}/item?q=private");
+    let f = Fixture::new(provider).await;
+    f.list("drive", "root", &[file("item", "root", "a")]);
+    f.page("drive", "item", &page);
+    let f = f.mounted().await;
+    let reply = f.ask("a").await;
+    assert_eq!(reply.server.as_deref(), Some(origin));
+    assert_eq!(reply.url.as_deref(), Some(page.as_str()));
+    assert!(validate_browser_url(provider, Some(origin), &page).is_some());
+    for server in [
+        None,
+        Some("https://cloud.example.test"),
+        Some("https://cloud.example.test:8443/item"),
+    ] {
+        assert!(validate_browser_url(provider, server, &page).is_none());
+    }
+    for raw in [
+        "http://cloud.example.test/a",
+        "https://@cloud.example.test/a",
+        "https://user:pw@cloud.example.test/a",
+        "https:///bad",
+        "https://host:0/",
+        &format!("{origin}/{}", "x".repeat(2048)),
+        &format!("{origin}/{}", "é".repeat(400)),
+    ] {
+        f.page("drive", "item", raw);
+        assert_eq!(f.ask("a").await.code, Some(Refusal::UntrustedUrl));
+    }
+}
+
+#[tokio::test]
+async fn drawings_formats_and_cached_exports_open_only_the_source() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new("googledrive").await;
+    let mut drawing = folder("draw1", "root", "Map.gdraw");
+    drawing.package = true;
+    f.list("drive", "root", &[drawing]);
+    let mut formats = vec![];
+    for (name, kind) in [("SVG", "svg"), ("PNG", "png"), ("PDF", "drawing_pdf")] {
+        let id = format!("cirrove_format_{kind}_draw1");
+        let mut format = folder(&id, "draw1", name);
+        format.package = true;
+        formats.push(format);
+        let export = format!(
+            "cirrove_export_{kind}_{}",
+            hex::encode(Sha256::digest(b"draw1"))
+        );
+        f.list("drive", &id, &[file(&export, &id, "export")]);
+    }
+    f.list("drive", "draw1", &formats);
+    let page = "https://docs.google.com/drawings/d/draw1/edit";
+    f.page("drive", "draw1", page);
+    let f = f.mounted().await;
+    for format in formats {
+        let path = format!("Map.gdraw/{}", format.name);
+        assert_eq!(f.url(&path).await, page);
+        assert_eq!(f.url(&format!("{path}/export")).await, page);
+    }
+    assert_eq!(f.asked(), vec![key("drive", "draw1"); 6]);
+    assert_eq!(
+        f.provider
+            .children_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(
+        !f.engine
+            .active_directory_parents()
+            .iter()
+            .any(|id| id == "draw1" || id.starts_with("cirrove_format_"))
+    );
 }

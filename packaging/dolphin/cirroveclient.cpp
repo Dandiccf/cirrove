@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
 #include <algorithm>
 #include <unistd.h>
@@ -14,6 +15,13 @@
 
 namespace CirroveDolphin {
 namespace {
+
+bool pluginProvider(const QString &provider) {
+  // Same segment grammar and bounds as the plugin protocol.
+  static const QRegularExpression id(QStringLiteral(
+      R"(\Aext(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?){2}\z)"));
+  return id.match(provider).hasMatch();
+}
 
 constexpr qsizetype MaxControlRequestBytes = 8192;
 
@@ -223,10 +231,14 @@ QJsonObject pinBody(QJsonObject identity, const QString &relative,
 }
 
 bool opensInBrowser(const QString &provider) {
+  return provider == QLatin1String("icloud") || managesSharing(provider);
+}
+
+bool managesSharing(const QString &provider) {
   return provider == QLatin1String("onedrive") ||
          provider == QLatin1String("googledrive") ||
          provider == QLatin1String("nextcloud") ||
-         provider == QLatin1String("dropbox");
+         provider == QLatin1String("dropbox") || pluginProvider(provider);
 }
 
 std::optional<QUrl> trustedBrowserUrl(const QString &raw,
@@ -251,7 +263,12 @@ std::optional<QUrl> trustedBrowserUrl(const QString &raw,
   }
   const auto host = raw.mid(https.size(), slash - https.size());
   bool trusted = false;
-  if (provider == QLatin1String("nextcloud")) {
+  if (provider == QLatin1String("icloud")) {
+    trusted = raw == QLatin1String("https://www.icloud.com/iclouddrive") ||
+              raw == QLatin1String("https://www.icloud.com/iclouddrive/");
+  } else if (pluginProvider(provider)) {
+    trusted = server == raw.left(slash) && !host.contains(QLatin1Char('@'));
+  } else if (provider == QLatin1String("nextcloud")) {
     auto path = raw.mid(slash + 1).toLower();
     path = path.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('#'), 0, 0);
     path.replace(QLatin1String("%2e"), QLatin1String("."));
@@ -275,7 +292,7 @@ std::optional<QUrl> trustedBrowserUrl(const QString &raw,
   }
   const QUrl url(raw, QUrl::StrictMode);
   if (!trusted || !url.isValid() || url.scheme() != QLatin1String("https") ||
-      !url.userInfo().isEmpty() || url.host().isEmpty() ||
+      !url.userInfo().isEmpty() || url.host().isEmpty() || url.port() == 0 ||
       url.authority() != host) {
     return std::nullopt;
   }
@@ -285,6 +302,9 @@ std::optional<QUrl> trustedBrowserUrl(const QString &raw,
 std::optional<QUrl> trustedSharingUrl(const QString &raw,
                                       const QString &provider,
                                       const QString &server) {
+  if (!managesSharing(provider)) {
+    return std::nullopt;
+  }
   return trustedBrowserUrl(raw, provider, server);
 }
 
@@ -464,8 +484,15 @@ std::optional<QUrl> verifyCreatedShareReply(const QJsonObject &reply,
   if (replyServer != pinnedServer) {
     return std::nullopt;
   }
-  return trustedSharingUrl(reply.value(QStringLiteral("url")).toString(),
-                           provider, pinnedServer);
+  const auto url = trustedSharingUrl(
+      reply.value(QStringLiteral("url")).toString(), provider, pinnedServer);
+  if (url && provider == QLatin1String("dropbox")) {
+    static const QRegularExpression route(QStringLiteral("^/(scl|s|sh)/[^/]+"));
+    if (!route.match(url->path(QUrl::FullyEncoded)).hasMatch()) {
+      return std::nullopt;
+    }
+  }
+  return url;
 }
 
 std::optional<QJsonObject> requestSync(const QString &verb,
