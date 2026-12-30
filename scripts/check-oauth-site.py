@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the internal Google OAuth website draft without network access."""
+"""Validate the Cirrove website and Google OAuth disclosures without network access."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
-PAGES = ("index.html", "privacy.html", "remove-data.html", "terms.html")
+PAGES = ("index.html", "plugins.html", "privacy.html", "remove-data.html", "terms.html")
 PLACEHOLDERS = (
     "[OPERATOR LEGAL NAME]",
     "[CONTACT EMAIL]",
@@ -26,6 +26,8 @@ class PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: list[str] = []
+        self.navigation: dict[str, set[str]] = {"nav": set(), "footer": set()}
+        self._region: str | None = None
         self.assets: list[str] = []
         self.lang: str | None = None
         self.title_parts: list[str] = []
@@ -39,7 +41,12 @@ class PageParser(HTMLParser):
         if tag == "html":
             self.lang = values.get("lang")
         elif tag == "a" and values.get("href"):
-            self.links.append(values["href"] or "")
+            href = values["href"] or ""
+            self.links.append(href)
+            if self._region:
+                self.navigation[self._region].add(href)
+        elif tag in self.navigation:
+            self._region = tag
         elif tag in ("img", "script") and values.get("src"):
             self.assets.append(values["src"] or "")
         elif tag == "link" and values.get("href"):
@@ -52,6 +59,8 @@ class PageParser(HTMLParser):
             self._in_title = True
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == self._region:
+            self._region = None
         if tag == "title":
             self._in_title = False
 
@@ -81,9 +90,19 @@ def check_page(page: Path, release: bool) -> list[str]:
     if not "".join(parser.title_parts).strip():
         errors.append(f"{page.name}: title is missing")
 
+    if page.name == "index.html":
+        for region, links in parser.navigation.items():
+            if "plugins.html" not in links:
+                errors.append(f"index.html: {region} must link to plugins.html")
+        for link in ("privacy.html", "remove-data.html", "terms.html"):
+            if link not in parser.links:
+                errors.append(f"index.html: required link is missing: {link}")
+    if page.name in ("index.html", "plugins.html") and "PLUGIN_AGENT_SPEC.md" not in parser.links:
+        errors.append(f"{page.name}: required link is missing: PLUGIN_AGENT_SPEC.md")
+
     for value in parser.links + parser.assets:
         target = local_target(page, value)
-        if target is not None and not target.exists():
+        if target is not None and not target.is_file():
             errors.append(f"{page.name}: local target does not exist: {value}")
 
     if release:
@@ -127,15 +146,6 @@ def main() -> int:
             continue
         page_sources[name] = page.read_text(encoding="utf-8")
         errors.extend(check_page(page, args.release))
-
-    required_index_links = (
-        'href="privacy.html"',
-        'href="remove-data.html"',
-        'href="terms.html"',
-    )
-    for link in required_index_links:
-        if link not in page_sources.get("index.html", ""):
-            errors.append(f"index.html: required link is missing: {link}")
 
     privacy = visible_text(page_sources.get("privacy.html", ""))
     for phrase in (

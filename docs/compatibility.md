@@ -12,21 +12,43 @@ tests against a synthetic provider and has never met the real service;
 Live evidence here means bounded trials on specific accounts. It is not a
 reliability guarantee for any provider. The last column is not a promise.
 Planned work is on the [roadmap](roadmap.md#6--additional-providers).
+This table includes the development tree. The [post-0.8.0 changes](#development-coverage)
+target 0.9.0 and are absent from the 0.8.0 downloads.
 
 | Provider | Implemented and checked live | Implemented, fixtures only | Refused, missing or not yet shown |
 | --- | --- | --- | --- |
-| OneDrive | Business drives and linked libraries for reads, offline pins, ordinary-file writes and conflicts. SharePoint libraries mounted by ID for reads, one [file creation and one conflict recovery](benchmarks/microsoft-recovery-rights-2026-12-24.md#team-library-result). One [Personal account](benchmarks/microsoft-personal-live-2026-12-26.md) in a disposable folder. | Permanent deletion of single files. Item sharing inquiry and confirmed sharing-link creation (`item-sharing` / `create-share-link`, view/edit, organization/anyone, optional expiration). A linked folder whose drive root is refused with `HTTP 403`. | Changes inside OneNote packages are refused. Restricted operations cannot all be predicted from the reported rights. Live restrictive retention labels and long Personal use are untested. |
-| Google Drive (preview) | My Drive and one administrator-owned Shared Drive for reads, ordinary-file writes and conflicts. Read-only Docs, Sheets and [Slides (`.gslides`)](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-2--isolated-google-drive-google-personal--cirrove-calista-workspace-pass) exports on selected documents, mounted ordinary-folder rename and cross-parent move on two My Drive accounts, and opening an item in the browser. | Large-presentation `files.download` fallback for Slides. Item sharing inquiry and confirmed `anyone` view/edit sharing-link creation (including `.gdoc`/`.gsheet`/`.gslides` source documents without cold exports). See the [Google record](google-drive.md) for individual controls. | Native Docs, Sheets and Slides writeback is disabled. Restricted Shared Drive roles are untested. Sign-in with the bundled app is limited to approved testers until [public verification](google-oauth-verification-prep.md) is complete. |
-| Dropbox | [Home drive](dropbox.md) on two accounts for reads, ordinary-file writes, one conflict, an offline pin across restart, change notifications, [ID-bound nested folder creation, case-only file and folder renames, mounted folder rename and cross-parent move, and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-4--isolated-dropbox-home-cirrove-connect-dropbox---write-access-pass). | Separate read-only connections to mounted shared folders, rejected-staging `.cirrove-mkdir-…` retention on collision, and `item-sharing` browser handoff with `sharing.write` scope explanation. | Folder removal is refused. Native Dropbox sharing-link creation is omitted (`sharing.write` is not requested by default). Team spaces and shares not added to the account are outside the setup. Production app review is open. |
-| Nextcloud | [Home files](nextcloud.md) on one isolated 34.0.7 server for reads, ordinary-file writes, [chunked new-file uploads (> 10 MiB) and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass), one conflict, an offline pin across restart and Deleted files. | Mid-transfer resume of an interrupted chunked upload, and Depth-0 `oc:fileid`-verified `item-sharing` `/f/<id>` browser handoff. | Folder rename, folder move and folder removal are refused (Nextcloud's SabreDAV rejects `If-Match` on collections). Direct OCS sharing-link creation is refused (Nextcloud OCS addresses shares by mutable path without `oc:fileid` or `If-Match`). Moves and deletion are unavailable in received shares, group folders and external mounts. Other server versions are untested. |
-| iCloud Drive (experimental) | [Six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) for native sign-in, reads, opt-in ordinary-file writes, recovery and explicit iWork archive copies, plus [mounted ordinary-folder rename, cross-parent move (including into the drive root) and post-child-removal folder Trash](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-3--isolated-icloud-drive-icloud-pass-after-folder-trash-etag-fix). | Elapsed-session handling (the live trial used a deliberate rejection). | Linux applications cannot save native iWork formats. Permanent deletion, per-item browser opening and cloud sharing actions are unsupported. Natural Apple session expiry and arbitrary document fidelity are unproved. The transport is undocumented. |
+| OneDrive | Business drives and linked libraries for reads, offline pins, ordinary-file writes and conflicts. SharePoint libraries mounted by ID for reads, one [file creation and one conflict recovery](benchmarks/microsoft-recovery-rights-2026-12-24.md#team-library-result). One [Personal account](benchmarks/microsoft-personal-live-2026-12-26.md) in a disposable folder. | Mounted ordinary-folder rename and move. GTK4 site selection. Permanent deletion of single files. Item sharing inquiry and confirmed sharing-link creation (`item-sharing` / `create-share-link`, view/edit, organization/anyone, optional expiration). A linked folder whose drive root is refused with `HTTP 403`. | Changes inside OneNote packages are refused. Restricted operations cannot all be predicted from the reported rights. Live restrictive retention labels and long Personal use are untested. |
+| Google Drive (preview) | My Drive and one administrator-owned Shared Drive for reads, ordinary-file writes and conflicts. Read-only Docs, Sheets and [Slides (`.gslides`)](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-2--isolated-google-drive-google-personal--cirrove-calista-workspace-pass) exports on selected documents, mounted ordinary-folder rename and cross-parent move on two My Drive accounts, and opening an item in the browser. | Shortcuts, Drawings exports, Workspace domain links and paginated empty-folder checks. Large-presentation `files.download` fallback for Slides. Item sharing inquiry and confirmed `anyone` view/edit sharing-link creation (including `.gdoc`/`.gsheet`/`.gslides` source documents without cold exports). See the [Google record](google-drive.md) for individual controls. | Native Docs, Sheets, Slides and Drawings writeback is disabled. Restricted Shared Drive roles are untested. Sign-in with the bundled app is limited to approved testers until [public verification](google-oauth-verification-prep.md) is complete. |
+| Dropbox | [Home drive](dropbox.md) on two accounts for reads, ordinary-file writes, one conflict, an offline pin across restart, change notifications, [ID-bound nested folder creation, case-only file and folder renames, mounted folder rename and cross-parent move, and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-4--isolated-dropbox-home-cirrove-connect-dropbox---write-access-pass). | Separate connections to mounted shared folders with optional writes, confirmed native view links, browser handoff when sharing scopes are missing and rejected-staging `.cirrove-mkdir-…` retention on collision. | Folder removal and native edit links are refused. Team spaces and shares not added to the account are outside the setup. Production app review is open. |
+| Nextcloud | [Home files](nextcloud.md) on one isolated 34.0.7 server for reads, ordinary-file writes, [chunked new-file uploads (> 10 MiB) and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass), one conflict, an offline pin across restart and Deleted files. | Chunked upload resume, root ETag watch, permission-checked share and group folder writes, and verified `/f/<id>` or `/index.php/f/<id>` browser handoff. | Folder rename, folder move and folder removal are refused (Nextcloud's SabreDAV rejects `If-Match` on collections). Direct OCS sharing-link creation is refused (Nextcloud OCS addresses shares by mutable path without `oc:fileid` or `If-Match`). Deletion and occupied-file replacement by rename require personal storage. Other server versions are untested. |
+| iCloud Drive (experimental) | [Six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) for native sign-in, reads, opt-in ordinary-file writes, recovery and explicit iWork archive copies, plus [mounted ordinary-folder rename, cross-parent move (including into the drive root) and post-child-removal folder Trash](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-3--isolated-icloud-drive-icloud-pass-after-folder-trash-etag-fix). | Open in Browser checks the selection and opens the Drive landing page. Elapsed-session handling (the live trial used a deliberate rejection). | Linux applications cannot save native iWork formats. Permanent deletion, item-specific deep links and cloud sharing actions are unsupported. Natural Apple session expiry and arbitrary document fidelity are unproved. The transport is undocumented. |
+| [S3 reference plugin](../crates/cirrove-s3) and external providers | No live trial recorded. | Protocol v1 subprocess, host checks, synthetic mounts and S3 loopback tests. | S3 mounted relocation and native sharing are unsupported. No provider-wide write guarantee. |
 
-New connections start read-only on every provider unless you choose
-**Allow changes** or `--write-access`. Writable Google Drive, Dropbox home and
-iCloud Drive mounts allow renaming and moving ordinary folders within the same
-drive; OneDrive and Nextcloud mounts refuse folder rename and move, and every
-provider refuses relocating document packages. Files can be renamed and moved
-within the limits above.
+New connections start read-only unless you choose **Allow changes** or
+`--write-access`. Ordinary folders can move within one writable OneDrive,
+Google Drive, Dropbox or iCloud Drive collection. Nextcloud and the S3
+reference plugin refuse folder relocation. Document packages stay protected.
+
+## Development coverage
+
+These are test scopes. A kernel FUSE fixture uses a real Linux mount backed
+by synthetic data. A loopback test can exercise the HTTP adapter or plugin
+without mounting anything. Neither supplies live-account evidence.
+
+| Development feature | Synthetic coverage and limits |
+| --- | --- |
+| OneDrive and SharePoint | [Kernel FUSE](../crates/cirrove-service/tests/onedrive_folder_relocation.rs) covers child identity across same-drive folder moves and restart, stale ETags, loss of a PATCH response and pre-queue rights refusals. [Site discovery](../crates/cirrove-onedrive/src/lib.rs) checks named site URLs and paged libraries. The existing live CLI selection below does not exercise GTK4. |
+| Google Drive | [Loopback and kernel tests](../crates/cirrove-service/tests/google_shortcuts_drawings_and_sharing.rs) cover shortcut targets, read-only `.gdraw` exports (SVG, PNG, PDF) and confirmed Workspace `domain` grants. FUSE checks SVG access, refusal to remove the package and conditional `rmdir` after the last child page. A new child can still race the final trash request. |
+| Dropbox | [Loopback](../crates/cirrove-service/tests/dropbox_native_sharing_and_shares.rs) checks confirmed view links for anyone or eligible team members. Missing `sharing.read` or `sharing.write` leaves browser handoff available. Kernel FUSE covers nested creation, case changes, conditional updates, deletion and recovery after conflicts or access loss on mounted shares. |
+| Nextcloud | [Kernel FUSE](../crates/cirrove-service/tests/nextcloud_fast_poll_and_permissions.rs) covers the root `Depth: 0` watch, active listings, `oc:permissions` denials and conditional file operations in shares and group folders. [Adapter fixtures](../crates/cirrove-nextcloud/src/tests.rs) exercise `oc:etag` fallback. URL tests require the configured HTTPS origin and installation prefix for both file page forms. |
+| iCloud Drive | [Adapter fixtures](../crates/cirrove-icloud/src/provider.rs) check scope, active item identity, missing items and the exact Drive landing page. No browser session with Apple is established by these tests. |
+| External plugins | [Host tests](../crates/cirrove-plugin-host/tests/platform.rs) check tampering, cancellation, respawn and rejected replies. The [SDK fixture](../crates/cirrove-service/tests/external_plugin_mount.rs) mounts a memory provider through kernel FUSE for offline pins, read-only enforcement, uploads, conflict export and keeping both copies. |
+| S3 | [Executable tests](../crates/cirrove-s3/tests/plugin.rs) exercise `ext.cirrove.s3` against loopback storage, including pagination, range reads and conditional uploads. The `s3_plugin_end_to_end` kernel fixture covers offline pins, multipart upload, conflict export, marker removal and subprocess restart through the host. AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO each need independent endpoint trials. |
+
+The [v1 authoring guide](plugin-authoring.md) distinguishes local
+`cirrove plugin verify` certification from endpoint qualification. S3
+copy-and-delete changes object identity and deletion may be irreversible.
+Keep mounted moves disabled and start with read-only credentials.
 
 ## Accounts and sign-in
 
@@ -48,9 +70,9 @@ within the limits above.
 | The account's own OneDrive (drive type `business`) | real | everything |
 | The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both --check` is unavailable there because its folder checks apply to work and school drives. `keep-both` itself worked. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
 | Dropbox Home and notification-driven updates | real | [Dropbox setup and validation](dropbox.md) |
-| Dropbox mounted shared folders | fixture, separate read-only connections | [Dropbox setup and validation](dropbox.md) |
+| Dropbox mounted shared folders | fixture, separate connections, read-only in 0.8.0 with opt-in writes in development builds | [Dropbox setup and validation](dropbox.md) |
 | Nextcloud home files and ordinary-file writes | real, isolated Nextcloud 34.0.7 with local opt-in | [Nextcloud setup and validation](nextcloud.md) |
-| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. Adding a named SharePoint site requires the development CLI. | [Account selection](../crates/cirrove-service/src/accounts.rs) |
+| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. Development builds accept a named SharePoint site in GTK4 and the CLI (`--sharepoint-site`). | [Account selection](../crates/cirrove-service/src/accounts.rs) |
 | SharePoint document libraries as separate drives | [Real read-only team library](benchmarks/microsoft-drive-selection-2026-12-22.md#observations-from-the-direct-mount) mounted by ID with matching root after reauthentication. [File comparisons](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) passed after a collaborator update and restart. | [Connection code](../crates/cirrove-service/src/accounts.rs) |
 | A linked folder into another drive | real -- the development account's `Dokumente` is a shortcut to a second collection's root, so every recorded run has gone through one; traversed, read, kept offline, written to and deleted through the link on 2026-09-16 | validation.md § a linked folder into a second drive |
 | Duplicate links, moved or deleted links, link cycles | Live moves and removals of shortcuts and targets. Three pending saves reached their original files. A recycled target left an exportable local conflict. [Fresh mounts after the fix](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results) read the moved child on first open in both modes. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A forced lookup of the hidden cyclic return produced EIO. | [Two Business drives and SharePoint](benchmarks/microsoft-shortcuts-2026-12-24.md) |
@@ -610,8 +632,9 @@ a reported SharePoint mask triggers checks for Edit and Delete on
 the file and Add on its current parent during admission and again at
 dispatch. The worker reads the parent by ID without listing children.
 An inaccessible parent can therefore hold a queued rename even when
-the file is accessible. Without a source mask a same-folder rename
-keeps the previous source-only check. The checks do not establish
+the file is accessible. Development workers on organizational connections
+configured for rights checks also read the current parent when the source
+mask is missing. The checks do not establish
 effective permissions before a file manager offers its actions.
 
 For a queued [rename or move](validation.md#onedrive-rename-and-move-policy-22-december-2026),
@@ -632,10 +655,10 @@ the original ordinary folder. A missing drive ID during reconciliation
 leaves the change for review. A failed operation stays local until an
 explicit retry or another applicable recovery action.
 
-The OneDrive mount does not support moving or renaming folders. The
-adapter leaves both folder capabilities disabled. A Write role or a
-positive item mask cannot enable them. The CLI and Files distinguish
-this from permission checks on individual files.
+OneDrive 0.8.0 refuses mounted folder relocation. Development builds
+accept ordinary folders within a drive, subject to the source and parent
+checks above. A positive mask cannot authorize a move across drives or
+turn a shortcut or notebook into an ordinary folder.
 
 The [mounted rename implementation](../crates/cirrove-service/src/filesystem.rs)
 requires identical shortcut routes for the two parents. The CLI compares
@@ -890,7 +913,7 @@ Check the drive before trying again.
 | Saving, renaming, moving, creating and deleting from the mount | real -- 192 changes applied on the live account, zero stuck at last count | write-validation.md |
 | Deletion into the provider's recycle bin | Earlier live behavior. The [new label checks](validation.md#onedrive-recycle-bin-policy-22-december-2026) have synthetic coverage only. | ADR 0008 |
 | Permanent deletion as a second gesture | fixture for confirmed individual files on writable OneDrive. Folders refused. Development builds also refuse missing or ambiguous versions locally. The mount defaults to the recycle bin. | [Service checks](../crates/cirrove-service/src/engine/deletion.rs), [OneDrive](../crates/cirrove-onedrive/src/mutation.rs) |
-| Cloud sharing inquiry and confirmed link creation (**Manage Sharing…**, `cirrove-desktop --share`, `cirrove share`) | fixture -- `item-sharing` and two-phase confirmed `create-share-link` on writable OneDrive and Google Drive mounts with revision/version, tenant/collection, receipt and pre-POST local writeback fences; browser handoff with scope/path-identity notices on Dropbox and Nextcloud; refusal on iCloud and read-only connections | [Service sharing](../crates/cirrove-service/src/sharing.rs), [Desktop dialog](../crates/cirrove-desktop/tests/window.rs), file-manager plugin tests |
+| Cloud sharing inquiry and confirmed link creation (**Manage Sharing…**, `cirrove-desktop --share`, `cirrove share`) | fixture -- confirmed `create-share-link` on eligible writable OneDrive, Google Drive and (in development) Dropbox mounts. Browser handoff on Nextcloud and Dropbox. No native grants on iCloud or read-only connections | [Service sharing](../crates/cirrove-service/src/sharing.rs), [Desktop dialog](../crates/cirrove-desktop/tests/window.rs), file-manager plugin tests |
 | OneDrive folder removal | live for observed-empty folders. Unsettled folders are refused. A concurrent addition can race the provider deletion. | [Live trials](validation.md#a-folders-etag-moves-right-after-it-is-created-and-a-fix-relied-on-it-not-moving) |
 | Conflict: a change the cloud refused, discarded from the window or CLI | real -- fourteen folder removals stranded by a chaining fault, cleared with `discard-stuck` | ADR 0005 correction, mutations tests |
 | Conflict: two versions of one OneDrive file, both kept | real on linked Business files and in one Personal trial with equal file sizes | [Business](benchmarks/microsoft-recovery-rights-2026-12-24.md#result), [Personal](benchmarks/microsoft-personal-live-2026-12-26.md#step-by-step-outcomes) |
@@ -917,7 +940,7 @@ filesystem gives in the same situation.
 | A `.Trash` folder in the drive's root, or moving into one | `EOPNOTSUPP` (the provider's recycle bin is the wastebasket) |
 | A name the provider would refuse | `EINVAL`; `ENAMETOOLONG` past the limit |
 | Renaming with flags other than `RENAME_NOREPLACE` | `EOPNOTSUPP` |
-| Renaming or moving a folder | `EOPNOTSUPP`: no provider adapter currently enables it |
+| Renaming or moving a folder without the corresponding provider capability | `EOPNOTSUPP` on Nextcloud and S3, also on OneDrive in 0.8.0 |
 | Any change inside a provider package (a OneNote notebook and what is under it) | `EOPNOTSUPP`: the contents are readable and copyable, and only the application that writes that format can change them safely |
 | Shared, writable memory mapping (`mmap` `MAP_SHARED`) | `ENODEV`: files open with `FOPEN_DIRECT_IO`, and the kernel permits only private (`MAP_PRIVATE`) mappings on a direct-I/O file even with `FUSE_DIRECT_IO_ALLOW_MMAP`. Read and private mmap work, so ordinary applications -- text editors, LibreOffice -- open files; a program that requires a shared mapping does not. |
 
@@ -979,11 +1002,12 @@ replacement, an externally renamed file followed and edited through the mount,
 and pin/unpin through the natural path presented by Files and Dolphin. The last
 case exposed and corrected a mismatch between FUSE's writable-name overlay and
 control-socket path resolution; its negative regression control and installed
-live retest are recorded. The folder rename and move results date from
-20 September, before the mount required each adapter to enable those operations.
-The current Google adapter does not, so the mount now refuses them. This establishes the bounded workflows on that account,
-not broad provider reliability. Folder removal remains a non-atomic
-list-then-PATCH sequence, and Drive offers no atomic sibling-name reservation. See
+live retest are recorded. The September folder rename and move results predate the
+per-adapter capability checks. A [December trial](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-2--isolated-google-drive-google-personal--cirrove-calista-workspace-pass)
+exercised the enabled mount on two My Drive accounts. The development
+`rmdir` path scans all child pages before resolving the conditional ETag.
+The list and PATCH remain separate requests. Drive also offers no atomic
+sibling-name reservation. See
 [Google Drive](google-drive.md), the
 [writable mount record](benchmarks/google-drive-writable-mount.json) and the
 [broader live record](benchmarks/google-drive-live-acceptance-2.json).

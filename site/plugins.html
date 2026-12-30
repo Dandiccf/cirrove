@@ -44,9 +44,10 @@
     <main>
       <section class="hero" aria-labelledby="plugin-heading">
         <div class="hero-copy">
-          <p class="eyebrow">Cirrove External Provider Plugin Platform · v1</p>
+          <p class="eyebrow">External Provider Plugin Platform · v1 · 0.9.0 development builds</p>
           <h1 id="plugin-heading">Your storage API.<br><span>A Linux folder.</span></h1>
           <p class="lede">
+            Plugin support is in development for the release after 0.8.0.
             Write a small program that lists items and reads file ranges.
             Cirrove turns those answers into a browsable mount, caches the bytes
             people open and keeps selected files available offline.
@@ -162,7 +163,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <article>
             <span class="step">02 · ISOLATE</span>
             <h3>Start with an empty environment</h3>
-            <p>Run a separate process with bubblewrap and private scratch space. Keep the home directory, user mounts and D-Bus out of reach.</p>
+            <p>The host uses <code>env_clear()</code> and private scratch space. Bubblewrap (<code>bwrap</code>) isolates the filesystem. If the host permits <code>EnvironmentOnly</code> fallback, the plugin runs with your filesystem access when Bubblewrap is unavailable.</p>
           </article>
           <article>
             <span class="step">03 · AUTHENTICATE</span>
@@ -194,8 +195,9 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Explore cirrove-s3 on GitHub ↗</a>
         </div>
         <div class="boundary-list">
+          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora development packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
           <p><strong>One provider ID.</strong> The reference plugin <code>ext.cirrove.s3</code> targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.</p>
-          <p><strong>Separate endpoint checks.</strong> Test identity, pagination and conditional commits on each service. Keep writes disabled wherever a concurrent edit could be lost.</p>
+          <p><strong>Separate endpoint checks.</strong> Test identity, pagination and conditional commits on each service. Start read-only. S3 deletes may be irreversible, and a copy followed by deletion changes object identity. Keep mounted moves disabled.</p>
         </div>
       </section>
 
@@ -203,7 +205,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
         <div>
           <p class="eyebrow">From prompt to package</p>
           <h2 id="agent-heading">Build with your coding agent</h2>
-          <p>Give your agent the <a href="PLUGIN_AGENT_SPEC.md">standalone Markdown specification</a> and name your provider. It includes a manifest, a Rust framing example and twelve fault-injection tests.</p>
+          <p>Choose an ID such as <code>ext.acme.archive</code> using <code>ext.&lt;vendor&gt;.&lt;name&gt;</code>. Give your agent the <a href="PLUGIN_AGENT_SPEC.md">standalone Markdown specification</a> and name your provider. It includes a manifest, a Rust framing example and twelve fault-injection tests.</p>
         </div>
         <div class="code-wrap">
           <button class="copy-btn" type="button" data-copy>Copy</button>
@@ -217,7 +219,7 @@ Start read-only. Use synthetic loopback tests. Report the failing and passing ca
         <div>
           <p class="eyebrow">Certification · Local conformance</p>
           <h2 id="verify-heading">Verify the package before installation</h2>
-          <p>Review the executable first. On a plugin-enabled build, run <strong>cirrove plugin verify &lt;dir&gt;</strong> on the final bundle and record the results alongside the fault tests. Live provider compatibility needs separate evidence.</p>
+          <p>Verification runs the executable. Review it first, then use <strong>cirrove plugin verify &lt;dir&gt;</strong> with a synthetic read-only account on a plugin-enabled build. Record the reported isolation mode and results alongside the fault tests. Live provider compatibility needs separate evidence.</p>
         </div>
         <div class="callout-actions">
           <a class="button" href="https://github.com/Dandiccf/cirrove/blob/main/docs/plugin-authoring.md#verify-install-and-connect">Verification guide ↗</a>

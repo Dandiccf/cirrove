@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config fuse3 libgtk-4-dev libadwaita-1-dev xvfb x11-utils desktop-file-utils gnome-keyring appstream python3-dbus python3-nautilus gir1.2-nautilus-4.0
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config fuse3 bubblewrap openssl libgtk-4-dev libadwaita-1-dev xvfb x11-utils desktop-file-utils gnome-keyring appstream python3-dbus python3-nautilus gir1.2-nautilus-4.0
       - name: Install pinned toolchain
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all -- --check
@@ -62,6 +62,11 @@ jobs:
       - name: No acceptance box is ticked without a test asserting it
         run: python3 scripts/acceptance-ledger.py
       - run: cargo test --workspace --locked
+      - name: Check the exact subprocess entry point used by plugin tests
+        # The platform tests above re-exec this helper with protocol pipes.
+        # Running it directly outside that harness would return immediately.
+        run: |
+          cargo test -p cirrove-plugin-host --test platform --locked support::reference_process -- --ignored --exact --list | grep -Fx 'support::reference_process: test'
       - name: Feature-gated iCloud write adapter tests
         run: cargo test -p cirrove-icloud --features write-probe --locked
       - name: Feature-gated mounted iCloud ownership tests
@@ -131,7 +136,13 @@ jobs:
           test -r /dev/fuse && test -w /dev/fuse
           mountpoint -q /sys/fs/fuse/connections || sudo mount -t fusectl fusectl /sys/fs/fuse/connections
       - name: Build kernel fixtures
-        run: cargo test -p cirrove-service --lib --test read_only --test writable_session --test google_drive --test google_slides_and_folders --test dropbox_folders_and_case_rename --test nextcloud_chunked_and_folders --test icloud_mounted_folders --locked --no-run
+        run: >-
+          cargo test -p cirrove-service --lib --test read_only --test writable_session
+          --test onedrive_folder_relocation --test google_drive --test google_slides_and_folders
+          --test google_shortcuts_drawings_and_sharing --test dropbox_folders_and_case_rename
+          --test dropbox_native_sharing_and_shares --test nextcloud_chunked_and_folders
+          --test nextcloud_fast_poll_and_permissions --test icloud_mounted_folders
+          --test external_plugin_mount --test s3_plugin_end_to_end --locked --no-run
       - name: Filesystem, isolated local writes and mount lifecycle
         # real_reclamation_reaches_a_mount_that_only_reads needs a floor this
         # fixture can reach: it retains a flat 16.5 MiB however much it reads,
@@ -148,6 +159,18 @@ jobs:
       - name: Native kernel saves through the actual synthetic HTTPS package worker
         # Same loopback fixture protocol as coordinator tests, fed by real FUSE bytes.
         run: timeout 90s cargo test -p cirrove-service --lib --locked 'journal::package_replacement::worker_transport::fuse_https::' -- --ignored --test-threads=1
+      - name: OneDrive folder relocation and recovery through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test onedrive_folder_relocation --locked -- --ignored --nocapture --test-threads=1
+      - name: Google Drive conditional folder removal and Drawings through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test google_shortcuts_drawings_and_sharing --locked -- --ignored --nocapture --test-threads=1
+      - name: Dropbox shared folder writes and conflicts through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test dropbox_native_sharing_and_shares --locked -- --ignored --nocapture --test-threads=1
+      - name: Nextcloud root watch and share permissions through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test nextcloud_fast_poll_and_permissions --locked -- --ignored --nocapture --test-threads=1
+      - name: External provider subprocess, offline reads and conflict recovery through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test external_plugin_mount --locked real_external_plugin_mount -- --ignored --exact --nocapture --test-threads=1
+      - name: S3 reference plugin end to end through kernel FUSE (synthetic)
+        run: timeout 120s cargo test -p cirrove-service --test s3_plugin_end_to_end --locked real_s3_plugin_mount -- --ignored --exact --nocapture --test-threads=1
       - name: Google Drive through the shared kernel mount (synthetic)
         run: |
           timeout 60s cargo test -p cirrove-service --test google_drive --locked real_ -- --ignored --nocapture --test-threads=1
@@ -281,6 +304,8 @@ jobs:
         run: python3 scripts/test-omarchy-plugin.py
       - name: Nothing is reachable only through one file manager
         run: python3 scripts/test-file-manager-docs.py
+      - name: Plugin guides, manifest schema and published coding-agent specification
+        run: python3 scripts/test-plugin-docs.py
       - name: Google release evidence and the published OAuth site stay coherent
         run: |
           python3 scripts/check-oauth-site.py --release
@@ -317,6 +342,7 @@ jobs:
           ! dpkg -s libadwaita-1-dev >/dev/null 2>&1 || { echo "libadwaita-1-dev is installed; this job no longer proves a headless build"; exit 1; }
           cargo build --locked --release
           test -x target/release/cirroved && test -x target/release/cirrove
+          test -x target/release/cirrove-provider-s3
           ./target/release/cirrove --help >/dev/null
       - name: Build optimized workload fixtures
         run: cargo test -p cirrove-service --lib --locked --release --no-run
@@ -399,6 +425,10 @@ jobs:
           pacman -U --noconfirm $(ls target/arch/*.pkg.tar.zst | grep -v -- '-debug-')
           cirrove --help >/dev/null
           cirroved --help >/dev/null
+          plugin=/usr/lib/cirrove/plugins/ext.cirrove.s3
+          test "$(stat -c '%u:%g:%a' "$plugin/cirrove-provider-s3")" = 0:0:755
+          test "$(stat -c '%u:%g:%a' "$plugin/manifest.json")" = 0:0:644
+          "$plugin/cirrove-provider-s3" --manifest | cmp - "$plugin/manifest.json"
           grep -q '^ExecStart=/usr/bin/cirroved ' /usr/lib/systemd/user/cirroved.service
           desktop-file-validate /usr/share/applications/io.github.Dandiccf.Cirrove.desktop
           desktop-file-validate /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop
@@ -410,7 +440,7 @@ jobs:
           test -f /usr/lib/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so
           test -f /usr/lib/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           pacman -Rns --noconfirm cirrove-dolphin cirrove-desktop cirrove
-          for f in /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/cirrove/cirrove-omarchy-panel /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
+          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/cirrove/cirrove-omarchy-panel /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
             ! test -e "$f" || { echo "$f survived removal"; exit 1; }
           done
 
@@ -468,6 +498,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends ./target/deb/cirrove_*.deb ./target/deb/cirrove-desktop_*.deb
           cirrove --help >/dev/null
           cirroved --help >/dev/null
+          plugin=/usr/lib/cirrove/plugins/ext.cirrove.s3
+          test "$(stat -c '%u:%g:%a' "$plugin/cirrove-provider-s3")" = 0:0:755
+          test "$(stat -c '%u:%g:%a' "$plugin/manifest.json")" = 0:0:644
+          "$plugin/cirrove-provider-s3" --manifest | cmp - "$plugin/manifest.json"
           grep -q '^ExecStart=/usr/bin/cirroved ' /usr/lib/systemd/user/cirroved.service
           desktop-file-validate /usr/share/applications/io.github.Dandiccf.Cirrove.desktop
           desktop-file-validate /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop
@@ -477,7 +511,7 @@ jobs:
           # dpkg treats it as a conffile, which `remove` keeps by policy. A
           # user who wants nothing left runs purge; the user guide says so.
           sudo apt-get purge -y cirrove-desktop cirrove
-          for f in /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
+          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
             ! test -e "$f" || { echo "$f survived removal"; exit 1; }
           done
 
@@ -564,6 +598,10 @@ jobs:
           dnf install -y target/rpm/*.rpm
           cirrove --help >/dev/null
           cirroved --help >/dev/null
+          plugin=/usr/lib/cirrove/plugins/ext.cirrove.s3
+          test "$(stat -c '%u:%g:%a' "$plugin/cirrove-provider-s3")" = 0:0:755
+          test "$(stat -c '%u:%g:%a' "$plugin/manifest.json")" = 0:0:644
+          "$plugin/cirrove-provider-s3" --manifest | cmp - "$plugin/manifest.json"
           grep -q '^ExecStart=/usr/bin/cirroved ' /usr/lib/systemd/user/cirroved.service
           desktop-file-validate /usr/share/applications/io.github.Dandiccf.Cirrove.desktop
           desktop-file-validate /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop
@@ -572,7 +610,7 @@ jobs:
           test -f /usr/lib64/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so
           test -f /usr/lib64/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           dnf remove -y cirrove-dolphin cirrove-desktop cirrove
-          for f in /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
+          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
             ! test -e "$f" || { echo "$f survived removal"; exit 1; }
           done
 
@@ -601,7 +639,7 @@ jobs:
           path: pkgs
       - name: Nothing desktop is installed to begin with
         run: |
-          if dpkg -l | grep -E 'libgtk-4|libadwaita'; then
+          if dpkg -l | grep -E 'libgtk-4|libadwaita|libqt6|libkf6'; then
             echo "the container already has a desktop library; this job proves nothing" >&2
             exit 1
           fi
@@ -615,16 +653,22 @@ jobs:
         run: apt-get install -y --no-install-recommends ./pkgs/cirrove_*.deb
       - name: Still nothing desktop, after installing
         run: |
-          if dpkg -l | grep -E 'libgtk-4|libadwaita'; then
+          if dpkg -l | grep -E 'libgtk-4|libadwaita|libqt6|libkf6'; then
             echo "installing the daemon pulled in a desktop library" >&2
             exit 1
           fi
           # The binaries must not merely be installed: they must link.
-          ldd /usr/bin/cirroved | grep -E 'libgtk-4|libadwaita' && {
-            echo "cirroved links a desktop library" >&2; exit 1; } || true
-          ldd /usr/bin/cirrove | grep -E 'libgtk-4|libadwaita' && {
-            echo "cirrove links a desktop library" >&2; exit 1; } || true
-          echo "clean: the daemon and CLI carry no desktop library"
+          plugin=/usr/lib/cirrove/plugins/ext.cirrove.s3
+          test -r "$plugin/manifest.json"
+          for binary in /usr/bin/cirroved /usr/bin/cirrove "$plugin/cirrove-provider-s3"; do
+            test -x "$binary"
+            if ldd "$binary" | grep -E 'libgtk-4|libadwaita|libQt6|libKF6|not found'; then
+              echo "$binary has a desktop or unresolved dependency" >&2
+              exit 1
+            fi
+          done
+          "$plugin/cirrove-provider-s3" --manifest | cmp - "$plugin/manifest.json"
+          echo "clean: daemon, CLI and S3 provider carry no desktop libraries"
       - name: They run
         run: |
           cirrove --help >/dev/null
