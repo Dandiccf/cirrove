@@ -660,15 +660,93 @@ fn conditional_small_writes_and_uncertain_reconciliation() {
     mock.done();
 }
 
+fn lost_replacement_after_restore(recover: impl FnOnce(UploadRequest, String) -> Q) -> R {
+    // The original bytes "abc" have this single-PUT MD5 ETag.
+    const ORIGINAL: &str = "900150983cd24fb0d6963f7d28e17f72";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    let host = address.to_string();
+    let endpoint = format!("http://{host}");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept PUT");
+        let put = common::Request::read(&mut stream);
+        put.verify(&host);
+        put.expect("PUT", "/bucket/base/file");
+        assert_eq!(put.headers["if-match"], format!("\"{ORIGINAL}\""));
+        assert!(put.headers.contains_key("x-amz-meta-cirrove-upload"));
+        assert_eq!(put.body, b"xyz");
+        // Accept the edit but lose the success response. An external PUT then
+        // restores "abc" and its ETag without copying our marker.
+        drop(stream);
+        let (mut stream, _) = listener.accept().expect("accept HEAD");
+        let probe = common::Request::read(&mut stream);
+        probe.verify(&host);
+        probe.expect("HEAD", "/bucket/base/file");
+        Reply::head(3, ORIGINAL).send(&mut stream, true);
+    });
+    let mut p = Plugin::start(true);
+    assert!(matches!(
+        p.rpc(handshake(&endpoint, true), &secrets()),
+        R::HandshakeOk { .. }
+    ));
+    let mut request = create(b"xyz");
+    request.intent = UploadIntent::Replace {
+        item: "obj:file".into(),
+        expected_etag: format!("\"{ORIGINAL}\""),
+    };
+    let checkpoint = p.begin(&request);
+    expect_error(
+        p.chunk(&request, checkpoint.clone(), 0, b"xyz"),
+        Code::Uncertain,
+    );
+    let result = p.rpc(recover(request, checkpoint), &[]);
+    p.finish();
+    if !server.is_finished() {
+        drop(std::net::TcpStream::connect(address));
+    }
+    server.join().expect("replacement recovery");
+    result
+}
+
+#[test]
+fn restored_etag_after_lost_replacement_cannot_reconcile_as_uncommitted() {
+    let result = lost_replacement_after_restore(|request, checkpoint| Q::ReconcileUpload {
+        request,
+        checkpoint: Some(checkpoint),
+    });
+    assert!(!matches!(
+        result,
+        R::UploadReconciled {
+            reconciliation: Reconciled::Uncommitted
+        }
+    ));
+    expect_error(result, Code::Uncertain);
+}
+
+#[test]
+fn restored_etag_after_lost_replacement_cannot_resume_on_inspection() {
+    let result = lost_replacement_after_restore(|request, checkpoint| Q::InspectUpload {
+        request,
+        checkpoint,
+    });
+    assert!(!matches!(
+        result,
+        R::UploadStepOk {
+            step: Step::Continue { .. }
+        }
+    ));
+    expect_error(result, Code::Uncertain);
+}
+
 #[test]
 fn multipart_restart_list_parts_complete_and_abort() {
     const PART: usize = 8 << 20;
     for replace in [false, true] {
-        let mock = Mock::new(if replace { 8 } else { 9 }, move |i, r| {
+        let mock = Mock::new(if replace { 9 } else { 10 }, move |i, r| {
             let i = if replace { i + 1 } else { i };
             match i {
                 0 => Reply::list(""),
-                1 | 7 => {
+                1 | 8 => {
                     r.expect("POST", "/bucket/base/file?uploads=");
                     assert!(r.headers.contains_key("x-amz-meta-cirrove-upload"));
                     Reply::ok(
@@ -687,11 +765,19 @@ fn multipart_restart_list_parts_complete_and_abort() {
                     ))
                 }
                 4 => {
+                    r.expect("HEAD", "/bucket/base/file");
+                    if replace {
+                        Reply::head(3, "expected")
+                    } else {
+                        Reply::status(404)
+                    }
+                }
+                5 => {
                     r.expect("PUT", "/bucket/base/file?partNumber=2&uploadId=id%2B%2F");
                     assert_eq!(r.body, [42]);
                     Reply::tag("p2")
                 }
-                5 => {
+                6 => {
                     r.expect("POST", "/bucket/base/file?uploadId=id%2B%2F");
                     assert!(r.body==br#"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"p1"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>"p2"</ETag></Part></CompleteMultipartUpload>"#);
                     if replace {
@@ -704,8 +790,8 @@ fn multipart_restart_list_parts_complete_and_abort() {
                         )
                     }
                 }
-                6 if !replace => Reply::list(""),
-                6 | 8 => {
+                7 if !replace => Reply::list(""),
+                7 | 9 => {
                     r.expect("DELETE", "/bucket/base/file?uploadId=id%2B%2F");
                     Reply::status(204)
                 }
@@ -782,6 +868,84 @@ fn multipart_restart_list_parts_complete_and_abort() {
         p.finish();
         mock.done();
     }
+}
+
+#[test]
+fn multipart_recovery_requires_open_session_and_current_precondition_or_verified_receipt() {
+    const SIZE: usize = (8 << 20) + 1;
+    let mut marker = String::new();
+    let mock = Mock::new(10, move |i, r| match i {
+        0 => {
+            r.expect("POST", "/bucket/base/file?uploads=");
+            marker.clone_from(&r.headers["x-amz-meta-cirrove-upload"]);
+            Reply::ok(
+                "<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>base/file</Key><UploadId>id</UploadId></InitiateMultipartUploadResult>",
+            )
+        }
+        1 | 3 | 5 | 7 => {
+            r.expect("GET", "/bucket/base/file?uploadId=id");
+            if i == 1 {
+                Reply::ok(
+                    "<ListPartsResult><Bucket>bucket</Bucket><Key>base/file</Key><UploadId>id</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>",
+                )
+            } else {
+                Reply::status(404)
+            }
+        }
+        2 | 4 | 6 => {
+            r.expect("HEAD", "/bucket/base/file");
+            Reply::head(3, if i == 2 { "changed" } else { "original" })
+        }
+        8 => {
+            r.expect("HEAD", "/bucket/base/file");
+            let mut reply = Reply::head(SIZE, "done-2");
+            reply
+                .headers
+                .push_str(&format!("x-amz-meta-cirrove-upload: {marker}\r\n"));
+            reply
+        }
+        _ => {
+            r.expect("GET", "/bucket/base/file");
+            assert_eq!(r.headers["if-match"], "\"done-2\"");
+            Reply {
+                body: vec![42; SIZE],
+                ..Reply::tag("done-2")
+            }
+        }
+    });
+    let mut request = create(&vec![42; SIZE]);
+    request.intent = UploadIntent::Replace {
+        item: "obj:file".into(),
+        expected_etag: "\"original\"".into(),
+    };
+    let mut p = Plugin::connected(&mock, true);
+    let checkpoint = p.begin(&request);
+    let inspect = Q::InspectUpload {
+        request: request.clone(),
+        checkpoint: checkpoint.clone(),
+    };
+    // An open upload cannot resume over a different destination revision.
+    expect_error(p.rpc(inspect.clone(), &[]), Code::Conflict);
+    // Once the session is gone, even the original ETag proves nothing.
+    expect_error(p.rpc(inspect.clone(), &[]), Code::Uncertain);
+    expect_error(
+        p.rpc(
+            Q::ReconcileUpload {
+                request,
+                checkpoint: Some(checkpoint),
+            },
+            &[],
+        ),
+        Code::Uncertain,
+    );
+    assert!(matches!(
+        p.rpc(inspect, &[]),
+        R::UploadStepOk {
+            step: Step::Complete { .. }
+        }
+    ));
+    p.finish();
+    mock.done();
 }
 
 #[test]
@@ -1026,18 +1190,16 @@ fn same_size_without_upload_marker_is_not_a_receipt() {
         p.chunk(&request, checkpoint.clone(), 0, b"xyz"),
         Code::Invalid,
     );
-    assert!(matches!(
+    expect_error(
         p.rpc(
             Q::ReconcileUpload {
                 request,
-                checkpoint: Some(checkpoint)
+                checkpoint: Some(checkpoint),
             },
-            &[]
+            &[],
         ),
-        R::UploadReconciled {
-            reconciliation: Reconciled::Conflict
-        }
-    ));
+        Code::Uncertain,
+    );
     p.finish();
     mock.done();
 }
