@@ -5,6 +5,37 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-30
+
+- **Nemo, Xfce Thunar & Yazi.** Cirrove now integrates with seven file
+  managers. [Nemo](nemo.md), [Thunar](thunar.md) and [Yazi](yazi.md) join
+  GNOME Files, KDE Dolphin, Folio and Strata. The three new integrations
+  cache metadata asynchronously so you can keep browsing while status
+  updates arrive. Use **Keep Offline**, **Stop Keeping Offline**, **Open in
+  Browser** and **Manage Sharing…** where the selection and provider allow.
+  Mounted `ext.<vendor>.<name>` providers inherit these integrations
+  automatically. The new integrations have synthetic test coverage. Live
+  file-manager sessions and cloud accounts still need separate validation.
+  - The native GTK 3 extensions for Nemo and Thunar add a **Cirrove** tab
+    to Properties, include complete German translations and open **Manage
+    Sharing…** in a separate GTK 4 process. Nemo also shows availability
+    badges and a **Cirrove** column. Thunar shows availability in Properties.
+  - The official `cirrove.yazi` plugin adds a status bar badge and optional
+    per-file labels. Over SSH without a display, you can check offline
+    status, see verified browser URLs and inspect sharing options in the
+    terminal without creating a link.
+- **Packaging and release checks.** The `cirrove-desktop` package installs
+  `/usr/share/nemo-python/extensions/cirrove.py` and
+  `/usr/share/thunarx-python/extensions/cirrove.py`. Debian, Ubuntu and
+  Fedora packages suggest the optional `nemo-python` and `thunarx-python`
+  loaders. The core `cirrove` package includes the Yazi plugin and its
+  opt-in installer. Run `/usr/lib/cirrove/cirrove-yazi-plugin enable` as
+  your user, then [configure Yazi](yazi.md#configure-yazi).
+  Developer installation, cleanup when switching to packages and
+  file-manager translation lookup now honor custom `XDG_DATA_HOME` paths.
+  After tagging, `scripts/verify-release-recipe.sh` checks that cirrove.org
+  and `README.md` link to the same release as the Arch recipe.
+
 ## 0.9.0 — 2026-12-30
 
 - **OneDrive & SharePoint:** Rename and move ordinary folders across parents on
