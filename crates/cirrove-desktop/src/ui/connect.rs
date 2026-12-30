@@ -4,7 +4,7 @@
 //! The same steps the CLI's `connect` walks, in the same order, against the
 //! same service code -- `accounts::begin_connect` and
 //! `PendingConnection::finish`. What the CLI asks on stdin, this asks with
-//! a list. Dropbox only offers its home drive, which is connected after consent.
+//! a list. Dropbox home connects directly unless a mounted share was requested.
 use super::{Backend, BusySpinner, Window};
 use crate::i18n::{fill, gettext};
 use adw::prelude::*;
@@ -97,6 +97,8 @@ struct Form {
     tenant: adw::EntryRow,
     microsoft_drive: adw::EntryRow,
     drive_hint: gtk::Label,
+    microsoft_site: adw::EntryRow,
+    site_hint: gtk::Label,
     provider: adw::ComboRow,
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
@@ -139,6 +141,22 @@ impl Form {
         *self.folder_path.borrow_mut() = path;
         self.check();
     }
+    fn sharepoint_site(&self) -> Result<Option<cirrove_onedrive::SharePointSite>, String> {
+        let text = self.microsoft_site.text();
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if !self.microsoft_drive.text().trim().is_empty() {
+            return Err(gettext(
+                "Enter either a drive ID or a SharePoint site URL, not both.",
+            ));
+        }
+        text.parse::<cirrove_onedrive::SharePointSite>()
+            .map(Some)
+            .map_err(|_| gettext("Enter a SharePoint site URL such as https://contoso.sharepoint.com/sites/Engineering."))
+    }
+
     /// Sign-in waits for a usable name, folder and provider configuration.
     fn check(&self) {
         let provider_ready = match self.provider.selected() {
@@ -172,6 +190,14 @@ impl Form {
                 } else {
                     self.microsoft_drive.add_css_class("error");
                 }
+                let site = self.sharepoint_site();
+                if let Err(message) = &site {
+                    self.microsoft_site.add_css_class("error");
+                    self.site_hint.set_text(message);
+                } else {
+                    self.microsoft_site.remove_css_class("error");
+                }
+                self.site_hint.set_visible(site.is_err());
                 let client_text = self.client.text();
                 let client_trimmed = client_text.trim();
                 let tenant_text = self.tenant.text();
@@ -201,7 +227,7 @@ impl Form {
                 } else {
                     self.tenant.add_css_class("error");
                 }
-                drive_valid && registration.validate().is_ok()
+                drive_valid && site.is_ok() && registration.validate().is_ok()
             }
         };
         let name = self.name.text();
@@ -232,6 +258,7 @@ impl Form {
             &self.client,
             &self.tenant,
             &self.microsoft_drive,
+            &self.microsoft_site,
             &self.nextcloud_server,
         ] {
             row.set_sensitive(!busy);
@@ -388,6 +415,21 @@ pub(super) fn present(ui: &Rc<Window>) {
         .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
             drive_hint.upcast_ref()
         ])]);
+    let microsoft_site = adw::EntryRow::builder()
+        .title(gettext("SharePoint site URL (optional)"))
+        .build();
+    let site_hint = gtk::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .visible(false)
+        .css_classes(["error", "caption"])
+        .build();
+    microsoft_site
+        .upcast_ref::<gtk::Widget>()
+        .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
+            site_hint.upcast_ref()
+        ])]);
     let apple_id = adw::EntryRow::builder()
         .title(gettext("Apple Account email"))
         .visible(false)
@@ -426,7 +468,9 @@ pub(super) fn present(ui: &Rc<Window>) {
         .then_some(dropbox_registration);
     let dropbox_shared = adw::SwitchRow::builder()
         .title(gettext("Connect a Dropbox shared folder"))
-        .subtitle(gettext("Choose a shared folder already mounted in your Dropbox. Shared folders are read-only in Cirrove."))
+        .subtitle(gettext(
+            "Choose a shared folder already mounted in your Dropbox.",
+        ))
         .visible(false)
         .build();
     let nextcloud_server = adw::EntryRow::builder()
@@ -439,7 +483,9 @@ pub(super) fn present(ui: &Rc<Window>) {
     sign.add(&client);
     sign.add(&tenant);
     sign.add(&microsoft_drive);
+    sign.add(&microsoft_site);
     sign.add(&drive_hint);
+    sign.add(&site_hint);
     sign.add(&apple_id);
     sign.add(&apple_password);
     sign.add(&apple_code);
@@ -519,6 +565,8 @@ pub(super) fn present(ui: &Rc<Window>) {
         tenant,
         microsoft_drive,
         drive_hint,
+        microsoft_site,
+        site_hint,
         provider,
         google_client,
         google_client_path: RefCell::new(None),
@@ -586,7 +634,9 @@ pub(super) fn present(ui: &Rc<Window>) {
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
             form.microsoft_drive.set_visible(microsoft);
+            form.microsoft_site.set_visible(microsoft);
             form.drive_hint.set_visible(false);
+            form.site_hint.set_visible(false);
             form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
@@ -655,19 +705,6 @@ pub(super) fn present(ui: &Rc<Window>) {
     }
     {
         let form = form.clone();
-        form.dropbox_shared
-            .clone()
-            .connect_active_notify(move |row| {
-                if form.provider.selected() == DROPBOX_PROVIDER {
-                    if row.is_active() {
-                        form.writable.set_active(false);
-                    }
-                    form.writable.set_visible(!row.is_active());
-                }
-            });
-    }
-    {
-        let form = form.clone();
         let window = window.clone();
         form.google_client.clone().connect_activated(move |_| {
             let chooser = gtk::FileDialog::builder()
@@ -696,6 +733,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         &form.client,
         &form.tenant,
         &form.microsoft_drive,
+        &form.microsoft_site,
         &form.nextcloud_server,
         &form.apple_id,
     ] {
@@ -774,6 +812,14 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     let dropbox = selected == DROPBOX_PROVIDER;
     let dropbox_shared = dropbox && form.dropbox_shared.is_active();
     let microsoft_drive = form.microsoft_drive.text().trim().to_owned();
+    let site = if google || dropbox {
+        None
+    } else {
+        let Ok(site) = form.sharepoint_site() else {
+            return;
+        };
+        site
+    };
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
     let app = if dropbox {
@@ -784,7 +830,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     } else {
         microsoft_registration(&form.client.text(), &form.tenant.text())
     };
-    let access = if !dropbox_shared && form.writable.is_active() {
+    let access = if form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly
@@ -837,8 +883,8 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                         _ = cancel.cancelled() => Err(anyhow::anyhow!("Dropbox sign-in cancelled")),
                         result = async {
                             if dropbox_shared {
-                                return accounts::begin_connect_dropbox_shared(
-                                    state, label, app.client_id().to_owned(), folder,
+                                return accounts::begin_connect_dropbox_shared_with_access(
+                                    state, label, app.client_id().to_owned(), folder, access,
                                 ).await;
                             }
                             accounts::begin_connect(state, label, app, folder, access).await
@@ -847,8 +893,16 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                 } else {
                     let drive_id =
                         (!microsoft_drive.is_empty()).then_some(microsoft_drive.as_str());
-                    accounts::begin_connect_microsoft(state, label, app, folder, access, drive_id)
-                        .await
+                    accounts::begin_connect_microsoft_with_site(
+                        state,
+                        label,
+                        app,
+                        folder,
+                        access,
+                        drive_id,
+                        site.as_ref(),
+                    )
+                    .await
                 }
             })
             .map_err(|error| format!("{error:#}"));
@@ -875,11 +929,16 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             }
             Ok(Ok(pending)) => {
                 let weak = Rc::downgrade(&form);
-                show_drives(&form.drives, pending.drives(), dropbox_shared, move |id| {
-                    if let Some(form) = weak.upgrade() {
-                        finish(&form, &ui, &runtime, &state, id);
-                    }
-                });
+                show_drives(
+                    &form.drives,
+                    pending.drives(),
+                    dropbox_shared.then_some(access),
+                    move |id| {
+                        if let Some(form) = weak.upgrade() {
+                            finish(&form, &ui, &runtime, &state, id);
+                        }
+                    },
+                );
                 *form.pending.borrow_mut() = Some(pending);
                 form.set_busy(false, "");
                 form.stack.set_visible_child_name("drives");
@@ -1127,7 +1186,7 @@ fn drive_page() -> (adw::PreferencesPage, gtk::ListBox) {
 fn show_drives(
     list: &gtk::ListBox,
     drives: &[cirrove_core::CollectionInfo],
-    dropbox_shared: bool,
+    dropbox_access: Option<AccessMode>,
     select: impl Fn(String) + 'static,
 ) {
     while let Some(child) = list.first_child() {
@@ -1135,10 +1194,10 @@ fn show_drives(
     }
     let select = Rc::new(select);
     for (drive, detail) in drives.iter().zip(accounts::drive_choice_subtitles(drives)) {
-        let subtitle = if dropbox_shared {
-            gettext("Dropbox shared folder · Read-only")
-        } else {
-            detail
+        let subtitle = match dropbox_access {
+            Some(AccessMode::ReadOnly) => gettext("Dropbox shared folder · Read-only"),
+            Some(AccessMode::ReadWrite) => gettext("Dropbox shared folder · Changes allowed"),
+            None => detail,
         };
         let row = adw::ActionRow::builder()
             .title(&drive.name)
@@ -1583,7 +1642,7 @@ mod tests {
         let chosen = Rc::new(RefCell::new(Vec::new()));
         for choices in [&drives[..], &drives[1..]] {
             let selected = chosen.clone();
-            show_drives(&list, choices, false, move |id| {
+            show_drives(&list, choices, None, move |id| {
                 selected.borrow_mut().push(id)
             });
             let row = list
@@ -1603,9 +1662,7 @@ mod tests {
             web_url: "https://example.invalid/sites/Project/Documents".into(),
         });
         let selected = chosen.clone();
-        show_drives(&list, &long, false, move |id| {
-            selected.borrow_mut().push(id)
-        });
+        show_drives(&list, &long, None, move |id| selected.borrow_mut().push(id));
         let first = list.row_at_index(0).expect("first row");
         let second = list.row_at_index(1).expect("second row");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

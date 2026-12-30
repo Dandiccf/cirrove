@@ -2772,7 +2772,7 @@ fn microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides(
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
-fn nextcloud_connect_requires_https_and_defaults_to_read_only() {
+fn with_connect_dialog(scenario: &str, check: impl FnOnce(&gtk::Widget)) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -2784,7 +2784,7 @@ fn nextcloud_connect_requires_https_and_defaults_to_read_only() {
     let sample = demo::snapshot().unwrap();
     write_settings(&state, &sample.settings.unwrap());
     let service = fake_service(&runtime, temp.path(), sample.status.unwrap());
-    let app = application("NextcloudConnect");
+    let app = application(scenario);
     let ui = Window::new(
         &app,
         Backend::Live {
@@ -2799,50 +2799,138 @@ fn nextcloud_connect_requires_https_and_defaults_to_read_only() {
         .unwrap()
         .emit_clicked();
     pump_until("connect dialog", || {
-        entry_row(window.upcast_ref(), "Name").is_some()
+        button(window.upcast_ref(), "Sign in with Microsoft").is_some()
     });
-    entry_row(window.upcast_ref(), "Name")
-        .unwrap()
-        .set_text("NextcloudTest");
-    let selector = provider_selector(window.upcast_ref()).unwrap();
-    let providers = selector
-        .model()
-        .unwrap()
-        .downcast::<gtk::StringList>()
-        .unwrap();
-    let nextcloud = (0..providers.n_items())
-        .find(|index| providers.string(*index).as_deref() == Some("Nextcloud"))
-        .unwrap();
-    selector.set_selected(nextcloud);
-    pump_until("Nextcloud fields", || {
-        button(window.upcast_ref(), "Sign in to Nextcloud").is_some()
-    });
-    let sign_in = button(window.upcast_ref(), "Sign in to Nextcloud").unwrap();
-    assert!(!sign_in.is_sensitive());
-    let server = entry_row(window.upcast_ref(), "Nextcloud server URL").unwrap();
-    assert!(server.is_visible());
-    let changes = action_row(window.upcast_ref(), "Allow changes")
-        .unwrap()
-        .downcast::<adw::SwitchRow>()
-        .unwrap();
-    assert!(changes.is_visible());
-    assert!(!changes.is_active(), "Nextcloud starts read-only");
-    changes.set_active(true);
-    assert!(changes.is_active(), "the user can explicitly allow writes");
-    server.set_text("http://cloud.example.invalid/nextcloud");
-    assert!(!sign_in.is_sensitive());
-    server.set_text("https://cloud.example.invalid/nextcloud");
-    pump_until("Nextcloud sign-in ready", || sign_in.is_sensitive());
-    selector.set_selected(0);
-    changes.set_active(true);
-    selector.set_selected(nextcloud);
-    assert!(
-        !changes.is_active(),
-        "the opt-in must be selected for Nextcloud itself"
-    );
+    check(window.upcast_ref());
     window.close();
     service.task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
+fn sharepoint_site_url_validates_and_excludes_a_drive_id() {
+    with_connect_dialog("SharePointConnect", |window| {
+        let selector = provider_selector(window).unwrap();
+        let sign_in = button(window, "Sign in with Microsoft").unwrap();
+        let drive = entry_row(window, "Drive ID (optional)").unwrap();
+        let site =
+            entry_row(window, "SharePoint site URL (optional)").expect("SharePoint site row");
+        entry_row(window, "Name").unwrap().set_text("Engineering");
+        assert!(site.is_visible() && site.text().is_empty());
+        assert!(sign_in.is_sensitive());
+
+        for invalid in [
+            "http://contoso.sharepoint.com/sites/Engineering",
+            "https://contoso.sharepoint.com/sites/a/b",
+        ] {
+            site.set_text(invalid);
+            assert!(site.has_css_class("error"));
+            assert!(!sign_in.is_sensitive());
+        }
+        let url = "https://contoso.sharepoint.com/sites/Engineering";
+        site.set_text(url);
+        assert!(!site.has_css_class("error"));
+        assert!(sign_in.is_sensitive());
+
+        let conflict = "Enter either a drive ID or a SharePoint site URL, not both.";
+        drive.set_text("b!example-library");
+        assert!(site.has_css_class("error"));
+        assert!(displays_text(window, conflict));
+        assert!(!sign_in.is_sensitive());
+        for provider in [1, 3] {
+            selector.set_selected(provider);
+            assert!(!site.is_visible() && !drive.is_visible());
+            assert!(!displays_text(window, conflict));
+            assert!(sign_in.is_sensitive());
+        }
+        selector.set_selected(0);
+        assert!(site.is_visible() && site.has_css_class("error"));
+        assert!(!sign_in.is_sensitive());
+        drive.set_text("");
+        assert!(!site.has_css_class("error"));
+        assert!(!displays_text(window, conflict));
+        assert!(sign_in.is_sensitive());
+        drive.set_text("b!example-library");
+        assert!(!sign_in.is_sensitive());
+        site.set_text("");
+        assert!(!site.has_css_class("error"));
+        assert!(sign_in.is_sensitive());
+    });
+}
+
+fn dropbox_shared_folders_allow_explicit_write_access() {
+    with_connect_dialog("DropboxSharedConnect", |window| {
+        let selector = provider_selector(window).unwrap();
+        let switch = |title| {
+            action_row(window, title)
+                .unwrap()
+                .downcast::<adw::SwitchRow>()
+                .unwrap()
+        };
+        let changes = switch("Allow changes");
+        changes.set_active(true);
+        selector.set_selected(3);
+        let shared = switch("Connect a Dropbox shared folder");
+        assert!(shared.is_visible() && shared.is_sensitive());
+        assert!(!shared.is_active() && !changes.is_active());
+        shared.set_active(true);
+        assert!(
+            changes.is_visible() && changes.is_sensitive(),
+            "shared folders must offer Allow changes"
+        );
+        assert!(!changes.is_active(), "shared folders start read-only");
+        changes.set_active(true);
+        assert!(changes.is_active());
+        assert!(
+            button(window, "Sign in with Dropbox")
+                .unwrap()
+                .is_sensitive()
+        );
+        selector.set_selected(0);
+        selector.set_selected(3);
+        assert!(!shared.is_active() && !changes.is_active());
+    });
+}
+
+fn nextcloud_connect_requires_https_and_defaults_to_read_only() {
+    with_connect_dialog("NextcloudConnect", |window| {
+        entry_row(window, "Name").unwrap().set_text("NextcloudTest");
+        let selector = provider_selector(window).unwrap();
+        let providers = selector
+            .model()
+            .unwrap()
+            .downcast::<gtk::StringList>()
+            .unwrap();
+        let nextcloud = (0..providers.n_items())
+            .find(|index| providers.string(*index).as_deref() == Some("Nextcloud"))
+            .unwrap();
+        selector.set_selected(nextcloud);
+        pump_until("Nextcloud fields", || {
+            button(window, "Sign in to Nextcloud").is_some()
+        });
+        let sign_in = button(window, "Sign in to Nextcloud").unwrap();
+        assert!(!sign_in.is_sensitive());
+        let server = entry_row(window, "Nextcloud server URL").unwrap();
+        assert!(server.is_visible());
+        let changes = action_row(window, "Allow changes")
+            .unwrap()
+            .downcast::<adw::SwitchRow>()
+            .unwrap();
+        assert!(changes.is_visible());
+        assert!(!changes.is_active(), "Nextcloud starts read-only");
+        changes.set_active(true);
+        assert!(changes.is_active(), "the user can explicitly allow writes");
+        server.set_text("http://cloud.example.invalid/nextcloud");
+        assert!(!sign_in.is_sensitive());
+        server.set_text("https://cloud.example.invalid/nextcloud");
+        pump_until("Nextcloud sign-in ready", || sign_in.is_sensitive());
+        selector.set_selected(0);
+        changes.set_active(true);
+        selector.set_selected(nextcloud);
+        assert!(
+            !changes.is_active(),
+            "the opt-in must be selected for Nextcloud itself"
+        );
+    });
 }
 
 fn icloud_connect_defaults_read_only_and_requires_explicit_write_selection() {
@@ -5162,6 +5250,14 @@ const SCENARIOS: &[(&str, fn())] = &[
         microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides,
     ),
     (
+        "sharepoint_site_url_validates_and_excludes_a_drive_id",
+        sharepoint_site_url_validates_and_excludes_a_drive_id,
+    ),
+    (
+        "dropbox_shared_folders_allow_explicit_write_access",
+        dropbox_shared_folders_allow_explicit_write_access,
+    ),
+    (
         "nextcloud_connect_requires_https_and_defaults_to_read_only",
         nextcloud_connect_requires_https_and_defaults_to_read_only,
     ),
@@ -6762,7 +6858,7 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
         tokio::net::UnixListener::bind(&socket).unwrap()
     };
 
-    let status_account = json!(AccountStatus {
+    let status_account = Arc::new(Mutex::new(AccountStatus {
         account_id: "acc-1".into(),
         label: "Work".into(),
         provider: "onedrive".into(),
@@ -6771,7 +6867,7 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
         mount_path: mount.clone(),
         mounted: true,
         ..Default::default()
-    });
+    }));
     let sharing_reply = Arc::new(Mutex::new(json!({
         "item_name": "Proposal.docx",
         "url": "https://contoso.sharepoint.com/sites/team/Proposal.docx",
@@ -6786,6 +6882,7 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
     let create_entered = Arc::new(tokio::sync::Notify::new());
 
     let server_task = {
+        let status_account = status_account.clone();
         let sharing_reply = sharing_reply.clone();
         let create_reply = create_reply.clone();
         let create_requests = create_requests.clone();
@@ -6810,7 +6907,7 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
                         "indexed_feeds": 1,
                         "indexed_items": 1,
                         "active_mounts": 1,
-                        "accounts": [status_account]
+                        "accounts": [*status_account.lock().unwrap()]
                     }),
                     "capabilities" => json!({
                         "capabilities": {
@@ -6903,8 +7000,13 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
             "expiration_required": false
         }
     });
-    let share_ui =
-        ShareWindow::open_with_launcher(&app, runtime.handle().clone(), socket, file_path, opener);
+    let share_ui = ShareWindow::open_with_launcher(
+        &app,
+        runtime.handle().clone(),
+        socket.clone(),
+        file_path.clone(),
+        opener.clone(),
+    );
     let win = share_ui.window.upgrade().unwrap();
     pump_until("native share dialog controls loaded", || {
         combo_row(win.upcast_ref(), "Audience").is_some()
@@ -7020,6 +7122,46 @@ fn manage_sharing_window_handles_restrictions_and_creates_confirmed_links() {
 
     win.close();
     pump_until("native share dialog closed", || !win.is_visible());
+
+    // Dropbox advertises a different audience order and only grants view access.
+    status_account.lock().unwrap().provider = "dropbox".into();
+    {
+        let mut reply = sharing_reply.lock().unwrap();
+        reply["url"] = json!("https://www.dropbox.com/home/Proposal.docx");
+        reply["native"]["audiences"] = json!(["anyone", "organization"]);
+        reply["native"]["access_levels"] = json!(["view"]);
+    }
+    *create_reply.lock().unwrap() = json!({"url": "https://www.dropbox.com/s/test/Proposal.docx"});
+    let dropbox =
+        ShareWindow::open_with_launcher(&app, runtime.handle().clone(), socket, file_path, opener);
+    let win = dropbox.window.upgrade().unwrap();
+    let widget = win.upcast_ref();
+    pump_until("Dropbox sharing controls", || {
+        displays_text(widget, "Work · Dropbox") && button(widget, "Create Sharing Link").is_some()
+    });
+    let audience = combo_row(widget, "Audience").unwrap();
+    let access = combo_row(widget, "Access").unwrap();
+    let expiration = entry_row(widget, "Expiration date (YYYY-MM-DD)").unwrap();
+    assert!(audience.is_sensitive() && access.is_sensitive() && expiration.is_sensitive());
+    assert!(expiration.is_mapped());
+    assert_eq!(access.model().unwrap().n_items(), 1);
+    audience.set_selected(1);
+    expiration.set_text(&expires);
+    button(widget, "Create Sharing Link")
+        .unwrap()
+        .emit_clicked();
+    pump_until("Dropbox sharing link created", || {
+        button(widget, "Copy Link").is_some()
+    });
+    {
+        let requests = create_requests.lock().unwrap();
+        let request = requests.last().unwrap();
+        assert_eq!(request["selection"]["provider"], "dropbox");
+        assert_eq!(request["audience"], "organization");
+        assert_eq!(request["access"], "view");
+        assert_eq!(request["expires_on"], expires);
+    }
+    win.close();
     server_task.abort();
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
