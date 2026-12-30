@@ -2,7 +2,7 @@
 #
 # Three packages from one source: `cirrove` provides the daemon, CLI and S3
 # plugin without desktop libraries. `cirrove-desktop` is the GTK window, tray and
-# Files integration; `cirrove-dolphin` is the optional KF6 integration. A
+# Python extensions; `cirrove-dolphin` is the optional KF6 integration. A
 # headless host installs the first alone.
 #
 # A standalone source build needs the checksum of the tagged archive.
@@ -11,7 +11,7 @@
 
 pkgbase=cirrove
 pkgname=(cirrove cirrove-desktop cirrove-dolphin)
-pkgver=0.9.0
+pkgver=1.0.0dev
 pkgrel=1
 pkgdesc="Cloud drive filesystem with on-demand reads, offline files and optional writes"
 arch=(x86_64)
@@ -83,6 +83,8 @@ package_cirrove() {
   # desktop and so never showed it.
   depends=(fuse3 gcc-libs glibc xdg-utils)
   optdepends=(
+    'yazi: terminal file manager for the optional Cirrove plugin'
+    'python: install and run the Yazi plugin'
     'bubblewrap: sandbox external providers including S3'
     'gnome-keyring: keep sign-in grants in a desktop keyring (or any Secret Service)'
     'cirrove-desktop: settings window, tray, and desktop integration'
@@ -91,6 +93,11 @@ package_cirrove() {
   cd "$pkgbase-$pkgver"
   install -Dm755 target/release/cirroved "$pkgdir/usr/bin/cirroved"
   install -Dm755 target/release/cirrove "$pkgdir/usr/bin/cirrove"
+
+  local yazi="$pkgdir/usr/share/cirrove/yazi/cirrove.yazi"
+  install -Dm755 packaging/yazi/cirrove-yazi-plugin -t "$pkgdir/usr/lib/cirrove/"
+  install -Dm755 packaging/yazi/cirrove.yazi/helper.py -t "$yazi"
+  install -Dm644 packaging/yazi/cirrove.yazi/main.lua -t "$yazi"
 
   local s3="$pkgdir/usr/lib/cirrove/plugins/ext.cirrove.s3"
   install -Dm755 target/release/cirrove-provider-s3 -t "$s3"
@@ -115,6 +122,8 @@ package_cirrove-desktop() {
   optdepends=(
     'gnome-shell-extension-appindicator: show the tray icon on GNOME'
     'nautilus-python: badges and Keep offline in Files'
+    'nemo-python: badges, properties and actions in Nemo'
+    'thunarx-python: properties and actions in Thunar'
     'cirrove-dolphin: badges and Keep offline in Dolphin'
     'python: enable the optional native Omarchy bar widget'
   )
@@ -132,9 +141,10 @@ package_cirrove-desktop() {
   install -Dm644 packaging/icons/scalable/apps/*.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
   install -Dm644 packaging/icons/symbolic/apps/*.svg -t "$pkgdir/usr/share/icons/hicolor/symbolic/apps/"
   install -Dm644 "packaging/metainfo/$id.metainfo.xml" -t "$pkgdir/usr/share/metainfo/"
-  # Files loads every extension it finds here when nautilus-python is present;
-  # without it the file is inert.
+  # Each extension stays inert until its file manager has the Python loader.
   install -Dm644 packaging/nautilus/cirrove.py -t "$pkgdir/usr/share/nautilus-python/extensions/"
+  install -Dm644 packaging/nemo/cirrove.py -t "$pkgdir/usr/share/nemo-python/extensions/"
+  install -Dm644 packaging/thunar/cirrove.py -t "$pkgdir/usr/share/thunarx-python/extensions/"
   # Optional native Omarchy Quickshell bar widget, enabled per user with
   # `/usr/lib/cirrove/cirrove-omarchy-panel enable` so non-Omarchy desktops keep
   # the standard StatusNotifierItem tray untouched.
@@ -158,7 +168,7 @@ package_cirrove-desktop() {
 package_cirrove-dolphin() {
   pkgdesc+=" (Dolphin badges and offline actions)"
   # The desktop package owns the shared icon theme entries and gettext domain
-  # used by both file-manager integrations.
+  # used by the file-manager integrations.
   depends=(cirrove-desktop kio ki18n qt6-base)
 
   cd "$pkgbase-$pkgver"

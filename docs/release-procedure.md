@@ -54,8 +54,14 @@ are separate from publication.
    assets as for a Canary. Publish the release as GitHub's regular latest
    release.
 4. Update the standalone Arch recipe and `.SRCINFO` with the release version
-   and checksum of the tagged archive. Verify it with
-   `scripts/verify-release-recipe.sh` before using that recipe for a source build.
+   and checksum of the tagged archive.
+5. In the same post-tag PR, update GitHub's `README.md` and cirrove.org
+   (`site/index.html`, `site/plugins.html` and the byte-identical
+   `site/PLUGIN_AGENT_SPEC.md` mirror). Describe the newly shipped capabilities
+   and their limits. Update the version, package examples and links to
+   `releases/tag/vX.Y.Z` and `releases/download/vX.Y.Z/...`.
+   Follow [Publishing](#publishing) step 14b for the checks before opening
+   the PR and after merging it. Verify the recipe before any source build.
 
 ## Before tagging
 
@@ -142,7 +148,9 @@ scope being accepted rather than silently inheriting every provider promise.
 12. Build the Arch package a second time from the same tag and compare the
     `.MTREE` and file checksums; record whether it is reproducible and, if
     not, what differed. A lockfile is not reproducibility.
-12b. `scripts/verify-release-recipe.sh` — the recipe's `sha256sums`, its
+
+12b. Prepare the README and site changes from step 14b locally, then run
+    `scripts/verify-release-recipe.sh vX.Y.Z`. The recipe's `sha256sums`, its
     `.SRCINFO`, and the tarball the tag actually serves must be the same
     digest. Nothing else can see this, because it compares a file here against
     a file on a server, and it went wrong on the first release: the tag was
@@ -248,6 +256,39 @@ where the four lines above come from.
     and its ssh key**, which is the maintainer's and is not in this
     repository — so that push is the one part of a release this procedure
     cannot carry out on its own.
+
+**14b. Publish the documentation for every regular release.** Before reopening
+`-dev`, include the following changes in the post-tag PR with the Arch recipe.
+
+- Update `README.md`, `site/index.html` and `site/plugins.html` together.
+  Check version labels, install commands and newly shipped capabilities against
+  the release notes. Remove any “coming soon” wording for features that shipped.
+  Link all three to `https://github.com/Dandiccf/cirrove/releases/tag/vX.Y.Z`.
+  Link the homepage directly to a published asset such as
+  `https://github.com/Dandiccf/cirrove/releases/download/vX.Y.Z/SHA256SUMS`.
+  Replace all stale download links with the actual asset names for this tag.
+- Review `docs/PLUGIN_AGENT_SPEC.md` for changes to the shipped plugin contract.
+  Copy it byte for byte to `site/PLUGIN_AGENT_SPEC.md`.
+
+Before opening the PR, substitute the published tag for `vX.Y.Z` and run all
+three checks from the repository root while the recipe still names the release.
+
+```sh
+python3 scripts/check-oauth-site.py --release
+python3 scripts/test-plugin-docs.py
+scripts/verify-release-recipe.sh vX.Y.Z
+```
+
+After merging to `main`, wait for the **OAuth site** workflow to deploy
+that commit. Check the version and feature
+descriptions on `https://cirrove.org/` and `https://cirrove.org/plugins.html`
+against GitHub's README. Follow the release and download links to verify the
+tag and assets. Confirm the deployed mirror matches the merged specification
+before proceeding to step 15.
+
+```sh
+curl -fsSL https://cirrove.org/PLUGIN_AGENT_SPEC.md | cmp - docs/PLUGIN_AGENT_SPEC.md
+```
 
 ## After
 

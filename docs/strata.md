@@ -16,6 +16,10 @@ never imports Cirrove Python code or a cloud SDK into its UI process.
   selection within one active account. Folders send `recursive: true`.
 - **Stop keeping offline** appears only if every selected item has a direct pin.
   Inherited pins belong to the ancestor folder, so they offer Keep instead.
+- **Open in browser** opens a verified page for one selected item. Experimental
+  iCloud Drive opens its landing page. **Manage Sharing…** opens the GTK4
+  dialog when available, otherwise a verified sharing page. Sharing requires
+  provider support and is unavailable on iCloud Drive.
 - **Show availability** reports each selected item's on-demand/kept/fetching
   state, including inherited pins. This is also available on a folder background.
 - Cirrove's own kept/fetching artwork decorates pinned entries. Ordinary on-demand
@@ -37,7 +41,7 @@ Unknown metadata is refused rather than fetched. A writable directory status wal
 is bounded to 10,000 children; larger uncached projection decisions remain absent.
 The existing `paths` command/API continues to behave as before.
 
-In development builds the helper sends `pin-selected` or `unpin-selected`
+The helper sends `pin-selected` or `unpin-selected`
 with the mount identity observed at activation. A changed connection
 between menu opening and activation may already own the path at this
 point. Recovery-only mounts can still show cached availability.

@@ -15,10 +15,10 @@ and what has been checked against a real account, and what has not, in
 
 ## Installing
 
-**Arch:** `cirrove` contains the service and command line,
-`cirrove-desktop` the settings window, tray and Files extension, and the
-optional `cirrove-dolphin` package the KF6 plugins. The
-[0.8.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0) provides
+**On Arch**, `cirrove` contains the service and command line.
+`cirrove-desktop` adds the settings window, tray and file manager extensions.
+The optional `cirrove-dolphin` package supplies the KF6 plugins. The
+[0.9.0 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -97,7 +97,7 @@ package that supplies one. The Ubuntu and Fedora packages recommend
 `gnome-keyring`, while on Arch it is an optional dependency; another
 desktop Secret Service works too.
 
-In the development build, an existing OneDrive connection can show
+An existing OneDrive connection can show
 **Offline** even with working internet if Cirrove cannot read the desktop
 keyring. Check that the keyring is running and unlocked in your desktop
 session and retry the refresh. If the saved entry is missing, Cirrove
@@ -121,6 +121,14 @@ is running. You can use the Cirrove window while the icon is missing.
 
 For Dolphin on Arch or Fedora, install the separate `cirrove-dolphin`
 package. The Ubuntu 24.04 release packages omit this extension.
+
+**Coming in 0.9.1.** The desktop package includes [Nemo](nemo.md) and
+[Thunar](thunar.md) extensions. Install your file manager's Python loader
+separately and reopen the file manager. The core package includes the
+[Yazi installer](yazi.md). With Python 3 and Yazi installed, run
+`/usr/lib/cirrove/cirrove-yazi-plugin enable` as your usual user and add
+the printed setup line and key bindings. The installer leaves your settings
+files alone.
 
 ## File size and local disk usage
 
@@ -165,6 +173,10 @@ the library. The equivalent CLI option is `--drive-id`. If two drives have the
 same name, compare the drive IDs shown beside them with the ID provided by the
 library administrator before choosing one.
 
+To [find libraries by site](onedrive-setup.md#choose-a-library-by-sharepoint-site),
+leave the drive ID blank and paste the address into **SharePoint site URL
+(optional)** or pass `--sharepoint-site` on the command line.
+
 For **Google Drive**, no client JSON is needed for the normal sign-in. Cirrove
 uses its own Desktop OAuth app; **Use another Google OAuth app** is an optional
 development choice. The included app is currently in Google's Testing mode, so
@@ -186,14 +198,25 @@ Drive. The window presents the available drives after browser sign-in.
 
 For **Dropbox**, click **Sign in with Dropbox** and approve access in your
 browser. Cirrove mounts your home drive in the displayed folder. Choose
-**Allow changes** if you want to save files back to Dropbox.
-[Dropbox guide](dropbox.md)
+**Allow changes** if you want to save files back to Dropbox. To connect an
+eligible [shared folder](dropbox.md) separately, select **Connect a Dropbox
+shared folder** before signing in. Each connection has its own write setting.
 
 For **Nextcloud**, enter your server's HTTPS address and approve the
 connection in the browser. Connections start read-only by default; turning on
 **Allow changes** (`--write-access` on the command line) allows uploads,
-renames, moves, folder creation and deletions on the server.
+ordinary-file renames and moves, folder creation and personal file deletion.
+Cirrove watches the root ETag for changes and checks reported permissions
+on received shares and group folders.
 [Nextcloud guide](nextcloud.md)
+
+For **S3 and other external providers**, use the
+[plugin CLI](plugin-authoring.md#verify-install-and-connect). The core package
+includes `ext.cirrove.s3`. Review the provider and check that Bubblewrap
+works before verification, which runs the executable. If the namespace
+probe fails, the plugin has your filesystem access. Start read-only.
+The [S3 tests](compatibility.md#development-coverage) use synthetic storage.
+Each endpoint needs its own live trial.
 
 ## iCloud development preview
 
@@ -204,7 +227,7 @@ is the first published snapshot with the native iCloud adapter. It is also in
 this does not guarantee arbitrary-document fidelity or general reliability.
 New iCloud accounts start read-only. For a fresh isolated read-only trial,
 verify and install the core package using the
-[0.8.0 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0).
+[0.9.0 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0).
 Use an isolated test system. Create new private directories for state,
 socket and mount with mode `0700`. Substitute their absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -272,10 +295,10 @@ uploads it in the background; the application that saved it is done as soon
 as the local write is. `cirrove status` shows how many changes are still on
 their way. Turning the machine off before they are sent does not lose them:
 they are written durably and resume at the next start.
-Google Docs and Sheets appear as read-only `.gdoc` and `.gsheet` packages.
-Open one, then choose its DOCX/PDF/ODT or XLSX/PDF/ODS folder to download
-that format. Editing the native document through Cirrove is not supported yet,
-even on a writable Google Drive connection.
+Google Docs, Sheets, Slides and Drawings appear as read-only `.gdoc`,
+`.gsheet`, `.gslides` and `.gdraw` packages. Open one and choose an export
+format. For example, a Drawing offers SVG, PNG and PDF. Native documents
+and shortcuts stay read-only even on writable Google Drive connections.
 
 **Names.** OneDrive refuses some names Linux allows -- the characters
 `" * : < > ? \ |`, a trailing space or period, Windows device names such as
@@ -284,16 +307,35 @@ choose them ("Invalid argument" in most applications, "File name too long"
 past 255 characters) rather than accepting the file and failing to upload it
 an hour later.
 
-**Any file manager works.** The drive is a folder on your computer, so
-Dolphin, Konqueror, Thunar, a terminal or any program's Open dialog use it
-exactly like any other folder. GNOME Files adds state badges, the Cirrove
-column, a properties section and right-click **Keep offline**. Dolphin on KF6
-adds the same badges and right-click offline action; the column and properties
-section remain specific to Files. Everything is also in the Cirrove window and
-the `cirrove` command, described below.
+**Any file manager works.** Open a mounted drive like any other folder.
+With the three additions in 0.9.1, seven integrations offer offline controls,
+browser access and sharing for eligible items. Choose the one you use.
 
-**Opening an item in the browser.** Right-click one file
-or folder in Files, Dolphin, Folio or Strata and choose **Open in Browser**.
+- **GNOME Files (Nautilus)** shows emblems, a Cirrove column and Properties.
+  The OneDrive menu also checks access and offers checked permanent deletion
+  for eligible files.
+- **KDE Dolphin** uses native KF6 C++ plugins for emblems and actions, including
+  a Qt6 sharing dialog. Use `cirrove item-access` and `cirrove delete-permanently`
+  in a terminal for the OneDrive checks and permanent deletion.
+- **[Nemo](nemo.md)** on Linux Mint and Cinnamon adds emblems, a Cirrove
+  column and a GTK3 Properties tab.
+- **[Xfce Thunar](thunar.md)** shows actions inside Cirrove mounts. Press
+  Alt+Enter for the GTK3 Properties tab. The `thunarx-3` interface lacks
+  dynamic file-icon emblems.
+- **[Folio](folio.md)** on Omarchy lists drives under **Cloud** in the sidebar.
+  The plugin adds German translations, single-item actions and cached-only
+  file details in Columns view. Rerun `scripts/install-folio.py` and press
+  F5 after adding or moving a mount.
+- **[Strata](strata.md)** adds custom provider icons, availability badges
+  and **Show availability** with a provider-enabled build.
+- **[Yazi](yazi.md)** on Omarchy, Hyprland or SSH shows a non-blocking
+  status bar and optional `Linemode:cirrove` labels. Bind `pin` and `unpin`
+  to keep items offline or release them. Over SSH without a display,
+  `open-in-browser` shows the verified address and `share` shows sharing
+  status without creating a link.
+
+**Opening an item in the browser.** Right-click one file or folder and
+choose **Open in Browser**, or use the Yazi `open-in-browser` binding.
 In a terminal, name the item by its path:
 
 ```sh
@@ -303,7 +345,7 @@ cirrove open-in-browser --print-only ~/Cloud/Work/Documents/report.docx
 
 The second command prints the address without opening it. Cirrove looks up the
 item in the connected account, so this also works in linked libraries and after
-you rename or move something. It opens the item's own page. It does not create
+you rename or move something. It does not create
 a sharing link or change who has access, and the browser may ask you to sign in.
 Folio and Strata need their Cirrove integration.
 
@@ -313,10 +355,12 @@ Folio and Strata need their Cirrove integration.
 - Nextcloud uses the server's short `/f/` address. A server without rewritten
   addresses may answer that the page does not exist.
 - Dropbox opens the selected folder or file preview under `www.dropbox.com/home`,
-  including mounted shared folders. iCloud Drive does not offer the action.
+  including mounted shared folders.
+- Experimental iCloud Drive checks the selected item, then opens the Drive
+  landing page. You may need to find the item again there.
 
 **Managing cloud sharing.** Right-click one file or folder
-in Files, Dolphin, Folio or Strata and choose **Manage Sharing…**, or use
+and choose **Manage Sharing…**, use the Yazi `share` binding or run
 `cirrove share` in a terminal:
 
 ```sh
@@ -344,15 +388,16 @@ created there and offers opening the drive or item in the browser.
   OneNote notebooks open in the browser instead of creating a link.
 - **Google Drive** creates `anyone` view or edit links when the account has
   permission to share the item (`canShare`), including `.gdoc`, `.gsheet` and
-  `.gslides` document folders without downloading cold exports. Google Drive
-  does not offer link expiration dates here.
+  `.gslides` document folders without downloading cold exports. Eligible
+  Workspace accounts can also share within their domain with file discovery
+  disabled. Google Drive does not offer link expiration dates here.
 - **Nextcloud** verifies the item's `oc:fileid` via WebDAV and opens its
   `/f/<id>` page in the browser, explaining that Nextcloud's sharing API
   addresses items by mutable path rather than immutable file ID so links are
   managed safely in Nextcloud itself.
-- **Dropbox** opens the item's page in the browser and explains that Cirrove
-  does not request Dropbox's `sharing.write` OAuth permission by default, so
-  existing read and file-write grants need no extra sharing scope.
+- **Dropbox** can create confirmed view-only links on writable connections
+  with both `sharing.read` and `sharing.write`. Without both scopes, sharing
+  opens in the browser. [Sign in again](dropbox.md) to request the new grant.
 - **iCloud Drive** does not offer the action.
 
 **OneNote notebooks are read-only.** A notebook is a folder in OneDrive, and
@@ -361,15 +406,17 @@ can open the folder, read the sections and copy them out. Changing anything
 inside a notebook is refused, because a file manager or a text editor saving
 over a section would damage the notebook rather than edit it.
 
-**Renaming, moving, creating and deleting** files and creating folders works as
-in any folder on a writable drive. Writable Google Drive, Dropbox home and
-iCloud Drive mounts also rename and move ordinary folders within the same drive,
-while OneDrive and Nextcloud mounts refuse folder rename and move (rename or
-move folders there in the browser and wait for Cirrove to refresh). Empty
-folders can be removed on OneDrive and Google Drive; Dropbox and Nextcloud
-refuse folder removal. Deleting sends an item to the cloud's own recycle bin, not to your
-desktop's wastebasket -- Cirrove refuses a `.Trash` folder in the drive's root
-rather than pretend it has one. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
+**Renaming and moving folders.** Within one writable collection you can
+rename and move ordinary folders on OneDrive, Google Drive, Dropbox
+(including eligible shared folders) and experimental iCloud Drive.
+Nextcloud and the S3 plugin refuse folder moves and renames.
+The new OneDrive folder operations, Dropbox shared-folder writes and
+native sharing links have [synthetic coverage only](compatibility.md#development-coverage).
+
+**Deleting files and folders.** OneDrive and Google Drive allow empty-folder
+removal. Dropbox and Nextcloud refuse folder removal. Cirrove uses the
+built-in providers’ own trash and refuses a `.Trash` folder in the mount root.
+External providers have their own deletion rules. S3 deletion may be irreversible. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 
 **Checking OneDrive access (0.5.1 and later).** Version 0.5.0
 does not include **Check OneDrive access…** or `cirrove item-access`. In
@@ -439,7 +486,7 @@ The group may give you editing rights. Neither a link nor a group role
 unlocks the permanent deletion prompt. **Group role: Unknown** can mean
 that Microsoft did not show the group to Cirrove.
 
-In development builds, **OneDrive returned no sharing entries** means
+**OneDrive returned no sharing entries** means
 the list Microsoft showed you was empty. You may still have access
 through a group. For example, you might be able to open a shared
 document while both roles are unknown. Ask the owner to check the
@@ -466,13 +513,13 @@ inheritance unknown, even when the owner shared a parent folder.
 When OneDrive returns permissions in several pages, Cirrove reads the
 list again. A change or an interrupted check can leave the result
 unavailable. Check again before acting. A failed check gives no reliable
-answer about your current rights. In development builds, the terminal
+answer about your current rights. The terminal
 command `cirrove item-access` shows how many pages it read for the item
 and any destination folder. The recheck can take fewer pages even when
 the same grants are present. These counts say nothing about which actions
 OneDrive will allow.
 
-On work or school accounts, development builds of Files and the CLI
+On work or school accounts, Files and the CLI
 also show which rights SharePoint reports for the selected item when
 available. Check **Add** on the destination folder, **Edit** for a
 replacement and **Delete** for removal. A shortcut can have different
@@ -496,7 +543,7 @@ terminal shows **Create in destination folder** separately. Even an owner
 may see **Permission unverified** because the check creates nothing.
 **No direct write grant reported** leaves group and link rights open.
 A read-only mount prevents creation through Cirrove.
-On a writable Business or SharePoint mount, development builds check
+On a writable Business or SharePoint mount, Cirrove checks
 the destination when you create a file or folder. If SharePoint reports
 no add right, the application receives **Permission denied** immediately.
 Cirrove also checks the relevant rights when you open a file for editing,
@@ -518,7 +565,7 @@ before assuming others can see it. Even when SharePoint reports edit
 rights, an upload can fail. Export any failed edit to a local folder
 outside the mount before changing the connection.
 
-In development builds, Files and the terminal show **Rename** and
+Files and the terminal show **Rename** and
 **Move to another folder** separately when SharePoint supplies rights.
 A rename checks Edit and Delete when SharePoint reports file rights.
 When you rename a file on the mount, Cirrove checks Add on the
@@ -526,8 +573,8 @@ current folder even if the file inquiry returns no rights, fails
 temporarily or times out. If SharePoint asks Cirrove to slow down,
 the folder check can wait until delivery. If both inquiries are
 unavailable, the new name can appear locally before OneDrive accepts
-it. Renaming does not send a deletion request. Cirrove cannot rename or move OneDrive folders.
-To do that, use OneDrive in the browser and wait for Cirrove to refresh.
+it. Renaming does not send a deletion request. For ordinary folders, keep the
+source and destination on the same drive and follow the same shortcut route.
 Moving a file to a different folder checks Edit and Delete on the
 source and Add on the destination, even if the name stays the same. **Rename or move**
 appears when the mount or a metadata rule blocks both actions or the
@@ -539,7 +586,7 @@ name alone does not confirm that the online name changed.
 
 For an ordinary folder or versioned file, **Recycle bin** shows whether
 the mount or a retention rule blocks removal. An unknown policy can
-mean Cirrove could not read it. In development builds a refused policy
+mean Cirrove could not read it. A refused policy
 lookup stops the queued removal. Check the original item and policy
 before retrying. An item disappearing from the local view alone does
 not prove it reached the online recycle bin. The folder's own deletion
@@ -554,7 +601,7 @@ prevent content changes independently of deletion. Passing the local
 checks means Cirrove can ask for confirmation. Microsoft can still refuse
 the operation. The inquiry never attempts an upload or deletion.
 
-In development builds, a pending content update means OneDrive reports
+A pending content update means OneDrive reports
 an operation that could change the file online. Cirrove withholds
 permanent deletion. Wait for the update to finish, check the online
 version and select the file again. This warning is separate from an
@@ -562,7 +609,7 @@ unsent local save.
 
 A group can give you access even when OneDrive omits the group from
 the permissions you can see. A save through another client can succeed
-while OneDrive refuses an upload session. In development builds,
+while OneDrive refuses an upload session.
 Cirrove can save small edits directly on a linked OneDrive Business
 drive when the file belongs to the same organisation. This applies to
 existing files up to 320 KiB after editing. If someone else changed
@@ -588,10 +635,10 @@ identifies your Microsoft user. If a grant includes a tenant ID for that
 user, Cirrove counts it only when the ID matches the tenant you signed in
 to. Cirrove also checks the tenant SharePoint reports for the selected
 file or folder, including the destination of a proposed move. If it differs or is invalid, the check stops.
-Development builds apply this check to folders and shortcuts along the
+Cirrove applies this check to folders and shortcuts along the
 selected path during a role inquiry and before permanent deletion.
 This can happen for a guest who can still open the file in a browser.
-Development builds also stop a pending upload, move, rename or recycle
+Cirrove also stops a pending upload, move, rename or recycle
 when the corresponding check reports a different tenant. This applies
 to the destination folder for new files and folders too. If an upload
 stops, export your local edit before changing accounts. Verify the
@@ -610,7 +657,7 @@ check again. The check excludes grants expiring within 2.5 seconds.
 If a role expires while Cirrove checks another path, run the command
 again. Before a permanent deletion prompt, the CLI and Files check
 the earliest reported expiry among the selected files. If it has
-passed, select the files again. In development builds the CLI, Files and
+passed, select the files again. The CLI, Files and
 the Cirrove window also check expiry after confirmation. The CLI and Files
 stop the remaining requests if any selected role expires, even with
 `--yes` in the CLI. Check which files remain before selecting again.
@@ -642,7 +689,7 @@ a separate line. With `--destination-folder` it checks both items. A file
 may show Read for you and Write through a group. The result does not
 enable permanent deletion. Unknown can mean the link points to another
 organisation, Microsoft omitted information or the check timed out.
-Development builds check up to 100 eligible groups per item in batches
+Cirrove checks up to 100 eligible groups per item in batches
 of 20. If there are more than 100, Cirrove skips the membership query.
 An incomplete check leaves the group role **Unknown**. If Microsoft
 asks Cirrove to pause requests, the final location check can also fail.
@@ -658,7 +705,7 @@ may be unable to edit it. Cirrove can still compare roles with a
 destination folder, but refuses permanent deletion even if you hold the
 checkout. It never checks a document in for you. Published or unknown
 status does not establish permission to edit or delete the file.
-In development builds, contradictory checkout information stops the
+Contradictory checkout information stops the
 file check. Check the document in the library view before trying again.
 
 For a checked-out file, **Checkout for replacement** in the terminal
@@ -674,7 +721,7 @@ the document checked out. Ask them to check it in and try again.
 
 If the checkout starts after you open a file or you work offline,
 the editor can finish saving before Cirrove checks the remote document.
-Development builds hold the upload if a reported checkout cannot be
+Cirrove holds the upload if a reported checkout cannot be
 matched to your account. Your edit stays local. Export a copy if needed.
 Export the local edit before retrying. Even if all bytes reached the
 upload session, OneDrive may still show the original document. Once
@@ -694,12 +741,12 @@ recognised Personal accounts. If it cannot identify the account type
 from the saved tenant ID, the check fails.
 If the policy request fails, Cirrove reports the failure and stops
 permanent deletion. A missing label leaves the other checks in effect.
-In development builds this also applies when Microsoft returns just
+This also applies when Microsoft returns just
 the matching label resource identifier. The policy remains unknown.
 If the response identifies another drive or item, Cirrove treats the
 check as failed. Export any pending edit before retrying.
 
-On writable Business and SharePoint mounts in development builds,
+On writable Business and SharePoint mounts,
 Cirrove checks for explicit restrictions before accepting a local change.
 A content restriction blocks editing or replacing the file. A metadata
 restriction blocks renaming or moving it. A deletion restriction blocks
@@ -747,7 +794,7 @@ different shortcut paths within a drive. If two shortcuts open the same
 library, use the same shortcut for the source and destination. This command
 never moves the file.
 
-In development builds, **Proposed move** summarises a comparison on
+**Proposed move** summarises a comparison on
 a writable mount when Cirrove confirms both paths on the same connection
 and shortcut route. With an updated service, the command checks the
 file and then the destination a second time. It uses the latest rights
@@ -775,12 +822,12 @@ the folder, select the file again and check that the service is up to date. In a
 renames in a view-only folder even though the files reported Edit.
 Verify the new name online after renaming.
 
-Development builds also warn when the destination is inside a
+Cirrove also warns when the destination is inside a
 top-level desktop trash folder such as `.Trash` or `.Trash-1000`.
 Cirrove blocks moves into those folders even with two Write roles.
 You can still try to move an existing file out.
 
-In development builds, Cirrove checks the source again when sending
+Cirrove checks the source again when sending
 a queued rename, move or removal to OneDrive. It also checks the
 destination for moves between folders and the current folder for file
 renames on Business and SharePoint connections, even when the file
@@ -796,19 +843,19 @@ To move or permanently delete that file, select the original file. A file
 inside an ordinary linked folder can still be selected through the folder.
 If the link opens a notebook package, Cirrove stops the check for files
 inside it. Open the notebook in its own application.
-In development builds, use the original path if a shortcut points directly
+Use the original path if a shortcut points directly
 to another shortcut or leads back to an ancestor. Cirrove refuses these
 paths before asking for the role.
 
 **Permanent deletion on OneDrive** requires a separate confirmation and applies
-only to files. In development builds the window, Files and the command line
+only to files. The window, Files and the command line
 check for a writable mount, a file version and a direct Write or Owner role
 before confirmation. Use an updated client and service together. The service
 refuses requests that identify a OneDrive file by path alone. It checks the
 role, retention policy, checkout status, file version, folders and shortcuts
 along the path again with OneDrive before sending the request. If a folder
 moves, a shortcut changes or a required lookup fails, Cirrove stops.
-In development builds of Files, review the connection, selection
+In Files, review the connection, selection
 count and paths in the permanent deletion window. Scroll to check
 the entire list. Each quoted path starts within the mounted drive.
 A line break appears as `\n` and a literal backslash as `\\`.
@@ -844,14 +891,14 @@ and the window shows how much of the limit pinning has claimed.
 whether it is kept offline, how much of it is on this computer, and where it is
 in the cloud.
 
-In development builds, the file status counts only cache blocks of the
+The file status counts only cache blocks of the
 expected length. The pin summary includes the space for checksums and
 skips blocks that differ in length from the cache index. Cirrove verifies
 checksums when it reads the content. Open the file offline to check that
 you can read it before relying on a local copy.
 
 **After an online edit.** A file can stay pinned while the new version
-still needs to download. In development builds the pin summary stops
+still needs to download. The pin summary stops
 counting the previous version once the index identifies the replacement
 for a directly pinned file. A folder total cannot tell you whether one
 particular file is current. Check the file before going offline.
@@ -868,7 +915,7 @@ This command pins the file directly, even if a folder already covers it.
 all its bytes onto this computer, but Cirrove can reclaim that space.
 A pin can still cover an older version. Repeat the pin command above
 while connected, even if both byte counts are equal. Check that the
-temporary message disappears. The development versions of Files and
+temporary message disappears. Files and
 Dolphin withhold the check mark in this case. If you pinned the file
 directly, right-click that file alone and choose **Keep current version
 offline** to renew the pin without releasing it first. If you pinned the
@@ -881,17 +928,17 @@ connection's **Kept offline** section says what is arriving and how far it has
 got -- files and bytes against the total -- and **Stop** ends it. Stopping
 releases the pin: you asked for the folder, not for part of it, so nothing is
 kept for it afterwards. A failed download stays visible until you dismiss
-it. In development builds, even a partly downloaded file can retain
+it. Even a partly downloaded file can retain
 completed blocks. The file still counts as unfinished. Once you have
 access again, choose **Keep offline** again to fetch missing data.
 A readable part of a file does not mean the whole file is available.
 
-In development builds, if you choose **Keep offline** through a second
+If you choose **Keep offline** through a second
 shortcut to the same file or folder, the first download continues.
 Check **Kept offline** for its progress. You can still keep a file
 separately while its parent folder downloads.
 
-In development builds the window checks which connection you selected
+The window checks which connection you selected
 before keeping a new item offline. If the connection changes, reopen the
 chooser and select the item again. In Files and Dolphin, reopen the
 menu after reconnecting. Both offline actions require an unambiguous
@@ -904,14 +951,14 @@ shows download progress. Ctrl-C stops waiting while the download continues.
 Use `--path` for linked libraries. The `pin --item` lookup searches only
 the connection's primary drive.
 
-In development builds, `--recursive` on a single file keeps that file.
+`--recursive` on a single file keeps that file.
 The optional `--bytes` sets a minimum reservation for a file or folder.
 A smaller value cannot reduce the space needed for content and checksums.
 A larger value leaves less space for other pins. The service also reserves
 room for ordinary reads and temporary downloads. If an updated service
 shows less space for new pins, existing pins remain registered.
 
-In development builds you can keep a folder and one of its files
+You can keep a folder and one of its files
 offline separately. Removing one pin leaves the other in place.
 Each pin reserves its own space. Both can use the same copy on disk.
 If you used overlapping pins on an older version, choose **Keep
@@ -928,7 +975,7 @@ upgrade cannot recover a protection record that was already lost.
   parent folder. After you remove that protection, a file can show
   `not pinned` and still have bytes on disk. Cirrove can reclaim those
   bytes when it needs space.
-- In development builds, if the path no longer resolves, run
+- If the path no longer resolves, run
   `cirrove pins work` and copy the
   matching pair of arguments into `cirrove unpin work --item ID --drive-id DRIVE`.
   Check the drive when two libraries list the same item ID. This works offline
@@ -950,7 +997,7 @@ offered only for an unmounted drive, and asks differently when it detects
 changes that never reached the cloud, because removing the connection is the
 one way to lose them. In 0.4.0 and 0.5.0 that check omits `failed` saves,
 unapplied folder changes, dirty working files and rows past the oldest 1,000
-upload records (development builds count all of them); because `cirrove recent`
+upload records (0.9.0 counts all of them); because `cirrove recent`
 does not report an unmounted drive's journal, always follow steps 1–2 of
 [Removing Cirrove](#removing-cirrove) (inspecting **Recover local changes** ->
 **Save a local copy…** or the offline `recovery-saves` and `recovery-working`
@@ -964,7 +1011,7 @@ started, and files saved here with where they are -- waiting, uploading, in
 the cloud, or refused. The tray menu shows up to five entries per connection.
 The tooltip shows the number of entries without filenames.
 
-In development builds, open the arrow beside **Check for updates** and turn off
+Open the arrow beside **Check for updates** and turn off
 **Show recent activity in window and tray** to hide both lists and the count.
 The tray may take a second to refresh. This setting leaves recovery warnings,
 the journal and `cirrove recent` available.
@@ -1004,7 +1051,7 @@ restoring permission alone left the failed save on the computer.
 Run `cirrove recent` and look under **Saved here** for the state, name
 and size of each local change.
 
-In development builds, select a saved version in **Recover local changes**
+Select a saved version in **Recover local changes**
 to see its failure reason (0.5.0 lists the versions without per-version
 reason labels). If several versions have the same name, compare the version
 number and size before exporting. **Upload failed** can mean the service
@@ -1026,7 +1073,7 @@ For a failed OneDrive replacement, look below the save for a reason
 and the upload step. For example, **OneDrive replacement denied during
 begin** means Cirrove saw a permission refusal while starting the
 replacement. It cannot identify which sharing rule caused the refusal.
-In development builds, **stopped locally** followed by **SharePoint
+The message **stopped locally** followed by **SharePoint
 reported no Edit right** means Cirrove checked the file and held that
 step before sending the write. Earlier parts may already have reached
 the server. Export the local edit and check access before retrying.
@@ -1051,7 +1098,7 @@ resolve the cause first. **Try again** or `cirrove retry-stuck --label work`
 queues eligible changes for another attempt. Replace `work` with your
 connection label. Conflicts stay on hold because the cloud version changed.
 
-In development builds, if OneDrive refuses access during an upload,
+If OneDrive refuses access during an upload,
 Cirrove keeps the local save and stops automatic attempts. You may still
 be able to open the cloud file. Check with the owner that you can edit it
 and check the latest cloud version before using **Try again**. This
@@ -1060,11 +1107,11 @@ has expired and the original file has moved or changed name, Cirrove
 may report a conflict. Export your edit and check the new location
 before deciding where to save it.
 
-When Microsoft asks Cirrove to slow down, development builds pause new
+When Microsoft asks Cirrove to slow down, Cirrove pauses new
 requests on that connection. A large upload can therefore delay a folder
 refresh on the same connection. Other connections have separate timers.
 
-For a new OneDrive file or folder, development builds first check the
+For a new OneDrive file or folder, Cirrove first checks the
 destination folder. If OneDrive is temporarily unavailable or asks
 Cirrove to slow down, Cirrove waits and retries automatically. If the
 check fails because access is denied, restore access before choosing
@@ -1082,7 +1129,7 @@ connection shows `"mounted": true` in `cirrove status`, run
 **Saved here**, find the save by name, size and state. Copy the UUID
 from `[save UUID]`. Also check **Saves that never reached the cloud**.
 It lists up to 200 refused saves separately from the 200 most recent
-entries. In development builds both lists print the size and `[save UUID]`,
+entries. Both lists print the size and `[save UUID]`,
 and a save can appear in both with the same UUID. In 0.4.0 and 0.5.0
 **Saves that never reached the cloud** prints only `failed  <action>  <name>`
 without a size or `[save UUID]`. If a refused save in 0.4.0 or 0.5.0 has aged
@@ -1126,10 +1173,9 @@ Older services cannot accept these selections. The terminal commands
 below act on the account that has the specified label when the service
 receives the command. Check the label again after changing accounts.
 
-On a writable OneDrive work or school connection, development builds
-can check the latest 1,000 refused saves without queuing copies or
-changing their export IDs. In the window, **Keep both copies** opens
-this preview first. If no save passes, close the dialog and choose
+On a writable OneDrive connection, Cirrove can check the latest 1,000 refused
+saves without queuing copies or changing their export IDs. In the window,
+**Keep both copies** opens this preview first. If no save passes, close the dialog and choose
 **Save a local copy…**. If any pass, **Cancel** leaves them untouched.
 **Recheck and queue** checks the connection’s current refused saves
 again. If the mount restarted, the saves changed or a different set of
@@ -1143,8 +1189,9 @@ In the terminal, include `--check` for the preview.
 cirrove keep-both --label work --check
 ```
 
-The preview requires a development build of both the command and
-the running service. Versions 0.4.0 and 0.5.0 reject the option.
+Use version 0.9.0 of both the command and the service for OneDrive Personal.
+The Personal preview checks the destination folder without SharePoint
+rights masks and has synthetic coverage only. Versions 0.4.0 and 0.5.0 reject the option.
 If the command rejects `--check` or asks you to update the service,
 **keep the flag in place**. Removing it can queue copies and invalidate
 the original export IDs.
@@ -1184,14 +1231,14 @@ local index and immediately marks the original saves `resolved` so they can
 no longer be exported under their original UUIDs, which is why every 0.5.0
 save must be exported with `export-save` first.
 
-In development builds, for a OneDrive replacement, Cirrove checks the original file online in
+For a OneDrive replacement, Cirrove checks the original file online in
 its own library before queuing a copy. Its name and folder must match
 the local index. A missing entry, a move or rename since the last index
 update, a refusal or a timeout leaves that edit local. Export it before
 retrying and review the current folder. A file ID may appear in place
 of the name. The destination folder still needs to allow new files.
 
-In development builds, on work or school accounts, Cirrove also checks the destination folder
+On work or school accounts, Cirrove also checks the destination folder
 for both failed uploads of new files and failed edits. If the check
 fails or SharePoint reports no Add right, the save stays local under
 its original UUID. You can still export it. If SharePoint omits the
@@ -1254,7 +1301,7 @@ In 0.4.0 and 0.5.0, **not reachable** can also mean the service took
 too long or returned an unreadable reply. Check `systemctl --user status
 cirroved` locally before assuming it stopped. Keep that output private.
 
-Development builds distinguish these results in **Versions**.
+Cirrove distinguishes these results in **Versions**.
 
 - **not reachable** means the service socket was missing or refused the connection.
 - **status request timed out** means the exchange exceeded three seconds.
@@ -1269,7 +1316,7 @@ Development builds distinguish these results in **Versions**.
 
 ### When one account needs a newer service
 
-In development builds, **Newer local index** (`newer_metadata_schema`)
+**Newer local index** (`newer_metadata_schema`)
 or **Newer upload journal** (`newer_journal_schema`) means the running
 service cannot open that account's local data while the shared service
 database itself opened. Other accounts may still work. The affected
@@ -1291,8 +1338,8 @@ account and pending uploads again. Older builds may show only
 In 0.4.0 and 0.5.0 an empty successful query prints `-- No entries --`,
 while a missing or failing reader prints
 `(nothing, or journalctl is not available)`, and `diagnose` waits without
-a five-second timeout if the journal reader stalls. Development builds
-enforce a five-second timeout and 1 MiB cap and distinguish the following
+a five-second timeout if the journal reader stalls. Cirrove 0.9.0
+enforces a five-second timeout and 1 MiB cap and distinguishes the following
 outcomes.
 
 - **No journal entries returned** means the query succeeded but returned
@@ -1336,7 +1383,7 @@ paths in the list of offline files, filenames in job details, single-quoted
 paths, unquoted paths or export destinations containing spaces (and export
 SHA-256 digests), email addresses in angle brackets (`<user@domain>`) and
 private hostnames or query values in web addresses. Review even the text
-inside URL placeholders. Development builds mask structured file and digest
+inside URL placeholders. Cirrove masks structured file and digest
 fields, standalone or `key='…'` / `key="…"` quoted paths, angle-bracketed
 email addresses and paths, private hosts in recognized HTTP and HTTPS
 addresses, and **some** unquoted space-separated path continuations (when a
@@ -1352,6 +1399,10 @@ Keep raw output private. `cirrove status` prints the service status as JSON.
 Both lack the report's privacy filter.
 
 ## Removing Cirrove
+
+If you enabled [Yazi](yazi.md#update-or-remove), remove its setup line and
+key bindings, then run `/usr/lib/cirrove/cirrove-yazi-plugin disable` before
+removing the core package. Package removal leaves user configuration alone.
 
 Removing the packages leaves connection settings, the index, cache and
 pending changes on disk. In 0.5.1 and earlier, the `cirroved.service` user unit
@@ -1411,8 +1462,8 @@ desktop keyring.
    `cirrove forget work --discard-unsent` in 0.4.0 or 0.5.0 only after you have
    confirmed the replacement copy in the cloud and verified every page of
    `recovery-saves` and `recovery-working` above (plus `pending_mutations` while
-   mounted). Development builds block `forget` on `failed` saves, saves beyond
-   row 1,000, unapplied folder mutations and dirty working files, and exclude
+   mounted). Cirrove 0.9.0 blocks `forget` on `failed` saves, saves beyond
+   row 1,000, unapplied folder mutations and dirty working files, and excludes
    `"resolved"` originals automatically.
 3. Cirrove removes the settings entry and moves the account directory
    aside under `removed/<account-uuid>-<timestamp>` in its state directory.
@@ -1451,8 +1502,8 @@ writable connection this can delete them in the cloud.
 
 ## Supported versions
 
-The current regular release is [0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0).
-Its predecessor [0.7.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.7.0)
+The current regular release is [0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0).
+Its predecessor [0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0)
 is also supported during this release cycle. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
@@ -1462,5 +1513,6 @@ The supported-release policy is the latest regular release and the one before
 it for one release cycle. Canary releases do not change that policy.
 The [distribution policy](distribution.md#supported-versions) covers x86_64
 on Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and current Arch.
-The 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were built on Fedora 42. See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
+The 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were built on Fedora 42.
+See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
 and [compatibility matrix](compatibility.md) for the versions and workflows tested.

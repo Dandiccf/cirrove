@@ -1,0 +1,156 @@
+#!/usr/bin/python3
+"""Install or remove the Cirrove plugin in this user's Yazi configuration."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+PLUGIN = "cirrove.yazi"
+SYSTEM_ROOT = Path("/usr/share/cirrove")
+FILES = ("main.lua", "helper.py")
+MARKER = ".cirrove-managed"
+UID = os.getuid()
+SNIPPET = """Add to init.lua
+require("cirrove"):setup()
+
+Add to keymap.toml (merge with an existing [mgr] section)
+[mgr]
+prepend_keymap = [
+  { on = ["g", "c", "p"], run = "plugin cirrove pin" },
+  { on = ["g", "c", "u"], run = "plugin cirrove unpin" },
+  { on = ["g", "c", "o"], run = "plugin cirrove open-in-browser" },
+  { on = ["g", "c", "s"], run = "plugin cirrove share" },
+  { on = ["g", "c", "i"], run = "plugin cirrove share-status" },
+  { on = ["g", "c", "r"], run = "plugin cirrove refresh" },
+]"""
+
+
+def config_dir():
+    custom = os.environ.get("YAZI_CONFIG_HOME")
+    if custom:
+        return Path(custom)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "yazi"
+
+
+def source_dir():
+    local = Path(__file__).resolve().with_name(PLUGIN)
+    return local if local.is_dir() else SYSTEM_ROOT / "yazi" / PLUGIN
+
+
+def directory(path, root, create=False, source=False):
+    """Allow owned system and home symlinks only above the managed tree."""
+    if ".." in path.parts or ".." in root.parts:
+        raise ValueError("Use a path without '..'.")
+    allowed = (UID, 0) if source else (UID,)
+    for item in [*reversed(path.parents), path]:
+        under_root = item == root or root in item.parents
+        try:
+            lmeta = item.lstat()
+        except FileNotFoundError:
+            if not create:
+                return False
+            item.mkdir(mode=0o700)
+            item.chmod(0o700)
+            lmeta = item.lstat()
+        error = f"Unsafe directory {item}. Check ownership, permissions and symlinks."
+        if under_root:
+            if (not stat.S_ISDIR(lmeta.st_mode) or lmeta.st_uid not in allowed
+                    or lmeta.st_mode & 0o022):
+                raise ValueError(error)
+        else:
+            if lmeta.st_uid not in (UID, 0):
+                raise ValueError(error)
+            try:
+                meta = item.stat()
+            except OSError as exc:
+                raise ValueError(error) from exc
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (UID, 0):
+                raise ValueError(error)
+    return True
+
+
+def read_file(path, source=False):
+    meta = path.lstat()
+    allowed = (UID, 0) if source else (UID,)
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid not in allowed or meta.st_mode & 0o022
+            or meta.st_nlink != 1 or meta.st_size > 1024 * 1024):
+        raise ValueError(f"Unsafe plugin file {path}.")
+    return path.read_bytes()
+
+
+def manifest(payload):
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}
+    return (json.dumps(hashes, sort_keys=True) + "\n").encode()
+
+
+def installed(dest, config):
+    if not directory(dest, root=config):
+        return None
+    if set(os.listdir(dest)) != {*FILES, MARKER}:
+        raise ValueError("Unmanaged plugin contents. Leave your files in place and review them first.")
+    payload = {name: read_file(dest / name) for name in FILES}
+    if read_file(dest / MARKER) != manifest(payload):
+        raise ValueError("The installed plugin has been edited. No files were changed.")
+    return payload
+
+
+def enable(source, dest, previous):
+    source_root = SYSTEM_ROOT if source == SYSTEM_ROOT or SYSTEM_ROOT in source.parents else source
+    if not directory(source, root=source_root, source=True):
+        raise ValueError("Cirrove Yazi plugin source was not found.")
+    payload = {name: read_file(source / name, source=True) for name in FILES}
+    if payload == previous:
+        return
+    if previous is None:
+        dest.mkdir(mode=0o700)
+    # Prepare the complete payload before publishing any file. The receipt is last.
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".cirrove-") as tmp:
+        files = {**payload, MARKER: manifest(payload)}
+        for name, data in files.items():
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            path.chmod(0o700 if name == "helper.py" else 0o600)
+        for name in files:
+            path = Path(tmp) / name
+            if previous is None:
+                os.link(path, dest / name)  # Exclusive even if another installer ran.
+            else:
+                path.replace(dest / name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("enable", "disable", "status"))
+    parser.add_argument("--config-dir", type=Path, default=config_dir(), help="Yazi configuration directory")
+    parser.add_argument("--source-dir", type=Path, help="directory containing main.lua and helper.py")
+    args = parser.parse_args()
+    config = args.config_dir.absolute()
+    dest = config / "plugins" / PLUGIN
+    create = args.action == "enable"
+    previous = None
+    if (directory(config, root=config, create=create)
+            and directory(dest.parent, root=config, create=create)):
+        previous = installed(dest, config)
+    if args.action == "enable":
+        enable((args.source_dir or source_dir()).absolute(), dest, previous)
+        print(f"Installed Cirrove in {dest}. Your configuration files are unchanged.\n\n{SNIPPET}")
+    elif args.action == "disable":
+        if previous is not None:
+            for name in (*FILES, MARKER):
+                (dest / name).unlink()
+            dest.rmdir()
+        print("Plugin removed. Remove the Cirrove setup call and key bindings from your configuration.")
+    else:
+        print(json.dumps(dict(plugin=PLUGIN, installed=previous is not None, path=str(dest))))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Cirrove Yazi plugin: {exc}")

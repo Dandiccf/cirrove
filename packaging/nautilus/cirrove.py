@@ -75,21 +75,18 @@ DEBUG = bool(os.environ.get("CIRROVE_NAUTILUS_DEBUG"))
 
 
 def _catalogue():
-    """The same catalogue the window uses, found the same way.
+    """Find the window's catalogue for the Files extension.
 
-    `crates/cirrove-desktop/src/i18n.rs` looks beside the binary first and falls
-    back to `/usr/share/locale`; a developer install puts it under
-    `~/.local/share/locale` and a package under `/usr/share/locale`. This file
-    is not a binary, so it tries those two in that order instead of deriving a
-    prefix. Until 2026-09-16 it translated nothing at all: every string here was
-    hardcoded English, in a file manager that was otherwise German, and the
-    owner looked straight past "Keep offline" three times in a German menu
-    before finding it.
+    After CIRROVE_LOCALE_DIR, try the developer locations XDG_DATA_HOME/locale
+    and ~/.local/share/locale, then the packaged catalogue in /usr/share/locale.
     """
     candidates = []
     override = os.environ.get("CIRROVE_LOCALE_DIR")
     if override:
         candidates.append(override)
+    data_home = os.environ.get("XDG_DATA_HOME")
+    if data_home:
+        candidates.append(os.path.join(data_home, "locale"))
     candidates.append(os.path.expanduser("~/.local/share/locale"))
     candidates.append("/usr/share/locale")
     for directory in candidates:

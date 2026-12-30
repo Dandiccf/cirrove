@@ -132,6 +132,9 @@ python=$(command -v /usr/bin/python3 || command -v python3)
 "$python" scripts/test-package-versions.py
 "$python" scripts/test-rpm-source-inventory.py
 "$python" scripts/test-nautilus-extension.py
+"$python" scripts/test-nemo-extension.py
+"$python" scripts/test-thunar-extension.py
+"$python" scripts/test-yazi-plugin.py
 "$python" scripts/test-strata-provider.py
 "$python" scripts/test-folio-plugin.py
 "$python" scripts/test-omarchy-plugin.py

@@ -104,7 +104,13 @@ in the Cirrove window):
 
 ### Choose a library by SharePoint site
 
-In the development CLI, add
+In Cirrove 0.9.0, paste the site address into **SharePoint site URL
+(optional)** under **Microsoft sign-in**. Leave **Drive ID (optional)**
+blank. After sign-in, choose a library from the list. The window uses the
+same discovery as the CLI. The [recorded trial](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026)
+used the CLI. The window has synthetic coverage.
+
+On the command line, add
 `--sharepoint-site https://tenant.sharepoint.com/sites/team` to
 `cirrove connect`. Replace the example with the site address.
 The CLI lists your personal drives first, then adds distinct libraries
@@ -119,7 +125,7 @@ direct lookup below.
 
 ### Select a SharePoint document library directly
 
-In development builds, enter the Microsoft Graph drive ID in **Drive ID
+Enter the Microsoft Graph drive ID in **Drive ID
 (optional)** under **Microsoft sign-in**. After browser sign-in, check the
 library shown in the window and select it. Leave the field blank for the
 usual list of drives. If several drives have the same name, both the
@@ -167,7 +173,7 @@ point are preserved: Cirrove refuses to mount over them.
 
 `reauth` temporarily disables only that account, waits for its workers to stop,
 and verifies the same Microsoft identity before replacing its credentials.
-In development builds, Cirrove also checks the saved drive's root ID.
+Cirrove also checks the saved drive's root ID.
 If the root changed, check which library the connection points to before
 trying again. A new library needs its own connection. If the command is
 killed during sign-in, use `enable` to restore the desired mount state.
@@ -203,5 +209,5 @@ name was taken.
 
 The drive root, OneNote notebooks and other packages, and shortcuts
 cannot themselves be moved or renamed this way. Moves between drives
-or libraries are unsupported. Personal drive coverage for folder moves
-uses a synthetic Graph server.
+or libraries are unsupported. The [mounted folder tests](compatibility.md#development-coverage)
+use synthetic data. Live trials of file moves do not validate folder moves.

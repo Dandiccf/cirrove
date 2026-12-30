@@ -62,7 +62,7 @@ applies:
   Behind it: keeping something offline is a job rather than a request, because
   a fetch outlives the three-second control exchange; see
   [ADR 0011](adr/0011-long-work-is-a-job.md).
-  In development builds the [window and service](validation.md#selected-mount-for-offline-files-22-december-2026)
+  The [window and service](validation.md#selected-mount-for-offline-files-22-december-2026)
   check the selected connection and mount when keeping a new file.
   Upgrade both together. An older daemon can refuse the new request.
 - **Recent activity**, at the bottom, when there is any: what arrived,
@@ -289,7 +289,7 @@ shows what Cirrove keeps offline and offers to change it:
   offline, Kept offline (folder) for a pin inherited from a folder above, or
   the fetch percentage;
 - **Check OneDrive access…** for a single file, folder or folder
-  background in development builds with GTK alert dialogs. At the mount
+  background with GTK alert dialogs. At the mount
   root the extension sends `.` only to the access inquiry. It expects
   the primary drive and an empty shortcut route. The action requests
   `item-access` only on activation, checks `status` before and after the
@@ -307,16 +307,18 @@ shows what Cirrove keeps offline and offers to change it:
   offered only when every selected item is pinned in its own right: an
   inherited pin belongs to the folder above, which the user did not select.
 - **Open in Browser** for one selected file or folder in a OneDrive, Google
-  Drive, Nextcloud or Dropbox mount (development builds). It appears when
-  `capabilities` reports `item-web-url: 1`. The click sends `item-web-url` with
-  the mount identity and relative path. The service finds the item, which can
+  Drive, Nextcloud, Dropbox, experimental iCloud Drive or external provider
+  mount. iCloud opens the Drive landing page. Plugins need `browser_url`.
+  The action requires `item-web-url: 1` from the daemon. The click sends
+  `item-web-url` with the mount identity and relative path. The service finds the item, which can
   take one provider request, and answers within seven seconds. Files waits for
-  it without blocking and checks the scheme, the host and, for Nextcloud, the
-  configured server again before it starts the browser. No sharing link is
+  it without blocking. Before starting the browser, Files rechecks the scheme
+  and host, including the configured Nextcloud server or verified plugin
+  origin where applicable. No sharing link is
   created. An item without a cloud identity yet, and every other refusal, opens
   a dialog. The CLI equivalent is `cirrove open-in-browser PATH`.
 - **Manage Sharing…** for one selected file or folder in a OneDrive, Google
-  Drive, Nextcloud or Dropbox mount (development builds). It appears when
+  Drive, Nextcloud, Dropbox or external provider mount. It appears when
   `capabilities` reports `item-sharing: 1`. Clicking it queries `item-sharing`
   asynchronously without mutating permissions and opens a GTK4 dialog showing
   the item, **Open Sharing in Browser**, and either the provider/mount
@@ -352,7 +354,16 @@ with nothing installed and nothing configured. No file and no operation is
 gated behind a file manager. Everything below is about the extras layered on
 top of that, never about access.
 
-**Supported file managers.** Files (Nautilus 43 and later, through
+### Seven file manager integrations
+
+All seven offer **Keep offline**, **Stop keeping offline**, **Open in Browser**
+and **Manage Sharing…** for eligible selections. The upcoming 0.9.1 packages
+add Nemo, Thunar and Yazi. A mounted `ext.<vendor>.<name>` provider inherits
+the installed integrations and the Omarchy panel. The provider process stays
+outside the desktop and terminal shells. Browser and native link support depend
+on the provider's declared capabilities.
+
+**GNOME Files and KDE Dolphin.** Files (Nautilus 43 and later, through
 nautilus-python 4) has badges, the Cirrove column, the properties section and
 the context-menu pin. Dolphin on KF6 has the same kept/fetching badges and
 **Keep offline** / **Stop keeping offline** for selected files and folders.
@@ -361,7 +372,7 @@ single directly pinned file when the current version is only temporarily
 cached. This sends one `pin-selected` request with the original mount
 identity. **Stop keeping offline** remains a separate choice.
 Dolphin offers **Open in Browser** and **Manage Sharing…** on the same terms as
-Files, except for the top folder of a mount, opening a native Qt sharing dialog
+Files, except for the top folder of a mount, opening a native Qt6 sharing dialog
 for `item-sharing` and `create-share-link` and showing refusals in its message
 bar. Folio and Strata also offer **Manage Sharing…** when `capabilities` reports
 `item-sharing: 1`, launching `cirrove-desktop --socket <socket> --share <path>`
@@ -370,17 +381,39 @@ opening the verified `item-sharing` page in the default browser.
 
 Dolphin’s plugin is provider-neutral: it locates the mounted account through
 `status`, asks `paths-selected`, sends `pin-selected`, `unpin-selected`, `item-web-url`, `item-sharing` or `create-share-link`, and follows `subscribe` for
-changes. It therefore behaves the same for OneDrive and Google Drive. Dolphin
-does not yet have a Cirrove column or custom properties page. See the revised
+changes. For OneDrive access checks and checked permanent deletion of
+eligible files, Dolphin users can run `cirrove item-access` and
+`cirrove delete-permanently`. Only GNOME Files has those menu actions.
+Dolphin has no Cirrove column or custom properties page. See the revised
 [ADR 0010](adr/0010-file-managers-and-dolphin.md).
 
-[Folio on Omarchy](folio.md) can show offline actions and an availability row in
-Columns view for files opened through the existing Cloud location. The optional
-plugin talks to the same daemon and asks only for cached metadata when displaying
-availability.
+**[Nemo](nemo.md) and [Xfce Thunar](thunar.md).** The desktop package installs
+`cirrove.py` under `/usr/share/nemo-python/extensions/` and
+`/usr/share/thunarx-python/extensions/`. Install the corresponding Python
+loader and reopen the file manager. Both use GTK3 for the Properties tab
+and launch sharing in a separate GTK4 process. Nemo on Linux Mint or Cinnamon
+adds fetching and kept emblems and a Cirrove column. Thunar limits its menus
+to eligible Cirrove mounts. Its `thunarx-3` API has no dynamic file-icon
+emblems, so use Alt+Enter to check availability.
 
-It has to be a plugin, and the cheap alternative was checked rather than
-assumed. Dolphin reads service menus from `/usr/share/kio/servicemenus/`, which
+**[Folio on Omarchy](folio.md) and [Strata](strata.md).** Folio's **Cloud**
+sidebar opens drives under `~/Cloud`. The plugin includes German translations,
+single-item actions and a cached-only availability row in Columns view.
+After adding or moving a mount, rerun `scripts/install-folio.py` and press F5.
+A provider-enabled Strata build supports custom icons, fetching and kept
+badges and **Show availability**.
+
+**[Yazi](yazi.md).** On Omarchy, Hyprland or an SSH server, install Python 3
+and Yazi. Run `/usr/lib/cirrove/cirrove-yazi-plugin enable` from the core
+package or `~/.local/lib/cirrove/cirrove-yazi-plugin enable` after a developer
+install. Apply the printed setup and hotkeys for `pin`, `unpin`,
+`open-in-browser` and `share`. The non-blocking status bar and optional
+`Linemode:cirrove` read the same in-memory snapshot. Without a display,
+browser and sharing actions show the verified URL and sharing status in Yazi.
+
+### Dolphin plugin design
+
+Dolphin reads service menus from `/usr/share/kio/servicemenus/`, which
 are plain `.desktop` files: no compiled code, no build dependency, and they
 would carry `Keep offline` and `Stop keeping offline` perfectly well. What they
 cannot do is appear only inside a Cirrove mount. The condition keys KIO
@@ -399,9 +432,7 @@ need a KFileMetaData extractor. KIO's own Google Drive integration
 (`kf6/kfileitemaction/gdrivecontextmenuaction.so`) is built the same way, which
 is some comfort that the cost is the going rate rather than a mistake.
 
-Nemo and Caja take nautilus-python-style extensions with older APIs and are not
-targeted; the daemon contract is the same for all of them, so none of this is a
-daemon decision.
+### Installing desktop extensions
 
 A shell matches a window to an application entry by app id on Wayland and by
 WM_CLASS on X11, and a window that does not match gets a generic dock icon, no
@@ -412,9 +443,10 @@ Confirmed on Arch/Hyprland: `io.github.Dandiccf.Cirrove`, native Wayland.
 
 The badges are Cirrove's own icons (`io.github.Dandiccf.Cirrove-kept` and `-fetching`) when they are installed, and the freedesktop `emblem-ok-symbolic` and `emblem-synchronizing-symbolic` when they are not: Files draws nothing at all for an icon name no theme provides, so a missing branded icon would remove the badge rather than make it look generic. `emblem_names` decides once, at import, by looking on disk -- there is no display yet to ask a theme.
 
-The package installs it under `/usr/share/nautilus-python/extensions/`; for
-development, copy it to `~/.local/share/nautilus-python/extensions/` and
-restart Files with `nautilus -q`. `scripts/test-nautilus-extension.py` drives
+The desktop package installs the GNOME Files extension under
+`/usr/share/nautilus-python/extensions/`. The developer installer uses
+`~/.local/share/nautilus-python/extensions/` and restarts Files with
+`nautilus -q`. `scripts/test-nautilus-extension.py` drives
 its functions against a synthetic daemon. Set `CIRROVE_REQUIRE_NAUTILUS=1`
 when running the test with system Python to require the Nautilus bindings.
 The menu tests simulate a label moving to another account, a changed drive
@@ -527,7 +559,8 @@ environment, and gettext-rs marks `setlocale` unsafe while the workspace
 forbids `unsafe_code`.
 
 `scripts/build-translations.sh` regenerates `po/cirrove.pot` from the source
-and compiles every catalogue; `scripts/test-translations.py` fails if a string
+and compiles every catalogue. Nautilus, Nemo, Thunar and Dolphin share
+the desktop gettext domain. `scripts/test-translations.py` fails if a string
 in the program has no template entry, if a catalogue leaves one untranslated,
 if a translation loses or invents a `{}`, or if any entry is still fuzzy. The
 template is regenerated in the test rather than trusted, because a stale
@@ -539,8 +572,7 @@ Transfer progress with cancellation remains separate work. Dolphin's live
 desktop acceptance and its optional column/properties presentation remain; see
 [ADR 0010](adr/0010-file-managers-and-dolphin.md). Localization is done for the
 window, its dialogs and the tray, in German; see [Languages](#languages) above.
-What is still English is everything outside the desktop: the command line, the
-Files extension, and the service's journal.
+The command line, Yazi plugin and service journal are still in English.
 
 The daemon can now push changes rather than only answer questions: `capabilities`
 names what it supports and `subscribe` streams account and mount changes over the

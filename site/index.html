@@ -11,9 +11,12 @@
     <style>
       #clouds .provider-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
       #clouds .provider-card header { flex-wrap: wrap; }
-      #clouds .provider-card, #plugins { overflow-wrap: anywhere; }
-      #plugins .callout-actions { max-width: 100%; }
-      #plugins p + p { margin-top: 0.85rem; }
+      #clouds .provider-card, #desktop .desktop-card, .callout { overflow-wrap: anywhere; }
+      .callout-actions { max-width: 100%; }
+      .callout p + p { margin-top: 0.85rem; }
+      #desktop .table-wrap { margin-top: 1.5rem; }
+      #desktop .matrix-table { min-width: 46rem; }
+      #omarchy { margin: 2rem 0 0; }
       .callout > div { min-width: 0; }
       .callout p code { background: var(--surface-code); border-color: transparent; }
       .callout details { margin-top: 1rem; color: var(--text); overflow-wrap: anywhere; }
@@ -27,7 +30,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">v0.8.0</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">v0.9.0</a>
         </div>
         <nav aria-label="Primary navigation">
           <a aria-current="page" href="#why">Why Cirrove</a>
@@ -58,7 +61,7 @@
             and zero Cirrove relay servers.
           </p>
           <div class="actions">
-            <a class="button primary" href="#install">Install Cirrove 0.8.0</a>
+            <a class="button primary" href="#install">Install Cirrove 0.9.0</a>
             <a class="button secondary" href="https://github.com/Dandiccf/cirrove">View Source on GitHub</a>
             <a class="button secondary" href="privacy.html">Google Data &amp; Privacy</a>
           </div>
@@ -74,7 +77,7 @@
             <div class="window-bar">
               <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
               <span>~/Cloud — 5 mounted drives ready</span>
-              <span>cirroved 0.8.0</span>
+              <span>cirroved 0.9.0</span>
             </div>
             <ul class="mount-list">
               <li class="mount-item">
@@ -168,8 +171,8 @@
             <h3>Instant browsing without full-drive sync</h3>
             <p>
               Directory trees and file metadata live in a fast local SQLite
-              index. File bytes stream strictly when opened and rest in a
-              size-bounded local cache that evicts cleanly as space is needed.
+              index. Files stream when opened or pinned. The local cache
+              evicts unpinned data as needed to stay within its size limit.
             </p>
           </article>
 
@@ -177,7 +180,7 @@
             <span class="usp-icon">02 · OFFLINE PINS</span>
             <h3>Selective offline folders that stay put</h3>
             <p>
-              Pin any file or directory from your file manager or with
+              Pin eligible files and folders from your file manager or with
               <code>cirrove pin</code>. Pinned content survives cache eviction
               and reboots; overlapping pins retain bytes until every covering
               pin is released.
@@ -237,9 +240,10 @@
           <p class="eyebrow">Supported Providers</p>
           <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
-            The downloads below are for <strong>0.8.0</strong>. Features marked
-            <strong>Dev</strong> are in development for 0.9.0. Their tests use
-            synthetic services, including local Linux mounts. See the
+            Cirrove 0.9.0 starts read-only unless you allow changes. New operations
+            such as OneDrive folder moves, writes to Dropbox shares and Nextcloud
+            group folders, and native sharing links have synthetic coverage only.
+            See the
             <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/compatibility.md">compatibility matrix</a>
             for results from real accounts.
           </p>
@@ -252,10 +256,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Discover libraries with <code>cirrove connect --sharepoint-site</code>
-              in 0.8.0. <strong>Dev</strong> adds a SharePoint site URL row in
-              GTK4, mounted folder rename and move within one writable drive,
-              and <code>keep-both --check</code> for Personal accounts.
+              Find a SharePoint library by site URL in the GTK4 window or with
+              <code>cirrove connect --sharepoint-site</code>. Move ordinary folders
+              within a writable drive and preview Personal conflict copies with
+              <code>keep-both --check</code>.
             </p>
           </article>
 
@@ -265,10 +269,9 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              0.8.0 shows read-only shortcuts and exports Docs, Sheets and Slides.
-              <strong>Dev</strong> adds Drawings (<code>.gdraw</code>) exports
-              and Workspace domain sharing with <code>allowFileDiscovery: false</code>.
-              It also blocks writes through mounted shortcuts.
+              Export Docs, Sheets, Slides and Drawings. Share within your Workspace
+              domain using <code>allowFileDiscovery: false</code>. Mounted shortcuts
+              stay read-only.
             </p>
           </article>
 
@@ -279,8 +282,8 @@
             </header>
             <p>
               Connect your personal home and mount shared folders separately.
-              Shares are read-only in 0.8.0. <strong>Dev</strong> adds opt-in
-              writes on eligible shares and confirmed native view-only links.
+              Opt in to writes on eligible shares and confirm view-only links
+              with the required sharing permissions.
             </p>
           </article>
 
@@ -291,7 +294,7 @@
             </header>
             <p>
               Connect over HTTPS with Login Flow v2 and upload large new files
-              in chunks. <strong>Dev</strong> watches the root <code>oc:etag</code>
+              in chunks. Cirrove watches the root <code>oc:etag</code>
               for changes and checks <code>&lt;oc:permissions&gt;</code> before writes
               to received shares and group folders.
             </p>
@@ -305,21 +308,21 @@
             <p>
               Sign in with Apple and a trusted device. Ordinary files support
               opt-in writes. Native iWork packages have separate protections.
-              <strong>Dev</strong> adds Open in Browser for the iCloud Drive
-              landing page.
+              <strong>Open in Browser</strong> checks the item and opens the
+              iCloud Drive landing page.
             </p>
           </article>
 
           <article class="provider-card">
             <header>
               <h3>S3 &amp; External Plugins</h3>
-              <span class="badge-mode preview">Dev</span>
+              <span class="badge-mode preview">Plugin v1</span>
             </header>
             <p>
-              Browse S3-compatible object storage with the bundled
+              Test S3-compatible storage with the bundled
               <code>ext.cirrove.s3</code> plugin. Use the
               <a href="plugins.html">v1 SDK</a> to connect a custom provider
-              in a separate process with sandbox support.
+              in a separate process. S3 tests use synthetic storage.
             </p>
           </article>
         </div>
@@ -339,9 +342,9 @@
             <tbody>
               <tr>
                 <td><strong>OneDrive</strong></td>
-                <td>Personal, Business, SharePoint libraries (CLI in 0.8.0, GTK4 site URL in Dev)</td>
+                <td>Personal, Business, SharePoint libraries (site URL in CLI and GTK4)</td>
                 <td>Create, replace, rename, move, Recycle Bin</td>
-                <td>Dev · Rename and move ordinary folders within a drive</td>
+                <td>Rename and move ordinary folders within a drive</td>
                 <td>Open in Browser + confirmed view/edit links (org or anyone, optional expiry)</td>
                 <td>Built-in <code>cirrove.org</code> sign-in (or custom Entra ID); direct Write/Owner check for permanent delete.</td>
               </tr>
@@ -349,36 +352,36 @@
                 <td><strong>Google Drive</strong></td>
                 <td>My Drive, selected Shared Drives</td>
                 <td>Create, replace, rename, move, Drive trash</td>
-                <td>Supported. 0.8.0 checks every child page before conditional folder trash. Dev resolves the strong ETag after that scan. A child can still race removal.</td>
-                <td>Open in Browser + confirmed anyone links. Dev · Workspace <code>domain</code> links</td>
-                <td>Read-only shortcuts. Dev · Drawings (<code>.gdraw</code> to SVG, PNG or PDF)</td>
+                <td>Supported. Folder trash checks the strong ETag after scanning all child pages. A new child can still race removal.</td>
+                <td>Open in Browser + confirmed view/edit links for anyone or a Workspace domain</td>
+                <td>Read-only shortcuts and Drawings (<code>.gdraw</code> to SVG, PNG or PDF)</td>
               </tr>
               <tr>
                 <td><strong>Dropbox</strong></td>
-                <td>Personal home, mounted shared folders (Dev adds opt-in share writes)</td>
+                <td>Personal home, mounted shared folders (opt-in writes on eligible shares)</td>
                 <td>Create, replace, case-only rename, move, delete</td>
                 <td>Supported (incl. nested <code>mkdir -p</code>)</td>
-                <td>Browser handoff. Dev · Confirmed native view links with sharing scopes</td>
+                <td>Browser handoff or confirmed view-only links with both sharing scopes</td>
                 <td>Folder deletion stays disabled through FUSE for safety.</td>
               </tr>
               <tr>
                 <td><strong>Nextcloud</strong></td>
-                <td>Home over HTTPS. Dev · Shares and group folders with <code>oc:permissions</code></td>
+                <td>Home over HTTPS, shares and group folders with <code>oc:permissions</code></td>
                 <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, personal Trashbin</td>
                 <td>Refused (SabreDAV collection ETag limit)</td>
-                <td>Default <code>/f/&lt;id&gt;</code>. Dev · The client also allows <code>/index.php/f/&lt;id&gt;</code> via the tested adapter option <code>NextcloudProvider::with_index_php_urls</code>. No automatic fallback or UI toggle.</td>
-                <td>Dev · Fast root <code>oc:etag</code> watch (<code>Depth: 0</code>)</td>
+                <td>Default <code>/f/&lt;id&gt;</code>. The client also allows <code>/index.php/f/&lt;id&gt;</code> via the tested adapter option <code>NextcloudProvider::with_index_php_urls</code>. No automatic fallback or UI toggle.</td>
+                <td>Fast root <code>oc:etag</code> watch (<code>Depth: 0</code>)</td>
               </tr>
               <tr>
                 <td><strong>iCloud Drive</strong></td>
                 <td>Personal iCloud Drive (experimental preview)</td>
                 <td>Create, replace, rename, move, iCloud Trash</td>
                 <td>Supported (incl. moves to root)</td>
-                <td>Dev · Open in Browser opens Drive. No sharing</td>
+                <td>Drive landing page only. No sharing</td>
                 <td>Native iWork document packages remain protected.</td>
               </tr>
               <tr>
-                <td><strong>S3 &amp; External Plugins</strong> (Dev)</td>
+                <td><strong>S3 &amp; External Plugins</strong></td>
                 <td><code>ext.cirrove.s3</code> bucket and optional prefix, or custom v1 provider</td>
                 <td>Conditional creates and replacements where supported. Deletion may be irreversible</td>
                 <td>Unavailable on S3</td>
@@ -392,21 +395,37 @@
 
       <section class="callout" id="plugins" aria-labelledby="plugins-heading">
         <div>
-          <p class="eyebrow">Development builds · 0.9.0 preview</p>
-          <h2 id="plugins-heading">Official External Provider Plugin Platform &amp; AI Coding-Agent Spec</h2>
+          <p class="eyebrow">Provider API v1 · Available since 0.9.0</p>
+          <h2 id="plugins-heading">One provider, seven file managers, no UI code</h2>
           <p>
-            Build an adapter for your storage API and reuse Cirrove’s mounts,
-            cache and offline pins. The v1 host runs each
-            <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> plugin out of process
-            with SHA-256 binary pinning, <code>env_clear()</code> and
-            daemon-brokered keyring access. Use Bubblewrap (<code>bwrap</code>)
-            for sandboxing. If its namespace probe fails, the CLI and daemon
-            run the plugin with your filesystem access.
+            Mount a storage plugin once. It automatically inherits the installed
+            <a href="#desktop">GNOME Files, KDE Dolphin, Folio and Strata integrations</a>,
+            plus Nemo, Thunar and Yazi in the upcoming <strong>0.9.1</strong> release.
+            Users can keep files offline in all seven. The Omarchy top-bar panel
+            follows drive readiness and transfers. After adding or moving a mount,
+            rerun <code>scripts/install-folio.py</code> and press F5 to refresh
+            Folio’s static list of paths.
+          </p>
+          <p>
+            Implement and declare <code>browser_url</code> in
+            <code>manifest.json</code> for <strong>Open in Browser</strong>
+            and <code>native_sharing</code> for confirmed links in
+            <strong>Manage Sharing…</strong> on eligible writable connections.
+            Cirrove checks the HTTPS origin in the plugin host and again in
+            the desktop client before opening a page.
+          </p>
+          <p>
+            Each <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> provider runs in a
+            separate process. No third-party provider code loads into a file
+            manager, desktop shell or terminal shell. Cirrove pins the executable’s SHA-256,
+            clears the environment and brokers keyring access. Bubblewrap
+            (<code>bwrap</code>) isolates the filesystem when available.
+            If its namespace probe fails, the plugin runs with your filesystem access.
           </p>
           <p>
             The bundled <strong>ext.cirrove.s3</strong> reference plugin targets
             AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.
-            Each endpoint needs separate live validation.
+            Tests use synthetic data. Each endpoint needs separate live validation.
           </p>
           <p>
             Give any AI coding agent <strong>https://cirrove.org/PLUGIN_AGENT_SPEC.md</strong>
@@ -452,7 +471,7 @@
       <!-- Installation Hub -->
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="section-intro">
-          <p class="eyebrow">Install Cirrove 0.8.0</p>
+          <p class="eyebrow">Install Cirrove 0.9.0</p>
           <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; Fedora</h2>
           <p>
             Every official GitHub Release binary carries a cryptographic GitHub
@@ -518,7 +537,7 @@ sudo dnf install cirrove-dolphin</code></pre>
             <p>
               <em>Note:</em> Public COPR source RPMs omit bundled OAuth client
               secrets by policy; install the
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">GitHub Release RPMs</a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">GitHub Release RPMs</a>
               if you want built-in Google OAuth credentials without supplying a
               custom Desktop OAuth JSON.
             </p>
@@ -527,18 +546,20 @@ sudo dnf install cirrove-dolphin</code></pre>
           <div class="install-panel" id="panel-arch" role="tabpanel" aria-labelledby="tab-arch" hidden>
             <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
             <p>
-              Download the attested packages and <code>SHA256SUMS</code> from
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0">Cirrove 0.8.0 on GitHub Releases</a>,
+              Download the attested packages and
+              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a>
+              from
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0">Cirrove 0.9.0 on GitHub Releases</a>,
               verify checksums, and install with <code>pacman</code>:
             </p>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code>sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./cirrove-0.8.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.8.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.0-1-x86_64.pkg.tar.zst
 
 # Optional KDE Dolphin integration:
-# sudo pacman -U ./cirrove-dolphin-0.8.0-1-x86_64.pkg.tar.zst
+# sudo pacman -U ./cirrove-dolphin-0.9.0-1-x86_64.pkg.tar.zst
 
 # Optional native Omarchy Quickshell bar panel:
 /usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
@@ -555,7 +576,7 @@ sudo pacman -U ./cirrove-0.8.0-1-x86_64.pkg.tar.zst \
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code># Verify SLSA v1 build provenance from Dandiccf/cirrove main CI
-gh attestation verify cirrove-0.8.0-1-x86_64.pkg.tar.zst \
+gh attestation verify cirrove-0.9.0-1-x86_64.pkg.tar.zst \
   --repo Dandiccf/cirrove \
   --source-ref refs/heads/main \
   --signer-workflow Dandiccf/cirrove/.github/workflows/ci.yml \
@@ -571,64 +592,177 @@ cirrove update</code></pre>
       <!-- Desktop Integrations -->
       <section class="section" id="desktop" aria-labelledby="desktop-heading">
         <div class="section-intro">
-          <p class="eyebrow">Desktop Integration</p>
-          <h2 id="desktop-heading">First-class citizen in every Linux file manager</h2>
+          <p class="eyebrow">Desktop integration</p>
+          <h2 id="desktop-heading">Work with cloud files from your file manager</h2>
           <p>
-            Control offline pins, inspect sync state, open cloud web views, and
-            manage cloud sharing links without leaving your file manager.
+            Choose <strong>Keep Offline</strong>, <strong>Open in Browser</strong>
+            or <strong>Manage Sharing…</strong> from a menu or a terminal shortcut.
+            Available actions depend on the provider, account and selection.
+            Nemo, Thunar and Yazi arrive in <strong>0.9.1</strong>. The current
+            downloads are for 0.9.0.
           </p>
         </div>
 
         <div class="desktop-grid">
           <article class="desktop-card">
-            <h3>GNOME Files (Nautilus) &amp; GTK4 / libadwaita</h3>
+            <h3>GNOME Files (Nautilus)</h3>
             <p>
-              Clean GTK4 / libadwaita settings and Manage Sharing windows,
-              keyboard-accessible dialogs, StatusNotifierItem system tray, and a
-              Nautilus extension offering sync badges,
-              <strong>Keep offline</strong>, <strong>Open in Browser</strong>,
-              and <strong>Manage Sharing…</strong>.
+              The Python/GObject extension in <code>cirrove-desktop</code>
+              adds live emblems and a Cirrove column. Press Alt+Enter to
+              check cached bytes and offline pins. On OneDrive, check access
+              before confirming permanent deletion of eligible files.
             </p>
           </article>
-
           <article class="desktop-card">
-            <h3>KDE Dolphin (Native KF6 C++ Plugins)</h3>
+            <h3>KDE Dolphin</h3>
             <p>
-              Dedicated <code>cirrove-dolphin</code> package providing native
-              <code>KOverlayIconPlugin</code> status emblems and
-              <code>KAbstractFileItemActionPlugin</code> context-menu actions
-              (<strong>Keep offline</strong>, <strong>Open in Browser</strong>,
-              and Qt6 <strong>Manage Sharing…</strong>) over Cirrove's UNIX
-              control socket.
+              <code>cirrove-dolphin</code> ships two native KF6 C++ plugins.
+              <code>KOverlayIconPlugin</code> shows offline status and
+              <code>KAbstractFileItemActionPlugin</code> adds right-click
+              actions with a Qt6 sharing dialog. For OneDrive access checks
+              and checked permanent deletion, use the Cirrove CLI.
             </p>
           </article>
-
           <article class="desktop-card">
-            <h3>Omarchy Bar Panel, Folio &amp; Strata</h3>
+            <h3>Nemo · Linux Mint and Cinnamon (0.9.1)</h3>
             <p>
-              Native Quickshell bar widget following live Omarchy theme tokens —
-              showing per-drive readiness, active transfers, and one-click
-              package updates — alongside Folio and Strata actions for pins,
-              <strong>Open in Browser</strong>, and
-              <strong>Manage Sharing…</strong>.
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/nemo.md">Nemo extension</a>
+              shows fetching and kept emblems and a Cirrove column. Open
+              GTK3 Properties for cached bytes and pin coverage. Sharing opens
+              in a separate GTK4 window.
             </p>
           </article>
-
           <article class="desktop-card">
-            <h3>Open in Browser &amp; Manage Sharing</h3>
+            <h3>Xfce Thunar (0.9.1)</h3>
             <p>
-              Right-click a cloud-backed OneDrive, Google Drive, Dropbox, or
-              Nextcloud item (or run <code>cirrove open-in-browser</code>) to
-              open its provider page without changing permissions, or choose
-              <strong>Manage Sharing…</strong> / <code>cirrove share</code> to
-              create explicitly confirmed sharing links on writable OneDrive
-              and Google Drive mounts (with zero cold exports) and open verified
-              Nextcloud and Dropbox sharing pages. Development builds also
-              open iCloud Drive, create confirmed Dropbox links and offer
-              Workspace domain sharing on eligible Google accounts.
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/thunar.md">Thunar extension</a>
+              adds right-click actions only inside Cirrove mounts. Press Alt+Enter
+              for the GTK3 Properties tab. The <code>thunarx-3</code> API has no
+              dynamic file-icon emblems.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Folio on Omarchy</h3>
+            <p>
+              Open <strong>Cloud</strong> in the sidebar to browse mounted
+              drives under <code>~/Cloud</code>. The optional
+              <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/folio.md">Folio plugin</a>
+              adds German translations, offline and sharing actions, and a
+              Columns detail row. Its cached-only lookup distinguishes
+              temporary copies from offline pins without downloading the file.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Strata</h3>
+            <p>
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/strata.md">Cirrove provider</a>
+              adds custom provider icons, status badges, selection actions and
+              <strong>Show availability</strong>. It requires a Strata build
+              with the external provider API. Stock Strata 0.20.1 lacks that API.
+            </p>
+          </article>
+          <article class="desktop-card">
+            <h3>Yazi · Terminal and SSH (0.9.1)</h3>
+            <p>
+              On Omarchy, Hyprland or over SSH, use the non-blocking status bar
+              and optional <code>Linemode:cirrove</code> labels. Run
+              <code>/usr/lib/cirrove/cirrove-yazi-plugin enable</code> from the core
+              package and add the <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/yazi.md#configure-yazi">Yazi hotkeys</a>
+              for <code>pin</code>, <code>unpin</code>, <code>open-in-browser</code>
+              and <code>share</code>. Without a display, Yazi shows the verified
+              address or sharing status in the terminal.
             </p>
           </article>
         </div>
+
+        <div class="table-wrap" role="region" aria-label="File manager capabilities" tabindex="0">
+          <table class="matrix-table">
+            <thead>
+              <tr>
+                <th scope="col">File manager</th>
+                <th scope="col">Availability and details</th>
+                <th scope="col">Keep Offline / Stop Keeping Offline</th>
+                <th scope="col">Open in Browser</th>
+                <th scope="col">Manage Sharing…</th>
+                <th scope="col">OneDrive access check and checked permanent delete</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">GNOME Files</th>
+                <td>Emblems, column and Properties</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>Menu for eligible items</td>
+              </tr>
+              <tr>
+                <th scope="row">KDE Dolphin</th>
+                <td>Emblems</td>
+                <td>Yes</td><td>Yes</td><td>Qt6 dialog</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Nemo</th>
+                <td>Emblems, column and GTK3 Properties</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Thunar</th>
+                <td>GTK3 Properties tab</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 dialog</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Folio</th>
+                <td>Columns view (F5 to refresh)</td>
+                <td>One item</td><td>Yes</td><td>GTK4 or browser</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Strata</th>
+                <td>Badges and Show availability</td>
+                <td>Yes</td><td>Yes</td><td>GTK4 or browser</td><td>CLI only</td>
+              </tr>
+              <tr>
+                <th scope="row">Yazi</th>
+                <td>Status bar and line labels</td>
+                <td>Hotkeys</td><td>Browser or URL</td><td>GTK4 or status</td><td>CLI only</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A folder badge marks a pin. Check individual files before going offline.
+          Creating a sharing link requires a writable connection and confirmation
+          in the native dialog. Browser handoffs leave permissions unchanged.
+        </p>
+
+        <aside class="callout" id="omarchy" aria-labelledby="omarchy-heading">
+          <div>
+            <p class="eyebrow">Native Quickshell bar panel</p>
+            <h2 id="omarchy-heading">Deep Omarchy Desktop Integration</h2>
+            <p>
+              The top bar shows each drive’s readiness and a combined count of
+              pending changes and active offline jobs. Open Cirrove from a
+              conflict or failed-save notice to review recovery options. The
+              QML widget follows live Omarchy theme colors and the desktop
+              language (English or German).
+            </p>
+            <p>
+              Drives under <code>~/Cloud</code> appear automatically in Folio’s
+              <strong>Cloud</strong> location. Add the Folio or Strata integration
+              to pin files, open them in a browser and manage sharing.
+            </p>
+            <p>
+              Enable the panel with <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>.
+              One click on <strong>Install update…</strong> starts
+              <code>cirrove update</code> in a terminal for confirmation.
+              It uses <code>pacman -U</code>, preserving configured pre- and
+              post-transaction hooks such as <code>limine-snapper-sync</code>.
+              Cirrove restarts the running <code>cirroved</code> service
+              automatically when it can confirm the drives are idle.
+            </p>
+          </div>
+          <div class="callout-actions">
+            <a class="button" href="https://github.com/Dandiccf/cirrove/blob/main/docs/desktop.md#native-omarchy-bar-panel">Set up the panel</a>
+            <a class="button ghost" href="#install">Install Cirrove</a>
+          </div>
+        </aside>
       </section>
 
       <!-- Google Drive OAuth & Data Transparency -->
@@ -659,7 +793,7 @@ cirrove update</code></pre>
             <p>
               File bytes are fetched directly from Google over HTTPS when opened.
               Pin selected files or folders to the local cache for offline work;
-              Google Docs, Sheets, and Slides mount as read-only export folders.
+              Google Docs, Sheets, Slides, and Drawings mount as read-only export folders.
             </p>
           </article>
           <article>
@@ -681,7 +815,7 @@ cirrove update</code></pre>
           </div>
           <div class="boundary-list">
             <p><strong>Ordinary files and folders</strong> can be read and, when you opt in to Allow changes, created, saved, renamed, moved across folders, and moved to Google Drive's trash.</p>
-            <p><strong>Google Docs, Sheets, and Slides</strong> appear as read-only export packages (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>). Cirrove does not write back edits to native Google documents.</p>
+            <p><strong>Google Docs, Sheets, Slides, and Drawings</strong> appear as read-only export packages (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>, <code>.gdraw</code>). Cirrove does not write back edits to native Google documents.</p>
             <p><strong>Direct desktop-to-Google communication:</strong> your files travel directly between your Linux computer and Google's APIs. Cirrove operates no cloud server that receives your credentials or file contents. Full details are published in our <a href="https://cirrove.org/privacy.html">Privacy Policy</a> and <a href="https://cirrove.org/terms.html">Terms of Use</a>.</p>
           </div>
         </div>
@@ -755,7 +889,7 @@ cirrove update</code></pre>
           </details>
 
           <details class="faq-item">
-            <summary>Why are Google Docs, Sheets, and Slides read-only export folders?</summary>
+            <summary>Why are Google Docs, Sheets, Slides, and Drawings read-only export folders?</summary>
             <div class="faq-body">
               <p>
                 Native Google Workspace documents are not byte streams — they

@@ -78,7 +78,7 @@ platform are outside the OneDrive count.
 | Dropbox | Outside the 1.0 count. Home drive checked live. Mounted shares have fixture coverage only. | Real mounted shares, Business namespaces, production app review |
 | Nextcloud | Outside the 1.0 count. One server version checked live. | More server versions and account policies |
 | iCloud Drive | Experimental, separate 6/6 bounded scope on an undocumented transport | Natural session expiry, broader document fidelity |
-| External plugins and S3 | Development builds only, outside the 1.0 count | Endpoint-specific trials and distribution sandbox checks |
+| External plugins and S3 | Shipped in 0.9.0, outside the 1.0 count | Endpoint-specific trials and distribution sandbox checks |
 
 The [provider comparison](compatibility.md#provider-maturity-at-a-glance) lists
 what is implemented, what only fixtures cover and what is refused.
@@ -329,10 +329,10 @@ need tenant administrator approval or a tenant-specific app registration.
       matched the reported rights in one tenant. Other grants and tenants remain open.
 - [x] Pin/unpin policy, cache reservations and offline availability semantics.
 - [x] Fault injection at every journal transition; verify original and edited bytes.
-- [x] In development builds targeting 0.9.0, add the GTK4 SharePoint site
+- [x] In 0.9.0, add the GTK4 SharePoint site
       URL row to the discovery already available via `--sharepoint-site`
       in 0.8.0. Add `keep-both --check` for Personal accounts (synthetic).
-- [x] In the same builds, add mounted OneDrive ordinary-folder rename and
+- [x] In the same release, add mounted OneDrive ordinary-folder rename and
       cross-parent move within a drive.
       [Synthetic kernel tests](../crates/cirrove-service/tests/onedrive_folder_relocation.rs)
       cover restart, conditional conflicts and a lost PATCH response.
@@ -372,8 +372,8 @@ These GitHub issues extend the desktop beyond the historical M5 checklist.
 Checked items passed within the stated scope. Unchecked items are plans or
 missing evidence, and nothing here promises them for 1.0.
 
-The following sections include earlier trial results alongside work targeting 0.9.0. The
-[development coverage table](compatibility.md#development-coverage)
+The following sections include earlier trial results alongside additions in 0.9.0. The
+[synthetic coverage table](compatibility.md#development-coverage)
 identifies which checks use kernel FUSE and which use an adapter or subprocess
 alone. They do not change the historical acceptance totals.
 
@@ -397,7 +397,7 @@ alone. They do not change the historical acceptance totals.
       offline restart and notification checks. Folder deletion is refused.
 - [x] Add opt-in writes to separately mounted shares (kernel fixtures) and
       confirmed native view-only links with browser fallback when sharing scopes
-      are absent (loopback). Both additions target 0.9.0.
+      are absent (loopback). Both additions shipped in 0.9.0.
 - [ ] Validate mounted shares, sharing grants and Business namespaces on real accounts.
 - [ ] Complete production review for the Cirrove app.
 
@@ -421,7 +421,7 @@ alone. They do not change the historical acceptance totals.
       [individual large formats on demand](product-milestones.md#provider-extensibility-throughout).
 - [x] In 0.8.0, project read-only shortcuts and check all child pages before
       conditionally trashing an observed-empty folder.
-- [x] In development for 0.9.0, protect mounted shortcuts against writes,
+- [x] In 0.9.0, protect mounted shortcuts against writes,
       export Drawings (`.gdraw`) and resolve the strong ETag after the
       empty-folder scan. Workspace domain sharing targets `allowFileDiscovery: false`.
 - [ ] Check these workflows, restricted roles, longer sessions and broader export fidelity.

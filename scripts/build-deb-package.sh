@@ -51,7 +51,7 @@ expect() {
   local listing
   listing=$(dpkg-deb -c "$pkg" | awk '{print $6}' | sed 's|^\./||')
   for path in "$@"; do
-    grep -qx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
+    grep -Fqx "$path" <<<"$listing" || { echo "$pkg lacks $path" >&2; return 1; }
   done
 }
 id=io.github.Dandiccf.Cirrove
@@ -59,6 +59,9 @@ core=$(ls "$out"/cirrove_"$ver"-1_*.deb)
 desktop=$(ls "$out"/cirrove-desktop_"$ver"-1_*.deb)
 expect "$core" \
   usr/bin/cirroved usr/bin/cirrove \
+  usr/lib/cirrove/cirrove-yazi-plugin \
+  usr/share/cirrove/yazi/cirrove.yazi/main.lua \
+  usr/share/cirrove/yazi/cirrove.yazi/helper.py \
   usr/lib/systemd/user/cirroved.service
 expect "$desktop" \
   usr/bin/cirrove-desktop usr/bin/cirrove-tray \
@@ -69,6 +72,8 @@ expect "$desktop" \
   "usr/share/icons/hicolor/scalable/apps/$id-kept.svg" \
   "usr/share/icons/hicolor/scalable/apps/$id-fetching.svg" \
   "usr/share/metainfo/$id.metainfo.xml" \
+  usr/share/nemo-python/extensions/cirrove.py \
+  usr/share/thunarx-python/extensions/cirrove.py \
   usr/share/nautilus-python/extensions/cirrove.py
 # The daemon package must not pull a desktop library in through the back door.
 if dpkg-deb -f "$core" Depends | grep -E 'libgtk-4|libadwaita'; then

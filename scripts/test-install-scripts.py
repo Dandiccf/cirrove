@@ -15,29 +15,29 @@ so a new file added to one is a failure here rather than a duplicate on
 someone's desktop.
 """
 
+import gettext
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "scripts/install-developer.sh"
 SWITCH = ROOT / "scripts/switch-to-package.sh"
 
-# Where a developer install puts things, as the shell writes them. Each entry is
-# the shell expression as it appears, and a human name for the failure message.
+# Programs and service configuration are checked statically. Exercise the
+# desktop data and file-manager integrations directly in private homes below.
 HOME_LOCATIONS = {
     "bin": "$HOME/.local/bin -- the binaries",
     "systemd/user": "~/.config/systemd/user/cirroved.service -- the unit",
     "autostart": "~/.config/autostart/...Tray.desktop -- the tray autostart entry",
-    "applications": "~/.local/share/applications -- the desktop entry",
-    "metainfo": "~/.local/share/metainfo -- the AppStream metainfo",
-    "icons": "~/.local/share/icons/hicolor -- the icons",
-    "nautilus-python": "~/.local/share/nautilus-python/extensions -- the Files extension",
     "qt6/plugins": "~/.local/lib/qt6/plugins -- the Dolphin plugins",
     "environment.d": "~/.config/environment.d -- the user-local Qt plugin path",
 }
@@ -49,10 +49,6 @@ MARKERS = {
     "bin": [".local/bin"],
     "systemd/user": [".config/systemd/user"],
     "autostart": [".config/autostart"],
-    "applications": [".local/share/applications"],
-    "metainfo": [".local/share/metainfo"],
-    "icons": [".local/share/icons"],
-    "nautilus-python": ["nautilus-python"],
     "qt6/plugins": [".local/lib/qt6/plugins"],
     "environment.d": [".config/environment.d"],
 }
@@ -69,6 +65,32 @@ def text(path: pathlib.Path) -> str:
     for name, value in re.findall(r'^(\w+)="([^"]+)"$', body, re.MULTILINE):
         body = body.replace(f"${{{name}}}", value).replace(f"${name}", value)
     return body
+
+
+def run_data_block(body, home, data_home):
+    env = dict(HOME=str(home), repo=str(ROOT), PATH="/usr/bin:/bin")
+    if data_home is not None:
+        env["XDG_DATA_HOME"] = str(data_home)
+    subprocess.run(["bash", "-eu", "-c", body], env=env, check=True)
+
+
+def install_data(home, data_home=None):
+    # Run only the path definitions and user data copies, never the build or services.
+    script = INSTALL.read_text()
+    paths = script[script.index("id=io.github."):script.index("if pacman ")]
+    copies = script[script.index('install -Dm644 "$repo/packaging/desktop/'):script.index("# Qt ")]
+    run_data_block(paths + copies, home, data_home)
+
+
+def switch_data(home, data_home=None):
+    script = SWITCH.read_text()
+    cleanup = script[script.index("reload_files=false"):script.index("if $reload_files; then")]
+    run_data_block(cleanup, home, data_home)
+
+
+def remaining_files(home):
+    # GTK maintains its own cache, checked separately in IconCache.
+    return {p for p in home.rglob("*") if p.is_file() and p.name != "icon-theme.cache"}
 
 
 class Inverses(unittest.TestCase):
@@ -100,6 +122,129 @@ class Inverses(unittest.TestCase):
             "switch-to-package.sh leaves these behind, where they shadow the "
             "packaged files: " + "; ".join(missing),
         )
+
+    def test_file_manager_install_and_switch_in_a_private_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            install_data(home)
+            unrelated = set()
+            for manager, loader in [("nautilus", "nautilus"), ("nemo", "nemo"), ("thunar", "thunarx")]:
+                folder = home / f".local/share/{loader}-python/extensions"
+                source = ROOT / f"packaging/{manager}/cirrove.py"
+                self.assertEqual((folder / "cirrove.py").read_bytes(), source.read_bytes())
+                cache = folder / "__pycache__"
+                cache.mkdir()
+                (cache / "cirrove.cpython-312.pyc").touch()
+                (cache / "cirrove.cpython-314.opt-1.pyc").touch()
+                other = cache / "cirrove_other.cpython-312.pyc"
+                other.touch()
+                unrelated.add(other)
+            lib = home / ".local/lib/cirrove"
+            for name in ("cirrove-yazi-plugin", "cirrove.yazi/main.lua", "cirrove.yazi/helper.py"):
+                self.assertEqual((lib / name).read_bytes(), (ROOT / "packaging/yazi" / name).read_bytes())
+            self.assertFalse((home / ".config").exists())
+            # Cleanup must still catch orphaned bytecode after a manual removal.
+            (home / ".local/share/thunarx-python/extensions/cirrove.py").unlink()
+            personal = home / ".config/yazi/plugins/cirrove.yazi/main.lua"
+            personal.parent.mkdir(parents=True)
+            personal.write_text("-- personal")
+            unrelated.add(personal)
+            for _ in range(2):
+                switch_data(home)
+                self.assertEqual(remaining_files(home), unrelated)
+                self.assertEqual(personal.read_text(), "-- personal")
+
+    def test_custom_data_home_install_and_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            data = home / "custom data"
+            install_data(home, data)
+            self.assertFalse((home / ".local/share").exists())
+            app_id = "io.github.Dandiccf.Cirrove"
+            for name in (
+                f"applications/{app_id}.desktop",
+                f"metainfo/{app_id}.metainfo.xml",
+                f"icons/hicolor/scalable/apps/{app_id}.svg",
+                f"icons/hicolor/symbolic/apps/{app_id}-symbolic.svg",
+                "nautilus-python/extensions/cirrove.py",
+                "nemo-python/extensions/cirrove.py",
+                "thunarx-python/extensions/cirrove.py",
+            ):
+                self.assertTrue((data / name).is_file(), name)
+            if shutil.which("msgfmt", path="/usr/bin:/bin"):
+                self.assertTrue((data / "locale/de/LC_MESSAGES/cirrove.mo").is_file())
+            switch_data(home, data)
+            self.assertEqual(remaining_files(home), set())
+
+    @unittest.skipUnless(shutil.which("msgfmt", path="/usr/bin:/bin"), "needs gettext tools")
+    def test_installed_extensions_find_custom_data_home_translations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            data = home / "custom data"
+            commands = home / "commands"
+            release = home / "target/release"
+            commands.mkdir()
+            release.mkdir(parents=True)
+            # Only expose the tools needed to install data. Stub preflight, service
+            # and desktop commands, including env which would reset PATH for Nautilus.
+            for name in ("dirname", "install", "basename", "msgfmt", "ls", "wc", "seq", "sed"):
+                (commands / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
+            for name in ("python3", "systemctl", "pkill", "sleep", "setsid", "env", "git"):
+                (commands / name).symlink_to("/usr/bin/true")
+            for name in ("pacman", "pgrep"):
+                (commands / name).symlink_to("/usr/bin/false")
+            for name in ("cirroved", "cirrove", "cirrove-desktop", "cirrove-tray"):
+                (release / name).symlink_to("/usr/bin/true")
+            env = dict(HOME=str(home), XDG_DATA_HOME=str(data), PATH=str(commands),
+                       CARGO_TARGET_DIR=str(release.parent), LANGUAGE="de",
+                       LC_ALL="de_DE.UTF-8", LANG="de_DE.UTF-8")
+            subprocess.run(["/bin/bash", INSTALL, "--no-build"], env=env, check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertTrue((data / "locale/de/LC_MESSAGES/cirrove.mo").is_file())
+            self.assertFalse((home / ".local/share/locale").exists())
+
+            # Load the installed modules without GTK or file-manager typelibs.
+            bases = SimpleNamespace(**{name: type(name, (), {}) for name in (
+                "GObject", "InfoProvider", "MenuProvider", "ColumnProvider",
+                "PropertyPageProvider", "NameAndDescProvider")})
+            repo = SimpleNamespace(GObject=bases, Nemo=bases, Thunarx=bases,
+                                   Gio=None, GLib=None, Gtk=None)
+            gi = SimpleNamespace(require_version=lambda *args: None, repository=repo)
+            translation = gettext.translation
+
+            def installed_translation(domain, localedir):
+                # A packaged catalogue on the test host must never mask a miss.
+                if pathlib.Path(localedir) != data / "locale":
+                    raise FileNotFoundError
+                return translation(domain, localedir=localedir)
+
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}), \
+                    patch.object(gettext, "translation", installed_translation):
+                for loader in ("nautilus", "nemo", "thunarx"):
+                    with self.subTest(loader=loader):
+                        path = data / f"{loader}-python/extensions/cirrove.py"
+                        extension = runpy.run_path(str(path))
+                        self.assertEqual(extension["_"]("Keep offline"), "Offline behalten")
+
+    def test_switch_cleans_legacy_and_custom_data_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            data = home / "custom data"
+            legacy = home / ".local/share"
+            install_data(home)
+            shutil.copytree(legacy, data)
+            keep = set()
+            for root in (legacy, data):
+                cache = root / "nemo-python/extensions/__pycache__"
+                cache.mkdir()
+                (cache / "cirrove.cpython-312.pyc").touch()
+                other = cache / "other.cpython-312.pyc"
+                other.touch()
+                keep.add(other)
+            for _ in range(2):
+                switch_data(home, data)
+                self.assertEqual(remaining_files(home), keep)
 
     def test_the_developer_install_refuses_to_sit_beside_the_packages(self):
         self.assertIn("pacman -Qq cirrove", self.install)
@@ -145,15 +290,6 @@ class IconCache(unittest.TestCase):
                        check=True, capture_output=True)
         self.assertIn(self.cirrove.stem.encode(), self.cache.read_bytes())
 
-    def switch_icons(self):
-        # Execute the actual cleanup block, isolated from binaries, units,
-        # extensions, mounts and the user's HOME. No fake cache implementation.
-        body = SWITCH.read_text().split('icons="$HOME/.local/share/icons/hicolor"', 1)[1]
-        body = 'icons="$CIRROVE_TEST_HOME/.local/share/icons/hicolor"' + body.split("# Translations", 1)[0]
-        env = dict(os.environ, CIRROVE_TEST_HOME=str(self.fixture))
-        subprocess.run(["bash", "-eu", "-c", 'id=io.github.Dandiccf.Cirrove\n' + body],
-                       env=env, check=True, capture_output=True)
-
     def test_developer_install_creates_cache_without_a_theme_index(self):
         command = next(line for line in INSTALL.read_text().splitlines()
                        if line.startswith("gtk-update-icon-cache "))
@@ -165,7 +301,7 @@ class IconCache(unittest.TestCase):
 
     def test_switch_removes_cached_developer_icons_and_preserves_other_icons(self):
         self.seed_cache()
-        self.switch_icons()
+        switch_data(self.fixture)
         self.assertFalse(self.cirrove.exists())
         self.assertNotIn(self.cirrove.stem.encode(), self.cache.read_bytes())
         self.assertTrue(self.other.exists())
@@ -174,7 +310,7 @@ class IconCache(unittest.TestCase):
     def test_switch_repairs_a_stale_cache_even_when_icon_files_are_already_gone(self):
         self.seed_cache()
         self.cirrove.unlink()
-        self.switch_icons()
+        switch_data(self.fixture)
         self.assertNotIn(self.cirrove.stem.encode(), self.cache.read_bytes())
         self.assertIn(self.other.stem.encode(), self.cache.read_bytes())
 

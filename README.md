@@ -7,6 +7,7 @@
   <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
   <a href="#install-cirrove">Install and update</a> ·
   <a href="#cloud-services">Cloud services</a> ·
+  <a href="#file-manager-plugins">File managers</a> ·
   <a href="#external-provider-plugins--coding-agent-specification">Plugins</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
@@ -20,23 +21,23 @@ transfers in one place.
 
 ## Cloud services
 
-The five built-in services mount as folders. Open files on demand and keep
-selected items offline. The installation examples use **0.8.0**. The last
-column describes **development builds targeting 0.9.0** until the next tag.
-The [compatibility matrix](docs/compatibility.md) separates synthetic tests,
-including kernel FUSE mounts, from bounded live trials.
+Cirrove 0.9.0 includes five built-in services. Connections start read-only
+unless you opt in to changes. The [compatibility matrix](docs/compatibility.md)
+separates bounded live trials from synthetic tests. New operations such as
+OneDrive folder moves, writes to Dropbox shares and Nextcloud group folders,
+and native sharing links have fixture coverage only.
 
-| Service and setup | Available in 0.8.0 | In development |
+| Service and setup | Core features | New in 0.9.0 |
 | --- | --- | --- |
-| [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint site discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary mounted folders within one drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
-| [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. Paginated empty-folder checks and conditional trash. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain sharing with `allowFileDiscovery: false` and mounted shortcut write protection. Removal resolves the strong ETag after the child scan. A concurrent addition can still race removal. |
-| [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** opens the iCloud Drive landing page after checking the selected item. |
-| [Dropbox](docs/dropbox.md) | Personal home with browser sign-in and opt-in writes. Separate read-only mounts for shared folders. | Opt-in writes on eligible mounted shares and confirmed native view-only links with the required sharing scopes. |
-| [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`), `<oc:permissions>` checks for writable shares and group folders. The client also allows `/index.php/f/<id>` through the tested `NextcloudProvider::with_index_php_urls` adapter option. No automatic fallback or UI toggle. |
+| [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary folders within a drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
+| [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain links with `allowFileDiscovery: false` and mounted shortcut write protection. Conditional folder trash checks the strong ETag after the child scan. A concurrent addition can still race removal. |
+| [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** checks the selection and opens the iCloud Drive landing page. |
+| [Dropbox](docs/dropbox.md) | Personal home with browser sign-in, opt-in writes and separate shared-folder mounts. | Opt-in writes on eligible mounted shares and confirmed view-only links with both sharing scopes. |
+| [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`) and `<oc:permissions>` checks for shares and group folders. The adapter option `NextcloudProvider::with_index_php_urls` allows `/index.php/f/<id>` without automatic fallback or a UI toggle. |
 
 ## External Provider Plugins & Coding-Agent Specification
 
-**Development builds targeting 0.9.0 only.** A v1 provider runs in its own
+**New in Cirrove 0.9.0.** A v1 provider runs in its own
 process and supplies metadata and file ranges. Cirrove handles FUSE, the
 local index, cache, offline pins and recovery. The host pins the executable’s
 SHA-256, clears inherited environment variables and supports a Bubblewrap
@@ -48,11 +49,21 @@ namespace probe fails. Verification runs the executable before reporting
 isolation. Installation and connection are CLI-only. GTK4 shows status for
 connected accounts.
 
-The Arch, Ubuntu and Fedora development packages bundle the
+**One provider, seven file managers in 0.9.1.** A mounted
+`ext.<vendor>.<name>` provider automatically inherits the installed
+[integrations](#file-manager-plugins) for GNOME Files, KDE Dolphin, Nemo,
+Thunar, Folio, Strata and Yazi, plus the Omarchy top-bar panel. Provider
+code stays in its own process, outside file managers and desktop and terminal
+shells. Implement and declare `browser_url` or `native_sharing` in
+`manifest.json` for browser pages or confirmed sharing links, respectively.
+The host checks returned URLs against approved HTTPS origins and the client
+checks the origin again before opening a page.
+
+The Arch, Ubuntu and Fedora core packages bundle the
 [S3 reference plugin](crates/cirrove-s3) (`ext.cirrove.s3`) without desktop
 libraries. It targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage
-and MinIO. Start read-only. Each endpoint needs its own validation of conditional
-writes, and deletion can be irreversible.
+and MinIO. Tests use synthetic storage. Start read-only and validate conditional
+writes on each endpoint separately. Deletion can be irreversible.
 
 1. Follow the [authoring guide](docs/plugin-authoring.md) or give any coding
    agent the [standalone specification](docs/PLUGIN_AGENT_SPEC.md) at
@@ -70,7 +81,7 @@ writes, and deletion can be irreversible.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.8.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.8.0).
+The commands below use the x86_64 packages from [Cirrove 0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -84,15 +95,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.8.0-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.8.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.0-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
-**Cloud** in Folio. Folio can browse the mounted drives there by default. The
-optional [Folio integration](docs/folio.md) adds offline actions and file details.
+**Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
+to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.8.0-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.0-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
@@ -131,8 +142,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.8.0-1_amd64.deb \
-  ./cirrove-desktop_0.8.0-1_amd64.deb
+sudo apt install ./cirrove_0.9.0-1_amd64.deb \
+  ./cirrove-desktop_0.9.0-1_amd64.deb
 ```
 
 ### Fedora
@@ -153,11 +164,11 @@ for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
-sudo dnf install ./cirrove-0.8.0-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.8.0-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.9.0-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.9.0-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.8.0-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.0-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -190,20 +201,59 @@ For a source or developer installation, see the
 - **Browse and open files on demand.** The local index keeps directory browsing
   responsive. Cirrove downloads file contents as applications request them.
 - **Keep work available offline.** Reserve cache space for specific files or
-  folders and see what's ready. Nautilus and Dolphin add offline actions and
-  availability badges where their Cirrove extensions are installed.
-- **Browse from Folio on Omarchy.** Open your drives in Folio's Cloud location.
-  The optional [Folio integration](docs/folio.md) adds offline actions and file details.
-- **Open in Browser and Manage Sharing in 0.8.0.** Open mounted OneDrive, Google Drive,
-  Dropbox, or Nextcloud items on their provider's website without changing
-  permissions (`Open in Browser` / `cirrove open-in-browser`), or choose
-  **Manage Sharing…** (`cirrove share`) to create explicitly confirmed sharing
-  links on writable OneDrive and Google Drive connections and open verified
-  sharing views on Nextcloud and Dropbox — across GNOME Files, KDE Dolphin,
-  Folio, Strata, Cirrove's Manage Sharing window, and the CLI.
+  folders and see which downloads have finished.
+- **Open in Browser** (`cirrove open-in-browser`) opens the provider’s page
+  without changing permissions. Experimental iCloud opens the Drive landing page.
+- **Manage Sharing…** (`cirrove share`) lets you confirm links on eligible
+  writable OneDrive, Google Drive and Dropbox connections. Dropbox links are
+  view-only. Nextcloud and Dropbox without sharing scopes open a verified
+  browser page. iCloud has no sharing action.
 - **Save ordinary files on a writable connection.** Opt in to writes, save in
   your editor, and follow uploads and conflicts in Cirrove. A local journal
   retains pending edits and recovery data through interruptions.
+
+### File manager plugins
+
+The upcoming **0.9.1** release adds Nemo, Thunar and Yazi to the four
+integrations in 0.9.0. All seven support **Keep Offline**, **Stop Keeping
+Offline**, **Open in Browser** and **Manage Sharing…** where the provider,
+account and selection allow them. A folder badge marks a pin. Check individual
+files before going offline.
+
+| File manager | Availability and details | Sharing | Installation |
+| --- | --- | --- | --- |
+| [GNOME Files (Nautilus)](docs/desktop.md#files) | Fetching and kept emblems, Cirrove column and Properties (Alt+Enter) | GTK4 dialog | `cirrove-desktop` and the Nautilus Python loader |
+| [KDE Dolphin](docs/desktop.md) | Fetching and kept emblems | Qt6 dialog | Two native KF6 C++ plugins in `cirrove-dolphin` on Arch and Fedora |
+| [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) · 0.9.1 | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
+| [Xfce Thunar](docs/thunar.md) · 0.9.1 | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
+| [Folio (Omarchy)](docs/folio.md) | Cloud sidebar, cached-only details in Columns view and German translations | GTK4 or browser | Run `scripts/install-folio.py` and press F5 after adding or moving a mount. Actions take one item. |
+| [Strata](docs/strata.md) | Custom provider icons, fetching and kept badges, Show availability | GTK4 or browser | Run `scripts/install-strata.py` with a provider-enabled build. Stock 0.20.1 lacks that API. |
+| [Yazi (terminal)](docs/yazi.md) · 0.9.1 | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
+
+GNOME Files also has **Check OneDrive access…** and checked permanent deletion
+for eligible files. In Dolphin and other managers, use the CLI commands
+`cirrove item-access` and `cirrove delete-permanently` for those operations.
+
+For Yazi on Omarchy, Hyprland or over SSH, run
+`/usr/lib/cirrove/cirrove-yazi-plugin enable` as your user, then add the
+[setup line and hotkeys](docs/yazi.md#configure-yazi) for `pin`, `unpin`,
+`open-in-browser` and `share`. Without a display, Yazi shows the verified
+URL or sharing options in the terminal.
+
+### Deep Omarchy Desktop Integration
+
+Open **Cloud** in Folio’s sidebar to see drives mounted under `~/Cloud`
+automatically. The optional [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel)
+uses live Omarchy theme colors and follows the desktop language (English or
+German). The top bar shows each drive’s readiness and a combined count of
+pending changes and active offline jobs. Open Cirrove to review conflicts
+and recover failed saves.
+
+One click on **Install update…** starts `cirrove update` in a terminal for
+confirmation. It uses `pacman -U`, so Omarchy’s configured pre- and
+post-transaction hooks, including `limine-snapper-sync` where enabled, run
+as usual. Cirrove automatically restarts the running `cirroved` service
+when it can confirm the drives are idle.
 
 The [compatibility matrix](docs/compatibility.md) and [validation record](docs/validation.md)
 show which workflows have been checked on real accounts and in synthetic tests.
