@@ -494,6 +494,100 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirrove-plugin-host"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cirrove-auth",
+ "cirrove-core",
+ "cirrove-plugin-protocol",
+ "cirrove-plugin-sdk",
+ "hex",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "cirrove-plugin-protocol"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "cirrove-core",
+ "hex",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "cirrove-plugin-sdk"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cirrove-core",
+ "cirrove-plugin-protocol",
+ "hex",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "cirrove-s3"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "cirrove-core",
+ "cirrove-plugin-protocol",
+ "futures-util",
+ "hex",
+ "httpdate",
+ "reqwest",
+ "ring",
+ "roxmltree",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "cirrove-service"
 version = "1.0.0-dev"
 dependencies = [
