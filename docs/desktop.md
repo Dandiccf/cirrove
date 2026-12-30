@@ -357,11 +357,10 @@ top of that, never about access.
 ### Seven file manager integrations
 
 All seven offer **Keep offline**, **Stop keeping offline**, **Open in Browser**
-and **Manage Sharing…** for eligible selections. The upcoming 0.9.1 packages
-add Nemo, Thunar and Yazi. A mounted `ext.<vendor>.<name>` provider inherits
-the installed integrations and the Omarchy panel. The provider process stays
-outside the desktop and terminal shells. Browser and native link support depend
-on the provider's declared capabilities.
+and **Manage Sharing…** for eligible selections. A mounted `ext.<vendor>.<name>`
+provider inherits the installed integrations and the Omarchy panel.
+The provider process stays outside the desktop and terminal shells. Browser
+and native link support depend on the provider's declared capabilities.
 
 **GNOME Files and KDE Dolphin.** Files (Nautilus 43 and later, through
 nautilus-python 4) has badges, the Cirrove column, the properties section and

@@ -170,6 +170,11 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Wed Dec 30 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.1-1
+- Ship Nemo and Xfce Thunar extensions in cirrove-desktop with optional Python loaders and a separate GTK 4 sharing dialog.
+- Include the opt-in Yazi plugin in cirrove with terminal status and sharing options over headless SSH.
+- Honor XDG_DATA_HOME during developer installation, cleanup and translation lookup. Check cirrove.org and README release links against the Arch recipe.
+
 * Wed Dec 30 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.0-1
 - Add writable OneDrive/SharePoint folder rename and move, Personal keep-both preview and GTK4 SharePoint site URL discovery; Google Drawings (.gdraw) exports, Workspace domain sharing and shortcut write protection; confirmed Dropbox view links and writable mounted shared folders; Nextcloud root-ETag watching, WebDAV permission enforcement and iCloud Open in Browser; and the v1 external provider plugin platform with the packaged S3-compatible plugin (ext.cirrove.s3) and coding-agent specification.
 

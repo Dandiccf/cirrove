@@ -54,6 +54,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.1" date="2026-12-30" type="stable">
+      <description>
+        <p>Check offline availability in Nemo and Xfce Thunar from the Cirrove tab in Properties, and open Manage Sharing… in a separate window. Nemo also shows badges and a status column. The optional Yazi plugin shows availability and sharing options in the terminal, including over SSH without a display.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-30" type="stable">
       <description>
         <p>Rename and move folders on writable OneDrive and SharePoint mounts, discover SharePoint sites by URL in the desktop window, preview OneDrive Personal conflict destinations, export Google Drawings (.gdraw) packages, share within Google Workspace domains, create confirmed Dropbox view links and enable writes on mounted Dropbox shares, wake active Nextcloud folders via root-ETag watching with WebDAV permission checks, open iCloud Drive items in the browser, and extend Cirrove through the sandboxed v1 external provider plugin platform with the bundled S3-compatible plugin (ext.cirrove.s3).</p>

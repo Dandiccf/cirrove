@@ -3,7 +3,19 @@ cirrove (1.0.0~dev-1) unstable; urgency=medium
   * Development build from the tree. scripts/build-deb-package.sh rewrites
     this version with the commit it builds.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Wed, 30 Dec 2026 13:55:52 +0100
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Wed, 30 Dec 2026 19:03:12 +0100
+
+cirrove (0.9.1-1) unstable; urgency=medium
+
+  * Add GTK 3 extensions for Nemo and Xfce Thunar to cirrove-desktop with
+    availability details, offline actions and a separate GTK 4 sharing dialog.
+    Suggest the optional nemo-python and thunarx-python loaders.
+  * Ship the Yazi plugin and opt-in installer in cirrove. Show availability
+    and sharing options in the terminal even over headless SSH.
+  * Honor XDG_DATA_HOME during developer installation, cleanup and translation
+    lookup. Check cirrove.org and README release links against the Arch recipe.
+
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Wed, 30 Dec 2026 16:55:00 +0100
 
 cirrove (0.9.0-1) unstable; urgency=medium
 
