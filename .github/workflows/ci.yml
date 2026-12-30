@@ -449,9 +449,10 @@ jobs:
           test -f /usr/lib/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           pacman -Rns --noconfirm cirrove-dolphin cirrove-desktop cirrove
           scripts/check-packaged-file-managers.sh removed
-          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/cirrove/cirrove-omarchy-panel /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
-            ! test -e "$f" || { echo "$f survived removal"; exit 1; }
-          done
+          left=$(find /usr /etc -iname '*cirrove*')
+          if [ -n "$left" ]; then
+            echo "these survived removal:" >&2; echo "$left" >&2; exit 1
+          fi
 
   # Milestone 6, the Debian half: the packages built on the distribution CI
   # already runs on, installed, run, validated and removed. Ubuntu 24.04 is
@@ -521,9 +522,10 @@ jobs:
           # user who wants nothing left runs purge; the user guide says so.
           sudo apt-get purge -y cirrove-desktop cirrove
           scripts/check-packaged-file-managers.sh removed
-          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
-            ! test -e "$f" || { echo "$f survived removal"; exit 1; }
-          done
+          left=$(sudo find /usr /etc -iname '*cirrove*')
+          if [ -n "$left" ]; then
+            echo "these survived removal:" >&2; echo "$left" >&2; exit 1
+          fi
 
   # Milestone 6, the Fedora half, in a container: built as root, which rpmbuild
   # allows, with a rustup toolchain because the crates need a newer rust than
@@ -627,9 +629,10 @@ jobs:
           test -f /usr/lib64/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           dnf remove -y cirrove-dolphin cirrove-desktop cirrove
           scripts/check-packaged-file-managers.sh removed
-          for f in "$plugin/cirrove-provider-s3" "$plugin/manifest.json" /usr/bin/cirroved /usr/bin/cirrove /usr/bin/cirrove-tray /usr/lib/systemd/user/cirroved.service /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop; do
-            ! test -e "$f" || { echo "$f survived removal"; exit 1; }
-          done
+          left=$(find /usr /etc -iname '*cirrove*')
+          if [ -n "$left" ]; then
+            echo "these survived removal:" >&2; echo "$left" >&2; exit 1
+          fi
 
   # Milestone 6, line 336: the daemon and CLI on a machine that has no desktop
   # at all. The deb and rpm jobs install onto runners where libgtk-4-dev and
@@ -741,7 +744,7 @@ jobs:
         run: |
           apt-get purge -y cirrove-desktop cirrove
           scripts/check-packaged-file-managers.sh removed
-          left=$(find /usr /etc -iname '*cirrove*' 2>/dev/null)
+          left=$(find /usr /etc -iname '*cirrove*')
           if [ -n "$left" ]; then
             echo "these survived removal:" >&2; echo "$left" >&2; exit 1
           fi

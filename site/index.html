@@ -171,8 +171,8 @@
             <h3>Instant browsing without full-drive sync</h3>
             <p>
               Directory trees and file metadata live in a fast local SQLite
-              index. File bytes stream strictly when opened and rest in a
-              size-bounded local cache that evicts cleanly as space is needed.
+              index. Files stream when opened or pinned. The local cache
+              evicts unpinned data as needed to stay within its size limit.
             </p>
           </article>
 
@@ -180,7 +180,7 @@
             <span class="usp-icon">02 · OFFLINE PINS</span>
             <h3>Selective offline folders that stay put</h3>
             <p>
-              Pin any file or directory from your file manager or with
+              Pin eligible files and folders from your file manager or with
               <code>cirrove pin</code>. Pinned content survives cache eviction
               and reboots; overlapping pins retain bytes until every covering
               pin is released.
@@ -735,10 +735,11 @@ cirrove update</code></pre>
             <p class="eyebrow">Native Quickshell bar panel</p>
             <h2 id="omarchy-heading">Deep Omarchy Desktop Integration</h2>
             <p>
-              Check each drive’s readiness and watch active transfer counts
-              change in the top bar. Open Cirrove from a conflict or failed-save
-              notice to review recovery options. The QML widget follows live
-              Omarchy theme colors and the desktop language (English or German).
+              The top bar shows each drive’s readiness and a combined count of
+              pending changes and active offline jobs. Open Cirrove from a
+              conflict or failed-save notice to review recovery options. The
+              QML widget follows live Omarchy theme colors and the desktop
+              language (English or German).
             </p>
             <p>
               Drives under <code>~/Cloud</code> appear automatically in Folio’s

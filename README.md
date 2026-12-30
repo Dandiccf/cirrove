@@ -245,8 +245,9 @@ URL or sharing options in the terminal.
 Open **Cloud** in Folio’s sidebar to see drives mounted under `~/Cloud`
 automatically. The optional [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel)
 uses live Omarchy theme colors and follows the desktop language (English or
-German). Watch each drive’s readiness and active transfer count in the top
-bar, then open Cirrove to review conflicts and recover failed saves.
+German). The top bar shows each drive’s readiness and a combined count of
+pending changes and active offline jobs. Open Cirrove to review conflicts
+and recover failed saves.
 
 One click on **Install update…** starts `cirrove update` in a terminal for
 confirmation. It uses `pacman -U`, so Omarchy’s configured pre- and
