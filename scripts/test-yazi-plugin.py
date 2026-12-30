@@ -104,7 +104,9 @@ sys.exit(int(os.environ.get("FAIL_GIO", "0")) if sys.argv[0].endswith("gio") els
         return [body for v, body, _ in self.calls if v == verb]
 
     def test_absent_refused_and_malformed(self):
-        for response in ({"refusal": "PRIVATE"}, b"{bad", b"[]", b"x" * 1048577, {"protocol_version": 0}):
+        for response in ({"refusal": "PRIVATE"}, b"{bad", b"[]", b"x" * 1048577, {"protocol_version": 0},
+                         {"protocol_version": True, "accounts": self.accounts},
+                         {"protocol_version": 1.0, "accounts": self.accounts}):
             self.overrides["status"] = response
             self.assertIn("error", self.invoke("pin", self.drive / "file"))
         self.address += ".absent"

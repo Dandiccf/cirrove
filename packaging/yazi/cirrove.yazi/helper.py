@@ -135,7 +135,8 @@ def valid_path(path):
 
 
 def mounts(status):
-    if status.get("protocol_version") != 1 or not isinstance(status.get("accounts"), list):
+    if (type(status.get("protocol_version")) is not int or status["protocol_version"] != 1
+            or not isinstance(status.get("accounts"), list)):
         raise ValueError
     result = []
     for account in status["accounts"]:

@@ -245,7 +245,7 @@ def local_path(file):
 
 def mounts(status):
     """Keep ambiguous or ineligible child mounts as barriers to parent matches."""
-    if not status or status.get("protocol_version") != 1:
+    if not status or type(status.get("protocol_version")) is not int or status["protocol_version"] != 1:
         return {}
     rows = status.get("accounts")
     if not isinstance(rows, list) or not all(

@@ -601,6 +601,10 @@ class Extension(unittest.TestCase):
         root = self.update(File("/mnt/test"))
         self.assertEqual(set(self.menu(root, background=True)), {"open_in_browser", "manage_sharing"})
 
+    def test_mounts_rejects_non_integer_protocol_version(self):
+        for version in (True, 1.0, "1", 0, 2, None):
+            self.assertEqual(ext.mounts(dict(protocol_version=version, accounts=[account()])), {})
+
     def test_no_action_follows_reassignment_or_moved_file(self):
         for change in ("account_id", "root_id", "drive_id", "provider", "mount_path", "file"):
             self.start()
