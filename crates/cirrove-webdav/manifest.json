@@ -1,0 +1,31 @@
+{
+  "protocol_version": 1,
+  "provider_id": "ext.cirrove.webdav",
+  "display_name": "WebDAV storage",
+  "vendor": "Cirrove",
+  "plugin_version": "1.0.0",
+  "executable": "cirrove-provider-webdav",
+  "capabilities": {
+    "feed_mode": "full_snapshot",
+    "write_create": true,
+    "write_replace_if_match": true,
+    "folder_create": true,
+    "file_relocate": false,
+    "folder_rename": false,
+    "folder_move": false,
+    "file_remove": true,
+    "empty_folder_remove": true,
+    "browser_url": true
+  },
+  "auth": {
+    "kind": "fields",
+    "fields": [
+      {"id":"endpoint","label":"HTTPS WebDAV URL","required":true,"placeholder":"https://u123456.your-storagebox.de"},
+      {"id":"username","label":"Username","required":true},
+      {"id":"password","label":"Password or app password","secret":true,"required":true},
+      {"id":"root_path","label":"Subfolder path","placeholder":"Documents"}
+    ]
+  },
+  "allowed_url_origins": [],
+  "allow_configured_https_origin": true
+}
