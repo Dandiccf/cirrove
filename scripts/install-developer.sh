@@ -5,7 +5,7 @@
 # release delivers and CI and the VMs prove it; a developer install is what a
 # machine that follows this tree wants, because it needs no root and can be
 # updated as often as the tree changes. The two must never be installed at
-# once: Files loads extensions from both /usr/share and ~/.local/share, icons
+# once: Files loads extensions from both system and user data directories, icons
 # in the home shadow the packaged ones, and everything appears twice. So this
 # refuses to run while the packages are installed and says how to remove them.
 #
@@ -28,7 +28,8 @@ if [[ $target_dir != /* ]]; then
 fi
 id=io.github.Dandiccf.Cirrove
 bin="$HOME/.local/bin"
-icons="$HOME/.local/share/icons/hicolor"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+icons="$data_home/icons/hicolor"
 unit="$HOME/.config/systemd/user/cirroved.service"
 dolphin_plugins="$HOME/.local/lib/qt6/plugins"
 dolphin_environment="$HOME/.config/environment.d/60-cirrove-dolphin.conf"
@@ -73,16 +74,16 @@ install -Dm755 "$target_dir/release/cirrove-tray" "$bin/cirrove-tray"
 # The unit template runs %h/.local/bin/cirroved, which is exactly right here.
 install -Dm644 "$repo/packaging/systemd/cirroved.service" "$unit"
 
-install -Dm644 "$repo/packaging/desktop/$id.desktop" -t "$HOME/.local/share/applications/"
-install -Dm644 "$repo/packaging/metainfo/$id.metainfo.xml" -t "$HOME/.local/share/metainfo/"
+install -Dm644 "$repo/packaging/desktop/$id.desktop" -t "$data_home/applications/"
+install -Dm644 "$repo/packaging/metainfo/$id.metainfo.xml" -t "$data_home/metainfo/"
 
-# Translations. The window looks for its catalogue beside its own binary, so
-# ~/.local/bin/cirrove-desktop finds ~/.local/share/locale with nothing set.
+# The desktop looks beside the binary by default. For a custom data home,
+# launch it with CIRROVE_LOCALE_DIR="$XDG_DATA_HOME/locale".
 if command -v msgfmt >/dev/null; then
   for po in "$repo"/po/*.po; do
     lang=$(basename "$po" .po)
-    install -d "$HOME/.local/share/locale/$lang/LC_MESSAGES"
-    msgfmt --check -o "$HOME/.local/share/locale/$lang/LC_MESSAGES/cirrove.mo" "$po"
+    install -d "$data_home/locale/$lang/LC_MESSAGES"
+    msgfmt --check -o "$data_home/locale/$lang/LC_MESSAGES/cirrove.mo" "$po"
   done
   echo "installed translations: $(ls "$repo"/po/*.po | wc -l) language(s)"
 else
@@ -95,10 +96,9 @@ install -Dm644 "$repo"/packaging/icons/symbolic/apps/*.svg -t "$icons/symbolic/a
 gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 
 # File manager extensions
-share="$HOME/.local/share"
-install -Dm644 "$repo/packaging/nautilus/cirrove.py" -t "$share/nautilus-python/extensions/"
-install -Dm644 "$repo/packaging/nemo/cirrove.py" -t "$share/nemo-python/extensions/"
-install -Dm644 "$repo/packaging/thunar/cirrove.py" -t "$share/thunarx-python/extensions/"
+install -Dm644 "$repo/packaging/nautilus/cirrove.py" -t "$data_home/nautilus-python/extensions/"
+install -Dm644 "$repo/packaging/nemo/cirrove.py" -t "$data_home/nemo-python/extensions/"
+install -Dm644 "$repo/packaging/thunar/cirrove.py" -t "$data_home/thunarx-python/extensions/"
 # The Yazi installer finds adjacent sources. Enabling them remains a user choice.
 lib="$HOME/.local/lib/cirrove"
 install -Dm755 "$repo/packaging/yazi/cirrove-yazi-plugin" -t "$lib/"
@@ -151,7 +151,7 @@ echo
 echo "installed from $(cd "$repo" && git rev-parse --short HEAD):"
 systemctl --user show cirroved.service -p FragmentPath -p ExecStart -p ActiveState | sed 's/^/  /'
 echo "  tray: $(pgrep -x cirrove-tray >/dev/null && echo running || echo 'not running')"
-echo "  Files, Nemo and Thunar extensions installed under $share. Reopen Nemo or Thunar after finishing file operations."
+echo "  Files, Nemo and Thunar extensions installed under $data_home. Reopen Nemo or Thunar after finishing file operations."
 echo "  optional Yazi setup: $lib/cirrove-yazi-plugin enable"
 if [[ -f $dolphin_plugins/kf6/kfileitemaction/cirrovefileitemaction.so ]]; then
   echo "  Dolphin plugins: $dolphin_plugins (available after the next login)"

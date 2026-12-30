@@ -11,13 +11,11 @@ Install the Python extension loader for your distribution.
 
 | Distribution | Command |
 | --- | --- |
-| [Linux Mint / Cinnamon](https://github.com/linuxmint/nemo-extensions/blob/master/nemo-python/debian/control) | `sudo apt install nemo python-nemo` |
-| [Ubuntu Cinnamon](https://packages.ubuntu.com/noble/nemo-python) | `sudo apt install nemo nemo-python` |
+| [Ubuntu 24.04](https://packages.ubuntu.com/noble/nemo-python), [Debian](https://packages.debian.org/trixie/nemo-python) and [Linux Mint](https://github.com/linuxmint/nemo-extensions/blob/master/nemo-python/debian/control) | `sudo apt install nemo nemo-python` |
 | [Arch Linux](https://archlinux.org/packages/extra/x86_64/nemo-python/) | `sudo pacman -S nemo nemo-python` |
 | [Fedora](https://packages.fedoraproject.org/pkgs/nemo-extensions/nemo-python/) | `sudo dnf install nemo nemo-python` |
 
-On Mint the loader is named `python-nemo` even though it uses Python 3.
-If your distribution calls it `python3-nemo`, install that package instead.
+On Linux Mint, APT may select `python-nemo`, which provides `nemo-python`.
 
 The 0.9.1 desktop package installs `/usr/share/nemo-python/extensions/cirrove.py`.
 If it is absent, try the extension from the Cirrove checkout with the

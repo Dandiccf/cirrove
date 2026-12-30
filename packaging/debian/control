@@ -26,7 +26,7 @@ Package: cirrove-desktop
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends}, cirrove (= ${binary:Version})
 Recommends: python3-nautilus, gnome-shell-extension-appindicator
-Suggests: python3-nemo, thunarx-python
+Suggests: nemo-python, thunarx-python
 Description: cloud drive filesystem that keeps the cloud where it is (desktop)
  The settings window, the tray, the desktop entry, the icons, the AppStream
  metainfo and the GNOME Files, Nemo and Thunar extensions for Cirrove.

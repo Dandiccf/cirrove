@@ -343,9 +343,21 @@ headless host should be able to install the daemon without a desktop library:
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, licence | `fuse3` (for `fusermount3`) and `xdg-utils` (for `xdg-open`, which is how signing in opens a browser); optionally a Secret Service keyring and Bubblewrap for plugin isolation |
-| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, the desktop entry, the tray's `/etc/xdg/autostart` entry, the hicolor icons, the AppStream metainfo, the Files extension under `/usr/share/nautilus-python/extensions/`, optional Omarchy Quickshell panel, licence | `cirrove`, `gtk4`, `libadwaita`; optionally the GNOME AppIndicator extension and `nautilus-python` for the Files badges and menu |
+| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, optional Yazi plugin (0.9.1), licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
+| `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, desktop and `/etc/xdg/autostart` entries, hicolor icons, translations, AppStream metainfo, Files extension under `/usr/share/nautilus-python/extensions/`, Nemo and Thunar extensions (0.9.1), optional Omarchy bar panel, licence | `cirrove`, `gtk4` and `libadwaita`. Optional extras include GNOME AppIndicator, `nautilus-python`, `nemo-python`, `thunarx-python` and Python 3 for the panel installer. |
 | `cirrove-dolphin` | KF6 context-menu and overlay-icon plugins under Qt's plugin directory, licence | `cirrove-desktop` for the shared icons and translations, plus Qt 6, KIO and KI18n; optional unless Dolphin integration is wanted |
+
+The optional integrations use these package paths.
+
+- Starting in **0.9.1**, `cirrove` ships the [Yazi](yazi.md) installer at
+  `/usr/lib/cirrove/cirrove-yazi-plugin` and the plugin sources under
+  `/usr/share/cirrove/yazi/cirrove.yazi/`.
+- Starting in **0.9.1**, `cirrove-desktop` installs the [Nemo](nemo.md) and
+  [Thunar](thunar.md) extensions at `/usr/share/nemo-python/extensions/cirrove.py`
+  and `/usr/share/thunarx-python/extensions/cirrove.py`, respectively.
+- `cirrove-desktop` ships the [Omarchy bar panel](desktop.md#native-omarchy-bar-panel)
+  under `/usr/share/cirrove/omarchy/cirrove.tray/`. Enable it as your user with
+  `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
 The PKGBUILD is written for a tagged release and downloads the tarball by
 version. For development, `scripts/build-arch-package.sh` builds HEAD: it
@@ -366,20 +378,23 @@ scripts/build-arch-package.sh
 # wildcards, which also match -debug packages and older builds in target/arch/):
 sudo pacman -U target/arch/cirrove-<ver>-1-x86_64.pkg.tar.zst \
   target/arch/cirrove-desktop-<ver>-1-x86_64.pkg.tar.zst
+# For a fresh install only. For a developer install, see below.
 systemctl --user enable --now cirroved.service
 cirrove status
 ```
 
-The packaged unit runs `/usr/bin/cirroved`; the template in `packaging/systemd/`
-runs `%h/.local/bin/cirroved` for a developer install, and `package()` rewrites
-the path and checks the rewrite took. **Moving from a developer install to the
-package**: the user-local files shadow the packaged ones, so remove them first --
-`~/.config/systemd/user/cirroved.service` (after `systemctl --user disable --now
-cirroved`), the binaries in `~/.local/bin/`, and
-`~/.config/autostart/io.github.Dandiccf.Cirrove.Tray.desktop`
-(`scripts/install-tray-autostart.py --remove`) -- then `systemctl --user
-daemon-reload` and enable the packaged unit. Accounts, credentials and the
-journal under `~/.local/state/cirrove` are not touched by any of this.
+**Switching from a developer install** temporarily unmounts your drives.
+Close files on those drives first. After `sudo pacman -U`, run
+`scripts/switch-to-package.sh` from the checkout as your user in place of
+the `systemctl` command above, then check `cirrove status`. The script
+checks compatibility, removes developer files that shadow the packages
+(including entries in both `$XDG_DATA_HOME` and `~/.local/share`) and starts
+the packaged unit with `/usr/bin/cirroved`. It retains accounts, credentials
+and the journal under `~/.local/state/cirrove`.
+
+For a developer install with a custom `XDG_DATA_HOME`, launch the translated
+window with `CIRROVE_LOCALE_DIR="$XDG_DATA_HOME/locale" cirrove-desktop`.
+The packaged window finds its translations under `/usr/share/locale` automatically.
 
 `pacman -R cirrove-dolphin cirrove-desktop cirrove` removes only package-owned files. The state
 directory, the keyring entries and any unsent bytes in the journal stay, which
