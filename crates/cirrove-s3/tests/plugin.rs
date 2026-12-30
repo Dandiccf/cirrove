@@ -19,6 +19,7 @@ fn embedded_manifest() {
     assert_eq!(manifest.provider_id, "ext.cirrove.s3");
     assert_eq!(manifest.protocol_version, 1);
     assert!(!manifest.capabilities.folder_move && !manifest.capabilities.folder_rename);
+    assert!(!manifest.capabilities.file_relocate);
     assert!(manifest.allow_configured_https_origin);
 }
 
@@ -138,8 +139,7 @@ use cirrove_core::{
     upload::{UploadIntent, UploadRequest},
 };
 use cirrove_plugin_protocol::{
-    WireErrorCode as Code, WireMutationReconciliation as Mutation,
-    WireUploadReconciliation as Reconciled, WireUploadStep as Step,
+    WireErrorCode as Code, WireUploadReconciliation as Reconciled, WireUploadStep as Step,
 };
 use common::{Mock, Reply, entry, hash};
 use std::collections::BTreeMap;
@@ -498,19 +498,19 @@ fn endpoints_are_confined_and_browser_urls_unsigned() {
 #[test]
 fn conditional_small_writes_and_uncertain_reconciliation() {
     let mut marker = String::new();
-    let mock = Mock::new(9, move |i, r| match i {
-        0 | 3 | 5 => {
+    let mock = Mock::new(10, move |i, r| match i {
+        0 | 4 | 6 => {
             r.expect(
                 "GET",
                 "/bucket/?delimiter=%2F&list-type=2&max-keys=1&prefix=base%2Ffile%2F",
             );
             Reply::list("")
         }
-        1 | 4 | 6 => {
+        1 | 5 | 7 => {
             r.expect("PUT", "/bucket/base/file");
             assert_eq!(r.headers["if-none-match"], "*");
             marker.clone_from(&r.headers["x-amz-meta-cirrove-upload"]);
-            if i == 6 {
+            if i == 7 {
                 assert!(r.body.is_empty());
                 return Reply::tag("empty");
             }
@@ -524,10 +524,18 @@ fn conditional_small_writes_and_uncertain_reconciliation() {
                 .push_str(&format!("x-amz-meta-cirrove-upload: {marker}\r\n"));
             res
         }
+        3 => {
+            r.expect("GET", "/bucket/base/file");
+            assert_eq!(r.headers["if-match"], "\"v1\"");
+            Reply {
+                body: b"abc".to_vec(),
+                ..Reply::tag("v1")
+            }
+        }
         _ => {
             r.expect("PUT", "/bucket/base/file");
             assert_eq!(r.headers["if-match"], "\"v1\"");
-            if i == 7 {
+            if i == 8 {
                 Reply::tag("v2")
             } else {
                 Reply::status(412)
@@ -716,8 +724,8 @@ fn multipart_restart_list_parts_complete_and_abort() {
 }
 
 #[test]
-fn conditional_namespace_and_reconciliation() {
-    let mock = Mock::new(16, |i, r| match i {
+fn conditional_folder_mutations() {
+    let mock = Mock::new(6, |i, r| match i {
         0 => {
             r.expect("HEAD", "/bucket/base/dir");
             Reply::status(404)
@@ -736,41 +744,8 @@ fn conditional_namespace_and_reconciliation() {
             );
             Reply::list(&(entry("dir/", 0, "marker") + &entry("dir/a", 1, "a")))
         }
-        4 => {
-            r.expect("HEAD", "/bucket/base/a%20b");
-            Reply::head(3, "v1")
-        }
+        4 => Reply::list(&entry("dir/", 0, "marker")),
         5 => {
-            r.expect("HEAD", "/bucket/base/dir/new");
-            Reply::status(404)
-        }
-        6 => Reply::list(""),
-        7 | 10 => {
-            r.expect("HEAD", "/bucket/base/a%20b");
-            Reply::head(3, "v1")
-        }
-        8 => {
-            r.expect("PUT", "/bucket/base/dir/new");
-            assert_eq!(r.headers["x-amz-copy-source"], "/bucket/base/a%20b");
-            assert_eq!(r.headers["x-amz-copy-source-if-match"], "\"v1\"");
-            assert_eq!(r.headers["if-none-match"], "*");
-            Reply::ok("<CopyObjectResult><ETag>\"v1\"</ETag></CopyObjectResult>")
-        }
-        9 | 13 => {
-            r.expect("HEAD", "/bucket/base/dir/new");
-            Reply::head(3, "v1")
-        }
-        11 => {
-            r.expect("DELETE", "/bucket/base/a%20b");
-            assert_eq!(r.headers["if-match"], "\"v1\"");
-            Reply::status(204)
-        }
-        12 => {
-            r.expect("HEAD", "/bucket/base/a%20b");
-            Reply::status(404)
-        }
-        14 => Reply::list(&entry("dir/", 0, "marker")),
-        15 => {
             r.expect("DELETE", "/bucket/base/dir/");
             assert_eq!(r.headers["if-match"], "\"marker\"");
             Reply::status(204)
@@ -799,29 +774,6 @@ fn conditional_namespace_and_reconciliation() {
         }),
         Code::Unsupported,
     );
-    let before = p.node("obj:a b");
-    let intent = Intent::Relocate {
-        before,
-        parent: dir.id,
-        name: "new".into(),
-    };
-    assert!(
-        matches!(p.apply(intent.clone()),R::MutationApplied{receipt:MutationReceipt::Upsert(n)} if n.id=="obj:dir/new")
-    );
-    assert!(matches!(
-        p.rpc(
-            Q::ReconcileMutation {
-                request: MutationRequest {
-                    scope: scope(),
-                    intent
-                }
-            },
-            &[]
-        ),
-        R::MutationReconciled {
-            reconciliation: Mutation::Applied { .. }
-        }
-    ));
     assert!(matches!(
         p.apply(remove),
         R::MutationApplied {
@@ -833,23 +785,17 @@ fn conditional_namespace_and_reconciliation() {
 }
 
 #[test]
-fn no_delete_after_embedded_copy_error_and_fenced_file_remove() {
-    let mock = Mock::new(8, |i, r| match i {
-        0 | 3 | 6 => {
+fn fenced_file_remove() {
+    let mock = Mock::new(4, |i, r| match i {
+        0 | 2 => {
             r.expect("HEAD", "/bucket/base/file");
             Reply::head(3, "v1")
         }
-        1 => Reply::status(404),
-        2 => Reply::list(""),
-        4 => {
-            r.expect("PUT", "/bucket/base/dest");
-            Reply::ok("<Error><Code>InternalError</Code></Error>")
-        }
-        5 => {
+        1 => {
             r.expect("HEAD", "/bucket/base/file");
             Reply::head(3, "changed")
         }
-        7 => {
+        3 => {
             r.expect("DELETE", "/bucket/base/file");
             assert_eq!(r.headers["if-match"], "\"v1\"");
             Reply::status(204)
@@ -858,14 +804,6 @@ fn no_delete_after_embedded_copy_error_and_fenced_file_remove() {
     });
     let mut p = Plugin::connected(&mock, true);
     let before = p.node("obj:file");
-    expect_error(
-        p.apply(Intent::Relocate {
-            before: before.clone(),
-            parent: "s3-root".into(),
-            name: "dest".into(),
-        }),
-        Code::Uncertain,
-    );
     expect_error(
         p.apply(Intent::RemoveFile {
             before: before.clone(),
@@ -1082,4 +1020,260 @@ fn verifier_canary_does_not_relax_credential_schema() {
         );
     }
     p.finish();
+}
+
+fn file_node() -> Node {
+    Node {
+        id: "obj:file".into(),
+        name: "file".into(),
+        parent_id: Some("s3-root".into()),
+        kind: cirrove_core::NodeKind::File,
+        size: 3,
+        etag: Some("\"v1\"".into()),
+        content_version: None,
+        modified_unix: 0,
+        target: None,
+        package: false,
+    }
+}
+
+#[tokio::test]
+async fn relocation_never_contacts_s3() -> anyhow::Result<()> {
+    use cirrove_core::{
+        CancellationToken, ReadProvider,
+        mutation::{MutationError, MutationProvider},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let s3 = cirrove_s3::S3::test_loopback(
+        "account",
+        &config(&format!("http://{}", listener.local_addr()?)),
+        &secrets(),
+        true,
+    )?;
+    let request = MutationRequest {
+        scope: scope(),
+        intent: Intent::Relocate {
+            before: file_node(),
+            parent: "s3-root".into(),
+            name: "dest".into(),
+        },
+    };
+    let cancel = CancellationToken::new();
+    tokio::select! {
+        _ = listener.accept() => panic!("relocation contacted S3"),
+        _ = async {
+            assert!(matches!(s3.mutate(&request,&cancel).await, Err(MutationError::Unsupported(_))));
+            assert!(matches!(s3.reconcile_mutation(&request,&cancel).await, Err(MutationError::Unsupported(_))));
+            assert!(!s3.supports_file_relocate());
+        } => {}
+    }
+    Ok(())
+}
+
+#[test]
+fn full_length_key_skips_impossible_folder_probe() {
+    let mock = Mock::new(1, |_, r| {
+        assert_eq!(r.method, "PUT");
+        assert_eq!(r.target.strip_prefix("/bucket/").expect("key").len(), 1024);
+        assert_eq!(r.headers["if-none-match"], "*");
+        Reply::tag("new")
+    });
+    let mut p = Plugin::connected(&mock, true);
+    let mut r = create(b"x");
+    r.intent = UploadIntent::Create {
+        parent: format!("dir:{}", "a".repeat(1017)),
+        name: "x".into(),
+    };
+    let c = p.begin(&r);
+    assert!(matches!(
+        p.chunk(&r, c, 0, b"x"),
+        R::UploadStepOk {
+            step: Step::Complete { .. }
+        }
+    ));
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn prior_create_disappearing_after_lost_reply_is_uncertain() {
+    let mock = Mock::new(3, |i, r| match i {
+        0 => Reply::list(""),
+        1 => {
+            r.expect("PUT", "/bucket/base/file");
+            Reply::status(500)
+        }
+        _ => {
+            r.expect("HEAD", "/bucket/base/file");
+            Reply::status(404)
+        }
+    });
+    let mut p = Plugin::connected(&mock, true);
+    let request = create(b"abc");
+    let checkpoint = p.begin(&request);
+    expect_error(
+        p.chunk(&request, checkpoint.clone(), 0, b"abc"),
+        Code::Uncertain,
+    );
+    expect_error(
+        p.rpc(
+            Q::ReconcileUpload {
+                request,
+                checkpoint: Some(checkpoint),
+            },
+            &[],
+        ),
+        Code::Uncertain,
+    );
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn matching_marker_and_size_require_verified_content() {
+    for case in ["altered", "changed", "truncated", "oversized", "wrong-etag"] {
+        let mut marker = String::new();
+        let mock = Mock::new(4, move |i, r| match i {
+            0 => Reply::list(""),
+            1 => {
+                r.expect("PUT", "/bucket/base/file");
+                marker.clone_from(&r.headers["x-amz-meta-cirrove-upload"]);
+                Reply::status(500)
+            }
+            2 => {
+                r.expect("HEAD", "/bucket/base/file");
+                let mut reply = Reply::head(3, "v2");
+                reply
+                    .headers
+                    .push_str(&format!("x-amz-meta-cirrove-upload: {marker}\r\n"));
+                reply
+            }
+            _ => {
+                r.expect("GET", "/bucket/base/file");
+                assert_eq!(r.headers["if-match"], "\"v2\"");
+                let mut reply = Reply::tag("v2");
+                reply.body = match case {
+                    "altered" => b"xyz".to_vec(),
+                    "changed" => return Reply::status(412),
+                    "truncated" => b"ab".to_vec(),
+                    "oversized" => b"abcd".to_vec(),
+                    _ => {
+                        reply = Reply::tag("v3");
+                        b"abc".to_vec()
+                    }
+                };
+                reply
+            }
+        });
+        let mut p = Plugin::connected(&mock, true);
+        let request = create(b"abc");
+        let checkpoint = p.begin(&request);
+        expect_error(
+            p.chunk(&request, checkpoint.clone(), 0, b"abc"),
+            Code::Uncertain,
+        );
+        expect_error(
+            p.rpc(
+                Q::ReconcileUpload {
+                    request,
+                    checkpoint: Some(checkpoint),
+                },
+                &[],
+            ),
+            Code::Uncertain,
+        );
+        p.finish();
+        mock.done();
+    }
+}
+
+#[tokio::test]
+async fn control_frames_reach_active_read_behind_another_request() -> anyhow::Result<()> {
+    use cirrove_plugin_protocol::{read_frame, write_frame};
+    use tokio::{
+        io::AsyncReadExt,
+        time::{Duration, timeout},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut child = tokio::process::Command::new(BIN)
+        .arg("--test-loopback")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let input = child.stdin.as_mut().expect("stdin");
+    let output = child.stdout.as_mut().expect("stdout");
+    let request = handshake(&format!("http://{}", listener.local_addr()?), false);
+    write_frame(input, &RequestEnvelope { id: 1, request }, &secrets()).await?;
+    assert!(matches!(
+        read_frame::<ResponseEnvelope>(output).await?.0.response,
+        R::HandshakeOk { .. }
+    ));
+    for (id, control) in [
+        (
+            2,
+            Q::Cancel {
+                target_request_id: 2,
+            },
+        ),
+        (5, Q::Shutdown),
+    ] {
+        let request = Q::ReadRange {
+            scope: scope(),
+            node: file_node(),
+            offset: 0,
+            length: 3,
+        };
+        write_frame(input, &RequestEnvelope { id, request }, &[]).await?;
+        let (mut stalled, _) = timeout(Duration::from_secs(3), listener.accept()).await??;
+        let mut first = [0; 3];
+        stalled.read_exact(&mut first).await?;
+        assert_eq!(&first, b"GET");
+        if id == 2 {
+            write_frame(
+                input,
+                &RequestEnvelope {
+                    id: 3,
+                    request: Q::ValidateName { name: "ok".into() },
+                },
+                &[],
+            )
+            .await?;
+        }
+        write_frame(
+            input,
+            &RequestEnvelope {
+                id: id + 2,
+                request: control,
+            },
+            &[],
+        )
+        .await?;
+        timeout(Duration::from_millis(500), async {
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..if id == 2 { 3 } else { 2 } {
+                let (reply, bytes) = read_frame::<ResponseEnvelope>(output).await?;
+                assert!(bytes.is_empty() && seen.insert(reply.id));
+                match reply.id {
+                    n if n == id => expect_error(reply.response, Code::Cancelled),
+                    3 if id == 2 => assert!(matches!(reply.response, R::NameValidation { .. })),
+                    n if n == id + 2 => {
+                        assert!(matches!(reply.response, R::Ack));
+                        if id == 5 {
+                            assert!(seen.contains(&id));
+                        }
+                    }
+                    _ => panic!("unexpected response"),
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
+    assert!(
+        timeout(Duration::from_secs(3), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
 }

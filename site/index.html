@@ -13,8 +13,10 @@
       #clouds .provider-card header { flex-wrap: wrap; }
       #clouds .provider-card, #plugins { overflow-wrap: anywhere; }
       #plugins .callout-actions { max-width: 100%; }
-      #plugins code { background: var(--surface-code); border-color: transparent; }
       #plugins p + p { margin-top: 0.85rem; }
+      .callout > div { min-width: 0; }
+      .callout p code { background: var(--surface-code); border-color: transparent; }
+      .callout details { margin-top: 1rem; color: var(--text); overflow-wrap: anywhere; }
     </style>
   </head>
   <body>
@@ -250,10 +252,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Sign in with Cirrove’s Microsoft app or your own Entra client ID.
-              <strong>Dev</strong> adds SharePoint site discovery in GTK4 and the
-              CLI. Rename ordinary folders and move them between parents within
-              one writable drive.
+              Discover libraries with <code>cirrove connect --sharepoint-site</code>
+              in 0.8.0. <strong>Dev</strong> adds a SharePoint site URL row in
+              GTK4, mounted folder rename and move within one writable drive,
+              and <code>keep-both --check</code> for Personal accounts.
             </p>
           </article>
 
@@ -263,10 +265,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Browse My Drive and selected Shared Drives. Docs, Sheets and Slides
-              open as read-only exports. <strong>Dev</strong> adds Drive shortcuts,
-              Drawings (<code>.gdraw</code>) exports to SVG, PNG and PDF, Workspace
-              domain sharing and conditional removal of empty folders.
+              0.8.0 shows read-only shortcuts and exports Docs, Sheets and Slides.
+              <strong>Dev</strong> adds Drawings (<code>.gdraw</code>) exports
+              and Workspace domain sharing with <code>allowFileDiscovery: false</code>.
+              It also blocks writes through mounted shortcuts.
             </p>
           </article>
 
@@ -278,8 +280,7 @@
             <p>
               Connect your personal home and mount shared folders separately.
               Shares are read-only in 0.8.0. <strong>Dev</strong> adds opt-in
-              writes on eligible shares and native sharing links with explicit
-              confirmation.
+              writes on eligible shares and confirmed native view-only links.
             </p>
           </article>
 
@@ -291,7 +292,7 @@
             <p>
               Connect over HTTPS with Login Flow v2 and upload large new files
               in chunks. <strong>Dev</strong> watches the root <code>oc:etag</code>
-              for changes and checks <code>oc:permissions</code> before writes
+              for changes and checks <code>&lt;oc:permissions&gt;</code> before writes
               to received shares and group folders.
             </p>
           </article>
@@ -338,7 +339,7 @@
             <tbody>
               <tr>
                 <td><strong>OneDrive</strong></td>
-                <td>Personal, Business, SharePoint libraries (Dev adds site discovery in GTK4 and CLI)</td>
+                <td>Personal, Business, SharePoint libraries (CLI in 0.8.0, GTK4 site URL in Dev)</td>
                 <td>Create, replace, rename, move, Recycle Bin</td>
                 <td>Dev · Rename and move ordinary folders within a drive</td>
                 <td>Open in Browser + confirmed view/edit links (org or anyone, optional expiry)</td>
@@ -348,9 +349,9 @@
                 <td><strong>Google Drive</strong></td>
                 <td>My Drive, selected Shared Drives</td>
                 <td>Create, replace, rename, move, Drive trash</td>
-                <td>Supported. Dev · Conditional <code>rmdir</code> after an empty listing, subject to races</td>
+                <td>Supported. 0.8.0 checks every child page before conditional folder trash. Dev resolves the strong ETag after that scan. A child can still race removal.</td>
                 <td>Open in Browser + confirmed anyone links. Dev · Workspace <code>domain</code> links</td>
-                <td>Dev · Shortcuts and read-only Drawings (<code>.gdraw</code> to SVG, PNG or PDF)</td>
+                <td>Read-only shortcuts. Dev · Drawings (<code>.gdraw</code> to SVG, PNG or PDF)</td>
               </tr>
               <tr>
                 <td><strong>Dropbox</strong></td>
@@ -365,7 +366,7 @@
                 <td>Home over HTTPS. Dev · Shares and group folders with <code>oc:permissions</code></td>
                 <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, personal Trashbin</td>
                 <td>Refused (SabreDAV collection ETag limit)</td>
-                <td>Verified <code>/f/&lt;id&gt;</code> page. Dev · <code>/index.php/f/&lt;id&gt;</code> fallback</td>
+                <td>Default <code>/f/&lt;id&gt;</code>. Dev · The client also allows <code>/index.php/f/&lt;id&gt;</code> via the tested adapter option <code>NextcloudProvider::with_index_php_urls</code>. No automatic fallback or UI toggle.</td>
                 <td>Dev · Fast root <code>oc:etag</code> watch (<code>Depth: 0</code>)</td>
               </tr>
               <tr>
@@ -399,8 +400,8 @@
             <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> plugin out of process
             with SHA-256 binary pinning, <code>env_clear()</code> and
             daemon-brokered keyring access. Use Bubblewrap (<code>bwrap</code>)
-            for sandboxing. The environment-only fallback gives the plugin
-            your filesystem access.
+            for sandboxing. If its namespace probe fails, the CLI and daemon
+            run the plugin with your filesystem access.
           </p>
           <p>
             The bundled <strong>ext.cirrove.s3</strong> reference plugin targets
@@ -409,10 +410,38 @@
           </p>
           <p>
             Give any AI coding agent <strong>https://cirrove.org/PLUGIN_AGENT_SPEC.md</strong>
-            and your provider’s name. Start read-only with synthetic tests,
-            review the code, then run <strong>cirrove plugin verify</strong>
-            for local certification.
+            and your provider’s name. Review the code and check that
+            <code>bwrap</code> works first. Verification runs the executable
+            before reporting isolation. For the spec’s completed read-only
+            example, run <code>cirrove plugin verify ./ext.acme.archive --secret-stdin token</code>
+            and enter the synthetic token.
           </p>
+          <p>
+            Installation and connection are <strong>CLI-only</strong>. The GTK4
+            status window shows connected accounts. Plugin enrollment forms
+            and interactive publisher trust dialogs are planned.
+          </p>
+          <details class="faq-item">
+            <summary>Plugin commands and options</summary>
+            <table class="matrix-table">
+              <thead><tr><th>Action</th><th>CLI syntax</th></tr></thead>
+              <tbody>
+                <tr><td>List and recheck pins</td><td><code>cirrove plugin list [--state-dir &lt;DIR&gt;] [--json]</code></td></tr>
+                <tr><td>Trust a user bundle</td><td><code>cirrove plugin install &lt;DIR&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Run read-only checks</td><td><code>cirrove plugin verify &lt;DIR&gt; [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]</code></td></tr>
+                <tr><td>Forget a user bundle</td><td><code>cirrove plugin remove &lt;PROVIDER_ID&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Connect an account</td><td><code>cirrove connect-plugin &lt;PROVIDER_ID&gt; --label &lt;NAME&gt; --mount-path &lt;DIR&gt; [--state-dir &lt;DIR&gt;] [--collection &lt;ID&gt;] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]</code></td></tr>
+              </tbody>
+            </table>
+            <div class="faq-body">
+              Install pins the reviewed directory in place and records the
+              executable’s SHA-256. For multiple collections, pass the selected
+              ID with <code>--collection</code>. Connections start read-only.
+              Prefer <code>--secret-stdin</code> (one line per key) because
+              <code>--secret</code> can expose credentials in process arguments
+              and shell history.
+            </div>
+          </details>
         </div>
         <div class="callout-actions">
           <a class="button" href="plugins.html">Explore plugins</a>

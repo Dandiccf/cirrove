@@ -89,7 +89,7 @@ fn in_fixture(case: &str) -> Result<Option<tempfile::TempDir>> {
     if let Some(binary) = std::env::var_os(CHILD) {
         let bundle = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()?;
+            .tempdir_in(std::env::current_dir()?)?;
         let dir = bundle.path();
         fs::write(dir.join("manifest.json"), MANIFEST)?;
         fs::set_permissions(dir.join("manifest.json"), fs::Permissions::from_mode(0o600))?;
@@ -421,6 +421,7 @@ async fn certify_s3_plugin() -> Result<()> {
             policy: POLICY,
             config: account.config,
             secrets: account.secrets,
+            ..Default::default()
         },
     )
     .await?;
@@ -471,6 +472,23 @@ async fn certify_s3_plugin() -> Result<()> {
         report.checks.len(),
         report.isolation
     );
+    // Exercise admission through the actual writable subprocess even on
+    // service builds that have not yet wired these hooks into FUSE.
+    let provider = RemotePluginProvider::connect(plugin, server.account(true), POLICY).await?;
+    let cancel = CancellationToken::new();
+    assert!(!provider.supports_file_relocate());
+    assert_eq!(provider.validate_name_async("object", &cancel).await?, None);
+    assert_eq!(
+        provider
+            .validate_name_async(&"x".repeat(256), &cancel)
+            .await?,
+        Some(NameProblem::TooLong)
+    );
+    assert!(matches!(
+        provider.validate_name_async("..", &cancel).await?,
+        Some(NameProblem::Invalid(_))
+    ));
+    provider.shutdown().await;
     let binary = fs::File::options()
         .read(true)
         .write(true)

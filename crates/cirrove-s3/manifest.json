@@ -10,7 +10,7 @@
     "write_create": true,
     "write_replace_if_match": true,
     "folder_create": true,
-    "file_relocate": true,
+    "file_relocate": false,
     "folder_rename": false,
     "folder_move": false,
     "file_remove": true,

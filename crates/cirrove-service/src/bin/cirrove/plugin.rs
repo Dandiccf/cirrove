@@ -1,8 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use cirrove_auth::DesktopVault;
-use cirrove_plugin_host::{
-    RegistryEntry, SandboxPolicy, TrustedPlugin, VerifyOptions, verify_plugin,
-};
+use cirrove_plugin_host::{SandboxPolicy, TrustedPlugin, VerifyOptions};
 use cirrove_service::accounts::plugin::{self, Connection, Fields};
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -179,18 +177,17 @@ pub(super) async fn run(action: Action) -> Result<()> {
             }
         }
         Action::Verify { dir, fields, json } => {
-            let plugin = TrustedPlugin::from_entry(RegistryEntry::enroll(&dir)?)?;
+            let plugin = TrustedPlugin::for_verification(&dir)?;
             let mut fields = fields.read()?;
             fields.prepare(plugin.manifest())?;
-            let report = verify_plugin(
-                &dir,
-                VerifyOptions {
+            let report = plugin
+                .verify_conformance(VerifyOptions {
                     policy: SandboxPolicy::AutoPreferBubblewrap,
                     config: fields.config,
                     secrets: fields.secrets,
-                },
-            )
-            .await?;
+                    ..Default::default()
+                })
+                .await?;
             if json {
                 println!(
                     "{}",

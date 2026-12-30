@@ -48,7 +48,7 @@ flowchart LR
 
 ## External provider plugins in development builds
 
-The v1 platform targets the release after 0.8.0. A provider with an
+The v1 platform targets 0.9.0. A provider with an
 `ext.<vendor>.<name>` ID implements the [wire protocol](plugin-authoring.md#wire-protocol-v1)
 in a subprocess. The [Rust SDK](../crates/cirrove-plugin-sdk) supplies the
 framing and dispatch types. The [host](../crates/cirrove-plugin-host) adapts
@@ -66,8 +66,9 @@ header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
    and allocates private disk-backed scratch space. `RequireBubblewrap`
    refuses launch without usable `bwrap` namespaces. `AutoPreferBubblewrap`
    permits `EnvironmentOnly` fallback with the user's filesystem access.
-   Record the isolation mode during verification. Network access remains
-   available in the sandbox. The plugin must enforce its own HTTPS policy.
+   The CLI and daemon use the latter policy. Verification runs the binary
+   before reporting isolation, so review it and check `bwrap` first. Network
+   access remains available. The plugin must enforce its own HTTPS policy.
 3. **Account binding.** Handshake binds the protocol, provider and account.
    The daemon brokers keyring access. Only the handshake and account
    verification requests can carry credentials, in the binary payload.
@@ -165,8 +166,9 @@ acquiring the edit lease or at journal publication.
 | Unlink or remove an empty directory | Delete on item |
 
 Development builds enable mounted same-parent rename and cross-parent
-move for ordinary OneDrive folders within one drive. A named SharePoint
-site in GTK4 or `cirrove connect --sharepoint-site` adds library choices.
+move for ordinary OneDrive folders within one drive. The GTK4 SharePoint
+site URL row exposes the library discovery available in 0.8.0 through
+`cirrove connect --sharepoint-site`.
 The selected drive and root IDs bind the mount. Discovery grants no rights.
 The [kernel fixtures](../crates/cirrove-service/tests/onedrive_folder_relocation.rs)
 check child identity across restart, stale versions and lost PATCH replies.
@@ -1037,8 +1039,9 @@ client. A throttled response updates the shared interval and leaves the
 deletion outcome uncertain. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 
 Google's mutation adapter implements exact-ID conditional folder relocation and
-observed-empty folder trash. Development builds check every child page
-before fetching the folder ETag for a conditional trash PATCH. A nonempty
+observed-empty folder trash. Version 0.8.0 already paginates the child scan
+and trashes conditionally. Development builds resolve the strong v2 ETag
+after the empty scan and use it for the conditional trash PATCH. A nonempty
 folder fails with `ENOTEMPTY`. A stale condition leaves a conflict. The scan
 and PATCH are separate requests, so a new child can still race `rmdir`.
 
@@ -1072,7 +1075,10 @@ directories refresh separately. The adapter checks `oc:permissions` for
 each operation in received shares and group folders. Deletion and replacement
 by rename over an existing file remain restricted to personal storage.
 The browser and sharing handoffs preserve the configured HTTPS origin and
-installation prefix for both `/f/<id>` and the `/index.php/f/<id>` fallback.
+installation prefix. The client URL allowlist accepts both the default
+`/f/<id>` and `/index.php/f/<id>`. The latter requires the tested adapter
+option `NextcloudProvider::with_index_php_urls(true)`. There is no automatic
+fallback or UI toggle.
 
 Google Workspace sharing binds a confirmed `domain` permission to the
 verified domain and checks the returned role and audience. Dropbox allows

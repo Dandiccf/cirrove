@@ -79,7 +79,7 @@ reviewed endpoint before connecting.
 | `protocol_version` | Required u32 equal to 1. |
 | `provider_id` | Required `ext.<vendor>.<name>`. Both segments are 1–32 lowercase ASCII letters, digits or hyphens, beginning and ending with a letter or digit. Built-ins `onedrive`, `googledrive`, `dropbox`, `nextcloud` and `icloud` are reserved. Keep the ID stable across upgrades. |
 | `display_name`, `vendor`, `plugin_version` | Required nonempty display strings. Version your own package independently. |
-| `executable` | Required single filename. The schema accepts 1–255 ASCII letters, digits, dots, underscores or hyphens with an alphanumeric first character. Supply no arguments or path. |
+| `executable` | Required single filename. The schema accepts 1–128 ASCII letters, digits, dots, underscores or hyphens with an alphanumeric first character. Exclude `..`, arguments and paths. |
 | `homepage_url` | Optional HTTPS page string or null. It grants no endpoint authority. |
 | `capabilities` | Required `PluginCapabilities` object. Only `feed_mode` is required inside it. |
 | `auth` | Required `PluginAuthSpec`, selected by `kind`. |
@@ -90,18 +90,32 @@ Unknown keys are rejected in the manifest, capabilities, auth and field
 objects. Schema checks for filenames, display strings and URLs are packaging
 constraints beyond Serde's string types. Always parse URLs again at runtime.
 
+At runtime enforce unique field IDs across the entire field array, including
+the reserved form's `extra_fields`. Each `id` matches `^[a-z][a-z0-9_]{0,31}$`.
+Each `label`, `vendor`, `plugin_version`, `display_name` and OAuth scope
+must contain a non-whitespace character. Limit HTTPS URLs to 2,048 bytes.
+Parse URLs at runtime even after schema validation. Require a canonical
+lowercase HTTPS authority for origins and OAuth endpoints, without userinfo,
+port 0, explicit port 443, ports above 65535 or fragments. Endpoints may
+include a path and query. Compare each origin to its canonical serialization.
+
+Usable v1 plugins MUST declare `auth.kind = "fields"`. For synthetic or
+public fixtures with no credentials, use `{"kind":"fields","fields":[]}`.
+There is no `"none"` variant. `auth.kind = "oauth2_pkce"` is reserved in the
+v1 manifest and protocol. The service rejects it during verification and
+connection with `plugin OAuth sign-in is unavailable`.
+
 **Credentials.** With `kind` set to `fields`, provide the required `fields`
 array. Each `PluginAuthField` has a unique string `id` and visible `label`.
 The booleans `secret` and `required` default to false. Optional strings
 `placeholder` and `default_value` may be omitted or null. Never include a
 secret value in either. Mark tokens, passwords and private keys secret.
-The CLI or GTK form collects these separately from public configuration.
+The CLI collects these separately from public configuration.
 
-For daemon-brokered OAuth 2.0 Authorization Code with PKCE S256, use
-`oauth2_pkce`. Require HTTPS `authorization_endpoint` and `token_endpoint`
-strings and a `read_scopes` array of strings. `write_scopes` and `extra_fields`
-default to empty arrays. Request only the permissions needed for the chosen
-mode. This alternate manifest exercises the second form.
+**Reserved OAuth example (unavailable in v1).** The wire variant requires
+HTTPS `authorization_endpoint` and `token_endpoint` strings and a `read_scopes`
+array of strings. `write_scopes` and `extra_fields` default to empty arrays.
+This example only demonstrates the schema.
 
 ```json
 {
@@ -225,6 +239,50 @@ pre-dispatch failure of a fresh create qualifies for `CreateNotSent`.
 
 ## Wire protocol v1
 
+### Host and verifier acceptance rules
+
+- `AppRegistration::Plugin` accepts a nonblank `display_name` of up to 256
+  UTF-8 bytes and at most 64 public configuration pairs. Keys must be nonblank
+  and at most 32 bytes. Values may be up to 4,096 bytes. Reject control
+  characters in all three. Return at least one collection. IDs must
+  be unique across all returned collections.
+  The account subject, display account, nonempty tenant ID, collection ID,
+  name, drive type and root ID must be nonblank, control-free and at most
+  4,096 bytes each. The selected root must be an ordinary folder.
+- `valid_node` applies the same 4,096-byte, nonblank, control-free rule to
+  item IDs and any parent ID. Never parent an item to itself. For nodes with
+  a parent, apply the rule to names too and reject `/` anywhere and the names
+  `.` and `..`. Only a shortcut may have a target, with a valid item ID in the
+  same collection. Return the requested ID on lookup and unique children of
+  the requested parent across listing pages. Validate deletion IDs too.
+- For collection, browser and sharing links, check the exact HTTPS origin
+  against `allowed_url_origins`. `allow_configured_https_origin: true` adds
+  only the HTTPS origin parsed from `config["endpoint"]`. Reject URLs over
+  2,048 bytes or containing whitespace, controls, backslashes or userinfo.
+- `verify_plugin` first sends a pre-handshake node lookup and a wrong-version
+  handshake. Return an error for each, then accept the valid v1 handshake
+  **in the same process**. Reject `[]` as a credential map without losing
+  the session. The verifier injects the reserved secret key `cirrove_canary`.
+  Even strict parsers MUST discard it before field validation. Never forward,
+  store, echo or log it, including in rotated credentials and diagnostics.
+- Every `changes` cursor must be a nonempty string, including the terminal
+  `complete: true` cursor. For `children` return nonempty continuations
+  and omit the final `next_cursor`.
+  The verifier allows up to 128 distinct change cursors and 128 distinct
+  directory continuations. Never repeat a cursor within a traversal.
+- `ReadRangeOk` must carry exactly `min(length, size.saturating_sub(offset))`
+  bytes for the requested revision. Fail on a short provider read. During
+  `reconcile_upload` verify the exact target and the full SHA-256 of its
+  contents against the sealed upload before returning `Committed`. A create
+  lookup returning 404 after dispatch requires an `Uncertain` error. It
+  cannot establish `Uncommitted`.
+- Keep the frame reader available for `Cancel` independently of queued or
+  active ordinary requests, even at capacity. Acknowledge the cancel ID
+  and send one terminal reply for the target ID. The verifier allows two
+  seconds for both replies to a poll and its cancellation. On `Shutdown`
+  stop admission, cancel outstanding work and drain every in-flight request
+  to a terminal reply before writing the `Shutdown` `Ack` and exiting.
+
 ### Frames and envelopes
 
 `PROTOCOL_VERSION = 1`. Read stdin and write stdout as binary streams.
@@ -241,9 +299,10 @@ byte position    0          4                 4+H       8+H           8+H+P
 
 Count bytes, including UTF-8 multibyte sequences. Both lengths are unsigned,
 big-endian. Always send the second length, even for zero bytes. Read exactly,
-check limits before allocating, reject malformed or truncated frames and close
-a desynchronized stream. Flush each complete frame. No line delimiters, Base64,
-banners or diagnostic output on stdout.
+checking limits before allocating. On malformed, oversized or truncated
+input, close the stream without writing an RPC frame and exit with status 0.
+Flush each complete valid frame. Keep line delimiters, Base64, banners
+and diagnostic output off stdout.
 
 `RequestEnvelope` contains `id: u64` and `request: RpcRequest`.
 `ResponseEnvelope` echoes that `id` with `response: RpcResponse`.
@@ -393,6 +452,20 @@ post-dispatch result takes precedence over a transport classification.
 
 ### Objects used inside the envelopes
 
+**Serde JSON conventions**
+
+- `Node` fields `parent_id`, `etag`, `content_version` and `target` serialize
+  as `null` for `None` and accept missing or `null` values. Omit `package`
+  when false and `UploadRequest.representation` for the default `file_bytes`.
+- RPC and sharing `Option` fields marked `skip_serializing_if` (shown with
+  `?`) are omitted when absent. An empty secret map is the two UTF-8 bytes
+  `{}` in the payload. Reject duplicate keys.
+- `deny_unknown_fields` rejects extra members in manifest objects, both
+  envelopes, `VerifiedPluginAccount`, `PluginCollectionChoice`, `WireError`,
+  `WireShareInquiry`, `WireShareCreateRequest`, `ShareConfirmation` and
+  `NativeSharingOptions`. Do not assume this applies to every nested core
+  type or RPC variant.
+
 In this notation `str|null` accepts a string or JSON null. Defaults are shown
 after `=`. Preserve spelling and case even for objects from core.
 
@@ -433,8 +506,7 @@ ShareAudience = "organization" | "anyone"
 ShareAccess = "view" | "edit"
 ```
 
-`DeletionSupport.permanent` corresponds to `permanent_delete`. Core omits
-`package` when false and the default `file_bytes` representation. Use 64
+`DeletionSupport.permanent` corresponds to `permanent_delete`. Use 64
 lowercase hex digits for `sha256`. Ordinary adapters must reject
 `trash_native_document` and all non-file representations. Core also defines
 `package_archive`, `flat_numbers_archive` and `flat_pages_archive` under
@@ -452,6 +524,14 @@ after explicit confirmation. Never automatically replay a lost dispatch.
 
 ## Review the trust boundary
 
+**Review third-party code and check that `/usr/bin/bwrap` is installed
+and working before verification.** The CLI verifier, connection flow and
+daemon startup use `AutoPreferBubblewrap`. If the Bubblewrap namespace
+probe fails, `EnvironmentOnly` uses `env_clear()` and a private `TMPDIR`
+without filesystem namespace isolation. The plugin then has your filesystem
+access. Both modes allow network traffic. Verification runs the executable
+before reporting the isolation mode.
+
 A plugin runs third-party code and can see the credentials and bytes supplied
 for its account. Review the publisher, source, build provenance, digest,
 requested access and destinations before **verification or execution**.
@@ -461,10 +541,10 @@ can misuse its credentials even inside a filesystem sandbox.
 - Check ownership, permissions and path components. Refuse symlinks, writable
   ancestors controlled by others and binary digest changes. Compare pinned
   SHA-256 in constant time before launching the checked executable.
-- Require `env_clear()` and a bubblewrap namespace sandbox with private
-  `TMPDIR`. No home directory, user mounts, desktop sockets, D-Bus or daemon
-  files. Use the daemon's Secret Service broker. Never read shell profiles,
-  cloud SDK credential files or other clients' state.
+- Design for Bubblewrap with private `TMPDIR` and no home directory,
+  user mounts, desktop sockets, D-Bus or daemon files. Use the daemon's
+  Secret Service broker. Never read shell profiles, cloud SDK credential
+  files or other clients' state.
 - Require verified TLS, bounded HTTP bodies, cancellation and timeouts. Parse
   scheme, canonical host and effective port for each endpoint, continuation,
   session and returned URL. Disable automatic redirects. Never forward a bearer
@@ -479,20 +559,49 @@ can misuse its credentials even inside a filesystem sandbox.
 
 ## Verify, install and connect
 
-Use a plugin-enabled CLI in an isolated test account. The interface is
-`cirrove plugin verify <dir>`, `cirrove plugin install <dir>`,
-`cirrove plugin list`, `cirrove connect-plugin <provider_id> --label <name> --mount-path <dir>`
-and `cirrove plugin remove <provider_id>`. After implementing the example,
-use a dedicated empty mount directory outside existing mounts.
+Installation and connection are **CLI-only** in 0.9.0 development builds.
+The GTK4 status window shows connected plugin accounts. Enrollment forms
+and interactive publisher trust dialogs are planned.
+
+| Action | CLI syntax |
+| --- | --- |
+| List and recheck pins | `cirrove plugin list [--state-dir <DIR>] [--json]` |
+| Trust a user bundle | `cirrove plugin install <DIR> [--state-dir <DIR>]` |
+| Run read-only checks | `cirrove plugin verify <DIR> [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]` |
+| Forget a user bundle | `cirrove plugin remove <PROVIDER_ID> [--state-dir <DIR>]` |
+| Connect an account | `cirrove connect-plugin <PROVIDER_ID> --label <NAME> --mount-path <DIR> [--state-dir <DIR>] [--collection <ID>] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]` |
+
+Use `--field` for public settings. Prefer `--secret-stdin` for credentials
+(one line per key in flag order, hidden prompts on a terminal). `--secret-env`
+names an environment variable. `--secret` exposes values in process arguments
+and potentially shell history. Supply each key once. If `VerifyAccount` returns
+multiple collections, `connect-plugin` requires `--collection` with the
+selected collection ID. Access defaults to read-only. `--write-access`
+requires separate consent and provider support.
+
+After implementing the example, use a synthetic account with one collection.
+Run verification first and enter the fixture token when prompted.
 
 ```sh
-cirrove plugin verify ./ext.acme.archive
-cirrove plugin install ./ext.acme.archive
-cirrove plugin list
-cirrove connect-plugin ext.acme.archive --label archive --mount-path "$HOME/Cloud/Archive"
+cirrove plugin verify ./ext.acme.archive --secret-stdin token
 ```
 
-Review trust prompts and supply secrets only through the credential flow.
+Run the next steps only for an authorized test deployment. `install` pins
+the reviewed directory in place by recording its paths and the executable
+SHA-256. It does not copy the bundle. Choose an absolute path for an empty
+mount directory outside other mounts and the state directory.
+Enter the fixture token again when connecting.
+
+```sh
+cirrove plugin install ./ext.acme.archive
+cirrove plugin list
+cirrove connect-plugin ext.acme.archive --label archive --mount-path "$HOME/Cloud/Archive" --secret-stdin token
+```
+
+Preserve recovery data and remove dependent accounts before using
+`cirrove plugin remove ext.acme.archive`. The command leaves the directory
+intact. System bundles are discovered separately and need no user install.
+
 Verify before installing and repeat after any binary or manifest change.
 Run all twelve [loopback cases](PLUGIN_AGENT_SPEC.md) with the packaged
 executable. Record the version, digest, sandbox configuration, test counts,
@@ -504,15 +613,14 @@ cloud mutations without explicit authorization.
 
 | Distribution | Layout and ownership |
 | --- | --- |
-| User install | `~/.local/share/cirrove/plugins/<provider_id>/`. Use user-owned private directories and executable (`0700`) and a private manifest (`0600`). |
+| Suggested user location | `~/.local/share/cirrove/plugins/<provider_id>/`. Use user-owned private directories and executable (`0700`) and a private manifest (`0600`). |
 | Distribution package | `/usr/lib/cirrove/plugins/<provider_id>/`. Ship root-owned directories and executable (`0755`) and manifest (`0644`), without group or world write access. |
 
 Ship a regular executable and manifest together. Keep credentials, generated
 checkpoints and account settings out of both locations. Avoid duplicate IDs
 across roots. Publish the release digest and provenance independently.
-Recheck trust on upgrade. Preserve recovery data and disconnect dependent
-accounts safely before `cirrove plugin remove ext.acme.archive`. Use the
-distribution package manager for system-owned files. Removal alone cannot
+Recheck trust on upgrade. Use the distribution package manager for
+system-owned files. Removal alone cannot
 revoke provider access.
 
 ## Study the S3 reference
@@ -524,3 +632,14 @@ how it binds object identity across changes, paginates listings and enforces
 conditions at final commit. A mutable object key alone cannot establish
 immutable identity. Keep unproven operations disabled. Inclusion here makes
 no live interoperability claim.
+
+To verify the packaged system bundle as a non-root user, set the three
+variables below for an authorized read-only test bucket. Enter the secret
+access key at the prompt. Add `--secret-stdin session_token` for temporary
+credentials. The example uses the default signing region `us-east-1`.
+
+```sh
+cirrove plugin verify /usr/lib/cirrove/plugins/ext.cirrove.s3 \
+  --field "endpoint=$S3_ENDPOINT" --field "bucket=$S3_BUCKET" \
+  --field "access_key_id=$S3_ACCESS_KEY_ID" --secret-stdin secret_access_key
+```

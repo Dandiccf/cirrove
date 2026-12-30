@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +26,7 @@ class PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: list[str] = []
+        self.anchors: set[str] = set()
         self.navigation: dict[str, set[str]] = {"nav": set(), "footer": set()}
         self._region: str | None = None
         self.assets: list[str] = []
@@ -38,6 +39,10 @@ class PageParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
+        if anchor := values.get("id"):
+            self.anchors.add(anchor)
+        if tag == "a" and (name := values.get("name")):
+            self.anchors.add(name)
         if tag == "html":
             self.lang = values.get("lang")
         elif tag == "a" and values.get("href"):
@@ -72,9 +77,14 @@ class PageParser(HTMLParser):
 
 def local_target(page: Path, value: str) -> Path | None:
     parsed = urlparse(value)
-    if parsed.scheme or parsed.netloc or value.startswith(("#", "mailto:")):
+    if parsed.scheme or parsed.netloc:
         return None
-    return (page.parent / parsed.path).resolve()
+    if not parsed.path:
+        return page
+    path = unquote(parsed.path)
+    if path.endswith("/"):
+        path += "index.html"
+    return (page.parent / path.lstrip("/")).resolve()
 
 
 def check_page(page: Path, release: bool) -> list[str]:
@@ -82,6 +92,7 @@ def check_page(page: Path, release: bool) -> list[str]:
     source = page.read_text(encoding="utf-8")
     parser = PageParser()
     parser.feed(source)
+    anchors = {page: parser.anchors}
 
     if parser.lang != "en":
         errors.append(f"{page.name}: html lang must be en")
@@ -102,8 +113,19 @@ def check_page(page: Path, release: bool) -> list[str]:
 
     for value in parser.links + parser.assets:
         target = local_target(page, value)
-        if target is not None and not target.is_file():
+        if target is None:
+            continue
+        if not target.is_relative_to(SITE) or not target.is_file():
             errors.append(f"{page.name}: local target does not exist: {value}")
+            continue
+        fragment = unquote(urlparse(value).fragment)
+        if fragment and target.suffix == ".html":
+            if target not in anchors:
+                other = PageParser()
+                other.feed(target.read_text(encoding="utf-8"))
+                anchors[target] = other.anchors
+            if fragment not in anchors[target]:
+                errors.append(f"{page.name}: local anchor does not exist: {value}")
 
     if release:
         if "draft-banner" in source or "Internal review draft" in source:
@@ -139,7 +161,8 @@ def main() -> int:
 
     errors: list[str] = []
     page_sources: dict[str, str] = {}
-    for name in PAGES:
+    pages = set(PAGES) | {path.name for path in SITE.glob("*.html")}
+    for name in sorted(pages):
         page = SITE / name
         if not page.is_file():
             errors.append(f"missing page: site/{name}")
@@ -204,7 +227,7 @@ def main() -> int:
         return 1
 
     mode = "release" if args.release else "internal draft"
-    print(f"OAuth site check passed ({mode}; {len(PAGES)} pages)")
+    print(f"OAuth site check passed ({mode}; {len(pages)} pages)")
     return 0
 
 

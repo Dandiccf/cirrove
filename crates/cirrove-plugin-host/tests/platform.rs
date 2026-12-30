@@ -11,7 +11,7 @@ use support::*;
 
 #[tokio::test]
 async fn verifies_real_subprocess_and_detects_partial_leak() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir_in(std::env::current_dir()?)?;
     install(dir.path(), true)?;
     let options = || VerifyOptions {
         policy: SandboxPolicy::AutoPreferBubblewrap,
@@ -152,5 +152,129 @@ fn configured_origin_requires_opt_in_and_exact_authority() -> anyhow::Result<()>
     ] {
         assert!(!provider::trusted_url(&m, &config, raw));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn verifies_long_feed_and_reports_exhausted_budget() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir_in(std::env::current_dir()?)?;
+    install(dir.path(), true)?;
+    let options = || VerifyOptions {
+        policy: SandboxPolicy::AutoPreferBubblewrap,
+        config: [("long_feed".into(), "yes".into())].into(),
+        ..Default::default()
+    };
+    verify_plugin(dir.path(), options()).await?;
+    let err = verify_plugin(
+        dir.path(),
+        VerifyOptions {
+            max_change_pages: 128,
+            ..options()
+        },
+    )
+    .await
+    .expect_err("limited budget");
+    assert!(err.to_string().contains("page budget exhausted"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_writable_or_symlinked_ancestors() -> anyhow::Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let parent = root.path().join("parent");
+    let dir = parent.join(ID);
+    fs::create_dir_all(&dir)?;
+    install(&dir, true)?;
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&parent, &link)?;
+    let options = || VerifyOptions {
+        policy: SandboxPolicy::AutoPreferBubblewrap,
+        ..Default::default()
+    };
+    assert!(verify_plugin(&link.join(ID), options()).await.is_err());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o775))?;
+    assert!(verify_plugin(&dir, options()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn validates_names_through_the_plugin() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let p = RemotePluginProvider::connect(
+        install(dir.path(), true)?,
+        account("test", true),
+        SandboxPolicy::AutoPreferBubblewrap,
+    )
+    .await?;
+    let c = &CancellationToken::new();
+    assert_eq!(
+        p.validate_name_async(&"x".repeat(256), c).await?,
+        Some(NameProblem::TooLong)
+    );
+    assert!(matches!(
+        p.validate_name_async("reserved", c).await?,
+        Some(NameProblem::Invalid(_))
+    ));
+    assert_eq!(p.validate_name_async("file", c).await?, None);
+    p.shutdown().await;
+    Ok(())
+}
+
+async fn raw_provider() -> anyhow::Result<(tempfile::TempDir, RemotePluginProvider, Scope)> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("raw"), [])?;
+    let trusted = install(dir.path(), true)?;
+    let a = account("test", true);
+    let s = a.scope.clone();
+    let p = RemotePluginProvider::connect(trusted, a, SandboxPolicy::AutoPreferBubblewrap).await?;
+    Ok((dir, p, s))
+}
+
+#[tokio::test]
+async fn host_rejects_short_range_even_without_sdk() -> anyhow::Result<()> {
+    let (_dir, p, s) = raw_provider().await?;
+    let c = &CancellationToken::new();
+    let mut n = p.node(&s, "file", c).await?;
+    n.size = 3;
+    assert!(matches!(
+        p.read_range(&s, &n, 1, 3, c).await,
+        Err(ProviderError::Protocol(_))
+    ));
+    assert_eq!(p.read_range(&s, &n, 2, 3, c).await?, vec![42]);
+    p.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_relocations_send_no_frames() -> anyhow::Result<()> {
+    let (_dir, p, s) = raw_provider().await?;
+    let c = &CancellationToken::new();
+    let mut before = p.node(&s, "file", c).await?;
+    for (kind, parent) in [
+        (NodeKind::File, "root"),
+        (NodeKind::Folder, "root"),
+        (NodeKind::Folder, "other"),
+    ] {
+        before.kind = kind;
+        let r = mutation::MutationRequest {
+            scope: s.clone(),
+            intent: mutation::MutationIntent::Relocate {
+                before: before.clone(),
+                parent: parent.into(),
+                name: "new".into(),
+            },
+        };
+        assert!(matches!(
+            p.mutate(&r, c).await,
+            Err(MutationError::Unsupported(_))
+        ));
+        assert!(matches!(
+            p.reconcile_mutation(&r, c).await,
+            Err(MutationError::Unsupported(_))
+        ));
+    }
+    assert_eq!(p.node(&s, "file", c).await?.size, 2);
+    assert!(!p.supports_file_relocate());
+    p.shutdown().await;
     Ok(())
 }

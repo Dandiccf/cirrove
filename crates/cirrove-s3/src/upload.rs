@@ -184,6 +184,42 @@ impl S3 {
         let node = model::node(key, r.size, Some(tag), 0).map_err(|_| Error::Uncertain)?;
         Ok(UploadStep::Complete(node))
     }
+    // Metadata can survive a replacement. Hash only the revision observed by HEAD,
+    // with an exact byte budget even when the response is chunked.
+    async fn verify_content(
+        &self,
+        key: &str,
+        tag: &str,
+        request: &UploadRequest,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut get = Request::new(Method::GET, Some(key));
+        get.headers.insert("if-match", tag.into());
+        let mut response = get.send(self, cancel).await.map_err(|_| Error::Uncertain)?;
+        if response.status() != 200
+            || header(&response, "etag") != Some(tag)
+            || response.content_length().is_some_and(|n| n != request.size)
+            || header(&response, "content-encoding").is_some_and(|v| v != "identity")
+        {
+            return Err(Error::Uncertain);
+        }
+        let mut remaining = request.size;
+        let mut digest = Sha256::new();
+        while let Some(chunk) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Uncertain),
+            chunk = response.chunk() => chunk.map_err(|_| Error::Uncertain)?,
+        } {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or(Error::Uncertain)?;
+            digest.update(&chunk);
+        }
+        if remaining != 0 || hex::encode(digest.finalize()) != request.sha256 {
+            return Err(Error::Uncertain);
+        }
+        Ok(())
+    }
     async fn list_parts(
         &self,
         key: &str,
@@ -244,7 +280,11 @@ impl UploadProvider for S3 {
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
         let key = self.upload_key(r)?;
-        if matches!(r.intent, UploadIntent::Create { .. }) && self.has_folder(&key, cancel).await? {
+        // A folder collision requires space for at least one more slash.
+        if matches!(r.intent, UploadIntent::Create { .. })
+            && self.prefix.len() + key.len() < 1024
+            && self.has_folder(&key, cancel).await?
+        {
             return Err(Error::Conflict);
         }
         let mut s = Session {
@@ -412,8 +452,6 @@ impl UploadProvider for S3 {
         let session = checkpoint.map(|c| self.session(r, c)).transpose()?;
         match self.head(&key, cancel).await {
             Ok((node, headers)) => {
-                // A unique marker belongs to this sealed request, whose full SHA-256
-                // was checked before publication. Size or an opaque ETag alone cannot prove it.
                 if node.size == r.size
                     && session.is_some_and(|s| {
                         headers
@@ -421,6 +459,13 @@ impl UploadProvider for S3 {
                             .is_some_and(|v| v == s.nonce.to_string().as_str())
                     })
                 {
+                    self.verify_content(
+                        &key,
+                        node.etag.as_deref().ok_or(Error::Uncertain)?,
+                        r,
+                        cancel,
+                    )
+                    .await?;
                     return Ok(Reconciliation::Committed(node));
                 }
                 if let UploadIntent::Replace { expected_etag, .. } = &r.intent
@@ -431,7 +476,8 @@ impl UploadProvider for S3 {
                 Ok(Reconciliation::Conflict)
             }
             Err(ProviderError::NotFound) if matches!(r.intent, UploadIntent::Create { .. }) => {
-                Ok(Reconciliation::Uncommitted)
+                // The create may have succeeded before an external move or deletion.
+                Err(Error::Uncertain)
             }
             Err(ProviderError::NotFound) => Ok(Reconciliation::Conflict),
             Err(e) => Err(e.into()),

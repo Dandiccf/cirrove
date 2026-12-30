@@ -39,6 +39,28 @@ fn check(path: &Path, uid: u32, directory: bool) -> Result<fs::Metadata> {
     Ok(m)
 }
 
+// Walk from the filesystem root before canonicalization so no symlink or
+// writable ancestor can disappear from the path being checked.
+fn verification_owner(dir: &Path) -> Result<u32> {
+    let user = euid()?;
+    let mut path = PathBuf::new();
+    let mut owner = user;
+    for component in std::path::absolute(dir)?.components() {
+        ensure!(
+            component != std::path::Component::ParentDir,
+            "plugin path traversal"
+        );
+        path.push(component);
+        let meta = fs::symlink_metadata(&path)?;
+        owner = meta.uid();
+        ensure!(
+            meta.is_dir() && (owner == 0 || owner == user) && meta.mode() & 0o022 == 0,
+            "untrusted plugin directory"
+        );
+    }
+    Ok(owner)
+}
+
 fn inspect(
     dir: &Path,
     uid: u32,
@@ -90,6 +112,7 @@ pub struct TrustedPlugin {
     pub(crate) entry: RegistryEntry,
     pub(crate) manifest: PluginManifest,
     uid: u32,
+    check_ancestors: bool,
 }
 impl TrustedPlugin {
     pub fn manifest(&self) -> &PluginManifest {
@@ -97,6 +120,18 @@ impl TrustedPlugin {
     }
     pub fn entry(&self) -> &RegistryEntry {
         &self.entry
+    }
+    /// Pin a reviewed user or package bundle for a single verification run.
+    /// This does not enroll a system executable in the user registry.
+    pub fn for_verification(dir: &Path) -> Result<Self> {
+        let uid = verification_owner(dir)?;
+        let (manifest, entry) = inspect(dir, uid, None)?;
+        Ok(Self {
+            manifest,
+            entry,
+            uid,
+            check_ancestors: true,
+        })
     }
     pub fn from_entry(entry: RegistryEntry) -> Result<Self> {
         Self::verify(entry, euid()?, None)
@@ -122,11 +157,20 @@ impl TrustedPlugin {
             entry,
             manifest,
             uid,
+            check_ancestors: false,
         })
     }
     /// Execute a private copy of the exact bytes hashed. Reopening the enrolled
     /// path after verification would allow an atomic replacement between checks.
     pub(crate) fn stage(&self, path: &Path) -> Result<()> {
+        if self.check_ancestors {
+            let dir = self
+                .entry
+                .manifest_path
+                .parent()
+                .context("missing plugin directory")?;
+            ensure!(verification_owner(dir)? == self.uid, "plugin owner changed");
+        }
         let mut out = File::create_new(path)?;
         ensure!(
             Self::verify(self.entry.clone(), self.uid, Some(&mut out))?.manifest == self.manifest,
@@ -170,6 +214,7 @@ fn discover(root: &Path, uid: u32) -> Result<Vec<TrustedPlugin>> {
             manifest,
             entry,
             uid,
+            check_ancestors: uid == 0,
         });
     }
     Ok(plugins)

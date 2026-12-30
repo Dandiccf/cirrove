@@ -375,7 +375,10 @@ def trusted_browser_url(url, provider, server=None):
     if provider == "nextcloud":
         steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
         return (plain(server) and server.endswith("/") and url.startswith(server)
-                and not {".", ".."} & set(steps))
+                and "?" not in server and "#" not in server
+                and not {".", ".."} & set(steps)
+                and re.fullmatch(r"(?:index\.php/)?f/[0-9]{1,32}|apps/files/|s/[A-Za-z0-9_-]+",
+                                 url[len(server):]) is not None)
     if provider == "onedrive":
         return (host in ("onedrive.live.com", "1drv.ms")
                 or any(host.endswith(domain) and host[0] != "."
@@ -427,7 +430,7 @@ def localized_sharing_restriction(restriction_code, fallback=None):
     if restriction_code == "nextcloud_mutable_path":
         return _("Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.")
     if restriction_code == "dropbox_oauth_scope":
-        return _("Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.")
+        return _("This Dropbox connection lacks the sharing.read or sharing.write permission needed to create links. Sign in again with Allow changes enabled, or manage sharing in Dropbox in your browser.")
     if restriction_code == "onenote_package":
         return _("OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.")
     if restriction_code == "shortcut_target":

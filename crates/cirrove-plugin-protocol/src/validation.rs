@@ -20,16 +20,28 @@ impl PluginManifest {
             is_valid_plugin_id(&self.provider_id),
             "invalid plugin identity"
         );
+        ensure!(
+            [&self.display_name, &self.vendor, &self.plugin_version]
+                .iter()
+                .all(|value| !value.trim().is_empty()),
+            "missing plugin metadata"
+        );
         let name = &self.executable;
         ensure!(
-            !name.trim().is_empty()
-                && name.len() <= 255
-                && !name.starts_with('.')
-                && !name.contains("..")
-                && !name.contains(['/', '\\'])
-                && !name.chars().any(char::is_control),
+            name.len() <= 128
+                && name
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                && !name.contains(".."),
             "unsafe executable"
         );
+        if let Some(homepage) = &self.homepage_url {
+            ensure!(https_origin(homepage).is_some(), "invalid plugin homepage");
+        }
         for origin in &self.allowed_url_origins {
             ensure!(
                 https_origin(origin).as_ref() == Some(origin),
@@ -42,8 +54,16 @@ impl PluginManifest {
                 authorization_endpoint,
                 token_endpoint,
                 extra_fields,
-                ..
+                read_scopes,
+                write_scopes,
             } => {
+                ensure!(
+                    read_scopes
+                        .iter()
+                        .chain(write_scopes)
+                        .all(|s| !s.trim().is_empty()),
+                    "empty OAuth scope"
+                );
                 for url in [authorization_endpoint, token_endpoint] {
                     ensure!(
                         https_origin(url).is_some() && !url.contains('#'),
@@ -74,13 +94,78 @@ impl PluginManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture() -> PluginManifest {
+        serde_json::from_value(serde_json::json!({
+            "protocol_version":1, "provider_id":"ext.acme.test", "display_name":"Test",
+            "vendor":"Acme", "plugin_version":"1", "executable":"test",
+            "auth":{"kind":"fields","fields":[{"id":"api_key","label":"Key","secret":true}]},
+            "capabilities":{"feed_mode":"incremental"},
+            "allowed_url_origins":["https://example.org:8443"]
+        }))
+        .expect("manifest")
+    }
+
+    #[test]
+    fn manifest_text_and_oauth_scopes_must_be_nonblank() {
+        for blank in ["", "  ", "\t"] {
+            for field in ["display_name", "vendor", "plugin_version"] {
+                let mut value = serde_json::to_value(fixture()).expect("manifest");
+                value[field] = blank.into();
+                assert!(
+                    serde_json::from_value::<PluginManifest>(value)
+                        .expect("manifest")
+                        .validate()
+                        .is_err(),
+                    "{field}"
+                );
+            }
+            for write in [false, true] {
+                let mut m = fixture();
+                let mut scopes = [vec!["read".into()], vec!["write".into()]];
+                scopes[usize::from(write)].push(blank.into());
+                let [read_scopes, write_scopes] = scopes;
+                m.auth = PluginAuthSpec::Oauth2Pkce {
+                    authorization_endpoint: "https://example.org/auth".into(),
+                    token_endpoint: "https://example.org/token".into(),
+                    read_scopes,
+                    write_scopes,
+                    extra_fields: vec![],
+                };
+                assert!(m.validate().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn homepage_requires_https() {
+        let mut m = fixture();
+        for url in [
+            "",
+            "http://example.org",
+            "https://",
+            "https://user@example.org",
+        ] {
+            m.homepage_url = Some(url.into());
+            assert!(m.validate().is_err());
+        }
+        m.homepage_url = Some("https://example.org/home".into());
+        m.validate().expect("https homepage");
+    }
+
+    #[test]
+    fn executable_is_an_ascii_basename() {
+        let mut m = fixture();
+        for name in ["_run", "-run", "run me", "a+b", "é", &"x".repeat(129)] {
+            m.executable = name.into();
+            assert!(m.validate().is_err(), "{name}");
+        }
+        m.executable = "0X.-_".to_owned() + &"x".repeat(123);
+        m.validate().expect("128 bytes");
+    }
+
     #[test]
     fn rejects_unsafe_manifest() {
-        let manifest:PluginManifest=serde_json::from_value(serde_json::json!({
-"protocol_version":1,"provider_id":"ext.acme.test","display_name":"Test","vendor":"Acme","plugin_version":"1","executable":"test",
-"auth":{"kind":"fields","fields":[{"id":"api_key","label":"Key","secret":true}]},
-"capabilities":{"feed_mode":"incremental"},"allowed_url_origins":["https://example.org:8443"]
-})).expect("manifest");
+        let manifest = fixture();
         manifest.validate().expect("valid");
         let mut m = manifest.clone();
         for name in ["", "../exec", ".hidden", "a/b", "a\\b", "a..b", "ab\0c"] {

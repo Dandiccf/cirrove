@@ -31,23 +31,26 @@ reference plugin refuse folder relocation. Document packages stay protected.
 
 ## Development coverage
 
-These are test scopes. A kernel FUSE fixture uses a real Linux mount backed
-by synthetic data. A loopback test can exercise the HTTP adapter or plugin
+Version 0.8.0 already includes CLI SharePoint discovery (`--sharepoint-site`),
+read-only Google Drive shortcut projection, paginated empty-folder checks
+and conditional folder trash. The table covers changes targeting 0.9.0.
+
+A kernel FUSE fixture uses a real Linux mount backed by synthetic data.
+A loopback test can exercise the HTTP adapter or plugin
 without mounting anything. Neither supplies live-account evidence.
 
 | Development feature | Synthetic coverage and limits |
 | --- | --- |
-| OneDrive and SharePoint | [Kernel FUSE](../crates/cirrove-service/tests/onedrive_folder_relocation.rs) covers child identity across same-drive folder moves and restart, stale ETags, loss of a PATCH response and pre-queue rights refusals. [Site discovery](../crates/cirrove-onedrive/src/lib.rs) checks named site URLs and paged libraries. The existing live CLI selection below does not exercise GTK4. |
-| Google Drive | [Loopback and kernel tests](../crates/cirrove-service/tests/google_shortcuts_drawings_and_sharing.rs) cover shortcut targets, read-only `.gdraw` exports (SVG, PNG, PDF) and confirmed Workspace `domain` grants. FUSE checks SVG access, refusal to remove the package and conditional `rmdir` after the last child page. A new child can still race the final trash request. |
+| OneDrive and SharePoint | [Kernel FUSE](../crates/cirrove-service/tests/onedrive_folder_relocation.rs) covers child identity across same-drive folder moves and restart, stale ETags, loss of a PATCH response and pre-queue rights refusals. The GTK4 site URL row uses [site discovery](../crates/cirrove-onedrive/src/lib.rs). The [Personal `keep-both --check` fixture](../crates/cirrove-service/src/manager.rs) checks the parent without SharePoint rights masks. |
+| Google Drive | [Loopback and kernel tests](../crates/cirrove-service/tests/google_shortcuts_drawings_and_sharing.rs) cover mounted shortcut write protection and read-only `.gdraw` exports (SVG, PNG, PDF). Workspace `domain` grants target `allowFileDiscovery: false`. Mounted `rmdir` now resolves the strong v2 ETag after scanning the last child page. A new child can still race the final trash request. |
 | Dropbox | [Loopback](../crates/cirrove-service/tests/dropbox_native_sharing_and_shares.rs) checks confirmed view links for anyone or eligible team members. Missing `sharing.read` or `sharing.write` leaves browser handoff available. Kernel FUSE covers nested creation, case changes, conditional updates, deletion and recovery after conflicts or access loss on mounted shares. |
-| Nextcloud | [Kernel FUSE](../crates/cirrove-service/tests/nextcloud_fast_poll_and_permissions.rs) covers the root `Depth: 0` watch, active listings, `oc:permissions` denials and conditional file operations in shares and group folders. [Adapter fixtures](../crates/cirrove-nextcloud/src/tests.rs) exercise `oc:etag` fallback. URL tests require the configured HTTPS origin and installation prefix for both file page forms. |
+| Nextcloud | [Kernel FUSE](../crates/cirrove-service/tests/nextcloud_fast_poll_and_permissions.rs) covers the fast root ETag watch (`Depth: 0`), active listings, `<oc:permissions>` denials and conditional file operations in shares and group folders. [Adapter fixtures](../crates/cirrove-nextcloud/src/tests.rs) exercise `oc:etag` fallback. The client allows both file page forms on the configured HTTPS origin and installation prefix. `/index.php/f/<id>` requires a tested adapter option, with no automatic fallback or UI toggle. |
 | iCloud Drive | [Adapter fixtures](../crates/cirrove-icloud/src/provider.rs) check scope, active item identity, missing items and the exact Drive landing page. No browser session with Apple is established by these tests. |
 | External plugins | [Host tests](../crates/cirrove-plugin-host/tests/platform.rs) check tampering, cancellation, respawn and rejected replies. The [SDK fixture](../crates/cirrove-service/tests/external_plugin_mount.rs) mounts a memory provider through kernel FUSE for offline pins, read-only enforcement, uploads, conflict export and keeping both copies. |
 | S3 | [Executable tests](../crates/cirrove-s3/tests/plugin.rs) exercise `ext.cirrove.s3` against loopback storage, including pagination, range reads and conditional uploads. The `s3_plugin_end_to_end` kernel fixture covers offline pins, multipart upload, conflict export, marker removal and subprocess restart through the host. AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO each need independent endpoint trials. |
 
 The [v1 authoring guide](plugin-authoring.md) distinguishes local
-`cirrove plugin verify` certification from endpoint qualification. S3
-copy-and-delete changes object identity and deletion may be irreversible.
+verification from endpoint qualification. S3 copy-and-delete changes object identity and deletion may be irreversible.
 Keep mounted moves disabled and start with read-only credentials.
 
 ## Accounts and sign-in
@@ -68,11 +71,11 @@ Keep mounted moves disabled and start with read-only credentials.
 | | Status | Where |
 | --- | --- | --- |
 | The account's own OneDrive (drive type `business`) | real | everything |
-| The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both --check` is unavailable there because its folder checks apply to work and school drives. `keep-both` itself worked. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
+| The account's own OneDrive (drive type `personal`) | real, one bounded trial. `keep-both` worked in that trial. The Personal preview (`keep-both --check`) was unavailable then and has synthetic coverage in development builds. | [Personal trial](benchmarks/microsoft-personal-live-2026-12-26.md#prediction-corrections-and-operational-observations) |
 | Dropbox Home and notification-driven updates | real | [Dropbox setup and validation](dropbox.md) |
 | Dropbox mounted shared folders | fixture, separate connections, read-only in 0.8.0 with opt-in writes in development builds | [Dropbox setup and validation](dropbox.md) |
 | Nextcloud home files and ordinary-file writes | real, isolated Nextcloud 34.0.7 with local opt-in | [Nextcloud setup and validation](nextcloud.md) |
-| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. Development builds accept a named SharePoint site in GTK4 and the CLI (`--sharepoint-site`). | [Account selection](../crates/cirrove-service/src/accounts.rs) |
+| Choosing among several drives at connection time | Primary and [non-default CLI selection](benchmarks/microsoft-drive-selection-2026-12-22.md#site-assisted-list-trial-24-december-2026) live. The CLI accepts `--sharepoint-site` in 0.8.0. Development builds add the GTK4 site URL row. | [Account selection](../crates/cirrove-service/src/accounts.rs) |
 | SharePoint document libraries as separate drives | [Real read-only team library](benchmarks/microsoft-drive-selection-2026-12-22.md#observations-from-the-direct-mount) mounted by ID with matching root after reauthentication. [File comparisons](benchmarks/microsoft-drive-selection-2026-12-22.md#live-result) passed after a collaborator update and restart. | [Connection code](../crates/cirrove-service/src/accounts.rs) |
 | A linked folder into another drive | real -- the development account's `Dokumente` is a shortcut to a second collection's root, so every recorded run has gone through one; traversed, read, kept offline, written to and deleted through the link on 2026-09-16 | validation.md § a linked folder into a second drive |
 | Duplicate links, moved or deleted links, link cycles | Live moves and removals of shortcuts and targets. Three pending saves reached their original files. A recycled target left an exportable local conflict. [Fresh mounts after the fix](benchmarks/microsoft-shortcuts-2026-12-24.md#first-open-results) read the moved child on first open in both modes. [Two direct aliases and a cycle](benchmarks/microsoft-shortcuts-2026-12-24.md#direct-duplicate-result) passed across restart. A forced lookup of the hidden cyclic return produced EIO. | [Two Business drives and SharePoint](benchmarks/microsoft-shortcuts-2026-12-24.md) |
@@ -1004,8 +1007,9 @@ case exposed and corrected a mismatch between FUSE's writable-name overlay and
 control-socket path resolution; its negative regression control and installed
 live retest are recorded. The September folder rename and move results predate the
 per-adapter capability checks. A [December trial](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-2--isolated-google-drive-google-personal--cirrove-calista-workspace-pass)
-exercised the enabled mount on two My Drive accounts. The development
-`rmdir` path scans all child pages before resolving the conditional ETag.
+exercised the enabled mount on two My Drive accounts. The 0.8.0 `rmdir` path
+already paginates the child scan and trashes conditionally. Development
+builds resolve the strong v2 ETag after the scan.
 The list and PATCH remain separate requests. Drive also offers no atomic
 sibling-name reservation. See
 [Google Drive](google-drive.md), the

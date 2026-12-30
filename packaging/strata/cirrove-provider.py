@@ -100,7 +100,10 @@ def trusted_browser_url(url, provider, server=None):
     if provider == "nextcloud":
         steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
         return (plain(server) and server.endswith("/") and url.startswith(server)
-                and not {".", ".."} & set(steps))
+                and "?" not in server and "#" not in server
+                and not {".", ".."} & set(steps)
+                and re.fullmatch(r"(?:index\.php/)?f/[0-9]{1,32}|apps/files/|s/[A-Za-z0-9_-]+",
+                                 url[len(server):]) is not None)
     if provider == "onedrive":
         return (host in ("onedrive.live.com", "1drv.ms")
                 or any(host.endswith(domain) and host[0] != "."

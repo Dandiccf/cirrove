@@ -102,7 +102,7 @@ fn localized_restriction_text(
             "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.",
         ),
         Some(ShareRestrictionCode::DropboxOauthScope) => gettext(
-            "Creating Dropbox links requires the sharing.read and sharing.write permissions. Open this item in Dropbox to manage sharing with your current permissions.",
+            "This Dropbox connection lacks the sharing.read or sharing.write permission needed to create links. Sign in again with Allow changes enabled, or manage sharing in Dropbox in your browser.",
         ),
         Some(ShareRestrictionCode::OnenotePackage) => gettext(
             "OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.",
@@ -899,6 +899,21 @@ impl ShareWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropbox_scope_notice_offers_reauthorization_and_browser() {
+        let notice =
+            localized_restriction_text(Some(ShareRestrictionCode::DropboxOauthScope), None);
+        for text in [
+            "sharing.read",
+            "sharing.write",
+            "Sign in again",
+            "Allow changes",
+            "browser",
+        ] {
+            assert!(notice.contains(text), "{text} missing from {notice}");
+        }
+    }
 
     #[test]
     fn external_providers_are_identified_by_their_full_plugin_id() {

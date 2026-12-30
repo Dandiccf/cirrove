@@ -609,6 +609,22 @@ class ItemAccess(unittest.TestCase):
         link = "https://www.dropbox.com/scl/fi/key"
         self.assertEqual(check({"url": link}, "dropbox", None), (link, None))
 
+    def test_nextcloud_file_pages_require_a_bare_ascii_id(self):
+        base = "https://cloud.example.test/nc/"
+        for check in (ext.trusted_browser_url, ext.trusted_sharing_url):
+            self.assertTrue(check(base + "apps/files/", "nextcloud", base))
+            for route in ("index.php/f/", "f/"):
+                self.assertTrue(check(base + route + "42", "nextcloud", base))
+                for suffix in ("", "abc", "４２", "%34", "42/extra", "42?download", "42#section"):
+                    with self.subTest(check=check.__name__, path=route + suffix):
+                        self.assertFalse(check(base + route + suffix, "nextcloud", base))
+        self.assertTrue(ext.trusted_sharing_url(base + "s/Tok1", "nextcloud", base))
+
+    def test_dropbox_sharing_scope_notice_offers_reauthorization_and_browser(self):
+        notice = ext.localized_sharing_restriction("dropbox_oauth_scope")
+        for text in ("sharing.read", "sharing.write", "Sign in again", "Allow changes", "browser"):
+            self.assertIn(text, notice)
+
     def test_pure_sharing_helpers_validate_urls_expirations_and_requests(self):
         self.assertTrue(ext.trusted_sharing_url("https://1drv.ms/w/s!AbCd123", "onedrive"))
         self.assertTrue(ext.trusted_sharing_url("https://cloud.example.test/nc/s/Tok1", "nextcloud", "https://cloud.example.test/nc/"))

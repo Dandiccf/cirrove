@@ -4,16 +4,17 @@ use cirrove_core::{
     upload::{Reconciliation, UploadError, UploadProvider, UploadStep},
 };
 use cirrove_plugin_protocol::{
-    MAX_HEADER_BYTES, MAX_PAYLOAD_BYTES, PROTOCOL_VERSION, RequestEnvelope, ResponseEnvelope,
-    RpcRequest as Req, RpcResponse as Res, WireError, WireErrorCode as Code,
+    PROTOCOL_VERSION, RpcRequest as Req, RpcResponse as Res, WireError, WireErrorCode as Code,
     WireMutationReconciliation as Mutation, WireUploadReconciliation as Upload,
-    WireUploadStep as Step, read_frame_sync,
+    WireUploadStep as Step, serve_requests,
 };
 use cirrove_s3::{MANIFEST, PLUGIN_PROVIDER_ID, S3};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, zeroize::Zeroizing};
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, Write},
+    os::fd::AsFd,
     process::ExitCode,
+    sync::{Arc, OnceLock},
 };
 
 fn error(code: Code) -> WireError {
@@ -92,14 +93,14 @@ fn step(out: Result<UploadStep, UploadError>) -> Result<Res, WireError> {
 }
 
 struct Plugin {
-    client: Option<S3>,
+    client: OnceLock<S3>,
     loopback: bool,
 }
 impl Plugin {
     async fn dispatch(
-        &mut self,
+        &self,
         req: Req,
-        payload: Vec<u8>,
+        mut payload: Zeroizing<Vec<u8>>,
         cancel: &CancellationToken,
     ) -> Result<(Res, Vec<u8>), WireError> {
         let connect = if self.loopback {
@@ -107,14 +108,6 @@ impl Plugin {
         } else {
             S3::new
         };
-        if !payload.is_empty()
-            && !matches!(
-                req,
-                Req::Handshake { .. } | Req::VerifyAccount { .. } | Req::UploadChunk { .. }
-            )
-        {
-            return Err(error(Code::Invalid));
-        }
         let response = match req {
             Req::Handshake {
                 protocol_version,
@@ -123,26 +116,22 @@ impl Plugin {
                 config,
                 write_enabled,
             } => {
-                if protocol_version != PROTOCOL_VERSION
-                    || provider_id != PLUGIN_PROVIDER_ID
-                    || self.client.is_some()
-                {
+                if protocol_version != PROTOCOL_VERSION || provider_id != PLUGIN_PROVIDER_ID {
                     return Err(error(Code::Protocol));
                 }
                 let s = connect(&account_id, &config, &payload, write_enabled).map_err(provider)?;
                 let deletion = s.deletion();
-                self.client = Some(s);
+                self.client.set(s).map_err(|_| error(Code::Protocol))?;
                 Res::HandshakeOk {
                     protocol_version,
                     provider_id,
                     deletion,
                 }
             }
-            Req::Shutdown | Req::Cancel { .. } => Res::Ack,
             req => {
                 let s = self
                     .client
-                    .as_ref()
+                    .get()
                     .ok_or_else(|| error(Code::Authentication))?;
                 match req {
                     Req::VerifyAccount {
@@ -220,8 +209,14 @@ impl Plugin {
                         checkpoint,
                         offset,
                     } => step(
-                        s.upload_part(&request, &checkpoint.into(), offset, payload, cancel)
-                            .await,
+                        s.upload_part(
+                            &request,
+                            &checkpoint.into(),
+                            offset,
+                            std::mem::take(&mut *payload),
+                            cancel,
+                        )
+                        .await,
                     )?,
                     Req::InspectUpload {
                         request,
@@ -280,90 +275,23 @@ impl Plugin {
     }
 }
 
-type Frame = (RequestEnvelope, Vec<u8>);
-fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
-    if reader.fill_buf()?.is_empty() {
-        return Ok(None);
-    }
-    match read_frame_sync(reader) {
-        // A malformed frame poisons this stream. Close it without sending a
-        // reply or trying to resynchronise, as required by the host verifier.
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(None),
-        result => result.map(Some),
-    }
-}
-fn send(id: u64, response: Res, payload: &[u8]) -> io::Result<()> {
-    let header = serde_json::to_vec(&ResponseEnvelope { id, response })?;
-    if header.len() > MAX_HEADER_BYTES || payload.len() > MAX_PAYLOAD_BYTES {
-        return send(
-            id,
-            Res::Error {
-                error: error(Code::Protocol),
-            },
-            &[],
-        );
-    }
-    let mut out = io::stdout().lock();
-    for bytes in [&header[..], payload] {
-        out.write_all(&(bytes.len() as u32).to_be_bytes())?;
-        out.write_all(bytes)?;
-    }
-    out.flush()
-}
-async fn serve(loopback: bool) -> io::Result<()> {
-    let mut plugin = Plugin {
-        client: None,
+async fn serve(loopback: bool) -> anyhow::Result<()> {
+    std::panic::set_hook(Box::new(|_| {}));
+    let plugin = Arc::new(Plugin {
+        client: OnceLock::new(),
         loopback,
-    };
-    // Keep at most one waiting frame while the active RPC can still be cancelled.
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    std::thread::spawn(move || {
-        let mut reader = io::stdin().lock();
-        loop {
-            let frame = read_frame(&mut reader);
-            let done = !matches!(frame, Ok(Some(_)));
-            if tx.blocking_send(frame).is_err() || done {
-                break;
-            }
-        }
     });
-    let mut pending = None;
-    loop {
-        let next = match pending.take() {
-            Some(f) => f,
-            None => rx.recv().await.ok_or(io::ErrorKind::BrokenPipe)?,
-        };
-        let Some((RequestEnvelope { id, request }, data)) = next? else {
-            return Ok(());
-        };
-        let shutdown = matches!(request, Req::Shutdown);
-        let cancel = CancellationToken::new();
-        let call = plugin.dispatch(request, data, &cancel);
-        tokio::pin!(call);
-        let result = loop {
-            tokio::select! {
-                result = &mut call => break result,
-                frame = rx.recv(), if pending.is_none() => {
-                    match frame.ok_or(io::ErrorKind::BrokenPipe)? {
-                        Ok(Some((RequestEnvelope {
-                            id: control, request: Req::Cancel { target_request_id }
-                        }, data))) if data.is_empty() => {
-                            if id == target_request_id {
-                                cancel.cancel();
-                            }
-                            send(control, Res::Ack, &[])?;
-                        }
-                        other => pending = Some(other),
-                    }
-                }
-            }
-        };
-        let (response, bytes) = result.unwrap_or_else(|error| (Res::Error { error }, vec![]));
-        send(id, response, &bytes)?;
-        if shutdown {
-            return Ok(());
-        }
-    }
+    let input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let output = std::fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    serve_requests(
+        tokio::fs::File::from_std(input),
+        tokio::fs::File::from_std(output),
+        move |request, payload, cancel| {
+            let plugin = plugin.clone();
+            async move { plugin.dispatch(request, payload, &cancel).await }
+        },
+    )
+    .await
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -371,7 +299,9 @@ async fn main() -> ExitCode {
     let result = match &args[..] {
         [] => serve(false).await,
         [flag] if flag == "--test-loopback" => serve(true).await,
-        [flag] if flag == "--manifest" => io::stdout().write_all(MANIFEST.as_bytes()),
+        [flag] if flag == "--manifest" => io::stdout()
+            .write_all(MANIFEST.as_bytes())
+            .map_err(Into::into),
         _ => return ExitCode::FAILURE,
     };
     if result.is_ok() {

@@ -19,6 +19,9 @@
         .section { scroll-margin-top: 12rem; }
         .callout-actions { max-width: 100%; }
       }
+      .callout > div { min-width: 0; }
+      .callout p code { background: var(--surface-code); border-color: transparent; }
+      .callout details { margin-top: 1rem; color: var(--text); overflow-wrap: anywhere; }
     </style>
   </head>
   <body>
@@ -163,7 +166,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <article>
             <span class="step">02 · ISOLATE</span>
             <h3>Start with an empty environment</h3>
-            <p>The host uses <code>env_clear()</code> and private scratch space. Bubblewrap (<code>bwrap</code>) isolates the filesystem. If the host permits <code>EnvironmentOnly</code> fallback, the plugin runs with your filesystem access when Bubblewrap is unavailable.</p>
+            <p>The host uses <code>env_clear()</code> and private scratch space. Bubblewrap (<code>bwrap</code>) isolates the filesystem. The CLI and daemon fall back to <code>EnvironmentOnly</code> with your filesystem access if the Bubblewrap probe fails.</p>
           </article>
           <article>
             <span class="step">03 · AUTHENTICATE</span>
@@ -183,7 +186,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <article>
             <span class="step">06 · DISCLOSE</span>
             <h3>Make trust explicit</h3>
-            <p>Show who supplied the plugin, which origins it uses and what data it can access. Ask separately for permission to make changes.</p>
+            <p>Review the publisher, origins and data access yourself before installation. Writes require separate consent.</p>
           </article>
         </div>
       </section>
@@ -219,7 +222,45 @@ Start read-only. Use synthetic loopback tests. Report the failing and passing ca
         <div>
           <p class="eyebrow">Certification · Local conformance</p>
           <h2 id="verify-heading">Verify the package before installation</h2>
-          <p>Verification runs the executable. Review it first, then use <strong>cirrove plugin verify &lt;dir&gt;</strong> with a synthetic read-only account on a plugin-enabled build. Record the reported isolation mode and results alongside the fault tests. Live provider compatibility needs separate evidence.</p>
+          <p>
+            Review the code and check that <code>bwrap</code> works first.
+            Verification runs the executable before reporting isolation.
+            For the spec’s completed example, run
+            <code>cirrove plugin verify ./ext.acme.archive --secret-stdin token</code>
+            with a synthetic read-only token. Live use needs separate validation.
+          </p>
+          <p>
+            For an authorized test deployment with one collection, run
+            <code>cirrove plugin install ./ext.acme.archive</code>, then
+            <code>cirrove connect-plugin ext.acme.archive --label archive --mount-path "$HOME/Cloud/Archive" --secret-stdin token</code>
+            with an empty mount directory. Enter the token again when prompted.
+          </p>
+          <p>
+            Installation and connection are <strong>CLI-only</strong>. The GTK4
+            status window shows connected accounts. Plugin enrollment forms
+            and interactive publisher trust dialogs are planned.
+          </p>
+          <details class="faq-item">
+            <summary>Plugin commands and options</summary>
+            <table class="matrix-table">
+              <thead><tr><th>Action</th><th>CLI syntax</th></tr></thead>
+              <tbody>
+                <tr><td>List and recheck pins</td><td><code>cirrove plugin list [--state-dir &lt;DIR&gt;] [--json]</code></td></tr>
+                <tr><td>Trust a user bundle</td><td><code>cirrove plugin install &lt;DIR&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Run read-only checks</td><td><code>cirrove plugin verify &lt;DIR&gt; [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]</code></td></tr>
+                <tr><td>Forget a user bundle</td><td><code>cirrove plugin remove &lt;PROVIDER_ID&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Connect an account</td><td><code>cirrove connect-plugin &lt;PROVIDER_ID&gt; --label &lt;NAME&gt; --mount-path &lt;DIR&gt; [--state-dir &lt;DIR&gt;] [--collection &lt;ID&gt;] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]</code></td></tr>
+              </tbody>
+            </table>
+            <div class="faq-body">
+              Install pins the reviewed directory in place and records the
+              executable’s SHA-256. For multiple collections, pass the selected
+              ID with <code>--collection</code>. Connections start read-only.
+              Prefer <code>--secret-stdin</code> (one line per key) because
+              <code>--secret</code> can expose credentials in process arguments
+              and shell history.
+            </div>
+          </details>
         </div>
         <div class="callout-actions">
           <a class="button" href="https://github.com/Dandiccf/cirrove/blob/main/docs/plugin-authoring.md#verify-install-and-connect">Verification guide ↗</a>

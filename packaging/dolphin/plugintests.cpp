@@ -687,6 +687,29 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
           "dialog without create-share-link capability must omit Create Sharing Link button");
   browseOnlyDialog->close();
 
+  account["provider"] = "dropbox";
+  sharingReply = QJsonObject{
+      {"item_name", "Budget.xlsx"},
+      {"url", "https://www.dropbox.com/home/Budget.xlsx"},
+      {"restriction_code", "dropbox_oauth_scope"}};
+  const auto dropboxActions =
+      plugin->actions(KFileItemListProperties(items), &parent);
+  require(dropboxActions.size() == 1, "Dropbox sharing action");
+  dialog = nullptr;
+  poll.start(10);
+  QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+  dropboxActions.first()->trigger();
+  loop.exec();
+  poll.stop();
+  require(dialog != nullptr, "Dropbox sharing dialog");
+  QString notice;
+  for (auto *label : dialog->findChildren<QLabel *>())
+    notice += label->text();
+  for (const auto *text : {"sharing.read", "sharing.write", "Sign in again",
+                           "Allow changes", "browser"})
+    require(notice.contains(QLatin1String(text)), text);
+  dialog->close();
+
   stopServing(server);
   QDesktopServices::unsetUrlHandler("https");
 }

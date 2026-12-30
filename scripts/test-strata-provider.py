@@ -247,6 +247,17 @@ class Protocol(unittest.TestCase):
         nautilus = load("nautilus_utf8", "packaging/nautilus/cirrove.py")
         nautilus_reply = nautilus.request("item-web-url", {"selection": selection, "path": unicode_rel}, path=self.daemon.path)
         self.assertEqual(nautilus_reply, self.daemon.page)
+    def test_nextcloud_file_pages_require_a_bare_ascii_id(self):
+        base = "https://cloud.example.test/nc/"
+        for check in (provider.trusted_browser_url, provider.trusted_sharing_url):
+            self.assertTrue(check(base + "apps/files/", "nextcloud", base))
+            for route in ("index.php/f/", "f/"):
+                self.assertTrue(check(base + route + "42", "nextcloud", base))
+                for suffix in ("", "abc", "４２", "%34", "42/extra", "42?download", "42#section"):
+                    with self.subTest(check=check.__name__, path=route + suffix):
+                        self.assertFalse(check(base + route + suffix, "nextcloud", base))
+        self.assertTrue(provider.trusted_sharing_url(base + "s/Tok1", "nextcloud", base))
+
     def test_only_the_providers_own_pages_are_trusted(self):
         nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
         cloud = "https://cloud.example.test/base/"

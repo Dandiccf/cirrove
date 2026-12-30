@@ -86,7 +86,7 @@ async fn ready(engine: &Engine) -> anyhow::Result<()> {
 #[ignore = "requires /dev/fuse and fusermount3"]
 async fn real_external_plugin_mount() -> anyhow::Result<()> {
     let state = tempfile::tempdir()?;
-    let plugins = tempfile::tempdir()?;
+    let plugins = tempfile::tempdir_in(std::env::current_dir()?)?;
     let plugin = support::install(plugins.path(), true)?;
     let policy = SandboxPolicy::AutoPreferBubblewrap;
     let report = verify_plugin(

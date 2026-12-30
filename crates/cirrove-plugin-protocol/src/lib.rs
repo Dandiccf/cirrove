@@ -499,6 +499,8 @@ pub fn into_created_share_link(url: String) -> CreatedShareLink {
     CreatedShareLink { url }
 }
 
+mod server;
+pub use server::serve_requests;
 mod frame;
 pub use frame::sync::{read_frame as read_frame_sync, write_frame as write_frame_sync};
 pub use frame::{read_frame, sync, write_frame};

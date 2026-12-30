@@ -28,24 +28,27 @@ including kernel FUSE mounts, from bounded live trials.
 
 | Service and setup | Available in 0.8.0 | In development |
 | --- | --- | --- |
-| [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | Rename ordinary folders and move them between parents within a drive. Discover libraries by SharePoint site in GTK4 or with `cirrove connect --sharepoint-site`. |
-| [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only Docs, Sheets and Slides exports. | Drive shortcuts, read-only Drawings (`.gdraw` to SVG, PNG or PDF), Workspace `domain` sharing and conditional `rmdir` after checking all child pages. A concurrent addition can still race removal. |
+| [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint site discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary mounted folders within one drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
+| [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. Paginated empty-folder checks and conditional trash. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain sharing with `allowFileDiscovery: false` and mounted shortcut write protection. Removal resolves the strong ETag after the child scan. A concurrent addition can still race removal. |
 | [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** opens the iCloud Drive landing page after checking the selected item. |
-| [Dropbox](docs/dropbox.md) | Personal home with browser sign-in and opt-in writes. Separate read-only mounts for shared folders. | Opt-in writes on eligible mounted shares and confirmed native view links with the required sharing scopes. |
-| [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`), `oc:permissions` checks for writable shares and group folders, and an `/index.php/f/<id>` browser fallback. |
+| [Dropbox](docs/dropbox.md) | Personal home with browser sign-in and opt-in writes. Separate read-only mounts for shared folders. | Opt-in writes on eligible mounted shares and confirmed native view-only links with the required sharing scopes. |
+| [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`), `<oc:permissions>` checks for writable shares and group folders. The client also allows `/index.php/f/<id>` through the tested `NextcloudProvider::with_index_php_urls` adapter option. No automatic fallback or UI toggle. |
 
 ## External Provider Plugins & Coding-Agent Specification
 
-**Development builds only.** A v1 provider runs in its own process and supplies
-metadata and file ranges. Cirrove handles FUSE, the local index, cache, offline
-pins and recovery. The host pins the executable’s SHA-256, clears inherited
-environment variables and supports a Bubblewrap (`bwrap`) sandbox. The
-daemon brokers keyring access. **Review the publisher before verification.**
-A plugin sees the credentials and data you supply. Development builds that
-allow the `EnvironmentOnly` fallback give it your filesystem access if
-Bubblewrap is unavailable.
+**Development builds targeting 0.9.0 only.** A v1 provider runs in its own
+process and supplies metadata and file ranges. Cirrove handles FUSE, the
+local index, cache, offline pins and recovery. The host pins the executable’s
+SHA-256, clears inherited environment variables and supports a Bubblewrap
+(`bwrap`) sandbox. The daemon brokers keyring access.
+**Review the publisher before verification.**
+A plugin sees the credentials and data you supply. Check that `bwrap` works
+first. The CLI and daemon grant the plugin your filesystem access if the
+namespace probe fails. Verification runs the executable before reporting
+isolation. Installation and connection are CLI-only. GTK4 shows status for
+connected accounts.
 
-The Arch, Ubuntu and Fedora core packages bundle the
+The Arch, Ubuntu and Fedora development packages bundle the
 [S3 reference plugin](crates/cirrove-s3) (`ext.cirrove.s3`) without desktop
 libraries. It targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage
 and MinIO. Start read-only. Each endpoint needs its own validation of conditional
@@ -59,7 +62,8 @@ writes, and deletion can be irreversible.
    [v1 manifest schema](docs/schemas/plugin-manifest-v1.schema.json) and review
    the [process and trust boundaries](docs/adr/0017-external-provider-plugins.md).
 3. Run the twelve loopback cases, review the executable and run
-   `cirrove plugin verify <dir>` on a plugin-enabled build. This certifies
+   `cirrove plugin verify ./ext.acme.archive --secret-stdin token` for the
+   completed example using a synthetic read-only token. This certifies
    local conformance only. Record live-provider trials separately.
 
 ## Install Cirrove

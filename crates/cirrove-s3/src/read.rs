@@ -240,6 +240,9 @@ impl MetadataProvider for S3 {
 }
 #[async_trait]
 impl ReadProvider for S3 {
+    fn supports_file_relocate(&self) -> bool {
+        false
+    }
     fn name_problem(&self, name: &str) -> Option<NameProblem> {
         model::name_problem(name)
     }
