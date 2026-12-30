@@ -127,10 +127,12 @@ At runtime enforce unique field IDs across the entire field array, including
 the reserved form's `extra_fields`. Each `id` matches `^[a-z][a-z0-9_]{0,31}$`.
 Each `label`, `vendor`, `plugin_version`, `display_name` and OAuth scope
 must contain a non-whitespace character. Limit HTTPS URLs to 2,048 bytes.
-Parse URLs at runtime even after schema validation. Require a canonical
-lowercase HTTPS authority for origins and OAuth endpoints, without userinfo,
-port 0, explicit port 443, ports above 65535 or fragments. Endpoints may
-include a path and query. Compare each origin to its canonical serialization.
+Parse URLs at runtime even after schema validation. Use a canonical lowercase
+HTTPS authority for the homepage, origins and OAuth endpoints. Omit userinfo
+and port 443. Explicit ports must be in the range 1–65535. Reject whitespace,
+controls and backslashes anywhere in a URL. The homepage and OAuth endpoints
+may include a path and query. Only the homepage may include a fragment.
+Compare each origin to its canonical serialization.
 
 Usable v1 plugins MUST declare `auth.kind = "fields"`. For synthetic or
 public fixtures with no credentials, use `{"kind":"fields","fields":[]}`.
@@ -187,6 +189,8 @@ In `PluginCapabilities` all booleans default to false.
   `.` and `..`. Only a shortcut may have a target, with a valid item ID in the
   same collection. Return the requested ID on lookup and unique children of
   the requested parent across listing pages. Validate deletion IDs too.
+  To match `valid_node`, `validate_name` must reject empty and whitespace-only
+  names (`name.trim().is_empty()`).
 - For collection, browser and sharing links, check the exact HTTPS origin
   against `allowed_url_origins`. `allow_configured_https_origin: true` adds
   only the HTTPS origin parsed from `config["endpoint"]`. Reject URLs over
@@ -200,8 +204,9 @@ In `PluginCapabilities` all booleans default to false.
 - Every `changes` cursor must be a nonempty string, including the terminal
   `complete: true` cursor. For `children` return nonempty continuations
   and omit the final `next_cursor`.
-  The verifier allows up to 128 distinct change cursors and 128 distinct
-  directory continuations. Never repeat a cursor within a traversal.
+  By default the verifier allows 1,024 change pages, including the terminal
+  page. Directory listings have a separate limit of 128 continuation pages
+  after the first page. Never repeat a cursor within a traversal.
 - `ReadRangeOk` must carry exactly `min(length, size.saturating_sub(offset))`
   bytes for the requested revision. Fail on a short provider read. During
   `reconcile_upload` verify the exact target and the full SHA-256 of its
@@ -209,11 +214,12 @@ In `PluginCapabilities` all booleans default to false.
   lookup returning 404 after dispatch requires an `Uncertain` error. It
   cannot establish `Uncommitted`.
 - Keep the frame reader available for `Cancel` independently of queued or
-  active ordinary requests, even at capacity. Acknowledge the cancel ID
-  and send one terminal reply for the target ID. The verifier allows two
-  seconds for both replies to a poll and its cancellation. On `Shutdown`
-  stop admission, cancel outstanding work and drain every in-flight request
-  to a terminal reply before writing the `Shutdown` `Ack` and exiting.
+  active ordinary requests, even at capacity. The verifier requires three
+  replies correlated by request ID within two seconds. Send a terminal reply
+  for the in-flight poll, the root folder for the queued `node` lookup and
+  an `ack` for `cancel`. On `Shutdown` stop admission, cancel outstanding work
+  and drain every in-flight request to a terminal reply before writing the
+  `Shutdown` `Ack` and exiting.
 
 ### Frames and envelopes
 
@@ -231,10 +237,13 @@ byte position    0          4                 4+H       8+H           8+H+P
 
 Count bytes, including UTF-8 multibyte sequences. Both lengths are unsigned,
 big-endian. Always send the second length, even for zero bytes. Read exactly,
-checking limits before allocating. On malformed, oversized or truncated
-input, close the stream without writing an RPC frame and exit with status 0.
-Flush each complete valid frame. Keep line delimiters, Base64, banners
-and diagnostic output off stdout.
+checking limits before allocating. Flush each complete valid frame. Keep
+line delimiters, Base64, banners and diagnostic output off stdout.
+
+For the verifier’s malformed-frame check, test oversized header and payload
+lengths, malformed UTF-8 or JSON, and truncated frames (`UnexpectedEof`).
+Use a fresh process for each case. Require EOF on stdout without an RPC
+reply and a clean exit with status 0.
 
 `RequestEnvelope` contains `id: u64` and `request: RpcRequest`.
 `ResponseEnvelope` echoes that `id` with `response: RpcResponse`.
@@ -618,6 +627,12 @@ and clear sensitive buffers using safe secret containers.
    with proof of no effect can yield `not_applied`. A missing item cannot
    prove deletion. V1 has no general mutation idempotency key. A same-name
    sibling cannot prove a lost create. Return `uncertain` if proof is missing.
+   On key-addressed stores without immutable item generations, such as S3 v1,
+   `reconcile_mutation` must return an `uncertain` error in two cases after a
+   lost reply. A missing folder could have been created and then deleted by
+   another client. A key with the original content-MD5 ETag could have been
+   removed and recreated with identical bytes. Neither observation proves
+   that the operation never ran, so neither permits `not_applied`.
 
 The official `cirrove-s3` reference target is `ext.cirrove.s3` for AWS S3,
 Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO. Check the

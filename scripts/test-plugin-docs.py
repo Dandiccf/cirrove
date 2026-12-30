@@ -264,7 +264,7 @@ class PluginDocs(unittest.TestCase):
     def test_packaged_manifest(self):
         manifest = json.loads((ROOT / "crates/cirrove-s3/manifest.json").read_text())
         self.assertTrue(conforms(manifest, SCHEMA))
-        self.assertIsInstance(manifest["capabilities"]["file_relocate"], bool)
+        self.assertIs(manifest["capabilities"]["file_relocate"], False)
 
     def test_schema_boundaries(self):
         base = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)
@@ -276,7 +276,6 @@ class PluginDocs(unittest.TestCase):
                             "ext.a.b.c", "ext.a.b\n", "ext.a." + "a" * 33],
             "executable": ["/bin/sh", ".", "..", "../a", "a\\b", "a\n", "a b",
                            "a..b", "_x", "-x", ".x", "x" * 129],
-            "homepage_url": ["http://a.test", "https://" + "a" * 2041],
             "display_name": ["  "], "vendor": ["\t"], "plugin_version": ["\n"],
             "allowed_url_origins": [["http://a"], ["https://a/"], ["https://x@y"],
                                     ["https://A.test"], ["https://a:443"], ["https://a:0"],
@@ -301,18 +300,32 @@ class PluginDocs(unittest.TestCase):
                 self.assertFalse(conforms(dict(base, auth=auth), SCHEMA))
         self.assertTrue(conforms(dict(base, provider_id="ext.0." + "a" * 32, executable="x" * 128,
                                       allowed_url_origins=["https://a-b.test:65535"]), SCHEMA))
+
+    def test_manifest_urls_and_scopes(self):
+        base = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)
         oauth = {"kind": "oauth2_pkce", "authorization_endpoint": "https://a.test/auth",
                  "token_endpoint": "https://a.test/token", "read_scopes": ["read"]}
         self.assertTrue(conforms(dict(base, auth=oauth), SCHEMA))
-        for key in ("authorization_endpoint", "token_endpoint"):
-            for url in ("http://a.test/token", "https://User@a.test", "https://A.test/path",
-                        "https://a:443/path", "https://a:0", "https://a:99999",
-                        "https://a#part", "https://a/" + "x" * 2039):
-                with self.subTest(key=key, url=url[:32]):
-                    self.assertFalse(conforms(dict(base, auth={**oauth, key: url}), SCHEMA))
         for key in ("read_scopes", "write_scopes"):
             with self.subTest(key=key):
                 self.assertFalse(conforms(dict(base, auth={**oauth, key: [" "]}), SCHEMA))
+
+        invalid = (
+            "http://a.test/token", "https://user@example.org", "https:///path",
+            "https://example.org:0", "https://example.org:443/x", "https://EXAMPLE.org/x",
+            r"https://example.org/a\b", "https://example.org:443", "https://example.org:443?q",
+            "https://example.org:443#part", "https://example.org:65536", "https://a:99999",
+            "https://a/white space", "https://a/\n", "https://a/" + "x" * 2039,
+        )
+        valid = ("https://a:1?q", "https://[::1]:65535/a@b?port=:443", "https://a/" + "x" * 2038)
+        for url in (*invalid, *valid, "https://a#part"):
+            with self.subTest(key="homepage_url", url=url[:32]):
+                self.assertEqual(conforms(dict(base, homepage_url=url), SCHEMA), url not in invalid)
+            for key in ("authorization_endpoint", "token_endpoint"):
+                with self.subTest(key=key, url=url[:32]):
+                    manifest = dict(base, auth={**oauth, key: url})
+                    self.assertEqual(conforms(manifest, SCHEMA), url in valid)
+        self.assertTrue(conforms(dict(base, homepage_url=None), SCHEMA))
 
     def test_cli_options(self):
         expected = list(cli_usage())
