@@ -115,7 +115,7 @@ impl GoogleDrive {
         let listing = self.list_files(None, page).await?;
         let mut changes = Vec::new();
         for file in listing.files {
-            if file.trashed || !self.accepts_file(&file) {
+            if file.trashed || !self.accepts_file(&file) || file.unavailable_shortcut() {
                 continue;
             }
             changes.push(Change::Upsert(file.node(&scope.collection)?));
@@ -218,7 +218,7 @@ impl GoogleDrive {
             if file.id != file_id {
                 return Err(ProviderError::Protocol("Google change identity mismatch"));
             }
-            if file.trashed || !self.accepts_file(&file) {
+            if file.trashed || !self.accepts_file(&file) || file.unavailable_shortcut() {
                 changes.push(Change::Delete { id: file_id });
             } else {
                 changes.push(Change::Upsert(file.node(&scope.collection)?));

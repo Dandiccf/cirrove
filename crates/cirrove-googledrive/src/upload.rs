@@ -140,6 +140,16 @@ struct V2File {
     labels: V2Labels,
 }
 
+impl V2File {
+    fn is_binary(&self) -> bool {
+        !self.labels.trashed
+            && self.parents.len() == 1
+            && self.mime_type.as_deref().is_some_and(|mime| {
+                !mime.is_empty() && !mime.starts_with("application/vnd.google-apps.")
+            })
+    }
+}
+
 const V2_FIELDS: &str =
     "id,title,etag,parents(id),version,labels(trashed),mimeType,fileSize,teamDriveId";
 
@@ -306,21 +316,18 @@ fn strong_etag(response: &Response) -> Option<String> {
         .headers()
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
-        .filter(|value| {
-            value.len() <= 1024
-                && value.starts_with('"')
-                && value.ends_with('"')
-                && !value.starts_with("W/")
-        })
+        .filter(|value| valid_strong_etag(value))
         .map(str::to_owned)
 }
 
 fn valid_strong_etag(value: &str) -> bool {
     value.len() <= 1024
-        && value.starts_with('"')
-        && value.ends_with('"')
-        && !value.starts_with("W/")
-        && !value.contains(['\r', '\n'])
+        && value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .is_some_and(|tag| {
+                !tag.is_empty() && tag.bytes().all(|b| b == b'!' || (b'#'..=b'~').contains(&b))
+            })
 }
 
 fn mounted_name_matches(current: &Node, acknowledged: &Node) -> bool {
@@ -1396,8 +1403,11 @@ impl GoogleDrive {
                 expected_etag,
             } => {
                 valid_id(item).map_err(|_| UploadError::Invalid)?;
-                if !valid_strong_etag(expected_etag)
-                    && precondition_version(expected_etag).is_none()
+                if item == "root"
+                    || item == &self.collection
+                    || files::is_generated_representation_id(item)
+                    || (!valid_strong_etag(expected_etag)
+                        && precondition_version(expected_etag).is_none())
                 {
                     return Err(UploadError::Invalid);
                 }
@@ -2259,7 +2269,7 @@ impl GoogleDrive {
                 return Err(UploadError::Invalid);
             }
             let current = self.v2_file(id).await?;
-            if self.v2_file_version(&current)? != expected_version {
+            if !current.is_binary() || self.v2_file_version(&current)? != expected_version {
                 return Err(UploadError::Conflict);
             }
             let etag = self.v2_etag(&current)?;
@@ -2497,7 +2507,13 @@ impl GoogleDrive {
                 if let Some(expected_version) = precondition_version(expected_etag) {
                     let current = self.v2_file(id).await?;
                     let version = self.v2_file_version(&current)?;
+                    if !current.is_binary() {
+                        return Err(UploadError::Conflict);
+                    }
                     let file = self.file(id).await.map_err(UploadError::Provider)?;
+                    if file.mime_type.starts_with("application/vnd.google-apps.") {
+                        return Err(UploadError::Conflict);
+                    }
                     let parents: Vec<_> = current
                         .parents
                         .iter()
@@ -2699,14 +2715,70 @@ impl GoogleDrive {
         .await
     }
 
+    // Use the unfiltered provider listing. A child hidden from the mounted
+    // projection (including an unreadable shortcut) still makes a folder nonempty.
+    async fn require_empty_folder(&self, id: &str) -> Result<()> {
+        let mut token = None;
+        loop {
+            let page = self.list_files(Some(id), token.as_deref()).await?;
+            if page.files.iter().any(|file| !file.trashed) {
+                return Err(UploadError::Conflict);
+            }
+            let Some(next) = page.next_page_token else {
+                return Ok(());
+            };
+            token = Some(next);
+        }
+    }
+
+    async fn trash_patch(
+        &self,
+        url: Url,
+        payload: serde_json::Value,
+        etag: &str,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Response> {
+        if *dispatch != CreateDispatch::Checking {
+            return self
+                .authorized_json_upload(Method::PATCH, url, &payload, None, Some(etag), None)
+                .await;
+        }
+        let token = self.tokens.access_token().await?;
+        let request = self
+            .client
+            .patch(url)
+            .bearer_auth(token.expose_secret())
+            .header("Accept-Encoding", "identity")
+            .header(reqwest::header::IF_MATCH, etag)
+            .json(&payload);
+        // Any retry must go through the full empty-folder check again.
+        *dispatch = CreateDispatch::Unknown;
+        let response = request.send().await.map_err(|_| UploadError::Uncertain)?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.tokens.invalidate(&token).await;
+        }
+        self.upload_response(response, false).await
+    }
+
     async fn v2_remove(
         &self,
-        request: &MutationRequest,
+        before: &Node,
         cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
-        let before = request.intent.before().ok_or(UploadError::Invalid)?;
         self.upload_call(cancel, Duration::from_secs(125), async {
+            if before.kind == NodeKind::Folder {
+                self.require_empty_folder(&before.id).await?;
+            }
             let current_file = self.v2_file(&before.id).await?;
+            if before.kind == NodeKind::Folder
+                && (current_file.mime_type.as_deref() != Some(FOLDER_MIME)
+                    || current_file.labels.trashed
+                    || before.etag.as_deref().and_then(precondition_version)
+                        != Some(current_file.version.as_str()))
+            {
+                return Err(UploadError::Conflict);
+            }
             let current = self.v2_mutation_node(&current_file).await?;
             if current.etag != before.etag
                 || !mounted_name_matches(&current, before)
@@ -2715,27 +2787,12 @@ impl GoogleDrive {
             {
                 return Err(UploadError::Conflict);
             }
-            if matches!(request.intent, MutationIntent::RemoveFolder { .. }) {
-                let mut token = None;
-                loop {
-                    let page = self.list_files(Some(&before.id), token.as_deref()).await?;
-                    if !page.files.is_empty() {
-                        return Err(UploadError::Conflict);
-                    }
-                    let Some(next) = page.next_page_token else {
-                        break;
-                    };
-                    token = Some(next);
-                }
-            }
             let response = self
-                .authorized_json_upload(
-                    Method::PATCH,
+                .trash_patch(
                     self.v2_file_url(&before.id)?,
-                    &json!({"labels":{"trashed":true}}),
-                    None,
-                    Some(self.v2_etag(&current_file)?),
-                    None,
+                    json!({"labels":{"trashed":true}}),
+                    self.v2_etag(&current_file)?,
+                    dispatch,
                 )
                 .await?;
             let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -2743,7 +2800,11 @@ impl GoogleDrive {
                 .map_err(|_| UploadError::Uncertain)?;
             let file: V2File =
                 serde_json::from_slice(&bytes).map_err(|_| UploadError::Uncertain)?;
-            if file.id != before.id || !file.labels.trashed {
+            if file.id != before.id
+                || !file.labels.trashed
+                || !self.accepts_drive_id(file.team_drive_id.as_deref())
+                || file.mime_type != current_file.mime_type
+            {
                 return Err(UploadError::Uncertain);
             }
             Ok(MutationReceipt::Removed {
@@ -2849,15 +2910,10 @@ impl GoogleDrive {
 
     async fn validation_remove(
         &self,
-        request: &MutationRequest,
+        before: &Node,
         cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
     ) -> Result<MutationReceipt> {
-        let before = match &request.intent {
-            MutationIntent::RemoveFile { before } | MutationIntent::RemoveFolder { before } => {
-                before
-            }
-            _ => return Err(UploadError::Invalid),
-        };
         self.upload_call(cancel, Duration::from_secs(125), async {
             let (file, etag) = self.file_with_strong_etag(&before.id).await?;
             let current = self.validation_mutation_node(file, etag)?;
@@ -2868,29 +2924,17 @@ impl GoogleDrive {
             {
                 return Err(UploadError::Conflict);
             }
-            if matches!(request.intent, MutationIntent::RemoveFolder { .. }) {
-                let mut token = None;
-                loop {
-                    let page = self.list_files(Some(&before.id), token.as_deref()).await?;
-                    if !page.files.is_empty() {
-                        return Err(UploadError::Conflict);
-                    }
-                    let Some(next) = page.next_page_token else {
-                        break;
-                    };
-                    token = Some(next);
-                }
+            if before.kind == NodeKind::Folder {
+                self.require_empty_folder(&before.id).await?;
             }
             let mut url = self.url(&["files", &before.id])?;
             url.query_pairs_mut().append_pair("fields", files::FIELDS);
             let response = self
-                .authorized_json_upload(
-                    Method::PATCH,
+                .trash_patch(
                     url,
-                    &json!({"trashed": true}),
-                    None,
-                    before.etag.as_deref(),
-                    None,
+                    json!({"trashed": true}),
+                    before.etag.as_deref().ok_or(UploadError::Invalid)?,
+                    dispatch,
                 )
                 .await?;
             let bytes = body(response, MAX_UPLOAD_RESPONSE)
@@ -2929,6 +2973,27 @@ fn mutation_error(error: UploadError) -> MutationError {
     }
 }
 
+impl GoogleValidationMutations {
+    fn check_mutation(&self, request: &MutationRequest) -> cirrove_core::mutation::Result<()> {
+        request.validate()?;
+        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
+            return Err(MutationError::Unsupported("native document Trash"));
+        }
+        self.drive
+            .check_scope(&request.scope)
+            .map_err(MutationError::Provider)?;
+        if let MutationIntent::RemoveFolder { before } = &request.intent
+            && (before.package
+                || before.id == "root"
+                || before.id == request.scope.collection
+                || files::is_generated_representation_id(&before.id))
+        {
+            return Err(MutationError::Invalid);
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl MutationProvider for GoogleValidationMutations {
     fn deletion(&self) -> cirrove_core::mutation::DeletionSupport {
@@ -2943,13 +3008,7 @@ impl MutationProvider for GoogleValidationMutations {
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> cirrove_core::mutation::Result<Option<String>> {
-        request.validate()?;
-        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
-            return Err(MutationError::Unsupported("native document Trash"));
-        }
-        self.drive
-            .check_scope(&request.scope)
-            .map_err(MutationError::Provider)?;
+        self.check_mutation(request)?;
         match &request.intent {
             MutationIntent::CreateFolder { parent, name } => self
                 .drive
@@ -2966,13 +3025,23 @@ impl MutationProvider for GoogleValidationMutations {
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> cirrove_core::mutation::Result<MutationReceipt> {
-        request.validate()?;
-        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
-            return Err(MutationError::Unsupported("native document Trash"));
+        self.mutate_tracking_create("", request, None, cancel, &mut CreateDispatch::Unknown)
+            .await
+    }
+
+    async fn mutate_tracking_create(
+        &self,
+        _operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> cirrove_core::mutation::Result<MutationReceipt> {
+        *dispatch = CreateDispatch::Unknown;
+        if prepared_item.is_some() {
+            return self.mutate_prepared(request, prepared_item, cancel).await;
         }
-        self.drive
-            .check_scope(&request.scope)
-            .map_err(MutationError::Provider)?;
+        self.check_mutation(request)?;
         let before = request.intent.before().ok_or(MutationError::Unsupported(
             "Google validation folder creation is prepared separately",
         ))?;
@@ -3007,15 +3076,31 @@ impl MutationProvider for GoogleValidationMutations {
                 }
             }
             MutationIntent::RemoveFile { .. } | MutationIntent::RemoveFolder { .. } => {
-                if before
+                if before.kind == NodeKind::Folder {
+                    *dispatch = CreateDispatch::Checking;
+                }
+                let result = if before
                     .etag
                     .as_deref()
                     .and_then(precondition_version)
                     .is_some()
                 {
-                    self.drive.v2_remove(request, cancel).await
+                    self.drive.v2_remove(before, cancel, dispatch).await
                 } else {
-                    self.drive.validation_remove(request, cancel).await
+                    self.drive.validation_remove(before, cancel, dispatch).await
+                };
+                if *dispatch == CreateDispatch::Checking {
+                    match result {
+                        Err(UploadError::Provider(error)) => {
+                            return Err(MutationError::CreateNotSent(error));
+                        }
+                        Err(UploadError::Uncertain) => {
+                            return Err(MutationError::CreateNotSent(ProviderError::Unavailable));
+                        }
+                        other => other,
+                    }
+                } else {
+                    result
                 }
             }
             MutationIntent::TrashNativeDocument { .. } => {
@@ -3073,13 +3158,7 @@ impl MutationProvider for GoogleValidationMutations {
         request: &MutationRequest,
         cancel: &CancellationToken,
     ) -> cirrove_core::mutation::Result<MutationReconciliation> {
-        request.validate()?;
-        if matches!(request.intent, MutationIntent::TrashNativeDocument { .. }) {
-            return Err(MutationError::Unsupported("native document Trash"));
-        }
-        self.drive
-            .check_scope(&request.scope)
-            .map_err(MutationError::Provider)?;
+        self.check_mutation(request)?;
         let Some(before) = request.intent.before() else {
             return Ok(MutationReconciliation::Indeterminate);
         };
@@ -3104,6 +3183,11 @@ impl MutationProvider for GoogleValidationMutations {
                 }
                 Err(error) => return Err(mutation_error(error)),
             };
+            if matches!(request.intent, MutationIntent::RemoveFolder { .. })
+                && file.mime_type.as_deref() != Some(FOLDER_MIME)
+            {
+                return Ok(MutationReconciliation::Conflict);
+            }
             if matches!(
                 request.intent,
                 MutationIntent::RemoveFile { .. } | MutationIntent::RemoveFolder { .. }
@@ -3283,6 +3367,19 @@ impl MutationProvider for GoogleDrive {
         cancel: &CancellationToken,
     ) -> cirrove_core::mutation::Result<MutationReceipt> {
         self.validation_mutations().mutate(request, cancel).await
+    }
+
+    async fn mutate_tracking_create(
+        &self,
+        operation: &str,
+        request: &MutationRequest,
+        prepared_item: Option<&str>,
+        cancel: &CancellationToken,
+        dispatch: &mut CreateDispatch,
+    ) -> cirrove_core::mutation::Result<MutationReceipt> {
+        self.validation_mutations()
+            .mutate_tracking_create(operation, request, prepared_item, cancel, dispatch)
+            .await
     }
 
     async fn mutate_prepared(
@@ -3505,6 +3602,9 @@ impl UploadProvider for GoogleDrive {
                         }
                         Err(error) => return Err(error),
                     };
+                    if !current.is_binary() {
+                        return Ok(Reconciliation::Conflict);
+                    }
                     let version = self.v2_file_version(&current)?;
                     let file = match self.v3_file_for_v2(&current).await {
                         Ok(file) => file,
@@ -3514,6 +3614,9 @@ impl UploadProvider for GoogleDrive {
                         }
                         Err(error) => return Err(error),
                     };
+                    if file.mime_type.starts_with("application/vnd.google-apps.") {
+                        return Ok(Reconciliation::Conflict);
+                    }
                     let raw_name = file.name.clone();
                     let mut node = file
                         .node(&request.scope.collection)

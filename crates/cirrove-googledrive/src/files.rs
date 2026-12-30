@@ -9,10 +9,11 @@ use serde::Deserialize;
 
 pub(super) const FIELDS: &str = "id,name,mimeType,parents,size,version,headRevisionId,sha256Checksum,modifiedTime,trashed,driveId,capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey)";
 pub(super) const FOLDER: &str = "application/vnd.google-apps.folder";
-const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
+pub(super) const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
 const NATIVE_DOCUMENT: &str = "application/vnd.google-apps.document";
 const NATIVE_SPREADSHEET: &str = "application/vnd.google-apps.spreadsheet";
 const NATIVE_PRESENTATION: &str = "application/vnd.google-apps.presentation";
+pub(super) const NATIVE_DRAWING: &str = "application/vnd.google-apps.drawing";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -39,14 +40,23 @@ enum NativeKind {
     Document,
     Spreadsheet,
     Presentation,
+    Drawing,
 }
 
 impl NativeKind {
+    const ALL: [Self; 4] = [
+        Self::Document,
+        Self::Spreadsheet,
+        Self::Presentation,
+        Self::Drawing,
+    ];
+
     fn from_mime(mime: &str) -> Option<Self> {
         match mime {
             NATIVE_DOCUMENT => Some(Self::Document),
             NATIVE_SPREADSHEET => Some(Self::Spreadsheet),
             NATIVE_PRESENTATION => Some(Self::Presentation),
+            NATIVE_DRAWING => Some(Self::Drawing),
             _ => None,
         }
     }
@@ -56,6 +66,7 @@ impl NativeKind {
             Self::Document => ".gdoc",
             Self::Spreadsheet => ".gsheet",
             Self::Presentation => ".gslides",
+            Self::Drawing => ".gdraw",
         }
     }
 
@@ -64,6 +75,7 @@ impl NativeKind {
             Self::Document => "google-native-document:",
             Self::Spreadsheet => "google-native-spreadsheet:",
             Self::Presentation => "google-native-presentation:",
+            Self::Drawing => "google-native-drawing:",
         }
     }
 
@@ -73,6 +85,7 @@ impl NativeKind {
             Self::Document => NativeFormat::Docx,
             Self::Spreadsheet => NativeFormat::Xlsx,
             Self::Presentation => NativeFormat::Pptx,
+            Self::Drawing => NativeFormat::Svg,
         }
     }
 
@@ -93,6 +106,11 @@ impl NativeKind {
                 NativeFormat::PdfPresentation,
                 NativeFormat::Odp,
             ],
+            Self::Drawing => [
+                NativeFormat::Svg,
+                NativeFormat::Png,
+                NativeFormat::PdfDrawing,
+            ],
         }
     }
 }
@@ -108,10 +126,13 @@ enum NativeFormat {
     Pptx,
     PdfPresentation,
     Odp,
+    Svg,
+    Png,
+    PdfDrawing,
 }
 
 impl NativeFormat {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 12] = [
         Self::Docx,
         Self::PdfDocument,
         Self::Odt,
@@ -121,6 +142,9 @@ impl NativeFormat {
         Self::Pptx,
         Self::PdfPresentation,
         Self::Odp,
+        Self::Svg,
+        Self::Png,
+        Self::PdfDrawing,
     ];
 
     fn folder(self, source: &Node, version: &str) -> Node {
@@ -151,18 +175,23 @@ impl NativeFormat {
             Self::Docx | Self::PdfDocument | Self::Odt => NativeKind::Document,
             Self::Xlsx | Self::PdfSpreadsheet | Self::Ods => NativeKind::Spreadsheet,
             Self::Pptx | Self::PdfPresentation | Self::Odp => NativeKind::Presentation,
+            Self::Svg | Self::Png | Self::PdfDrawing => NativeKind::Drawing,
         }
     }
 
     fn export_mime(self) -> &'static str {
         match self {
             Self::Docx => DOCX,
-            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation => PDF,
+            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation | Self::PdfDrawing => {
+                PDF
+            }
             Self::Odt => ODT,
             Self::Xlsx => XLSX,
             Self::Ods => ODS,
             Self::Pptx => PPTX,
             Self::Odp => ODP,
+            Self::Svg => "image/svg+xml",
+            Self::Png => "image/png",
         }
     }
 
@@ -177,6 +206,9 @@ impl NativeFormat {
             Self::Pptx => "Presentation.pptx",
             Self::PdfPresentation => "Presentation.pdf",
             Self::Odp => "Presentation.odp",
+            Self::Svg => "Drawing.svg",
+            Self::Png => "Drawing.png",
+            Self::PdfDrawing => "Drawing.pdf",
         }
     }
 
@@ -191,6 +223,9 @@ impl NativeFormat {
             Self::Pptx => "google-export-pptx:",
             Self::PdfPresentation => "google-export-presentation-pdf:",
             Self::Odp => "google-export-odp:",
+            Self::Svg => "google-export-svg:",
+            Self::Png => "google-export-png:",
+            Self::PdfDrawing => "google-export-drawing-pdf:",
         }
     }
 
@@ -205,18 +240,25 @@ impl NativeFormat {
             Self::Pptx => EXPORT_PPTX_PREFIX,
             Self::PdfPresentation => EXPORT_PRESENTATION_PDF_PREFIX,
             Self::Odp => EXPORT_ODP_PREFIX,
+            Self::Svg => "cirrove_export_svg_",
+            Self::Png => "cirrove_export_png_",
+            Self::PdfDrawing => "cirrove_export_drawing_pdf_",
         }
     }
 
     fn folder_name(self) -> &'static str {
         match self {
             Self::Docx => "DOCX",
-            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation => "PDF",
+            Self::PdfDocument | Self::PdfSpreadsheet | Self::PdfPresentation | Self::PdfDrawing => {
+                "PDF"
+            }
             Self::Odt => "ODT",
             Self::Xlsx => "XLSX",
             Self::Ods => "ODS",
             Self::Pptx => "PPTX",
             Self::Odp => "ODP",
+            Self::Svg => "SVG",
+            Self::Png => "PNG",
         }
     }
 
@@ -231,6 +273,9 @@ impl NativeFormat {
             Self::Pptx => "cirrove_format_pptx_",
             Self::PdfPresentation => "cirrove_format_presentation_pdf_",
             Self::Odp => "cirrove_format_odp_",
+            Self::Svg => "cirrove_format_svg_",
+            Self::Png => "cirrove_format_png_",
+            Self::PdfDrawing => "cirrove_format_drawing_pdf_",
         }
     }
 
@@ -245,6 +290,9 @@ impl NativeFormat {
             Self::Pptx => "google-format-pptx:",
             Self::PdfPresentation => "google-format-presentation-pdf:",
             Self::Odp => "google-format-odp:",
+            Self::Svg => "google-format-svg:",
+            Self::Png => "google-format-png:",
+            Self::PdfDrawing => "google-format-drawing-pdf:",
         }
     }
 }
@@ -266,6 +314,7 @@ pub(super) struct File {
     pub trashed: bool,
     pub drive_id: Option<String>,
     capabilities: Option<Capabilities>,
+    #[serde(default, deserialize_with = "shortcut_details")]
     shortcut_details: Option<Shortcut>,
 }
 #[derive(Deserialize)]
@@ -281,10 +330,33 @@ struct Shortcut {
     target_resource_key: Option<String>,
 }
 
+// Do not let an incomplete or ill-typed shortcut invalidate the enclosing
+// page. Only the nested target metadata is optional, never the source ID.
+fn shortcut_details<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Shortcut>, D::Error> {
+    let details = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(details).ok())
+}
+
 impl File {
+    pub(super) fn unavailable_shortcut(&self) -> bool {
+        self.mime_type == SHORTCUT
+            && self.shortcut_details.as_ref().is_none_or(|target| {
+                valid_id(&target.target_id).is_err()
+                    || target.target_id == self.id
+                    || target.target_id.starts_with("cirrove_")
+                    || target.target_mime_type.trim().is_empty()
+                    || matches!(
+                        target.target_mime_type.as_str(),
+                        SHORTCUT | "application/vnd.google-apps.drive-sdk"
+                    )
+            })
+    }
+
     pub(super) fn node(&self, collection: &str) -> Result<Node, ProviderError> {
         valid_id(&self.id)?;
-        if self.trashed {
+        if self.trashed || self.unavailable_shortcut() {
             return Err(ProviderError::NotFound);
         }
         if self.drive_id.as_deref().is_some_and(|id| id != collection) {
@@ -322,11 +394,15 @@ impl File {
                 Some(Box::new(RemoteRef {
                     collection: collection.into(),
                     item: shortcut.target_id.clone(),
-                    kind: Some(if shortcut.target_mime_type == FOLDER {
-                        NodeKind::Folder
-                    } else {
-                        NodeKind::File
-                    }),
+                    kind: Some(
+                        if shortcut.target_mime_type == FOLDER
+                            || NativeKind::from_mime(&shortcut.target_mime_type).is_some()
+                        {
+                            NodeKind::Folder
+                        } else {
+                            NodeKind::File
+                        },
+                    ),
                 })),
             )
         } else if let Some(ref bytes) = link {
@@ -753,6 +829,40 @@ fn derived_representation_id(prefix: &str, source_id: &str) -> String {
     )
 }
 
+fn matches_format_source(id: &str, kind: Option<NativeKind>) -> bool {
+    NativeFormat::from_folder_id(id).is_none_or(|(format, _)| Some(format.kind()) == kind)
+}
+
+pub(super) fn matches_source_mime(id: &str, mime: &str) -> bool {
+    matches_format_source(id, NativeKind::from_mime(mime))
+}
+
+pub(super) fn native_package_mime(mime: &str) -> bool {
+    NativeKind::from_mime(mime).is_some()
+}
+
+/// Generated children are local identities and must never be sent as Drive file IDs.
+pub fn is_generated_representation_id(id: &str) -> bool {
+    id.starts_with("cirrove_format_")
+        || id.starts_with("cirrove_export_")
+        || id.starts_with(NATIVE_LINK_PREFIX)
+}
+
+/// Format folders encode the source. Digest-based links and exports must be
+/// resolved through their indexed parent by the caller before an ID-only lookup.
+pub(super) fn lookup_source_id(id: &str) -> Result<&str, ProviderError> {
+    let source = format_source_id(id).unwrap_or(id);
+    valid_id(source)?;
+    if is_generated_representation_id(source) {
+        return Err(ProviderError::NotFound);
+    }
+    Ok(source)
+}
+
+pub(super) fn drawing_url(id: &str) -> String {
+    format!("https://docs.google.com/drawings/d/{id}/edit")
+}
+
 /// Extract the Google document source ID from a generated format folder ID
 /// (`cirrove_format_<fmt>_<source_id>`).
 pub fn format_source_id(folder_id: &str) -> Option<&str> {
@@ -855,13 +965,10 @@ pub fn matches_cached_sharing_version(node: &Node, target_id: &str, expected: &s
         let Some(cv) = node.content_version.as_deref() else {
             return false;
         };
-        let Some(ver_c) = [
-            NativeKind::Document,
-            NativeKind::Spreadsheet,
-            NativeKind::Presentation,
-        ]
-        .into_iter()
-        .find_map(|kind| cv.strip_prefix(kind.version_prefix())) else {
+        let Some(ver_c) = NativeKind::ALL
+            .into_iter()
+            .find_map(|kind| cv.strip_prefix(kind.version_prefix()))
+        else {
             return false;
         };
         return is_digits(ver_e) && is_digits(ver_c) && ver_e == expected && ver_c == expected;
@@ -911,13 +1018,9 @@ fn native_parent_version(parent: &Node, kind: NativeKind) -> Result<&str, Provid
 
 fn native_kind_from_parent(parent: &Node) -> Option<NativeKind> {
     let version = parent.content_version.as_deref()?;
-    [
-        NativeKind::Document,
-        NativeKind::Spreadsheet,
-        NativeKind::Presentation,
-    ]
-    .into_iter()
-    .find(|kind| version.starts_with(kind.version_prefix()))
+    NativeKind::ALL
+        .into_iter()
+        .find(|kind| version.starts_with(kind.version_prefix()))
 }
 
 fn native_format_from_parent(parent: &Node) -> Option<(NativeFormat, &str, &str)> {
@@ -968,7 +1071,10 @@ impl GoogleDrive {
     ) -> Result<Arc<[u8]>, ProviderError> {
         // Preserve the established Docs and Sheets download path. Only an
         // explicit export size refusal warrants a second conversion request.
-        if format.kind() == NativeKind::Presentation {
+        if matches!(
+            format.kind(),
+            NativeKind::Presentation | NativeKind::Drawing
+        ) {
             let mut url = self.url(&["files", source_id, "export"])?;
             url.query_pairs_mut()
                 .append_pair("mimeType", format.export_mime());
@@ -1487,7 +1593,7 @@ impl ReadProvider for GoogleDrive {
                 let page = self.list_files(Some(parent), cursor.as_ref().map(|c| c.token.as_str())).await?;
                 let mut nodes = Vec::new();
                 for file in page.files {
-                    if !self.accepts_file(&file) || file.trashed { continue; }
+                    if !self.accepts_file(&file) || file.trashed || file.unavailable_shortcut() { continue; }
                     if file.parents.first().map(String::as_str) != Some(parent) { return Err(ProviderError::Protocol("Google returned a different parent")); }
                     nodes.push(file.node(&scope.collection)?);
                 }
@@ -1649,25 +1755,53 @@ impl ReadProvider for GoogleDrive {
         }
     }
 
+    async fn item_web_url(
+        &self,
+        scope: &Scope,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        self.check_scope(scope)?;
+        let source = lookup_source_id(id)?;
+        if source == self.collection {
+            // The service already holds the selected drive's root URL.
+            return Ok(None);
+        }
+        let node = self.node(scope, source, cancel).await?;
+        if node.id != source || !matches_format_source(id, native_kind_from_parent(&node)) {
+            return Err(ProviderError::VersionChanged);
+        }
+        Ok(Some(
+            if native_kind_from_parent(&node) == Some(NativeKind::Drawing) {
+                drawing_url(source)
+            } else if node.kind == NodeKind::Folder && !node.package {
+                format!("https://drive.google.com/drive/folders/{source}")
+            } else {
+                format!("https://drive.google.com/open?id={source}")
+            },
+        ))
+    }
+
     async fn item_sharing(
         &self,
         scope: &Scope,
         id: &str,
-        _tenant: &str,
+        tenant: &str,
         cancel: &CancellationToken,
     ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
     {
-        self.inquire_item_sharing(scope, id, cancel).await
+        self.inquire_item_sharing(scope, id, tenant, cancel).await
     }
 
     async fn prepare_share_link(
         &self,
         scope: &Scope,
-        _tenant: &str,
+        tenant: &str,
         params: &cirrove_core::sharing::ShareLinkParams,
         cancel: &CancellationToken,
     ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
     {
-        self.prepare_item_share_link(scope, params, cancel).await
+        self.prepare_item_share_link(scope, tenant, params, cancel)
+            .await
     }
 }
