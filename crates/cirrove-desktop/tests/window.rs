@@ -2609,7 +2609,7 @@ fn a_second_google_account_reuses_the_app_and_receives_a_default_folder() {
         &app,
         Backend::Live {
             runtime: runtime.handle().clone(),
-            state,
+            state: state.clone(),
             socket: service.socket.clone(),
         },
     );
@@ -2643,9 +2643,13 @@ fn a_second_google_account_reuses_the_app_and_receives_a_default_folder() {
     pump_until("Google re-sign-in cancelled", || {
         button(window.upcast_ref(), "Continue to Google").is_none()
     });
+    // Only the overview has the Google registration during this synchronous
+    // click. Opening the form must not read accounts.json again on GTK.
+    write_settings(&state, &cirrove_service::accounts::Settings::default());
     button(window.upcast_ref(), "Connect a drive")
         .unwrap()
         .emit_clicked();
+    write_settings(&state, &settings);
     pump_until("connect dialog", || {
         entry_row(window.upcast_ref(), "Name").is_some()
     });

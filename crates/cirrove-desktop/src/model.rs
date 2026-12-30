@@ -703,12 +703,8 @@ impl Overview {
             !reachable
                 || (compatible && snapshot.capabilities.capabilities.get(capability) == Some(&1))
         };
-        let external_plugins_supported = !reachable
-            || snapshot
-                .capabilities
-                .capabilities
-                .get(cirrove_service::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY)
-                == Some(&1);
+        let external_plugins_supported =
+            supports(cirrove_service::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY);
         let nextcloud_writes = supports(cirrove_service::NEXTCLOUD_WRITES_CAPABILITY);
         let dropbox_mounted_shares = supports(cirrove_service::DROPBOX_MOUNTED_SHARES_CAPABILITY);
         let dropbox_writable_mounted_shares =
@@ -907,7 +903,11 @@ impl Overview {
                     },
                     supports_writes: match account.registration {
                         cirrove_auth::AppRegistration::Plugin { .. } => {
-                            manifest.is_some_and(plugin::supports_writes)
+                            manifest.is_some_and(|manifest| {
+                                account.access == cirrove_auth::AccessMode::ReadWrite
+                                    || (plugin::supports_fields_auth(manifest)
+                                        && plugin::supports_writes(manifest))
+                            })
                         }
                         cirrove_auth::AppRegistration::Nextcloud { .. } => nextcloud_writes,
                         _ if account.is_dropbox_mounted_share() => dropbox_writable_mounted_shares,
@@ -1030,7 +1030,7 @@ pub async fn snapshot(state: PathBuf, socket: PathBuf) -> Snapshot {
                 .iter()
                 .any(|a| matches!(a.registration, cirrove_auth::AppRegistration::Plugin { .. }))
         }) {
-            plugin::installed(&state).unwrap_or_default()
+            plugin::discover_healthy(&state)
         } else {
             Vec::new()
         };

@@ -42,15 +42,139 @@ pub fn installed_with_system_dir(
     Ok(plugins)
 }
 
+pub fn discover_healthy(state: &Path) -> Vec<TrustedPlugin> {
+    discover_healthy_with_system_dir(state, None)
+}
+
+/// Use the same identity and pin checks as launch. A failed claim still
+/// reserves its ID, so a second bundle cannot silently take its place.
+pub fn discover_healthy_with_system_dir(
+    state: &Path,
+    system_dir: Option<&Path>,
+) -> Vec<TrustedPlugin> {
+    inventory(state, system_dir, None)
+        .unwrap_or_default()
+        .into_values()
+        .filter_map(Result::ok)
+        .collect()
+}
+
+const SYSTEM_DIR: &str = "/usr/lib/cirrove/plugins";
+
+// The strict registry loader rejects duplicate IDs and malformed records as
+// a group. For read-only discovery, keep each claim (including bad pins) and
+// quarantine duplicate IDs before returning anything to the caller.
+fn user_claims(state: &Path) -> Result<Vec<(String, Option<RegistryEntry>)>> {
+    use std::io::Read;
+    if let Ok(entries) = registry::load_registry(state) {
+        return Ok(entries
+            .into_iter()
+            .map(|e| (e.provider_id.clone(), Some(e)))
+            .collect());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(state.join("plugins.json"))?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.uid() == std::fs::metadata("/proc/self")?.uid()
+            && meta.mode() & 0o077 == 0
+            && meta.len() <= 4 * 1024 * 1024,
+        "registry is not private or exceeds limit"
+    );
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Claim {
+        Entry(RegistryEntry),
+        Broken { provider_id: String },
+        Other(serde::de::IgnoredAny),
+    }
+    let claims: Vec<Claim> = serde_json::from_reader(file.take(4 * 1024 * 1024))
+        .map_err(|_| anyhow::anyhow!("invalid plugin registry"))?;
+    Ok(claims
+        .into_iter()
+        .filter_map(|claim| match claim {
+            Claim::Entry(e) => Some((e.provider_id.clone(), Some(e))),
+            Claim::Broken { provider_id } => Some((provider_id, None)),
+            Claim::Other(_) => None,
+        })
+        .collect())
+}
+
+fn inventory(
+    state: &Path,
+    system_dir: Option<&Path>,
+    wanted: Option<&str>,
+) -> Result<BTreeMap<String, Result<TrustedPlugin>>> {
+    private_dir(state)?;
+    let mut plugins = BTreeMap::new();
+    let matches = |id: &str| is_valid_plugin_id(id) && wanted.is_none_or(|w| w == id);
+    let root = system_dir.unwrap_or(Path::new(SYSTEM_DIR));
+    if root.try_exists()? {
+        let uid = if system_dir.is_some() {
+            std::fs::metadata("/proc/self")?.uid()
+        } else {
+            0
+        };
+        let meta = root.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0,
+            "untrusted system plugin directory"
+        );
+        for child in std::fs::read_dir(root)? {
+            let child = child?;
+            let Ok(id) = child.file_name().into_string() else {
+                continue;
+            };
+            if !matches(&id) {
+                continue;
+            }
+            let bundle = (|| {
+                let path = child.path();
+                let trusted = if system_dir.is_some() {
+                    TrustedPlugin::from_entry(RegistryEntry::enroll(&path)?)?
+                } else {
+                    ensure!(
+                        path.symlink_metadata()?.uid() == 0,
+                        "untrusted system plugin"
+                    );
+                    TrustedPlugin::for_verification(&path)?
+                };
+                ensure!(
+                    trusted.entry().provider_id == id,
+                    "plugin directory identity mismatch"
+                );
+                Ok(trusted)
+            })();
+            plugins.insert(id, bundle);
+        }
+    }
+    for (id, entry) in user_claims(state)? {
+        if matches(&id) {
+            plugins
+                .entry(id)
+                .and_modify(|p| *p = Err(anyhow::anyhow!("duplicate plugin identity")))
+                .or_insert_with(|| {
+                    entry
+                        .context("invalid plugin entry")
+                        .and_then(TrustedPlugin::from_entry)
+                });
+        }
+    }
+    Ok(plugins)
+}
+
 pub fn install(state: &Path, dir: &Path) -> Result<RegistryEntry> {
     let entry = RegistryEntry::enroll(dir)?;
     let _lock = config_lock(state)?;
     let mut entries = registry::load_registry(state)?;
     ensure!(
         !entries.iter().any(|e| e.provider_id == entry.provider_id)
-            && !registry::discover_system()?
-                .iter()
-                .any(|p| p.entry().provider_id == entry.provider_id),
+            && !Path::new(SYSTEM_DIR)
+                .join(&entry.provider_id)
+                .try_exists()?,
         "plugin already installed"
     );
     entries.push(entry.clone());
@@ -87,18 +211,9 @@ pub fn resolve_with_system_dir(
     system_dir: Option<&Path>,
 ) -> Result<TrustedPlugin> {
     ensure!(is_valid_plugin_id(id), "invalid plugin ID");
-    let user = registry::load_registry(state)?
-        .into_iter()
-        .find(|e| e.provider_id == id);
-    let system = system_plugins(system_dir)?
-        .into_iter()
-        .find(|p| p.entry().provider_id == id);
-    match (user, system) {
-        (Some(entry), None) => TrustedPlugin::from_entry(entry),
-        (None, Some(plugin)) => Ok(plugin),
-        (Some(_), Some(_)) => bail!("duplicate user and system plugin"),
-        _ => bail!("plugin is not installed"),
-    }
+    inventory(state, system_dir, Some(id))?
+        .remove(id)
+        .context("plugin is not installed")?
 }
 
 pub(super) fn validate(account: &Account) -> Result<()> {
@@ -451,6 +566,13 @@ impl PendingPluginConnection {
             .scope
             .collection
             .clone_from(&choice.collection.id);
+        // The collection picker can remain open across a service restart.
+        require_daemon_capability(
+            &self.state,
+            self.socket.as_deref(),
+            crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY,
+        )
+        .await?;
         verify_root(&self.trusted, &self.session, &choice.root_id, cancel).await?;
         let account = Account {
             id: self.session.scope.account,
@@ -472,24 +594,15 @@ impl PendingPluginConnection {
             poll_seconds: 60,
             cache_bytes: 5 * 1024 * 1024 * 1024,
         };
-        account
-            .require_settings_support(
-                &self.state,
-                self.socket.as_deref(),
-                account.access,
-                &account.identity.tenant_id,
-            )
-            .await?;
-        check_cancelled(cancel)?;
-        let snapshot = seal(&account, self.session.secrets)?;
-        save_native_connection_with(&self.state, &account, snapshot, vault, |settings, state| {
-            check_pin(state, &self.trusted, self.system_dir.as_deref())?;
-            crate::manager::validate_mount_directory(&account.mount_path)?;
-            check_cancelled(cancel)?;
-            settings.save(state)
-        })
-        .await?;
-        Ok(account)
+        Publication {
+            state: &self.state,
+            socket: self.socket.as_deref(),
+            trusted: &self.trusted,
+            system_dir: self.system_dir.as_deref(),
+            cancel,
+        }
+        .save(None, account, self.session.secrets, vault)
+        .await
     }
 }
 
@@ -574,23 +687,30 @@ pub async fn reauthenticate_with_socket(
         bail!("expected a plugin registration");
     };
     check_write_support(trusted.manifest(), original.access == AccessMode::ReadWrite)?;
-    for (key, value) in config {
+    ensure!(
         fields
             .config
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
-    let mut updated = original.clone();
-    updated.registration = fields.prepare(trusted.manifest())?;
-    ensure!(
-        config.get("endpoint") == fields.config.get("endpoint"),
-        "cannot change plugin endpoint on an existing drive; connect a new drive instead"
+            .iter()
+            .all(|(key, value)| config.get(key) == Some(value)),
+        "cannot change plugin endpoint or configuration on an existing drive; connect a new drive instead"
     );
-    let secrets = verify_existing(&trusted, &updated, fields.secrets, cancel).await?;
-    updated
-        .require_settings_support(state, socket, updated.access, &updated.identity.tenant_id)
-        .await?;
-    replace_grant(state, &original, updated, &trusted, secrets, vault, cancel).await
+    fields.config.clone_from(config);
+    fields.prepare(trusted.manifest())?;
+    // A changed manifest must not introduce new defaults during rotation.
+    ensure!(
+        &fields.config == config,
+        "cannot change plugin configuration during sign-in"
+    );
+    let secrets = verify_existing(&trusted, &original, fields.secrets, cancel).await?;
+    Publication {
+        state,
+        socket,
+        trusted: &trusted,
+        system_dir: None,
+        cancel,
+    }
+    .save(Some(&original), original.clone(), secrets, vault)
+    .await
 }
 
 pub async fn set_access_with_socket(
@@ -601,7 +721,13 @@ pub async fn set_access_with_socket(
     socket: Option<&Path>,
 ) -> Result<Account> {
     let (original, trusted) = existing_plugin(state, account_id, socket).await?;
-    check_write_support(trusted.manifest(), access == AccessMode::ReadWrite)?;
+    if access == AccessMode::ReadWrite {
+        ensure!(
+            supports_fields_auth(trusted.manifest()),
+            "plugin OAuth sign-in is unavailable"
+        );
+        check_write_support(trusted.manifest(), true)?;
+    }
     let mut secrets = unseal(&original, vault).await?;
     if access == original.access {
         return Ok(original);
@@ -612,71 +738,194 @@ pub async fn set_access_with_socket(
     if access == AccessMode::ReadWrite {
         secrets = verify_existing(&trusted, &updated, secrets, &cancel).await?;
     }
-    updated
-        .require_settings_support(state, socket, access, &updated.identity.tenant_id)
-        .await?;
-    replace_grant(state, &original, updated, &trusted, secrets, vault, &cancel).await
+    Publication {
+        state,
+        socket,
+        trusted: &trusted,
+        system_dir: None,
+        cancel: &cancel,
+    }
+    .save(Some(&original), updated, secrets, vault)
+    .await
 }
 
-/// Stage a new vault entry before taking either lock. A stale verifier must
-/// never overwrite another operation's grant, even if the drive ID still matches.
-async fn replace_grant(
-    state: &Path,
-    original: &Account,
-    mut updated: Account,
-    trusted: &TrustedPlugin,
-    secrets: SealedPluginSecrets,
-    vault: &dyn CredentialVault,
-    cancel: &CancellationToken,
-) -> Result<Account> {
-    check_cancelled(cancel)?;
-    updated.credential_id = uuid::Uuid::new_v4().to_string();
-    let snapshot = seal(&updated, secrets)?;
-    let staged = cirrove_auth::save_raw_secret(vault, &updated.credential_id, snapshot).await;
-    let referenced =
-        |settings: &Settings, key: &str| settings.accounts.iter().any(|a| a.credential_id == key);
-    // This fresh, private key is disposable until we attempt publication.
-    let mut obsolete = Some(&updated.credential_id);
-    let result = (|| -> Result<()> {
-        staged?;
-        let _lock = config_lock(state)?;
-        let _operation = account_operation(state, &original.id)?;
-        let mut settings = Settings::load(state)?;
-        if referenced(&settings, &updated.credential_id) {
-            obsolete = None;
-            bail!("plugin credential already in use");
-        }
-        let current = settings
-            .accounts
-            .iter_mut()
-            .find(|a| a.id == original.id)
-            .context("account removed during sign-in")?;
-        ensure!(
-            serde_json::to_value(&*current)? == serde_json::to_value(original)?,
-            "account changed during sign-in; try again"
-        );
-        check_pin(state, trusted, None)?;
-        check_cancelled(cancel)?;
-        *current = updated.clone();
-        // A directory sync error may follow rename. Keep both keys unless
-        // publication is durable or readback proves the new key is unused.
-        obsolete = None;
-        if let Err(error) = settings.save(state) {
-            if Settings::load(state).is_ok_and(|s| !referenced(&s, &updated.credential_id)) {
-                obsolete = Some(&updated.credential_id);
+/// Both enrollment and grant changes publish a fresh vault key. Keep the
+/// socket and vault awaits outside the settings transaction.
+struct Publication<'a> {
+    state: &'a Path,
+    socket: Option<&'a Path>,
+    trusted: &'a TrustedPlugin,
+    system_dir: Option<&'a Path>,
+    cancel: &'a CancellationToken,
+}
+
+fn daemon_identity(state: &Path) -> Result<Option<(u64, u64)>> {
+    Ok(held_daemon_lock(state)?.map(|lock| (lock.dev(), lock.ino())))
+}
+
+async fn wait_for_release(state: &Path, id: &str, cancel: &CancellationToken) -> Result<File> {
+    use std::time::Duration;
+    let directory = state.join("accounts").join(id);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            check_cancelled(cancel)?;
+            match account_lock(&directory) {
+                Ok(owner) => return Ok(owner),
+                Err(error) => {
+                    let busy = error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+                    if !busy {
+                        return Err(error);
+                    }
+                }
             }
-            return Err(error);
+            tokio::select! {
+                _ = cancel.cancelled() => check_cancelled(cancel)?,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => (),
+            }
         }
-        if !referenced(&settings, &original.credential_id) {
-            obsolete = Some(&original.credential_id);
+    })
+    .await
+    .context("account did not stop; close files in this mount and try again")?
+}
+
+impl Publication<'_> {
+    async fn save(
+        self,
+        original: Option<&Account>,
+        mut account: Account,
+        secrets: SealedPluginSecrets,
+        vault: &dyn CredentialVault,
+    ) -> Result<Account> {
+        let state = self.state;
+        check_cancelled(self.cancel)?;
+        if original.is_some() {
+            account.credential_id = uuid::Uuid::new_v4().to_string();
         }
-        Ok(())
-    })();
-    if let Some(key) = obsolete {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(key)).await;
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .validate()?;
+        let snapshot = seal(&account, secrets)?;
+        let staged = cirrove_auth::save_raw_secret(vault, &account.credential_id, snapshot).await;
+        let mut obsolete = Some(account.credential_id.clone());
+        let published = async {
+            staged?;
+            check_cancelled(self.cancel)?;
+            let Some(old) = original else {
+                return self.commit(&account, None, &mut obsolete).await;
+            };
+
+            // Refuse an incompatible service before even disabling the drive.
+            // Suspension compares the exact pre-vault settings snapshot.
+            self.require_support(&account).await?;
+            check_cancelled(self.cancel)?;
+            let (_operation, mut desired) = suspend_validated_account(state, old)?;
+            let _owner = wait_for_release(state, &account.id, self.cancel).await?;
+            account.enabled = desired.enabled;
+            if let Err(error) = self.commit(&account, Some(old), &mut obsolete).await {
+                // A failed sync after rename leaves both keys live until we
+                // have a durable rollback and can prove the new key unused.
+                if desired.rollback().is_ok()
+                    && obsolete.is_none()
+                    && let Ok(_lock) = config_lock(state)
+                    && Settings::load(state).is_ok_and(|settings| {
+                        !settings
+                            .accounts
+                            .iter()
+                            .any(|a| a.credential_id == account.credential_id)
+                    })
+                {
+                    obsolete = Some(account.credential_id.clone());
+                }
+                return Err(error);
+            }
+            desired.completed = true;
+            let _ = std::fs::remove_file(restore_marker(state, &account.id));
+            Ok(())
+        }
+        .await;
+        if let Some(key) = obsolete {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(30), vault.remove(&key)).await;
+        }
+        published?;
+        Ok(account)
     }
-    result?;
-    Ok(updated)
+
+    async fn require_support(&self, account: &Account) -> Result<()> {
+        // For plugin accounts this calls require_daemon_capability.
+        account
+            .require_settings_support(
+                self.state,
+                self.socket,
+                account.access,
+                &account.identity.tenant_id,
+            )
+            .await
+    }
+
+    async fn commit(
+        &self,
+        account: &Account,
+        original: Option<&Account>,
+        obsolete: &mut Option<String>,
+    ) -> Result<()> {
+        let state = self.state;
+        // A manager can start or be replaced while its socket answers.
+        // Recheck the exact held inode inside the publication transaction.
+        for _ in 0..3 {
+            check_cancelled(self.cancel)?;
+            let before = daemon_identity(state)?;
+            self.require_support(account).await?;
+            let _lock = config_lock(state)?;
+            let mut settings = Settings::load(state)?;
+            let referenced = |settings: &Settings, key: &str| {
+                settings.accounts.iter().any(|a| a.credential_id == key)
+            };
+            if referenced(&settings, &account.credential_id) {
+                *obsolete = None;
+                bail!("plugin credential already in use");
+            }
+            check_pin(state, self.trusted, self.system_dir)?;
+            if let Some(old) = original {
+                let current = settings
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == old.id)
+                    .context("account removed during sign-in")?;
+                let mut suspended = old.clone();
+                suspended.enabled = false;
+                ensure!(
+                    serde_json::to_value(&*current)? == serde_json::to_value(suspended)?,
+                    "account changed during sign-in; try again"
+                );
+                *current = account.clone();
+            } else {
+                crate::manager::validate_mount_directory(&account.mount_path)?;
+                settings.accounts.push(account.clone());
+            }
+            check_cancelled(self.cancel)?;
+            if before != daemon_identity(state)? {
+                continue;
+            }
+            // A failed directory sync can follow the rename. On an
+            // existing drive DesiredState can still durably roll it back.
+            if let Err(error) = settings.save(state) {
+                if !Settings::load(state).is_ok_and(|s| !referenced(&s, &account.credential_id)) {
+                    *obsolete = None;
+                }
+                return Err(error);
+            }
+            *obsolete = original
+                .map(|old| old.credential_id.clone())
+                .filter(|key| !referenced(&settings, key));
+            return Ok(());
+        }
+        bail!("Cirrove service changed during sign-in; try again")
+    }
 }
 
 pub async fn provider(

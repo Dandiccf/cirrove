@@ -332,6 +332,12 @@ pub(super) fn present(ui: &Rc<Window>) {
     let dropbox_writable_mounted_shares = overview
         .as_ref()
         .is_none_or(|view| view.dropbox_writable_mounted_shares);
+    let existing_google_account = overview.as_ref().and_then(|view| {
+        view.accounts
+            .iter()
+            .find(|account| account.provider_id == "googledrive")
+            .map(|account| account.id.clone())
+    });
     // Keep the optional client ID blank when previous connections used Cirrove's
     // built-in registration, while prefilling a custom registration if one was saved.
     let default_microsoft_client = cirrove_auth::microsoft::default_client_id();
@@ -359,16 +365,6 @@ pub(super) fn present(ui: &Rc<Window>) {
                 })
         })
         .unwrap_or_else(|| (String::new(), default_microsoft_authority.to_owned()));
-    let existing_google_account = accounts::Settings::load(state)
-        .ok()
-        .and_then(|settings| {
-            settings
-                .accounts
-                .into_iter()
-                .find(|account| matches!(account.registration, AppRegistration::Google { .. }))
-        })
-        .map(|account| account.id);
-
     let dialog = adw::Dialog::builder()
         .title(gettext("Connect a drive"))
         .content_width(520)
