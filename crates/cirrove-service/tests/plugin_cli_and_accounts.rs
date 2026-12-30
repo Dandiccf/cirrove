@@ -115,7 +115,7 @@ fn cli_enrolment_checks_the_pin_and_remove_does_not_delete_files() -> Result<()>
 
 #[test]
 fn cli_verify_runs_conformance_and_returns_failure_on_a_fault() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in(std::env::current_dir()?)?;
     fixture(tmp.path())?;
     let verify = || {
         let mut cmd = cli(tmp.path());
@@ -314,5 +314,44 @@ fn connect_cli_rejects_misclassified_inputs_and_unoffered_collections() -> Resul
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
     }
     assert!(!state.join("accounts.json").exists());
+    Ok(())
+}
+
+#[test]
+fn cli_verifies_system_bundle_without_allowing_user_enrolment() -> Result<()> {
+    // Simulate package ownership without elevated privileges. /proc/self/status
+    // still reports the ordinary effective uid used by the registry.
+    if !Path::new("/usr/bin/fakeroot").exists()
+        || std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self/status")?) == 0
+    {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let bundle = tmp.path().join(support::ID);
+    fs::create_dir(&bundle)?;
+    fixture(&bundle)?;
+    let mut cmd = Command::new("/usr/bin/fakeroot");
+    cmd.args([
+        "-u",
+        "--",
+        "sh",
+        "-ec",
+        r#"
+        chmod 755 "$1" "$1/run"
+        chmod 644 "$1/manifest.json"
+        chown 0:0 "$1" "$1/run" "$1/manifest.json"
+        test "$(stat -c %u "$1")" = 0
+        if "$2" plugin install "$1" --state-dir "$3"; then exit 1; fi
+        exec "$2" plugin verify "$1" --secret-stdin key --json
+    "#,
+        "fixture",
+    ])
+    .arg(&bundle)
+    .arg(env!("CARGO_BIN_EXE_cirrove"))
+    .arg(tmp.path().join("state"));
+    let out = with_input(&mut cmd)?;
+    assert!(out.status.success(), "system verification failed");
+    let report: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["provider_id"], support::ID);
     Ok(())
 }

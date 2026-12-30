@@ -19,11 +19,22 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Default)]
 pub struct VerifyOptions {
     pub policy: SandboxPolicy,
     pub config: BTreeMap<String, String>,
     pub secrets: SealedPluginSecrets,
+    /// Maximum number of pages, including the final page, in the changes probe.
+    pub max_change_pages: usize,
+}
+impl Default for VerifyOptions {
+    fn default() -> Self {
+        Self {
+            policy: Default::default(),
+            config: Default::default(),
+            secrets: Default::default(),
+            max_change_pages: 1024,
+        }
+    }
 }
 #[derive(Debug)]
 pub struct VerificationReport {
@@ -86,11 +97,16 @@ pub async fn verify_plugin(
     options: VerifyOptions,
 ) -> Result<VerificationReport> {
     let dir = plugin_dir.to_owned();
-    let plugin = tokio::task::spawn_blocking(move || {
-        TrustedPlugin::from_entry(RegistryEntry::enroll(&dir)?)
-    })
-    .await??;
-    timeout(Duration::from_secs(90), exercise(plugin, options)).await?
+    let plugin =
+        tokio::task::spawn_blocking(move || TrustedPlugin::for_verification(&dir)).await??;
+    plugin.verify_conformance(options).await
+}
+
+impl TrustedPlugin {
+    /// Exercise the same pinned bundle whose manifest was used to prepare the credentials.
+    pub async fn verify_conformance(self, options: VerifyOptions) -> Result<VerificationReport> {
+        timeout(Duration::from_secs(90), exercise(self, options)).await?
+    }
 }
 
 async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<VerificationReport> {
@@ -220,6 +236,11 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
     let mut cursor = None;
     let mut seen = HashSet::new();
     loop {
+        ensure!(
+            seen.len() < options.max_change_pages,
+            "verification change page budget exhausted ({} pages)",
+            options.max_change_pages
+        );
         let R::ChangesPage {
             changes,
             cursor: next,
@@ -244,7 +265,7 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
             "bad change identity"
         );
         ensure!(
-            !next.is_empty() && seen.len() < 128 && seen.insert(next.clone()),
+            !next.is_empty() && seen.insert(next.clone()),
             "invalid changes pagination"
         );
         if complete {
@@ -319,7 +340,9 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
     );
     checks.push("origin allowlist");
     timeout(Duration::from_secs(2), async {
-        let target = p.send(Q::PollChangeHint { scope }, &[]).await?;
+        let target = p.send(Q::PollChangeHint { scope: scope.clone() }, &[]).await?;
+        // A queued ordinary call must not prevent the reader from seeing Cancel.
+        let queued = p.send(node(&scope, root), &[]).await?;
         let cancel = p
             .send(
                 Q::Cancel {
@@ -328,24 +351,24 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
                 &[],
             )
             .await?;
-        let (a, b) = (p.receive().await?, p.receive().await?);
-        let (op, ack) = if a.id == cancel { (b, a) } else { (a, b) };
-        ensure!(
-            op.id == target
-                && ack.id == cancel
-                && matches!(ack.response, R::Ack)
-                && matches!(
-                    op.response,
-                    R::ChangeHint { .. }
-                        | R::Error {
-                            error: WireError {
-                                code: WireErrorCode::Cancelled | WireErrorCode::Unsupported,
-                                ..
-                            }
-                        }
-                ),
-            "cancellation failed"
-        );
+        let mut outstanding = HashSet::from([target, queued, cancel]);
+        while !outstanding.is_empty() {
+            let ResponseEnvelope { id, response } = p.receive().await?;
+            ensure!(outstanding.remove(&id), "unexpected cancellation response id");
+            let valid = if id == cancel {
+                matches!(response, R::Ack)
+            } else if id == queued {
+                matches!(response, R::NodeOk { node } if node.id == *root && node.kind == NodeKind::Folder && valid_node(&node, &scope))
+            } else {
+                matches!(response, R::ChangeHint { .. } | R::Error {
+                    error: WireError {
+                        code: WireErrorCode::Cancelled | WireErrorCode::Unsupported,
+                        ..
+                    }
+                })
+            };
+            ensure!(valid, "cancellation failed");
+        }
         Ok::<_, anyhow::Error>(())
     })
     .await??;

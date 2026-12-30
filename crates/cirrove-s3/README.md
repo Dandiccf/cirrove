@@ -24,21 +24,20 @@ private. Changing credentials may invalidate a saved checkpoint.
 
 - Writes require explicit opt-in at handshake. Only use writable mode
   with a service that enforces the signed conditions, including destination
-  conditions on copy and completion and source conditions on delete.
+  conditions on upload and completion and source conditions on delete.
   An implementation that silently ignores a condition cannot be detected
   reliably by a preflight read. S3 deletion may be irreversible.
-- A file move is copy followed by delete. Both keys may remain after
-  interruption. The returned destination has a **new ID**. The current
-  core journal requires the old ID for relocation receipts. Keep mounted
-  relocation disabled until the host supports this identity change.
-  Single-request copy is limited to 5 GiB. Folder moves are unsupported.
+- File and folder moves and renames are unsupported. Changing an S3 key
+  changes the object ID, while the journal requires a stable ID.
 - Empty-folder removal deletes only a matching zero-byte marker after
   listing the prefix. A concurrent child can keep the folder visible.
 - Uploads use at most 10,000 parts of 8 MiB each. Configure bucket
   lifecycle cleanup for abandoned multipart uploads, including a lost
   initiation response. A missing upload session alone cannot confirm
   publication. Reconciliation checks the destination for the unique
-  upload marker and expected length.
+  upload marker and expected length, then streams the matching ETag and
+  checks the full SHA-256 digest. If a create response was lost, an absent
+  key leaves the outcome uncertain.
 - Full snapshots assume lexically ordered keys. Very deep trees may
   require ListObjectsV2 `start-after` within a provider page to fit the
   frame limit. Unsafe path components and nonempty trailing-slash

@@ -261,6 +261,32 @@ impl ReadProvider for RemotePluginProvider {
     fn unknown_directories_require_fetch(&self) -> bool {
         self.caps().unknown_directories_require_fetch
     }
+    fn supports_file_relocate(&self) -> bool {
+        self.writable() && self.caps().file_relocate
+    }
+    async fn validate_name_async(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<NameProblem>, ProviderError> {
+        let R::NameValidation {
+            too_long,
+            invalid_reason,
+        } = self
+            .rpc(Q::ValidateName { name: name.into() }, cancel)
+            .await?
+        else {
+            return Err(BAD);
+        };
+        // NameProblem may be logged. Never forward arbitrary plugin text.
+        Ok(if too_long == Some(true) {
+            Some(NameProblem::TooLong)
+        } else if invalid_reason.is_some() {
+            Some(NameProblem::Invalid("a provider-restricted name"))
+        } else {
+            None
+        })
+    }
     fn supports_same_parent_folder_rename(&self) -> bool {
         self.writable() && self.caps().folder_rename
     }
@@ -353,8 +379,7 @@ impl ReadProvider for RemotePluginProvider {
             )
             .await?;
         if !matches!(reply, R::ReadRangeOk)
-            || bytes.len() > length as usize
-            || bytes.len() as u64 > node.size.saturating_sub(offset)
+            || bytes.len() != (length as u64).min(node.size.saturating_sub(offset)) as usize
         {
             return Err(BAD);
         }

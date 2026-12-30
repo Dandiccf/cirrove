@@ -93,12 +93,12 @@ impl RemotePluginProvider {
             MutationIntent::CreateFolder { .. } => caps.folder_create,
             MutationIntent::Relocate { before, parent, .. } if before.kind == NodeKind::Folder => {
                 if before.parent_id.as_ref() == Some(parent) {
-                    caps.folder_rename
+                    self.supports_same_parent_folder_rename()
                 } else {
-                    caps.folder_move
+                    self.supports_cross_parent_folder_move()
                 }
             }
-            MutationIntent::Relocate { .. } => caps.file_relocate,
+            MutationIntent::Relocate { .. } => self.supports_file_relocate(),
             MutationIntent::RemoveFile { .. } => caps.file_remove,
             MutationIntent::RemoveFolder { .. } => caps.empty_folder_remove,
             MutationIntent::TrashNativeDocument { .. } => false,

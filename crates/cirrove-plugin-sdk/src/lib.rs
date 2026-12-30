@@ -9,10 +9,7 @@ use std::{
     os::fd::AsFd,
     sync::Arc,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    task::JoinSet,
-};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 mod adapter;
 pub use adapter::CoreProviderPlugin;
@@ -65,22 +62,6 @@ pub async fn serve_stdio<P: ExternalPlugin>(plugin: P) -> anyhow::Result<()> {
     .await
 }
 
-fn rejected(code: Code) -> RpcResponse {
-    R::Error { error: code.into() }
-}
-fn mutating(q: &Q) -> bool {
-    matches!(
-        q,
-        Q::BeginUpload { .. }
-            | Q::UploadChunk { .. }
-            | Q::CommitUpload { .. }
-            | Q::AbortUpload { .. }
-            | Q::ApplyMutation { .. }
-            | Q::DeletePermanently { .. }
-            | Q::PrepareShareLink { .. }
-            | Q::DispatchShareLink { .. }
-    )
-}
 async fn dispatch<P: ExternalPlugin>(
     plugin: &P,
     q: Q,
@@ -141,8 +122,14 @@ async fn dispatch<P: ExternalPlugin>(
             if !payload.is_empty() && !matches!(q, Q::UploadChunk { .. }) {
                 return Err(Code::Protocol.into());
             }
-            let range = if let Q::ReadRange { length, .. } = &q {
-                Some(*length as usize)
+            let range = if let Q::ReadRange {
+                node,
+                offset,
+                length,
+                ..
+            } = &q
+            {
+                Some((*length as u64).min(node.size.saturating_sub(*offset)) as usize)
             } else {
                 None
             };
@@ -150,7 +137,7 @@ async fn dispatch<P: ExternalPlugin>(
                 .handle(q, std::mem::take(&mut *payload), cancel)
                 .await?;
             if matches!(r, R::HandshakeOk { .. } | R::VerifiedAccount { .. })
-                || (matches!(r, R::ReadRangeOk) && range.is_none_or(|n| data.len() > n))
+                || (matches!(r, R::ReadRangeOk) && range != Some(data.len()))
                 || (!matches!(r, R::ReadRangeOk) && !data.is_empty())
             {
                 return Err(Code::Protocol.into());
@@ -165,8 +152,8 @@ tokio::task_local! {static PLUGIN_REQUEST: ();}
 /// so a reply can never consume part of the next request.
 pub async fn serve_io<P: ExternalPlugin>(
     plugin: P,
-    mut reader: impl AsyncRead + Unpin,
-    mut writer: impl AsyncWrite + Unpin,
+    reader: impl AsyncRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
 ) -> anyhow::Result<()> {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
@@ -178,89 +165,13 @@ pub async fn serve_io<P: ExternalPlugin>(
         }));
     });
     let plugin = Arc::new(plugin);
-    let mut tasks = JoinSet::<Reply>::new();
-    let mut pending = HashMap::<u64, CancellationToken>::new();
-    let mut ids = HashMap::new();
-    let mut write = None;
-    loop {
-        let read = read_frame::<RequestEnvelope>(&mut reader);
-        tokio::pin!(read);
-        let (RequestEnvelope { id, request }, payload) = loop {
-            tokio::select! {
-                biased;
-                Some(result) = tasks.join_next_with_id(), if !tasks.is_empty() => {
-                    let (task, reply) = match result {
-                        Ok(pair) => pair,
-                        Err(e) => (e.id(), Err(Code::Protocol.into())),
-                    };
-                    let (id, handshake) = ids.remove(&task)
-                        .ok_or_else(|| anyhow::anyhow!("unknown request"))?;
-                    pending.remove(&id);
-                    let (mut response, bytes) = reply.unwrap_or_else(|error| (R::Error { error }, vec![]));
-                    let bytes = Zeroizing::new(bytes);
-                    if let R::Error { error } = &mut response {
-                        error.message = "plugin request failed".into();
-                    }
-                    if matches!(response, R::HandshakeOk { .. }) { write = handshake; }
-                    write_frame(&mut writer, &ResponseEnvelope { id, response }, &bytes).await?;
-                }
-                frame = &mut read => match frame {
-                    Ok(value) => break value,
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(()),
-                    Err(e) => return Err(e.into()),
-                },
-            }
-        };
-        let payload = Zeroizing::new(payload);
-        anyhow::ensure!(!pending.contains_key(&id), "duplicate in-flight id");
-        let mut quit = false;
-        let response = match request {
-            Q::Shutdown if payload.is_empty() => {
-                quit = true;
-                for token in pending.values() {
-                    token.cancel()
-                }
-                R::Ack
-            }
-            Q::Cancel { target_request_id } if payload.is_empty() => {
-                if let Some(token) = pending.get(&target_request_id) {
-                    token.cancel()
-                }
-                R::Ack
-            }
-            Q::Handshake { .. } if write.is_some() || !pending.is_empty() => {
-                rejected(Code::Protocol)
-            }
-            _ if write.is_none() && !matches!(request, Q::Handshake { .. }) => {
-                rejected(Code::Protocol)
-            }
-            _ if write == Some(false) && mutating(&request) => rejected(Code::Permission),
-            _ if pending.len() >= 32 => rejected(Code::Unavailable),
-            _ => {
-                let handshake = if let Q::Handshake { write_enabled, .. } = &request {
-                    Some(*write_enabled)
-                } else {
-                    None
-                };
-                let cancel = CancellationToken::new();
-                pending.insert(id, cancel.clone());
-                let plugin = plugin.clone();
-                let task = tasks.spawn(PLUGIN_REQUEST.scope((), async move {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => Err(Code::Cancelled.into()),
-                        result = dispatch(&*plugin, request, payload, &cancel) => result,
-                    }
-                }));
-                ids.insert(task.id(), (id, handshake));
-                continue;
-            }
-        };
-        write_frame(&mut writer, &ResponseEnvelope { id, response }, &[]).await?;
-        if quit {
-            return Ok(());
-        }
-    }
+    serve_requests(reader, writer, move |request, payload, cancel| {
+        let plugin = plugin.clone();
+        PLUGIN_REQUEST.scope((), async move {
+            dispatch(&*plugin, request, payload, &cancel).await
+        })
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -313,8 +224,123 @@ mod tests {
             _: u32,
             _: &CancellationToken,
         ) -> Result<Vec<u8>, ProviderError> {
-            Err(ProviderError::Unavailable)
+            Ok(vec![42])
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_short_ranges_but_permits_eof() -> anyhow::Result<()> {
+        let plugin = CoreProviderPlugin::new(Pending);
+        let scope = Scope {
+            account: "account".into(),
+            provider: Pending.provider_id().into(),
+            collection: "root".into(),
+        };
+        let node = Node {
+            id: "file".into(),
+            parent_id: Some("root".into()),
+            name: "file".into(),
+            kind: cirrove_core::NodeKind::File,
+            size: 3,
+            etag: Some("a".into()),
+            content_version: None,
+            modified_unix: 0,
+            target: None,
+            package: false,
+        };
+        let cancel = CancellationToken::new();
+        let read = |offset| {
+            dispatch(
+                &plugin,
+                Q::ReadRange {
+                    scope: scope.clone(),
+                    node: node.clone(),
+                    offset,
+                    length: 3,
+                },
+                Default::default(),
+                &cancel,
+            )
+        };
+        assert!(matches!(
+            read(1).await,
+            Err(WireError {
+                code: Code::Protocol,
+                ..
+            })
+        ));
+        assert!(matches!(read(2).await, Ok((R::ReadRangeOk, _))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_drains_pending_requests_before_ack() -> anyhow::Result<()> {
+        let (mut client, server) = tokio::io::duplex(8192);
+        let (r, w) = tokio::io::split(server);
+        let server = tokio::spawn(serve_io(CoreProviderPlugin::new(Pending), r, w));
+        let scope = Scope {
+            account: "account".into(),
+            provider: Pending.provider_id().into(),
+            collection: "root".into(),
+        };
+        let request = Q::Handshake {
+            provider_id: scope.provider.clone(),
+            account_id: scope.account.clone(),
+            protocol_version: 1,
+            config: Config::new(),
+            write_enabled: false,
+        };
+        write_frame(&mut client, &RequestEnvelope { id: 1, request }, b"{}").await?;
+        assert!(matches!(
+            read_frame::<ResponseEnvelope>(&mut client)
+                .await?
+                .0
+                .response,
+            R::HandshakeOk { .. }
+        ));
+        for id in 2..=3 {
+            let request = Q::Changes {
+                scope: scope.clone(),
+                cursor: None,
+            };
+            write_frame(&mut client, &RequestEnvelope { id, request }, &[]).await?;
+        }
+        write_frame(
+            &mut client,
+            &RequestEnvelope {
+                id: 4,
+                request: Q::Shutdown,
+            },
+            &[],
+        )
+        .await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), server).await???;
+        let mut pending = vec![2, 3];
+        for _ in 0..2 {
+            let (reply, bytes) = read_frame::<ResponseEnvelope>(&mut client).await?;
+            assert!(
+                bytes.is_empty()
+                    && matches!(
+                        reply.response,
+                        R::Error {
+                            error: WireError {
+                                code: Code::Cancelled,
+                                ..
+                            }
+                        }
+                    )
+            );
+            pending.retain(|&id| id != reply.id);
+        }
+        assert!(pending.is_empty());
+        assert!(matches!(
+            read_frame::<ResponseEnvelope>(&mut client).await?.0,
+            ResponseEnvelope {
+                id: 4,
+                response: R::Ack
+            }
+        ));
+        Ok(())
     }
 
     #[tokio::test]

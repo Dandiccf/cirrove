@@ -75,6 +75,13 @@ fn reference_process() {
         .open("/proc/self/fd/3")
         .expect("reply pipe");
     let input = fs::File::open("/proc/self/fd/0").expect("request pipe");
+    if std::env::current_exe()
+        .expect("exe")
+        .with_file_name("raw")
+        .exists()
+    {
+        return raw_process(input, output).expect("raw fixture");
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -87,6 +94,43 @@ fn reference_process() {
         ))
         .expect("serve");
 }
+// Deliberately bypass SDK validation so the host sees the actual short reply.
+// The synthetic node size also records the number of frames after handshake.
+fn raw_process(mut input: fs::File, mut output: fs::File) -> anyhow::Result<()> {
+    for count in 0.. {
+        let (RequestEnvelope { id, request }, _) = read_frame_sync(&mut input)?;
+        let shutdown = matches!(request, Q::Shutdown);
+        let mut bytes = vec![];
+        let response = match request {
+            Q::Handshake {
+                provider_id,
+                protocol_version,
+                ..
+            } => R::HandshakeOk {
+                protocol_version,
+                provider_id,
+                deletion: Default::default(),
+            },
+            Q::Node { id, .. } => R::NodeOk {
+                node: Node {
+                    size: count,
+                    ..file(&id, "file", &[])
+                },
+            },
+            Q::ReadRange { .. } => {
+                bytes.push(42);
+                R::ReadRangeOk
+            }
+            _ => R::Ack,
+        };
+        write_frame_sync(&mut output, &ResponseEnvelope { id, response }, &bytes)?;
+        if shutdown {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn file(id: &str, name: &str, data: &[u8]) -> Node {
     Node {
         id: id.into(),
@@ -111,6 +155,7 @@ fn root() -> Node {
 struct State {
     files: BTreeMap<String, (Node, Vec<u8>)>,
     offline: bool,
+    long_feed: bool,
     staged: BTreeMap<String, Vec<u8>>,
 }
 impl Default for State {
@@ -119,6 +164,7 @@ impl Default for State {
         Self {
             files: BTreeMap::from([("initial".into(), (file("initial", "file.txt", &data), data))]),
             offline: false,
+            long_feed: false,
             staged: Default::default(),
         }
     }
@@ -150,6 +196,7 @@ impl ExternalPlugin for Memory {
                 return Err(Code::Permission.into());
             }
         }
+        self.0.lock().expect("memory").long_feed = config.contains_key("long_feed");
         if config.contains_key("leak") {
             // Deliberately faulty fixture. Only the verifier's synthetic canary can reach the private pipe.
             let canary = secrets
@@ -219,6 +266,18 @@ impl ExternalPlugin for Memory {
                     _ => db.files.get(&id).ok_or(Code::NotFound)?.0.clone(),
                 };
                 R::NodeOk { node }
+            }
+            Q::ValidateName { name } => R::NameValidation {
+                too_long: Some(name.len() > 255),
+                invalid_reason: (name == "reserved").then(|| "untrusted provider text".into()),
+            },
+            Q::Changes { cursor, .. } if db.long_feed => {
+                let page = cursor.map_or(0, |s| s.parse::<usize>().expect("page")) + 1;
+                R::ChangesPage {
+                    changes: vec![],
+                    cursor: page.to_string(),
+                    complete: page == 129,
+                }
             }
             Q::Changes { cursor, .. } => {
                 if cursor.is_none() {

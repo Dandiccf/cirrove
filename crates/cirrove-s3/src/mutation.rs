@@ -1,6 +1,6 @@
 use crate::{
-    S3, model, sigv4,
-    transport::{Request, field, header, parse, xml},
+    S3, model,
+    transport::{Request, header},
 };
 use async_trait::async_trait;
 use cirrove_core::{
@@ -11,6 +11,8 @@ use cirrove_core::{
     },
 };
 use reqwest::Method;
+
+const RELOCATE: &str = "object relocation changes key-derived identity";
 
 fn dispatched(e: ProviderError) -> Error {
     match e {
@@ -31,18 +33,11 @@ impl S3 {
     fn validate_mutation(&self, r: &MutationRequest) -> Result<()> {
         self.check(&r.scope, true)?;
         r.validate()?;
-        if matches!(
-            r.intent,
-            Intent::TrashNativeDocument { .. }
-                | Intent::Relocate {
-                    before: Node {
-                        kind: NodeKind::Folder,
-                        ..
-                    },
-                    ..
-                }
-        ) {
-            return Err(Error::Unsupported("folder relocation or package"));
+        if matches!(r.intent, Intent::Relocate { .. }) {
+            return Err(Error::Unsupported(RELOCATE));
+        }
+        if matches!(r.intent, Intent::TrashNativeDocument { .. }) {
+            return Err(Error::Unsupported("package"));
         }
         if let Some(before) = r.intent.before() {
             let key = model::destination(
@@ -136,57 +131,7 @@ impl MutationProvider for S3 {
                     item: before.id.clone(),
                 })
             }
-            Intent::Relocate {
-                before,
-                parent,
-                name,
-            } => {
-                let (key, tag) = source(before)?;
-                if before.size > 5 * 1024 * 1024 * 1024 {
-                    return Err(Error::Unsupported("multipart copy"));
-                }
-                let to = self.vacant(parent, name, cancel).await?;
-                self.check_source(before, cancel).await?;
-                let mut req = Request::new(Method::PUT, Some(&to));
-                req.headers.insert("if-none-match", "*".into());
-                req.headers.insert("x-amz-copy-source-if-match", tag.into());
-                req.headers.insert(
-                    "x-amz-copy-source",
-                    sigv4::encode(
-                        &format!("/{}/{}{key}", self.scope.collection, self.prefix),
-                        true,
-                    ),
-                );
-                let body = xml(req.send(self, cancel).await.map_err(dispatched)?, cancel)
-                    .await
-                    .map_err(|_| Error::Uncertain)?;
-                let doc =
-                    parse(body.trim_start(), "CopyObjectResult").map_err(|_| Error::Uncertain)?;
-                let copied = field(doc.root_element(), "ETag").map_err(|_| Error::Uncertain)?;
-                let node =
-                    model::node(&to, before.size, Some(copied), 0).map_err(|_| Error::Uncertain)?;
-                // Copy and delete cannot be atomic. Never remove the source after
-                // an ambiguous copy, a replaced destination, or a changed source.
-                let dest = self
-                    .observed(&to, cancel)
-                    .await
-                    .map_err(|_| Error::Uncertain)?
-                    .ok_or(Error::Uncertain)?;
-                if dest.etag != node.etag || dest.size != node.size {
-                    return Err(Error::Conflict);
-                }
-                self.check_source(before, cancel)
-                    .await
-                    .map_err(|_| Error::Uncertain)?;
-                self.delete(key, tag, cancel).await.map_err(|e| {
-                    if matches!(e, Error::Conflict) {
-                        e
-                    } else {
-                        Error::Uncertain
-                    }
-                })?;
-                Ok(Receipt::Upsert(node))
-            }
+            Intent::Relocate { .. } => Err(Error::Unsupported(RELOCATE)),
             Intent::TrashNativeDocument { .. } => Err(Error::Unsupported("package")),
         }
     }
@@ -207,25 +152,7 @@ impl MutationProvider for S3 {
                 }
                 Ok(Outcome::Uncommitted)
             }
-            Intent::Relocate {
-                before,
-                parent,
-                name,
-            } => {
-                let to = model::destination(parent, name)?;
-                let old = self.observed(source(before)?.0, cancel).await?;
-                let new = self.observed(&to, cancel).await?;
-                match (old, new) {
-                    (None, Some(node)) if node.etag == before.etag && node.size == before.size => {
-                        Ok(Outcome::Applied(Receipt::Upsert(node)))
-                    }
-                    (Some(node), None) if node.etag == before.etag && node.size == before.size => {
-                        Ok(Outcome::Uncommitted)
-                    }
-                    (None, None) => Ok(Outcome::Indeterminate),
-                    _ => Ok(Outcome::Conflict),
-                }
-            }
+            Intent::Relocate { .. } => Err(Error::Unsupported(RELOCATE)),
             Intent::RemoveFolder { before } | Intent::RemoveFile { before } => {
                 let key = if before.kind == NodeKind::Folder {
                     model::folder(&before.id)?
