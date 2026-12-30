@@ -32,6 +32,10 @@ pub const CREATE_SHARE_LINK_CAPABILITY: &str = "create-share-link";
 /// Providers whose items support sharing inspection in Cirrove.
 pub const PROVIDERS: [&str; 4] = browser_url::PROVIDERS;
 
+pub fn supports_provider(id: &str) -> bool {
+    PROVIDERS.contains(&id)
+}
+
 pub const MAX_CONTROL_REQUEST_BYTES: usize = 8192;
 const MAX_URL: usize = 2048;
 const PROVIDER_DEADLINE: Duration = Duration::from_secs(5);

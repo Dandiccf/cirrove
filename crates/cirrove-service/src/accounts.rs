@@ -1751,13 +1751,30 @@ pub async fn begin_connect_dropbox_shared(
     client_id: String,
     mount_path: PathBuf,
 ) -> Result<PendingConnection> {
+    begin_connect_dropbox_shared_with_access(
+        state,
+        label,
+        client_id,
+        mount_path,
+        AccessMode::ReadOnly,
+    )
+    .await
+}
+
+pub async fn begin_connect_dropbox_shared_with_access(
+    state: PathBuf,
+    label: String,
+    client_id: String,
+    mount_path: PathBuf,
+    access: AccessMode,
+) -> Result<PendingConnection> {
     require_default_daemon_capability(&state, crate::DROPBOX_MOUNTED_SHARES_CAPABILITY).await?;
     begin_connect_with_secret(
         state,
         label,
         AppRegistration::Dropbox { client_id },
         mount_path,
-        AccessMode::ReadOnly,
+        access,
         None,
         DriveSelection::DropboxShares,
     )
@@ -2000,13 +2017,33 @@ pub async fn begin_connect_microsoft(
     access: AccessMode,
     drive_id: Option<&str>,
 ) -> Result<PendingConnection> {
+    begin_connect_microsoft_with_site(state, label, app, mount_path, access, drive_id, None).await
+}
+
+pub async fn begin_connect_microsoft_with_site(
+    state: PathBuf,
+    label: String,
+    app: AppRegistration,
+    mount_path: PathBuf,
+    access: AccessMode,
+    drive_id: Option<&str>,
+    site: Option<&cirrove_onedrive::SharePointSite>,
+) -> Result<PendingConnection> {
     if !matches!(app, AppRegistration::Microsoft { .. }) {
         bail!("expected a Microsoft registration");
+    }
+    if drive_id.is_some() && site.is_some() {
+        bail!("site selection excludes a direct drive ID");
     }
     if drive_id.is_some_and(|id| !valid_microsoft_drive_id(id)) {
         bail!("enter a Microsoft drive ID, not a URL or path");
     }
-    let selection = drive_id.map_or(DriveSelection::List, DriveSelection::Microsoft);
+    let selection = match (drive_id, site) {
+        (Some(id), None) => DriveSelection::Microsoft(id),
+        (None, Some(site)) => DriveSelection::Site(site),
+        (None, None) => DriveSelection::List,
+        (Some(_), Some(_)) => unreachable!(),
+    };
     begin_connect_with_secret(state, label, app, mount_path, access, None, selection).await
 }
 

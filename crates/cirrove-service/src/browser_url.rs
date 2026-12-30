@@ -15,6 +15,10 @@ use std::{path::Path, time::Duration};
 pub const CAPABILITY: &str = "item-web-url";
 /// Providers whose items can have a verified browser address.
 pub const PROVIDERS: [&str; 4] = ["onedrive", "googledrive", "nextcloud", "dropbox"];
+
+pub fn supports_provider(id: &str) -> bool {
+    PROVIDERS.contains(&id)
+}
 const MAX_URL: usize = 2048;
 /// One provider lookup. A person is waiting for a window to open.
 const PROVIDER_DEADLINE: Duration = Duration::from_secs(5);

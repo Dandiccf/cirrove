@@ -1690,7 +1690,7 @@ impl Manager {
         if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
             return Err(Refusal::MountChanged);
         }
-        if !crate::browser_url::PROVIDERS.contains(&engine.provider.provider_id()) {
+        if !crate::browser_url::supports_provider(engine.provider.provider_id()) {
             return Err(Refusal::UnsupportedProvider);
         }
         let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path).await?;
@@ -1756,7 +1756,7 @@ impl Manager {
         if writer.as_ref().is_some_and(|w| !w.belongs_to(&engine)) {
             return Err(Refusal::MountChanged);
         }
-        if !crate::sharing::PROVIDERS.contains(&engine.provider.provider_id()) {
+        if !crate::sharing::supports_provider(engine.provider.provider_id()) {
             return Err(Refusal::UnsupportedProvider);
         }
         let (scope, node) = Self::browser_item(&engine, writer.as_ref(), &request.path)
@@ -1810,7 +1810,7 @@ impl Manager {
             return Err(Refusal::MountChanged);
         }
         let provider = engine.provider.provider_id();
-        if !crate::sharing::PROVIDERS.contains(&provider) {
+        if !crate::sharing::supports_provider(provider) {
             return Err(Refusal::UnsupportedProvider);
         }
         let Some(writer) =
