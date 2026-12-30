@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
-	pkgver = 1.0.0dev
+	pkgver = 0.9.0
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -23,6 +23,7 @@ pkgname = cirrove
 	depends = gcc-libs
 	depends = glibc
 	depends = xdg-utils
+	optdepends = bubblewrap: sandbox external providers including S3
 	optdepends = gnome-keyring: keep sign-in grants in a desktop keyring (or any Secret Service)
 	optdepends = cirrove-desktop: settings window, tray, and desktop integration
 

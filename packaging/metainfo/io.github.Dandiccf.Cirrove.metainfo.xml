@@ -54,6 +54,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.0" date="2026-12-30" type="stable">
+      <description>
+        <p>Rename and move folders on writable OneDrive and SharePoint mounts, discover SharePoint sites by URL in the desktop window, preview OneDrive Personal conflict destinations, export Google Drawings (.gdraw) packages, share within Google Workspace domains, create confirmed Dropbox view links and enable writes on mounted Dropbox shares, wake active Nextcloud folders via root-ETag watching with WebDAV permission checks, open iCloud Drive items in the browser, and extend Cirrove through the sandboxed v1 external provider plugin platform with the bundled S3-compatible plugin (ext.cirrove.s3).</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-29" type="stable">
       <description>
         <p>Manage cloud file sharing from GNOME Files, KDE Dolphin, Folio, Strata, Cirrove's Manage Sharing window and cirrove share — creating explicitly confirmed sharing links on writable OneDrive and Google Drive mounts or opening verified Nextcloud and Dropbox sharing pages — and connect OneDrive directly with Cirrove's built-in Microsoft desktop registration (cirrove.org) or an optional custom Entra client ID.</p>

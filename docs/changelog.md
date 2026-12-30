@@ -5,6 +5,51 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-30
+
+- **OneDrive & SharePoint:** Rename and move ordinary folders across parents on
+  writable OneDrive and SharePoint mounts with conditional `If-Match` metadata
+  checks and lost-response reconciliation, preview destination folders on
+  personal OneDrive drives with `cirrove keep-both --check` and revision-bound
+  desktop confirmation, and discover SharePoint libraries directly by pasting a
+  `https://<tenant>.sharepoint.com/sites/...` or `/teams/...` site address in
+  the **Connect a drive** window.
+- **Google Drive:** Open Google Drawings as read-only `.gdraw` export packages
+  (`SVG`, `PNG`, `PDF` and `Open in Google.url`) without cold export fetches
+  during browser or sharing lookups, create explicitly confirmed organization
+  (`domain`) view/edit links on Google Workspace accounts verified through a
+  signed OIDC `hd` claim with `allowFileDiscovery: false` enforcement, refuse
+  writes and namespace mutations through mounted Drive shortcut routes, and
+  enforce emptiness checks before strong-ETag empty-folder removal.
+- **Dropbox:** Create explicitly confirmed view-only Dropbox sharing links
+  (`anyone` or `organization` on team accounts, optional UTC `YYYY-MM-DD`
+  expiration) when signed in with write access while keeping legacy four-scope
+  write tokens working with browser fallback, and optionally enable write access
+  on mounted shared folders (`--shared-folder --write-access` or **Allow
+  changes** in the desktop window) with namespace-scoped uploads and file/folder
+  moves.
+- **Nextcloud & iCloud Drive:** Wake active mounted Nextcloud folders promptly
+  via an O(1) root `oc:etag` watcher (`PROPFIND Depth: 0`) that respects active
+  leases and `Retry-After` backoff, enforce operation-specific WebDAV
+  `<oc:permissions>` (`W`/`C`/`N`/`V`/`D`) with synchronous `EACCES` refusal
+  before creating local working copies when content-write `W` is absent, and
+  open mounted iCloud Drive files and folders on `https://www.icloud.com/iclouddrive/`
+  from **Open in Browser** across GNOME Files, KDE Dolphin, Folio, Strata and
+  `cirrove open-in-browser`.
+- **External provider plugin platform (`v1`) & S3 reference plugin (`ext.cirrove.s3`):**
+  Extend Cirrove with out-of-process external cloud-provider plugins speaking
+  length-prefixed binary RPC over `stdin`/`stdout` (`cirrove-plugin-protocol`,
+  `cirrove-plugin-sdk`, `cirrove-plugin-host`), isolated with `env_clear()` and
+  Bubblewrap (`bwrap`), pinned SHA-256 executables, Secret Service vault
+  credentials, origin allowlists, and a 33-check conformance and Canary-leak
+  verifier (`cirrove plugin list|install|verify|remove`,
+  `cirrove connect-plugin`). Includes the packaged pure-Rust S3-compatible
+  reference plugin `cirrove-provider-s3` (`/usr/lib/cirrove/plugins/ext.cirrove.s3`)
+  for AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO
+  (synthetic validation), together with the developer guide, JSON Schema,
+  `https://cirrove.org/plugins.html`, and the standalone coding-agent
+  specification `PLUGIN_AGENT_SPEC.md`.
+
 ## 0.8.0 — 2026-12-29
 
 - **Manage cloud file sharing:** Choose **Manage Sharing…** in GNOME Files, KDE
