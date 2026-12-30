@@ -220,6 +220,54 @@ impl S3 {
         }
         Ok(())
     }
+    async fn recover_upload(
+        &self,
+        key: &str,
+        r: &UploadRequest,
+        s: &Session,
+        cancel: &CancellationToken,
+    ) -> Result<Reconciliation> {
+        // A completed multipart upload retires its ID. Neither a missing key
+        // nor the original ETag rules out a commit followed by a restore.
+        let open = if let Some(id) = &s.upload_id {
+            match self.list_parts(key, r, s, id, cancel).await {
+                Ok(()) => true,
+                Err(Error::SessionGone) => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            false
+        };
+        let precondition_holds = match self.head(key, cancel).await {
+            Ok((node, headers)) => {
+                if node.size == r.size
+                    && headers
+                        .get(MARKER)
+                        .is_some_and(|v| v == s.nonce.to_string().as_str())
+                {
+                    self.verify_content(
+                        key,
+                        node.etag.as_deref().ok_or(Error::Uncertain)?,
+                        r,
+                        cancel,
+                    )
+                    .await?;
+                    return Ok(Reconciliation::Committed(node));
+                }
+                matches!(&r.intent, UploadIntent::Replace { expected_etag, .. }
+                    if node.etag.as_ref() == Some(expected_etag))
+            }
+            Err(ProviderError::NotFound) => matches!(r.intent, UploadIntent::Create { .. }),
+            Err(e) => return Err(e.into()),
+        };
+        if !open {
+            Err(Error::Uncertain)
+        } else if precondition_holds {
+            Ok(Reconciliation::Uncommitted)
+        } else {
+            Ok(Reconciliation::Conflict)
+        }
+    }
     async fn list_parts(
         &self,
         key: &str,
@@ -325,16 +373,12 @@ impl UploadProvider for S3 {
     ) -> Result<UploadStep> {
         let key = self.upload_key(r)?;
         let s = self.session(r, checkpoint)?;
-        if let Some(id) = &s.upload_id {
-            self.list_parts(&key, r, &s, id, cancel).await?;
-        } else {
-            match self.reconcile_upload(r, Some(checkpoint), cancel).await? {
-                Reconciliation::Committed(node) => return Ok(UploadStep::Complete(node)),
-                Reconciliation::Uncommitted => (),
-                _ => return Err(Error::Conflict),
-            }
+        match self.recover_upload(&key, r, &s, cancel).await? {
+            Reconciliation::Committed(node) => Ok(UploadStep::Complete(node)),
+            Reconciliation::Uncommitted => s.step(self, r),
+            Reconciliation::Conflict => Err(Error::Conflict),
+            _ => Err(Error::Uncertain),
         }
-        s.step(self, r)
     }
     async fn upload_part(
         &self,
@@ -449,38 +493,7 @@ impl UploadProvider for S3 {
         cancel: &CancellationToken,
     ) -> Result<Reconciliation> {
         let key = self.upload_key(r)?;
-        let session = checkpoint.map(|c| self.session(r, c)).transpose()?;
-        match self.head(&key, cancel).await {
-            Ok((node, headers)) => {
-                if node.size == r.size
-                    && session.is_some_and(|s| {
-                        headers
-                            .get(MARKER)
-                            .is_some_and(|v| v == s.nonce.to_string().as_str())
-                    })
-                {
-                    self.verify_content(
-                        &key,
-                        node.etag.as_deref().ok_or(Error::Uncertain)?,
-                        r,
-                        cancel,
-                    )
-                    .await?;
-                    return Ok(Reconciliation::Committed(node));
-                }
-                if let UploadIntent::Replace { expected_etag, .. } = &r.intent
-                    && node.etag.as_ref() == Some(expected_etag)
-                {
-                    return Ok(Reconciliation::Uncommitted);
-                }
-                Ok(Reconciliation::Conflict)
-            }
-            Err(ProviderError::NotFound) if matches!(r.intent, UploadIntent::Create { .. }) => {
-                // The create may have succeeded before an external move or deletion.
-                Err(Error::Uncertain)
-            }
-            Err(ProviderError::NotFound) => Ok(Reconciliation::Conflict),
-            Err(e) => Err(e.into()),
-        }
+        let s = self.session(r, checkpoint.ok_or(Error::Uncertain)?)?;
+        self.recover_upload(&key, r, &s, cancel).await
     }
 }
