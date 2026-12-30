@@ -647,6 +647,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirrove-webdav"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cirrove-core",
+ "cirrove-plugin-host",
+ "cirrove-plugin-sdk",
+ "hex",
+ "httpdate",
+ "percent-encoding",
+ "reqwest",
+ "roxmltree",
+ "secrecy",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

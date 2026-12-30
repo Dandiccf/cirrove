@@ -1,0 +1,31 @@
+[package]
+name = "cirrove-webdav"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+cirrove-core.workspace = true
+cirrove-plugin-sdk.workspace = true
+hex.workspace = true
+httpdate.workspace = true
+percent-encoding = "2.3.2"
+reqwest = { workspace = true, features = ["stream"] }
+roxmltree.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+cirrove-plugin-host.workspace = true
+tokio-rustls = "0.26.5"
+
+[lints]
+workspace = true
