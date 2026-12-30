@@ -5311,7 +5311,15 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
+#[path = "support/plugin_window.rs"]
+mod plugin_window;
+
 const SCENARIOS: &[(&str, fn())] = &[
+    (
+        "plugin_connect_and_manage",
+        plugin_window::connect_and_manage,
+    ),
+    ("plugin_read_only_form", plugin_window::read_only_form),
     (
         "personal_keep_both_previews_destination_and_confirms_revision",
         personal_keep_both_previews_destination_and_confirms_revision,
@@ -5868,6 +5876,13 @@ fn permanent_delete_rechecks_capability_before_sending_a_request() {
 const NEEDS: &str = "requires a graphical display; synthetic local socket/accounts only";
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--plugin-fixture") {
+        return plugin_window::serve().unwrap();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--plugin-window") {
+        adw::init().unwrap();
+        return plugin_window::scenario(std::env::args().nth(2).unwrap() == "writable");
+    }
     let mut args = std::env::args().skip(1);
     let mut run_ignored = false;
     let mut filters = Vec::new();

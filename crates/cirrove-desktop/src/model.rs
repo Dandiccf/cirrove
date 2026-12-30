@@ -1,5 +1,9 @@
 use crate::i18n::{fill, gettext, n};
-use cirrove_service::{Status, accounts::Settings, manager::AccountStatus};
+use cirrove_service::{
+    Status,
+    accounts::{Settings, plugin},
+    manager::AccountStatus,
+};
 use std::path::PathBuf;
 mod failures;
 pub use failures::{ServiceFailure, SettingsFailure};
@@ -471,6 +475,7 @@ impl AccountCard {
 }
 
 pub struct Snapshot {
+    pub plugins: Vec<cirrove_plugin_host::TrustedPlugin>,
     pub capabilities: cirrove_service::Capabilities,
     pub settings: Result<Settings, SettingsFailure>,
     pub status: Result<Status, ServiceFailure>,
@@ -663,6 +668,7 @@ pub struct Overview {
     pub settings_available: bool,
     pub settings_error: Option<SettingsFailure>,
     pub service_error: Option<ServiceFailure>,
+    pub external_plugins_supported: bool,
     pub nextcloud_writes: bool,
     pub dropbox_mounted_shares: bool,
     pub dropbox_writable_mounted_shares: bool,
@@ -697,6 +703,12 @@ impl Overview {
             !reachable
                 || (compatible && snapshot.capabilities.capabilities.get(capability) == Some(&1))
         };
+        let external_plugins_supported = !reachable
+            || snapshot
+                .capabilities
+                .capabilities
+                .get(cirrove_service::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY)
+                == Some(&1);
         let nextcloud_writes = supports(cirrove_service::NEXTCLOUD_WRITES_CAPABILITY);
         let dropbox_mounted_shares = supports(cirrove_service::DROPBOX_MOUNTED_SHARES_CAPABILITY);
         let dropbox_writable_mounted_shares =
@@ -728,6 +740,7 @@ impl Overview {
                     settings_available: false,
                     settings_error: Some(error),
                     service_error,
+                    external_plugins_supported,
                     nextcloud_writes,
                     dropbox_mounted_shares,
                     dropbox_writable_mounted_shares,
@@ -783,6 +796,18 @@ impl Overview {
                     None if !reachable => ConnectionState::ServiceUnavailable,
                     None if compatible => ConnectionState::WaitingForService,
                     None => ConnectionState::IncompatibleService,
+                };
+                let manifest = match &account.registration {
+                    cirrove_auth::AppRegistration::Plugin { provider_id, .. }
+                        if external_plugins_supported =>
+                    {
+                        snapshot
+                            .plugins
+                            .iter()
+                            .find(|p| p.entry().provider_id == *provider_id)
+                            .map(|p| p.manifest())
+                    }
+                    _ => None,
                 };
                 AccountCard {
                     id: account.id.clone(),
@@ -874,12 +899,16 @@ impl Overview {
                         s.local_recovery
                             || (s.mounted && account.access == cirrove_auth::AccessMode::ReadWrite)
                     }),
-                    supports_reauthentication: !matches!(
-                        account.registration,
-                        cirrove_auth::AppRegistration::Plugin { .. }
-                    ),
+                    supports_reauthentication: match account.registration {
+                        cirrove_auth::AppRegistration::Plugin { .. } => {
+                            manifest.is_some_and(plugin::supports_fields_auth)
+                        }
+                        _ => true,
+                    },
                     supports_writes: match account.registration {
-                        cirrove_auth::AppRegistration::Plugin { .. } => false,
+                        cirrove_auth::AppRegistration::Plugin { .. } => {
+                            manifest.is_some_and(plugin::supports_writes)
+                        }
                         cirrove_auth::AppRegistration::Nextcloud { .. } => nextcloud_writes,
                         _ if account.is_dropbox_mounted_share() => dropbox_writable_mounted_shares,
                         _ => true,
@@ -954,6 +983,7 @@ impl Overview {
             settings_available: true,
             settings_error: None,
             service_error,
+            external_plugins_supported,
             nextcloud_writes,
             dropbox_mounted_shares,
             dropbox_writable_mounted_shares,
@@ -990,7 +1020,22 @@ fn connection_state(s: &AccountStatus) -> ConnectionState {
 /// Only local settings and the bounded local status socket are read. The desktop
 /// does not create a provider, refresh tokens or list cloud files to poll status.
 pub async fn snapshot(state: PathBuf, socket: PathBuf) -> Snapshot {
-    let settings = tokio::task::spawn_blocking(move || Settings::load(&state));
+    let settings = tokio::task::spawn_blocking(move || {
+        let settings = Settings::load(&state).map_err(SettingsFailure::from_error);
+        // Discovery hashes executables. Keep it off GTK and skip it entirely
+        // for the common case of a window with only built-in accounts.
+        let plugins = if settings.as_ref().is_ok_and(|settings| {
+            settings
+                .accounts
+                .iter()
+                .any(|a| matches!(a.registration, cirrove_auth::AppRegistration::Plugin { .. }))
+        }) {
+            plugin::installed(&state).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (settings, plugins)
+    });
     let status = cirrove_service::status(&socket);
     let (settings, status, capabilities) =
         tokio::join!(settings, status, cirrove_service::capabilities(&socket));
@@ -1011,12 +1056,12 @@ pub async fn snapshot(state: PathBuf, socket: PathBuf) -> Snapshot {
             }
         }
     }
+    let (settings, plugins) =
+        settings.unwrap_or_else(|_| (Err(SettingsFailure::WorkerUnavailable), Vec::new()));
     Snapshot {
         capabilities: capabilities.unwrap_or_default(),
-        settings: match settings {
-            Ok(result) => result.map_err(SettingsFailure::from_error),
-            Err(_) => Err(SettingsFailure::WorkerUnavailable),
-        },
+        settings,
+        plugins,
         status: status.map_err(ServiceFailure::from_error),
         activity,
     }

@@ -629,3 +629,48 @@ fn newer_local_formats_explain_how_to_preserve_data() {
         );
     }
 }
+
+#[path = "support/plugin.rs"]
+mod plugin_fixture;
+
+#[tokio::test]
+async fn plugin_controls_require_a_trusted_manifest_and_daemon_support() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let mut settings = demo::snapshot().unwrap().settings.unwrap();
+    for (account, writable) in settings.accounts.iter_mut().zip([true, false]) {
+        let provider_id = format!("ext.test.{}", account.label);
+        let dir = tmp.path().join(&account.label);
+        plugin_fixture::bundle(&dir, &provider_id, writable);
+        cirrove_service::accounts::plugin::install(&state, &dir).unwrap();
+        account.registration = cirrove_auth::AppRegistration::Plugin {
+            provider_id,
+            display_name: "Store & Archive".into(),
+            config: Default::default(),
+        };
+    }
+    std::fs::write(
+        state.join("accounts.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let load = || cirrove_desktop::model::snapshot(state.clone(), state.join("control.sock"));
+    for supported in [true, false] {
+        let mut snapshot = load().await;
+        snapshot.status = demo::snapshot().unwrap().status;
+        if supported {
+            snapshot.capabilities = cirrove_service::Capabilities::current();
+        }
+        let cards = Overview::from_snapshot(snapshot).accounts;
+        assert_eq!(cards[0].supports_reauthentication, supported);
+        assert_eq!(cards[0].supports_writes, supported);
+        assert_eq!(cards[1].supports_reauthentication, supported);
+        assert!(!cards[1].supports_writes);
+    }
+    assert!(Overview::from_snapshot(load().await).accounts[0].supports_reauthentication);
+    std::fs::write(tmp.path().join("work/run"), "changed").unwrap();
+    let cards = Overview::from_snapshot(load().await).accounts;
+    assert_eq!(cards.len(), 2);
+    assert!(!cards[0].supports_reauthentication && !cards[0].supports_writes);
+}
