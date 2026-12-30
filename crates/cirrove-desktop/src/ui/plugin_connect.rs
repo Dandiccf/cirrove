@@ -69,15 +69,14 @@ impl Credentials {
                 adw::PasswordEntryRow::new().upcast::<adw::EntryRow>()
             } else {
                 let row = adw::EntryRow::new();
-                if let Some(value) = saved
-                    .and_then(|config| config.get(&field.id))
-                    .or(field.default_value.as_ref())
-                {
-                    row.set_text(value);
-                }
-                if saved.is_some() && field.id == "endpoint" {
+                if let Some(config) = saved {
+                    if let Some(value) = config.get(&field.id) {
+                        row.set_text(value);
+                    }
                     row.set_editable(false);
                     row.set_sensitive(false);
+                } else if let Some(value) = &field.default_value {
+                    row.set_text(value);
                 }
                 row
             };
@@ -123,6 +122,11 @@ impl Credentials {
     fn fields(&self) -> plugin::Fields {
         let mut fields = plugin::Fields::default();
         for input in &self.inputs {
+            // Rotation submits only secrets. The service reuses the saved
+            // configuration verbatim, including whitespace and absent keys.
+            if !input.row.is_editable() {
+                continue;
+            }
             let value = input.row.text();
             store_input(
                 &mut fields,
@@ -367,7 +371,7 @@ fn reload(form: &Rc<Form>, ui: &Rc<Window>, folder: Option<PathBuf>) {
         let selected = folder
             .map(|dir| plugin::install(&state, &dir))
             .transpose()?;
-        let mut plugins = plugin::installed(&state)?;
+        let mut plugins = plugin::discover_healthy(&state);
         plugins.retain(|p| {
             plugin::supports_fields_auth(p.manifest()) && !p.manifest().display_name.contains('\0')
         });

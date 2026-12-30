@@ -395,6 +395,7 @@ mod management {
         m["auth"]["fields"] = json!([
             {"id":"endpoint","label":"Endpoint","required":true},
             {"id":"key","label":"Key","secret":true,"required":true},
+            {"id":"prefix","label":"Prefix","default_value":"photos"},
             {"id":"stall","label":"Stall verification"}
         ]);
         if !writable {
@@ -447,6 +448,7 @@ mod management {
                     let key = secrets.0["key"].expose_secret();
                     let mut collections = vec![choice("first"), choice("second")];
                     match key {
+                        "invalid-name" => collections[1].collection.name.push('\0'),
                         "single" => collections.truncate(1),
                         "wrong-root" => collections[1].root_id = "other".into(),
                         "wrong-drive" => collections[1].collection.id = "other".into(),
@@ -845,4 +847,320 @@ mod management {
             .await;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn malformed_collection_never_reaches_the_picker() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let mut request = input(tmp.path());
+        request.fields.secrets = fields("invalid-name").secrets;
+        let error =
+            plugin::begin_connect_with_socket(&state, request, None, &CancellationToken::new())
+                .await
+                .err()
+                .expect("invalid name");
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::Protocol("invalid plugin response"))
+        ));
+        Ok(())
+    }
+
+    fn incompatible_daemon(state: &Path, switch_during_reply: bool) -> Result<()> {
+        use cirrove_service::accounts::daemon_lock;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let state = state.to_owned();
+        let listener = tokio::net::UnixListener::bind(state.join("control.sock"))?;
+        let mut lock = daemon_lock(&state)?;
+        tokio::spawn(async move {
+            let mut switch = switch_during_reply;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 13];
+                stream.read_exact(&mut request).await.expect("request");
+                assert_eq!(&request, b"capabilities\n");
+                let reply = if switch {
+                    // A current daemon answered, but a different inode is
+                    // already held when the client takes the settings lock.
+                    fs::rename(state.join("daemon.lock"), state.join("previous.lock"))
+                        .expect("replace");
+                    lock = daemon_lock(&state).expect("replacement daemon");
+                    switch = false;
+                    serde_json::to_vec(&cirrove_service::Capabilities::current()).expect("reply")
+                } else {
+                    br#"{"version":"0.8.0","capabilities":{}}"#.to_vec()
+                };
+                stream.write_all(&reply).await.expect("reply");
+            }
+            drop(lock);
+        });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn picker_pause_rechecks_daemon_before_root_launch() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let cancel = CancellationToken::new();
+        let pending =
+            plugin::begin_connect_with_socket(&state, input(tmp.path()), None, &cancel).await?;
+        incompatible_daemon(&state, false)?;
+        // A root launch would encounter a changed executable first.
+        fs::write(tmp.path().join("run"), "changed")?;
+        let vault = Vault::default();
+        let error = pending
+            .finish(Some("first"), &vault, &cancel)
+            .await
+            .expect_err("old service");
+        assert!(error.to_string().contains("current Cirrove service"));
+        assert!(vault.entries.lock().expect("vault").is_empty());
+        Ok(())
+    }
+
+    #[derive(Clone, Copy)]
+    enum Change {
+        Connect,
+        Reauth,
+        Access,
+    }
+
+    async fn daemon_during_save(change: Change, switch: bool) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let original = match change {
+            Change::Connect => None,
+            _ => Some(connected(tmp.path(), &state, &vault).await?),
+        };
+        let path = state.clone();
+        *vault.after_save.lock().expect("vault") = Some(Box::new(move || {
+            let _available =
+                cirrove_service::accounts::config_lock(&path).expect("vault outside lock");
+            incompatible_daemon(&path, switch).expect("start service");
+        }));
+        let cancel = CancellationToken::new();
+        let result = match change {
+            Change::Connect => connected(tmp.path(), &state, &vault).await,
+            Change::Reauth => {
+                plugin::reauthenticate_with_socket(
+                    &state,
+                    &original.as_ref().expect("account").id,
+                    fields("new"),
+                    &vault,
+                    None,
+                    &cancel,
+                )
+                .await
+            }
+            Change::Access => {
+                plugin::set_access_with_socket(
+                    &state,
+                    &original.as_ref().expect("account").id,
+                    ReadWrite,
+                    &vault,
+                    None,
+                )
+                .await
+            }
+        };
+        assert!(result.is_err_and(|e| e.to_string().contains("current Cirrove service")));
+        assert!(vault.after_save.lock().expect("vault").is_none());
+        if let Some(old) = original {
+            assert_saved(&state, &vault, &old, "read")?;
+            assert!(Settings::load(&state)?.accounts[0].enabled);
+        } else {
+            assert!(!state.join("accounts.json").exists());
+            assert!(vault.entries.lock().expect("vault").is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connect_rechecks_daemon_after_staging() -> Result<()> {
+        daemon_during_save(Change::Connect, false).await
+    }
+
+    #[tokio::test]
+    async fn reauth_rechecks_daemon_after_staging() -> Result<()> {
+        daemon_during_save(Change::Reauth, false).await
+    }
+
+    #[tokio::test]
+    async fn access_rechecks_daemon_after_staging() -> Result<()> {
+        daemon_during_save(Change::Access, false).await
+    }
+
+    #[tokio::test]
+    async fn replacement_daemon_invalidates_in_flight_response() -> Result<()> {
+        daemon_during_save(Change::Connect, true).await
+    }
+
+    #[tokio::test]
+    async fn downgrade_waits_for_writable_engine_and_rolls_back_on_timeout() -> Result<()> {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let old = connected(tmp.path(), &state, &vault).await?;
+        let change = |mode| plugin::set_access_with_socket(&state, &old.id, mode, &vault, None);
+        let write = change(ReadWrite).await?;
+        let owner = cirrove_service::accounts::account_lock(&state.join("accounts").join(&old.id))?;
+        tokio::time::pause();
+        let error = change(ReadOnly)
+            .await
+            .expect_err("writable engine still held");
+        assert!(error.to_string().contains("account did not stop"));
+        assert_saved(&state, &vault, &write, "write")?;
+        assert!(Settings::load(&state)?.accounts[0].enabled);
+
+        let downgrade = change(ReadOnly);
+        tokio::pin!(downgrade);
+        tokio::select! {
+            _ = &mut downgrade => panic!("released before engine stopped"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        let suspended = &Settings::load(&state)?.accounts[0];
+        assert!(!suspended.enabled);
+        assert_eq!(suspended.credential_id, write.credential_id);
+        drop(owner);
+        let read = downgrade.await?;
+        assert_eq!(read.access, ReadOnly);
+        assert!(read.enabled);
+        assert_saved(&state, &vault, &read, "write")
+    }
+
+    #[tokio::test]
+    async fn cancelling_rotation_while_engine_stops_restores_the_original_grant() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let old = connected(tmp.path(), &state, &vault).await?;
+        let _owner =
+            cirrove_service::accounts::account_lock(&state.join("accounts").join(&old.id))?;
+        let cancel = CancellationToken::new();
+        let rotate = plugin::reauthenticate_with_socket(
+            &state,
+            &old.id,
+            fields("new"),
+            &vault,
+            None,
+            &cancel,
+        );
+        let observe = async {
+            while Settings::load(&state)?.accounts[0].enabled {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            cancel.cancel();
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::pin!(rotate);
+        tokio::select! {
+            _ = &mut rotate => panic!("rotation completed before engine release"),
+            result = observe => result?,
+        }
+        let error = rotate.await.expect_err("cancelled");
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::Cancelled)
+        ));
+        assert!(Settings::load(&state)?.accounts[0].enabled);
+        assert_saved(&state, &vault, &old, "read")
+    }
+
+    #[tokio::test]
+    async fn oauth_manifest_allows_downgrade_but_no_upgrade() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let old = connected(tmp.path(), &state, &vault).await?;
+        let change = |mode| plugin::set_access_with_socket(&state, &old.id, mode, &vault, None);
+        change(ReadWrite).await?;
+        let path = tmp.path().join("manifest.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest["auth"] = json!({"kind":"oauth2_pkce",
+            "authorization_endpoint":"https://example.invalid/auth",
+            "token_endpoint":"https://example.invalid/token", "read_scopes":["read"]});
+        fs::write(&path, manifest.to_string())?;
+        let read = change(ReadOnly).await?;
+        assert_eq!(read.access, ReadOnly);
+        assert!(change(ReadWrite).await.is_err());
+        assert_saved(&state, &vault, &read, "write")
+    }
+
+    #[tokio::test]
+    async fn rotation_cannot_change_clear_or_add_public_fields() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let old = connected(tmp.path(), &state, &vault).await?;
+        let cancel = CancellationToken::new();
+        for (key, value) in [("prefix", "other"), ("prefix", ""), ("stall", "")] {
+            let mut supplied = fields("new");
+            supplied.config.insert(key.into(), value.into());
+            let err = plugin::reauthenticate_with_socket(
+                &state, &old.id, supplied, &vault, None, &cancel,
+            )
+            .await
+            .expect_err("immutable configuration");
+            assert!(err.to_string().contains("cannot change plugin"));
+            assert_saved(&state, &vault, &old, "read")?;
+        }
+        let updated = plugin::reauthenticate_with_socket(
+            &state,
+            &old.id,
+            fields("new"),
+            &vault,
+            None,
+            &cancel,
+        )
+        .await?;
+        assert_eq!(
+            serde_json::to_value(updated.registration)?,
+            serde_json::to_value(old.registration)?
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn broken_siblings_and_duplicate_claims_only_quarantine_their_own_ids() -> Result<()> {
+    use cirrove_plugin_host::registry;
+    use cirrove_service::accounts::plugin;
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let system = tmp.path().join("system");
+    let healthy = system.join(support::ID);
+    fs::create_dir_all(&healthy)?;
+    let system_entry = support::install(&healthy, true)?.entry().clone();
+    fs::create_dir(system.join("ext.test.broken"))?;
+    let user = tmp.path().join("user");
+    fs::create_dir(&user)?;
+    fixture(&user)?;
+    let manifest = user.join("manifest.json");
+    let user_id = "ext.test.user";
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)?.replace(support::ID, user_id),
+    )?;
+    let entry = plugin::install(&state, &user)?;
+    let discover = || {
+        plugin::discover_healthy_with_system_dir(&state, Some(&system))
+            .into_iter()
+            .map(|p| p.entry().provider_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let resolve = |id| plugin::resolve_with_system_dir(&state, id, Some(&system));
+    assert_eq!(discover(), [support::ID, user_id]);
+    assert!(resolve(support::ID).is_ok());
+    assert!(resolve(user_id).is_ok());
+    registry::save_registry(&state, &[entry.clone(), entry.clone()])?;
+    assert!(resolve(user_id).is_err());
+    assert!(resolve(support::ID).is_ok());
+    assert_eq!(discover(), [support::ID]);
+    let mut conflicting = system_entry;
+    conflicting.sha256 = "0".repeat(64);
+    registry::save_registry(&state, &[entry, conflicting])?;
+    assert!(resolve(support::ID).is_err());
+    assert!(resolve(user_id).is_ok());
+    assert_eq!(discover(), [user_id]);
+    Ok(())
 }

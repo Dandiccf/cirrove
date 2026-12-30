@@ -64,9 +64,16 @@ pub fn trusted_url(m: &PluginManifest, config: &BTreeMap<String, String>, url: &
 pub(crate) fn valid_account(account: &VerifiedPluginAccount) -> bool {
     let mut ids = HashSet::new();
     valid_id(&account.account_subject)
+        && valid_id(&account.display_account)
+        && (account.tenant_id.is_empty() || valid_id(&account.tenant_id))
         && !account.collections.is_empty()
         && account.collections.iter().all(|c| {
-            valid_id(&c.root_id) && valid_id(&c.collection.id) && ids.insert(&c.collection.id)
+            valid_id(&c.root_id)
+                && valid_id(&c.collection.id)
+                && valid_id(&c.collection.name)
+                && valid_id(&c.collection.drive_type)
+                && !c.collection.web_url.chars().any(char::is_control)
+                && ids.insert(&c.collection.id)
         })
 }
 const BAD: ProviderError = ProviderError::Protocol("invalid plugin response");
@@ -528,5 +535,36 @@ impl PreparedShareLink for Share {
         };
         self.0.check_url(&url)?;
         Ok(CreatedShareLink { url })
+    }
+}
+
+#[test]
+fn account_display_metadata_rejects_control_characters() {
+    let account = VerifiedPluginAccount {
+        account_subject: "subject".into(),
+        display_account: "user".into(),
+        tenant_id: String::new(),
+        collections: vec![PluginCollectionChoice {
+            collection: CollectionInfo {
+                id: "drive".into(),
+                name: "Library".into(),
+                drive_type: "test".into(),
+                web_url: String::new(),
+            },
+            root_id: "root".into(),
+        }],
+    };
+    assert!(valid_account(&account));
+    for field in 0..5 {
+        let mut bad = account.clone();
+        let collection = &mut bad.collections[0].collection;
+        match field {
+            0 => collection.name.push('\0'),
+            1 => collection.drive_type.clear(),
+            2 => collection.web_url.push('\n'),
+            3 => bad.display_account.push('\t'),
+            _ => bad.tenant_id.push('\r'),
+        }
+        assert!(!valid_account(&bad), "field {field}");
     }
 }

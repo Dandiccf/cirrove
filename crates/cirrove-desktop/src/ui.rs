@@ -35,12 +35,26 @@ struct Operation {
     id: String,
     text: &'static str,
 }
+
+#[test]
+fn literal_text_handles_interior_nul_before_escaping_markup() {
+    assert_eq!(
+        literal_text("a\0b<&"),
+        r#"<span insert_hyphens="false">a�b&lt;&amp;</span>"#
+    );
+}
+
 // A generated hyphen at a line break looks like part of an address or path.
 // Escape the entire string including all provider and account text.
 fn literal_text(text: &str) -> String {
+    let clean: std::borrow::Cow<'_, str> = if text.contains('\0') {
+        text.replace('\0', "\u{fffd}").into()
+    } else {
+        text.into()
+    };
     format!(
         r#"<span insert_hyphens="false">{}</span>"#,
-        glib::markup_escape_text(text)
+        glib::markup_escape_text(&clean)
     )
 }
 

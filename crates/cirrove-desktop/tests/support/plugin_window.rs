@@ -157,6 +157,12 @@ pub fn scenario(writable: bool) {
     if writable {
         cirrove_service::accounts::plugin::install(&state, &bundle).unwrap();
     }
+    if !writable {
+        let broken = tmp.path().join("broken");
+        plugin::bundle(&broken, "ext.test.broken", false);
+        cirrove_service::accounts::plugin::install(&state, &broken).unwrap();
+        std::fs::remove_file(broken.join("run")).unwrap();
+    }
     let sample = demo::snapshot().unwrap();
     let service = fake_service(&runtime, tmp.path(), sample.status.unwrap());
     let app = application("PluginSetup");
@@ -289,6 +295,8 @@ pub fn scenario(writable: bool) {
         let endpoint = entry_row(root, "HTTPS endpoint").unwrap();
         assert_eq!(endpoint.text(), "https://example.invalid");
         assert!(!endpoint.is_editable());
+        assert!(!entry_row(root, "Region").unwrap().is_editable());
+        assert!(!entry_row(root, "Prefix (optional)").unwrap().is_editable());
         assert_eq!(
             entry_row(root, "Prefix (optional)").unwrap().text(),
             "fixture-prefix"

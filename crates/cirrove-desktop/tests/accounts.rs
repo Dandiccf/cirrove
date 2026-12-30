@@ -640,6 +640,7 @@ async fn plugin_controls_require_a_trusted_manifest_and_daemon_support() {
     cirrove_service::private_dir(&state).unwrap();
     let mut settings = demo::snapshot().unwrap().settings.unwrap();
     for (account, writable) in settings.accounts.iter_mut().zip([true, false]) {
+        account.access = cirrove_auth::AccessMode::ReadOnly;
         let provider_id = format!("ext.test.{}", account.label);
         let dir = tmp.path().join(&account.label);
         plugin_fixture::bundle(&dir, &provider_id, writable);
@@ -673,4 +674,62 @@ async fn plugin_controls_require_a_trusted_manifest_and_daemon_support() {
     let cards = Overview::from_snapshot(load().await).accounts;
     assert_eq!(cards.len(), 2);
     assert!(!cards[0].supports_reauthentication && !cards[0].supports_writes);
+    assert!(
+        cards[1].supports_reauthentication,
+        "unrelated plugin remains usable"
+    );
+}
+
+#[test]
+fn incompatible_protocol_disables_plugins_even_with_current_capabilities() {
+    let mut snapshot = demo::snapshot().unwrap();
+    snapshot.status.as_mut().unwrap().protocol_version = 0;
+    snapshot.capabilities = cirrove_service::Capabilities::current();
+    assert!(!Overview::from_snapshot(snapshot).external_plugins_supported);
+}
+
+#[test]
+fn oauth_plugin_can_only_downgrade_even_if_it_declares_writes() {
+    use cirrove_auth::AccessMode::{ReadOnly, ReadWrite};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("plugin");
+    let id = "ext.test.oauth";
+    plugin_fixture::bundle(&dir, id, true);
+    let path = dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["auth"] = serde_json::json!({"kind":"oauth2_pkce",
+        "authorization_endpoint":"https://example.invalid/auth",
+        "token_endpoint":"https://example.invalid/token", "read_scopes":["read"]});
+    for writable in [true, false] {
+        manifest["capabilities"]["write_create"] = writable.into();
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let mut snapshot = demo::snapshot().unwrap();
+        snapshot.capabilities = cirrove_service::Capabilities::current();
+        snapshot.plugins = vec![
+            cirrove_plugin_host::TrustedPlugin::from_entry(
+                cirrove_plugin_host::RegistryEntry::enroll(&dir).unwrap(),
+            )
+            .unwrap(),
+        ];
+        for (account, access) in snapshot
+            .settings
+            .as_mut()
+            .unwrap()
+            .accounts
+            .iter_mut()
+            .zip([ReadOnly, ReadWrite])
+        {
+            account.access = access;
+            account.registration = cirrove_auth::AppRegistration::Plugin {
+                provider_id: id.into(),
+                display_name: "Store".into(),
+                config: Default::default(),
+            };
+        }
+        let cards = Overview::from_snapshot(snapshot).accounts;
+        assert!(!cards[0].supports_writes);
+        assert!(cards[1].supports_writes);
+        assert!(cards.iter().all(|card| !card.supports_reauthentication));
+    }
 }
