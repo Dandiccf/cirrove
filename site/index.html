@@ -315,14 +315,40 @@
 
           <article class="provider-card">
             <header>
-              <h3>S3 &amp; External Plugins</h3>
-              <span class="badge-mode preview">Plugin v1</span>
+              <h3>S3-compatible storage</h3>
+              <span class="badge-mode preview">Bundled plugin</span>
             </header>
             <p>
-              Test S3-compatible storage with the bundled
-              <code>ext.cirrove.s3</code> plugin. Use the
-              <a href="plugins.html">v1 SDK</a> to connect a custom provider
-              in a separate process. S3 tests use synthetic storage.
+              Connect a bucket or a single prefix with
+              <a href="plugins.html#reference"><code>ext.cirrove.s3</code></a>.
+              Included in the 0.9.1 core package. Test conditional writes
+              on your endpoint before allowing changes.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>WebDAV storage</h3>
+              <span class="badge-mode preview">Coming in 0.9.2</span>
+            </header>
+            <p>
+              Mount an HTTPS collection or subfolder with the new bundled
+              <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/webdav.md"><code>ext.cirrove.webdav</code></a>
+              plugin. Stream and pin files on RFC 4918 servers with exact byte
+              ranges and strong ETags. Tested on loopback only.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>Plugin setup in GTK4</h3>
+              <span class="badge-mode preview">Coming in 0.9.2</span>
+            </header>
+            <p>
+              Choose <strong>Connect a drive</strong> for S3, WebDAV or a
+              <a href="plugins.html#desktop">reviewed third-party plugin</a>.
+              Rotate credentials and switch between read-only and
+              <strong>Allow changes</strong> in the window.
             </p>
           </article>
         </div>
@@ -381,12 +407,20 @@
                 <td>Native iWork document packages remain protected.</td>
               </tr>
               <tr>
-                <td><strong>S3 &amp; External Plugins</strong></td>
-                <td><code>ext.cirrove.s3</code> bucket and optional prefix, or custom v1 provider</td>
+                <td><strong>S3-compatible storage</strong></td>
+                <td><code>ext.cirrove.s3</code> bucket and optional prefix</td>
                 <td>Conditional creates and replacements where supported. Deletion may be irreversible</td>
                 <td>Unavailable on S3</td>
                 <td>S3 unsigned browser URLs where available. No native sharing</td>
-                <td>Custom capabilities depend on the plugin and account.</td>
+                <td>Copying and deleting changes object identity.</td>
+              </tr>
+              <tr>
+                <td><strong>WebDAV storage (0.9.2)</strong></td>
+                <td><code>ext.cirrove.webdav</code> HTTPS collection or subfolder</td>
+                <td>Conditional create, replace and delete. No rename or move</td>
+                <td>Unavailable</td>
+                <td>Resource on the configured HTTPS origin. No native sharing</td>
+                <td>Deletion can be recursive and irreversible. Start read-only.</td>
               </tr>
             </tbody>
           </table>
@@ -436,9 +470,11 @@
             and enter the synthetic token.
           </p>
           <p>
-            Installation and connection are <strong>CLI-only</strong>. The GTK4
-            status window shows connected accounts. Plugin enrollment forms
-            and interactive publisher trust dialogs are planned.
+            Use the CLI for setup in 0.9.1. <strong>Coming in 0.9.2</strong>,
+            GTK4 also supports plugins with <code>fields</code> authentication.
+            Register reviewed bundles with <strong>Install plugin folder…</strong>
+            or <code>cirrove plugin install</code>. Verification stays on the CLI.
+            Plugin <code>oauth2_pkce</code> sign-in remains unavailable.
           </p>
           <details class="faq-item">
             <summary>Plugin commands and options</summary>

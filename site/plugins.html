@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Build a Cirrove provider plugin for Linux. Explore the v1 protocol, Rust SDK, sandbox, S3 reference and verification guide for developers and coding agents.">
+    <meta name="description" content="Build a Cirrove provider plugin for Linux. Explore the v1 protocol, GTK4 setup, Rust SDK, sandbox, S3 and WebDAV examples, and verification guide.">
     <title>External provider plugins for Linux — Cirrove</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
@@ -153,6 +153,7 @@
             and sharing status when there is no display.</p>
         </div>
         <div class="boundary-list">
+          <p><strong>GTK4 setup is coming in 0.9.2.</strong> Declare <code>fields</code> authentication and Cirrove builds the form for you. Users can connect a drive, rotate credentials and switch between read-only and <strong>Allow changes</strong> when the plugin supports writes.</p>
           <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All seven integrations can then request a supported item’s page.</p>
           <p><strong>Manage Sharing…</strong> With <code>browser_url</code>, answer <code>item_sharing</code> with a browser page. For native links, set <code>"native_sharing": true</code> and implement sharing inquiry, preparation and dispatch. The existing GTK4 and Qt6 dialogs handle confirmation for eligible writable accounts.</p>
           <p><strong>Two origin checks.</strong> The host validates returned URLs against approved HTTPS origins. The desktop client checks the origin again before opening a browser page.</p>
@@ -232,6 +233,19 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
         </div>
       </section>
 
+      <section class="section split" id="webdav" aria-labelledby="webdav-heading">
+        <div>
+          <p class="eyebrow">Official plugin · Coming in 0.9.2</p>
+          <h2 id="webdav-heading">WebDAV storage</h2>
+          <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/webdav.md">Connect a WebDAV server ↗</a>
+        </div>
+        <div class="boundary-list">
+          <p><strong>One HTTPS collection.</strong> The 0.9.2 core package adds <code>ext.cirrove.webdav</code> alongside S3. Use an RFC 4918 endpoint and an optional subfolder. The <a href="https://github.com/Dandiccf/cirrove/blob/main/crates/cirrove-webdav/manifest.json">manifest</a> shows how <code>cirrove-provider-webdav</code> declares public fields and a secret password.</p>
+          <p><strong>On-demand reads and offline pins.</strong> The server must supply exact ranges and strong ETags. Browser links stay on the configured HTTPS origin. A rename or move would change the item ID, so both operations are disabled.</p>
+          <p><strong>Synthetic coverage only.</strong> Loopback tests exercise conditional uploads and deletion. Check how your server enforces conditions before allowing changes. Deleting a folder can remove new children added after the empty check.</p>
+        </div>
+      </section>
+
       <section class="section split" id="agent" aria-labelledby="agent-heading">
         <div>
           <p class="eyebrow">From prompt to package</p>
@@ -264,9 +278,11 @@ Start read-only. Use synthetic loopback tests. Report the failing and passing ca
             with an empty mount directory. Enter the token again when prompted.
           </p>
           <p>
-            Installation and connection are <strong>CLI-only</strong>. The GTK4
-            status window shows connected accounts. Plugin enrollment forms
-            and interactive publisher trust dialogs are planned.
+            The 0.9.1 packages use the CLI for setup. In 0.9.2, open
+            <strong>Connect a drive</strong> in GTK4 to choose S3 or WebDAV.
+            For a reviewed third-party bundle, use <strong>Install plugin folder…</strong>
+            or <code>cirrove plugin install</code> first. Verification stays
+            on the CLI. Plugin <code>oauth2_pkce</code> sign-in remains unavailable.
           </p>
           <details class="faq-item">
             <summary>Plugin commands and options</summary>

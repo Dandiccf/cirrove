@@ -41,7 +41,7 @@ flowchart LR
     Provider --> Auth
     Engine --> Host[External provider host]
     Host --> Auth
-    Host <-->|v1 framed pipes| Plugin[S3 or custom provider process]
+    Host <-->|v1 framed pipes| Plugin[S3, WebDAV or custom provider process]
     Settings --> Manager[Mount and worker manager]
     Manager --> Engine
 ```
@@ -60,7 +60,8 @@ header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
 1. **Discovery and launch.** Check the manifest, owner, permissions and
    executable. The host checks the SHA-256 pin while staging the executable
    for each launch, including a restart. Core Linux packages supply the
-   root-owned S3 bundle in `/usr/lib/cirrove/plugins/ext.cirrove.s3/`.
+   root-owned bundles under `/usr/lib/cirrove/plugins/` for `ext.cirrove.s3`
+   and, from 0.9.2, `ext.cirrove.webdav`.
    A digest alone cannot establish publisher trust.
 2. **Isolation.** The host calls `env_clear()`, supplies a minimal environment
    and allocates private disk-backed scratch space. `RequireBubblewrap`
@@ -80,6 +81,19 @@ header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
    verified access. Replacement requires `write_replace_if_match` and a
    server-enforced commit condition. A child exit after dispatch leaves the
    outcome uncertain. Reconcile against the original identity before retrying.
+
+The [0.9.2 GTK4 setup](desktop.md#external-provider-plugins) uses the same
+plugin registry and connection service as the CLI. The window renders
+`fields` from trusted manifests. Credential rotation and enabling **Allow
+changes** recheck the account subject, tenant, collection and root before
+replacing the saved grant. Changing the endpoint requires a new drive.
+Conformance verification stays on the CLI. Plugin `oauth2_pkce` is reserved.
+
+The [WebDAV plugin](webdav.md) binds the account subject to the username
+and normalized HTTPS collection URL. It walks a full snapshot and scopes
+each type-prefixed relative item ID to that account and collection. Without
+immutable IDs across `MOVE`, it refuses mounted relocation. Range reads,
+replacement and deletion require strong ETags.
 
 The [S3 reference](../crates/cirrove-s3) uses a bucket as the collection,
 an optional prefix and paged full snapshots. A copy followed by deletion
@@ -1688,7 +1702,7 @@ Mount actions reuse the CLI's private settings transaction and account-operation
 lock, selecting by UUID rather than a mutable label. Saving a preference is distinct
 from the service acknowledging the mount. Rows retain widget identity, expansion
 and keyboard focus across updates. Raw provider messages are not displayed.
-Native authentication, removal, tray integration, pins and conflict UI remain open.
+See the [desktop guide](desktop.md) for sign-in, tray, pin and conflict controls.
 
 ## Next boundaries
 

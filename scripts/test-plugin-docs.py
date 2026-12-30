@@ -262,9 +262,13 @@ class PluginDocs(unittest.TestCase):
             self.assertGreater(manifests, 0, path.name)
 
     def test_packaged_manifest(self):
-        manifest = json.loads((ROOT / "crates/cirrove-s3/manifest.json").read_text())
-        self.assertTrue(conforms(manifest, SCHEMA))
-        self.assertIs(manifest["capabilities"]["file_relocate"], False)
+        for provider in ("s3", "webdav"):
+            with self.subTest(provider=provider):
+                path = ROOT / f"crates/cirrove-{provider}/manifest.json"
+                manifest = json.loads(path.read_text())
+                self.assertTrue(conforms(manifest, SCHEMA))
+                for capability in ("file_relocate", "folder_rename", "folder_move"):
+                    self.assertIs(manifest["capabilities"][capability], False, capability)
 
     def test_schema_boundaries(self):
         base = next(v for v in json_examples(GUIDES[0]) if "provider_id" in v)

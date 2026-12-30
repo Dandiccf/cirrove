@@ -210,12 +210,25 @@ Cirrove watches the root ETag for changes and checks reported permissions
 on received shares and group folders.
 [Nextcloud guide](nextcloud.md)
 
-For **S3 and other external providers**, use the
-[plugin CLI](plugin-authoring.md#verify-install-and-connect). The core package
-includes `ext.cirrove.s3`. Review the provider and check that Bubblewrap
-works before verification, which runs the executable. If the namespace
-probe fails, the plugin has your filesystem access. Start read-only.
-The [S3 tests](compatibility.md#development-coverage) use synthetic storage.
+### External drives
+
+With 0.9.1, use the [plugin CLI](plugin-authoring.md#verify-install-and-connect)
+to connect **S3-compatible storage** (`ext.cirrove.s3`) or a reviewed plugin.
+Coming in 0.9.2, the core package adds [WebDAV storage](webdav.md)
+(`ext.cirrove.webdav`) for an HTTPS collection or subfolder.
+
+In the [0.9.2 GTK4 window](desktop.md#external-provider-plugins), choose
+**Connect a drive** and select either bundled plugin. For a reviewed
+third-party plugin, use **Install plugin folder…** or `cirrove plugin install`
+first. Enter the requested fields, leave **Allow changes** off and connect.
+For plugins using `fields` authentication, you can sign in again to rotate
+credentials and switch a supported drive between read-only and writable.
+Plugin OAuth sign-in is unavailable.
+
+Review the publisher and check that Bubblewrap works before running a
+plugin. The CLI-only `cirrove plugin verify` runs the executable. If the
+namespace probe fails, the plugin has your filesystem access. Both official
+plugins use [synthetic tests](compatibility.md#development-coverage).
 Each endpoint needs its own live trial.
 
 ## iCloud development preview
@@ -409,14 +422,16 @@ over a section would damage the notebook rather than edit it.
 **Renaming and moving folders.** Within one writable collection you can
 rename and move ordinary folders on OneDrive, Google Drive, Dropbox
 (including eligible shared folders) and experimental iCloud Drive.
-Nextcloud and the S3 plugin refuse folder moves and renames.
+Nextcloud, S3 and WebDAV refuse folder moves and renames.
 The new OneDrive folder operations, Dropbox shared-folder writes and
 native sharing links have [synthetic coverage only](compatibility.md#development-coverage).
 
 **Deleting files and folders.** OneDrive and Google Drive allow empty-folder
 removal. Dropbox and Nextcloud refuse folder removal. Cirrove uses the
 built-in providers’ own trash and refuses a `.Trash` folder in the mount root.
-External providers have their own deletion rules. S3 deletion may be irreversible. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
+S3 and WebDAV deletion can be irreversible. Check the
+[WebDAV folder deletion risks](webdav.md#server-requirements-and-limits)
+and [deletion policy](adr/0008-deletion-and-the-recycle-bin.md).
 
 **Checking OneDrive access (0.5.1 and later).** Version 0.5.0
 does not include **Check OneDrive access…** or `cirrove item-access`. In

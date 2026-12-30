@@ -25,7 +25,7 @@ pkgname = cirrove
 	depends = xdg-utils
 	optdepends = yazi: terminal file manager for the optional Cirrove plugin
 	optdepends = python: install and run the Yazi plugin
-	optdepends = bubblewrap: sandbox external providers including S3
+	optdepends = bubblewrap: sandbox external providers including S3 and WebDAV
 	optdepends = gnome-keyring: keep sign-in grants in a desktop keyring (or any Secret Service)
 	optdepends = cirrove-desktop: settings window, tray, and desktop integration
 

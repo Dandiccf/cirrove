@@ -1,12 +1,13 @@
 #!/usr/bin/make -f
 # Two packages from one build, the same split as packaging/arch/PKGBUILD:
-# cirrove (daemon, CLI, S3 and Yazi plugins, user unit) and cirrove-desktop (window, tray, entries,
+# cirrove (daemon, CLI, S3, WebDAV and Yazi plugins, user unit) and cirrove-desktop (window, tray, entries,
 # icons, metainfo, Python extensions).
 export DH_VERBOSE = 1
 ID = io.github.Dandiccf.Cirrove
 CORE = debian/cirrove
 YAZI = $(CORE)/usr/share/cirrove/yazi/cirrove.yazi
 S3 = $(CORE)/usr/lib/cirrove/plugins/ext.cirrove.s3
+WEBDAV = $(CORE)/usr/lib/cirrove/plugins/ext.cirrove.webdav
 DESKTOP = debian/cirrove-desktop
 
 %:
@@ -26,6 +27,8 @@ override_dh_auto_install:
 	install -Dm755 target/release/cirrove $(CORE)/usr/bin/cirrove
 	install -Dm755 target/release/cirrove-provider-s3 -t $(S3)
 	install -Dm644 crates/cirrove-s3/manifest.json -t $(S3)
+	install -Dm755 target/release/cirrove-provider-webdav -t $(WEBDAV)
+	install -Dm644 crates/cirrove-webdav/manifest.json -t $(WEBDAV)
 	install -Dm755 packaging/yazi/cirrove-yazi-plugin -t $(CORE)/usr/lib/cirrove/
 	install -Dm755 packaging/yazi/cirrove.yazi/helper.py -t $(YAZI)
 	install -Dm644 packaging/yazi/cirrove.yazi/main.lua -t $(YAZI)

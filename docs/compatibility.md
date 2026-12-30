@@ -12,7 +12,7 @@ tests against a synthetic provider and has never met the real service;
 Live evidence here means bounded trials on specific accounts. It is not a
 reliability guarantee for any provider. The last column is not a promise.
 Planned work is on the [roadmap](roadmap.md#6--additional-providers).
-See [synthetic coverage for 0.9.0](#development-coverage) for the new features
+See [synthetic coverage](#development-coverage) for the new features
 and the limits of each test.
 
 | Provider | Implemented and checked live | Implemented, fixtures only | Refused, missing or not yet shown |
@@ -23,15 +23,27 @@ and the limits of each test.
 | Nextcloud | [Home files](nextcloud.md) on one isolated 34.0.7 server for reads, ordinary-file writes, [chunked new-file uploads (> 10 MiB) and opening an item in the browser](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-1--isolated-podman-nextcloud-3407-34072-pass), one conflict, an offline pin across restart and Deleted files. | Chunked upload resume, root ETag watch, permission-checked share and group folder writes, and verified `/f/<id>` or `/index.php/f/<id>` browser handoff. | Folder rename, folder move and folder removal are refused (Nextcloud's SabreDAV rejects `If-Match` on collections). Direct OCS sharing-link creation is refused (Nextcloud OCS addresses shares by mutable path without `oc:fileid` or `If-Match`). Deletion and occupied-file replacement by rename require personal storage. Other server versions are untested. |
 | iCloud Drive (experimental) | [Six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json) for native sign-in, reads, opt-in ordinary-file writes, recovery and explicit iWork archive copies, plus [mounted ordinary-folder rename, cross-parent move (including into the drive root) and post-child-removal folder Trash](benchmarks/non-onedrive-expansions-and-browser-live-2026-12-27.md#arm-3--isolated-icloud-drive-icloud-pass-after-folder-trash-etag-fix). | Open in Browser checks the selection and opens the Drive landing page. Elapsed-session handling (the live trial used a deliberate rejection). | Linux applications cannot save native iWork formats. Permanent deletion, item-specific deep links and cloud sharing actions are unsupported. Natural Apple session expiry and arbitrary document fidelity are unproved. The transport is undocumented. |
 | [S3 reference plugin](../crates/cirrove-s3) and external providers | No live trial recorded. | Protocol v1 subprocess, host checks, synthetic mounts and S3 loopback tests. | S3 mounted relocation and native sharing are unsupported. No provider-wide write guarantee. |
+| [WebDAV storage](webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | No live trial recorded. | HTTPS snapshots, range reads, conditional writes, browser URLs and Bubblewrap conformance on loopback. | No mounted rename, move or native sharing. Weak or missing ETags prevent range reads, overwrites and deletion. |
 
 New connections start read-only unless you choose **Allow changes** or
 `--write-access`. Ordinary folders can move within one writable OneDrive,
-Google Drive, Dropbox or iCloud Drive collection. Nextcloud and the S3
-reference plugin refuse folder relocation. Document packages stay protected.
+Google Drive, Dropbox or iCloud Drive collection. Nextcloud, S3 and WebDAV
+refuse folder relocation. Document packages stay protected.
 
 <a id="development-coverage"></a>
+<a id="synthetic-coverage-for-090"></a>
 
-## Synthetic coverage for 0.9.0
+## Synthetic coverage for 0.9.0 and 0.9.2
+
+The [0.9.2 GTK4 window](desktop.md#external-provider-plugins) adds connection,
+credential rotation and access controls for `fields` plugins, including
+S3, WebDAV and reviewed third-party bundles. Verification remains CLI-only.
+Plugin `oauth2_pkce` sign-in is unavailable.
+
+The [WebDAV fixtures](../crates/cirrove-webdav/tests/plugin.rs)
+check exact ranges, ETags, lost replies and observed-empty folder removal.
+Check each server's behavior before allowing changes. A child added after
+the empty listing can be lost to a recursive delete.
 
 Version 0.8.0 already includes CLI SharePoint discovery (`--sharepoint-site`),
 read-only Google Drive shortcut projection, paginated empty-folder checks
@@ -945,7 +957,7 @@ filesystem gives in the same situation.
 | A `.Trash` folder in the drive's root, or moving into one | `EOPNOTSUPP` (the provider's recycle bin is the wastebasket) |
 | A name the provider would refuse | `EINVAL`; `ENAMETOOLONG` past the limit |
 | Renaming with flags other than `RENAME_NOREPLACE` | `EOPNOTSUPP` |
-| Renaming or moving a folder without the corresponding provider capability | `EOPNOTSUPP` on Nextcloud and S3, also on OneDrive in 0.8.0 |
+| Renaming or moving a folder without the corresponding provider capability | `EOPNOTSUPP` on Nextcloud, S3 and WebDAV, also on OneDrive in 0.8.0 |
 | Any change inside a provider package (a OneNote notebook and what is under it) | `EOPNOTSUPP`: the contents are readable and copyable, and only the application that writes that format can change them safely |
 | Shared, writable memory mapping (`mmap` `MAP_SHARED`) | `ENODEV`: files open with `FOPEN_DIRECT_IO`, and the kernel permits only private (`MAP_PRIVATE`) mappings on a direct-I/O file even with `FUSE_DIRECT_IO_ALLOW_MMAP`. Read and private mmap work, so ordinary applications -- text editors, LibreOffice -- open files; a program that requires a shared mapping does not. |
 
