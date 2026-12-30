@@ -252,6 +252,21 @@ struct FakeService {
     task: tokio::task::JoinHandle<()>,
 }
 fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -> FakeService {
+    fake_service_with_capabilities(
+        runtime,
+        dir,
+        status,
+        cirrove_service::Capabilities::current(),
+    )
+}
+
+fn fake_service_with_capabilities(
+    runtime: &tokio::runtime::Runtime,
+    dir: &Path,
+    status: Status,
+    capabilities: cirrove_service::Capabilities,
+) -> FakeService {
+    let capabilities = serde_json::to_vec(&capabilities).unwrap();
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt},
         net::UnixListener,
@@ -293,6 +308,7 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
             tokio::select! {
                 accepted = server.accept() => {
                     let (stream, _) = accepted.unwrap();
+                    let capabilities = capabilities.clone();
                     let replies = replies.clone();
                     let hold = hold.clone();
                     let gate = gate.clone();
@@ -317,7 +333,7 @@ fn fake_service(runtime: &tokio::runtime::Runtime, dir: &Path, status: Status) -
                             if native_drop.swap(false,Ordering::SeqCst) {Vec::new()}
                             else {serde_json::to_vec(&*replies.lock().unwrap()).unwrap()}
                         } else if line == "capabilities\n" {
-                            serde_json::to_vec(&cirrove_service::Capabilities::current()).unwrap()
+                            capabilities
                         } else if let Some(body) = line.strip_prefix("item-access ") {
                             seen.lock().unwrap().push(line.trim_end().to_owned());
                             let mut inquiry: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -2773,6 +2789,14 @@ fn microsoft_connect_uses_builtin_app_by_default_and_validates_custom_overrides(
 }
 
 fn with_connect_dialog(scenario: &str, check: impl FnOnce(&gtk::Widget)) {
+    with_connect_capabilities(scenario, cirrove_service::Capabilities::current(), check);
+}
+
+fn with_connect_capabilities(
+    scenario: &str,
+    capabilities: cirrove_service::Capabilities,
+    check: impl FnOnce(&gtk::Widget),
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -2783,7 +2807,8 @@ fn with_connect_dialog(scenario: &str, check: impl FnOnce(&gtk::Widget)) {
     cirrove_service::private_dir(&state).unwrap();
     let sample = demo::snapshot().unwrap();
     write_settings(&state, &sample.settings.unwrap());
-    let service = fake_service(&runtime, temp.path(), sample.status.unwrap());
+    let service =
+        fake_service_with_capabilities(&runtime, temp.path(), sample.status.unwrap(), capabilities);
     let app = application(scenario);
     let ui = Window::new(
         &app,
@@ -2855,6 +2880,140 @@ fn sharepoint_site_url_validates_and_excludes_a_drive_id() {
         assert!(!site.has_css_class("error"));
         assert!(sign_in.is_sensitive());
     });
+}
+
+fn dropbox_share_card_offers_both_access_changes() {
+    use cirrove_auth::AccessMode::{ReadOnly, ReadWrite};
+    let app = application("DropboxShareAccess");
+    let ui = Window::new(&app, Backend::Demo);
+    let window = ui.window.upgrade().unwrap();
+    for (access, label) in [(ReadOnly, "Allow changes"), (ReadWrite, "Make read-only")] {
+        let mut sample = demo::snapshot().unwrap();
+        let accounts = &mut sample.settings.as_mut().unwrap().accounts;
+        accounts.truncate(1);
+        accounts[0].registration = cirrove_auth::AppRegistration::Dropbox {
+            client_id: cirrove_auth::dropbox::default_client_id().into(),
+        };
+        accounts[0].drive.drive_type = "dropbox_shared_folder".into();
+        accounts[0].access = access;
+        sample.status.as_mut().unwrap().accounts[0].provider = "dropbox".into();
+        ui.render(cirrove_desktop::model::Overview::from_snapshot(sample));
+        pump_until(label, || {
+            expand_all(window.upcast_ref());
+            button(window.upcast_ref(), label).is_some_and(|b| b.is_sensitive())
+        });
+        // A legacy writable connection needs a way to request sharing scopes
+        // without downgrading or removing the mount first.
+        assert_eq!(
+            button(window.upcast_ref(), "Sign in again").is_some_and(|b| b.is_sensitive()),
+            access == ReadWrite
+        );
+    }
+    window.close();
+}
+
+fn dropbox_shared_folders_on_older_services_stay_read_only() {
+    let mut capabilities = cirrove_service::Capabilities::current();
+    capabilities
+        .capabilities
+        .remove(cirrove_service::DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY);
+    with_connect_capabilities("DropboxReadOnlyShare", capabilities, |window| {
+        provider_selector(window).unwrap().set_selected(3);
+        let switch = |title| {
+            action_row(window, title)
+                .unwrap()
+                .downcast::<adw::SwitchRow>()
+                .unwrap()
+        };
+        let changes = switch("Allow changes");
+        let shared = switch("Connect a Dropbox shared folder");
+        assert!(shared.is_visible() && shared.is_sensitive());
+        assert!(changes.is_sensitive());
+        changes.set_active(true);
+        shared.set_active(true);
+        assert!(!changes.is_sensitive() && !changes.is_active());
+        assert!(
+            button(window, "Sign in with Dropbox")
+                .unwrap()
+                .is_sensitive()
+        );
+        shared.set_active(false);
+        assert!(changes.is_sensitive() && !changes.is_active());
+    });
+}
+
+fn personal_keep_both_previews_destination_and_confirms_revision() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    let mut settings = sample.settings.unwrap();
+    settings.accounts[0].drive.drive_type = "personal".into();
+    settings.accounts[0].access = cirrove_auth::AccessMode::ReadWrite;
+    write_settings(&state, &settings);
+    let mut status = sample.status.unwrap();
+    status.accounts[0].failed_uploads = 1;
+    let service = fake_service(&runtime, temp.path(), status);
+    let app = application("PersonalKeepBoth");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    let window = ui.window.upgrade().unwrap();
+    let keep = || button(window.upcast_ref(), "Keep both copies");
+    pump_until("personal recovery action", || {
+        expand_all(window.upcast_ref());
+        keep().is_some_and(|b| b.is_sensitive())
+    });
+    keep().unwrap().emit_clicked();
+    let requests = || {
+        service
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("keep-both"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    pump_until("first recovery request", || !requests().is_empty());
+    assert!(requests()[0].starts_with("keep-both-check-selected "));
+    pump_until("destination preview", || {
+        window
+            .visible_dialog()
+            .is_some_and(|dialog| button(dialog.upcast_ref(), "Recheck and queue").is_some())
+    });
+    let dialog = window.visible_dialog().unwrap();
+    assert!(displays_text_containing(
+        dialog.upcast_ref(),
+        "Check destination folders"
+    ));
+    assert!(!displays_text_containing(
+        dialog.upcast_ref(),
+        "folder permissions"
+    ));
+    assert_eq!(requests().len(), 1);
+    button(dialog.upcast_ref(), "Recheck and queue")
+        .unwrap()
+        .emit_clicked();
+    pump_until("revision-bound confirmation", || requests().len() == 2);
+    let sent = requests();
+    let check: serde_json::Value =
+        serde_json::from_str(sent[0].strip_prefix("keep-both-check-selected ").unwrap()).unwrap();
+    let confirm: serde_json::Value =
+        serde_json::from_str(sent[1].strip_prefix("keep-both-confirm ").unwrap()).unwrap();
+    assert_eq!(
+        confirm,
+        serde_json::json!({"selection":check, "revision":vec![42;32]})
+    );
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
 fn dropbox_shared_folders_allow_explicit_write_access() {
@@ -5153,6 +5312,18 @@ fn readonly_recovery_requires_live_capability_and_never_enables_mutations() {
 }
 
 const SCENARIOS: &[(&str, fn())] = &[
+    (
+        "personal_keep_both_previews_destination_and_confirms_revision",
+        personal_keep_both_previews_destination_and_confirms_revision,
+    ),
+    (
+        "dropbox_shared_folders_on_older_services_stay_read_only",
+        dropbox_shared_folders_on_older_services_stay_read_only,
+    ),
+    (
+        "dropbox_share_card_offers_both_access_changes",
+        dropbox_share_card_offers_both_access_changes,
+    ),
     (
         "manage_sharing_window_handles_restrictions_and_creates_confirmed_links",
         manage_sharing_window_handles_restrictions_and_creates_confirmed_links,

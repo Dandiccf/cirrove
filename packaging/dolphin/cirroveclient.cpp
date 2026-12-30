@@ -273,9 +273,14 @@ std::optional<QUrl> trustedBrowserUrl(const QString &raw,
     path = path.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('#'), 0, 0);
     path.replace(QLatin1String("%2e"), QLatin1String("."));
     const auto steps = path.split(QLatin1Char('/'));
+    static const QRegularExpression page(QStringLiteral(
+        R"(\A(?:(?:index\.php/)?f/[0-9]{1,32}|apps/files/|s/[A-Za-z0-9_-]+)\z)"));
     trusted = plain(server) && server.endsWith(QLatin1Char('/')) &&
               raw.startsWith(server) && !steps.contains(QLatin1String(".")) &&
-              !steps.contains(QLatin1String(".."));
+              !steps.contains(QLatin1String("..")) &&
+              !server.contains(QLatin1Char('?')) &&
+              !server.contains(QLatin1Char('#')) &&
+              page.match(raw.mid(server.size())).hasMatch();
   } else if (provider == QLatin1String("onedrive")) {
     trusted = host == QLatin1String("onedrive.live.com") ||
               host == QLatin1String("1drv.ms");

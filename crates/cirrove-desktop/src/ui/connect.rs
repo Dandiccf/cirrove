@@ -105,6 +105,7 @@ struct Form {
     existing_google_account: Option<String>,
     dropbox_registration: Option<AppRegistration>,
     dropbox_shared: adw::SwitchRow,
+    dropbox_writable_mounted_shares: bool,
     nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
@@ -242,6 +243,11 @@ impl Form {
         let ready = valid && self.folder_path.borrow().is_some() && provider_ready;
         self.sign_in.set_sensitive(ready && !*self.busy.borrow());
     }
+
+    fn supports_writes(&self) -> bool {
+        !self.dropbox_shared.is_active() || self.dropbox_writable_mounted_shares
+    }
+
     fn set_busy(&self, busy: bool, message: &str) {
         *self.busy.borrow_mut() = busy;
         self.spinner.set_spinning(busy);
@@ -271,7 +277,8 @@ impl Form {
         self.apple_password.set_sensitive(!busy);
         self.apple_code.set_sensitive(!busy);
         self.folder.set_sensitive(choosing);
-        self.writable.set_sensitive(choosing);
+        self.writable
+            .set_sensitive(choosing && self.supports_writes());
         self.check();
     }
 
@@ -294,14 +301,19 @@ pub(super) fn present(ui: &Rc<Window>) {
         ));
         return;
     };
-    let nextcloud_writes = ui.current().is_none_or(|view| view.nextcloud_writes);
-    let dropbox_mounted_shares = ui.current().is_none_or(|view| view.dropbox_mounted_shares);
+    let overview = ui.current();
+    let nextcloud_writes = overview.as_ref().is_none_or(|view| view.nextcloud_writes);
+    let dropbox_mounted_shares = overview
+        .as_ref()
+        .is_none_or(|view| view.dropbox_mounted_shares);
+    let dropbox_writable_mounted_shares = overview
+        .as_ref()
+        .is_none_or(|view| view.dropbox_writable_mounted_shares);
     // Keep the optional client ID blank when previous connections used Cirrove's
     // built-in registration, while prefilling a custom registration if one was saved.
     let default_microsoft_client = cirrove_auth::microsoft::default_client_id();
     let default_microsoft_authority = cirrove_auth::microsoft::DEFAULT_AUTHORITY;
-    let (client_id, authority) = ui
-        .current()
+    let (client_id, authority) = overview
         .and_then(|view| {
             let microsoft_accounts = || {
                 view.accounts
@@ -573,6 +585,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         existing_google_account,
         dropbox_registration,
         dropbox_shared,
+        dropbox_writable_mounted_shares,
         nextcloud_server,
         apple_id,
         apple_password,
@@ -598,6 +611,17 @@ pub(super) fn present(ui: &Rc<Window>) {
                 form.apple_password.set_text("");
                 form.apple_code.set_text("");
                 form.icloud_session.borrow_mut().take();
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&form);
+        form.dropbox_shared.connect_active_notify(move |_| {
+            if let Some(form) = weak.upgrade() {
+                // Changing the destination never carries over consent from the other drive.
+                form.writable.set_active(false);
+                form.writable
+                    .set_sensitive(!*form.busy.borrow() && form.supports_writes());
             }
         });
     }
@@ -830,7 +854,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     } else {
         microsoft_registration(&form.client.text(), &form.tenant.text())
     };
-    let access = if form.writable.is_active() {
+    let access = if form.supports_writes() && form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly

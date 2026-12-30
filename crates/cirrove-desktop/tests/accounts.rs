@@ -460,6 +460,35 @@ fn icloud_write_controls_preserve_explicit_account_mode() {
 }
 
 #[test]
+fn dropbox_share_access_changes_require_writable_share_support_in_both_directions() {
+    use cirrove_auth::AccessMode::{ReadOnly, ReadWrite};
+    for supported in [false, true] {
+        for (access, wanted) in [(ReadOnly, ReadWrite), (ReadWrite, ReadOnly)] {
+            let mut sample = demo::snapshot().unwrap();
+            let account = &mut sample.settings.as_mut().unwrap().accounts[0];
+            account.registration = cirrove_auth::AppRegistration::Dropbox {
+                client_id: cirrove_auth::dropbox::default_client_id().into(),
+            };
+            account.drive.drive_type = "dropbox_shared_folder".into();
+            account.access = access;
+            sample.status.as_mut().unwrap().accounts[0].provider = "dropbox".into();
+            if !supported {
+                sample
+                    .capabilities
+                    .capabilities
+                    .remove(cirrove_service::DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY);
+            }
+            let view = Overview::from_snapshot(sample);
+            let card = &view.accounts[0];
+            assert!(view.dropbox_mounted_shares && card.controls_available);
+            assert_eq!(card.writable, access == ReadWrite);
+            assert_eq!(card.supports_writes, supported);
+            assert_eq!(card.access_change(), supported.then_some(wanted));
+        }
+    }
+}
+
+#[test]
 fn nextcloud_write_controls_follow_the_running_daemon_capability() {
     for supported in [false, true] {
         let mut snapshot = demo::snapshot().unwrap();
