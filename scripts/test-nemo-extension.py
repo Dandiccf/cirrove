@@ -216,6 +216,85 @@ PAGES = {
 }
 
 
+class NativeFiles(unittest.TestCase):
+    @unittest.skipUnless(os.access("/usr/bin/python3", os.X_OK), "needs system Python")
+    def test_native_file_lifetime(self):
+        # Use the system GI bindings even when the suite runs with -S or in a venv.
+        run = subprocess.run(["/usr/bin/python3", "-I", __file__, "--native-files"],
+                             capture_output=True, text=True)
+        if run.returncode == 77:
+            self.skipTest("needs PyGObject and Gio")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(run.stderr, run.stderr)  # Includes errors from finalization callbacks.
+
+
+def native_files():
+    try:
+        from gi.repository import Gio, GLib, GObject
+    except ImportError:
+        sys.exit(77)
+
+    with patch.object(ext, "Exchange"):
+        provider = ext.CirroveExtension()
+    provider.ready = True
+    provider.levels["a"] = 1
+    invalidated = []
+    gone = set()
+    # Instance attributes would keep Python wrappers alive. Only the native
+    # list store owns the files, just as a Nemo directory would.
+    Gio.FileInfo.get_uri = lambda self: self.get_attribute_string("cirrove::uri")
+    Gio.FileInfo.is_gone = lambda self: self.get_uri() in gone
+    Gio.FileInfo.add_string_attribute = lambda self, name, value: None
+    Gio.FileInfo.invalidate_extension_info = lambda self: invalidated.append(self.get_uri())
+    store = Gio.ListStore.new(Gio.FileInfo)
+    uris = [f"file:///mnt/test/{i}" for i in range(513)]
+    for uri in uris:
+        file = Gio.FileInfo.new()
+        file.set_attribute_string("cirrove::uri", uri)
+        store.append(file)
+    del file
+
+    def paint():
+        wrappers = []
+        for i in range(store.get_n_items()):
+            file = store.get_item(i)
+            wrappers.append(weakref.ref(file))
+            provider._paint(file, IDENTITY, state(str(i)))
+        del file
+        gc.collect()
+        assert all(ref() is None for ref in wrappers)
+
+    def check(event):
+        invalidated.clear()
+        provider._event(event)
+        expected = set(uris) - gone
+        assert len(invalidated) == len(expected) and set(invalidated) == expected, (
+            event, len(invalidated), len(expected))
+
+    paint()
+    check(dict(event="account", account_id="a", kept_generation=2))
+    check(dict(event="account", account_id="a", kept_generation=3))
+    group = provider.displayed["a"]
+    refs = group._native.copy()
+    paint()
+    assert len(refs) == 513 and group._native == refs
+    check(dict(event="account", account_id="a", kept_generation=4))
+    check(dict(event="lagged"))
+    assert not provider.displayed and not group._native
+    assert all(ref() is None for ref in refs.values())
+
+    provider.ready = True
+    paint()
+    group = provider.displayed["a"]
+    first = group._native[hash(store.get_item(0))]
+    gone.add(uris[0])
+    check(dict(event="account", account_id="a", kept_generation=5))
+    assert first() is None and len(group._native) == 512
+    store.remove_all()
+    gc.collect()
+    assert not group._native
+
+
 class Extension(unittest.TestCase):
     def setUp(self):
         self.launch = Mock()
@@ -644,4 +723,7 @@ class Extension(unittest.TestCase):
 
 if __name__ == "__main__":
     ext = load()
+    if sys.argv[1:] == ["--native-files"]:
+        native_files()
+        sys.exit(0)
     unittest.main()

@@ -343,6 +343,67 @@ def launch(*commands):
             continue
 
 
+class DisplayedFiles:
+    """Track Nemo's native files even when their Python wrappers disappear."""
+
+    def __init__(self):
+        self._native = {}
+        self._python = WeakSet()
+
+    def add(self, file):
+        weak_ref = getattr(file, "weak_ref", None)
+        if not callable(weak_ref):
+            try:
+                self._python.add(file)
+            except TypeError:
+                pass  # Never retain a non-weakrefable file.
+            return
+
+        # PyGObject hashes the native pointer, stable across wrapper recreation.
+        key = hash(file)
+        existing = self._native.get(key)
+        if existing is not None:
+            if existing() == file:
+                return
+            self._detach(key, existing)
+
+        def retired(*_args):
+            if self._native.get(key) is gref:
+                del self._native[key]
+
+        gref = weak_ref(retired)
+        self._native[key] = gref
+
+    def _detach(self, key, gref):
+        if self._native.get(key) is gref:
+            del self._native[key]
+        if gref() is not None:
+            try:
+                gref.unref()
+            except ValueError:
+                pass  # Finalized between the liveness check and unref.
+
+    def snapshot(self):
+        files = []
+        for key, gref in list(self._native.items()):
+            file = gref()
+            if file is None or file.is_gone():
+                self._detach(key, gref)
+            else:
+                files.append(file)
+        for file in list(self._python):
+            if file.is_gone():
+                self._python.discard(file)
+            else:
+                files.append(file)
+        return files
+
+    def clear(self):
+        for key, gref in list(self._native.items()):
+            self._detach(key, gref)
+        self._python.clear()
+
+
 class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
                        Nemo.ColumnProvider, Nemo.PropertyPageProvider, Nemo.NameAndDescProvider):
     def __init__(self):
@@ -352,7 +413,7 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         self.shown = {}
         # Metadata is bounded, but Nemo can still display evicted paths or
         # several FileInfo objects for the same path in different views.
-        self.displayed = defaultdict(WeakSet)
+        self.displayed = defaultdict(DisplayedFiles)
         self.pending = {}
         self.queue = deque()
         self.warming = set()
@@ -385,14 +446,15 @@ class CirroveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider,
         # A second generation can arrive before Nemo repaints the first.
         # Retire the old account bindings only on a full mount reset.
         if account is None:
-            groups = self.displayed.values()
-            self.displayed = defaultdict(WeakSet)
+            files = {file for group in self.displayed.values() for file in group.snapshot()}
+            for group in self.displayed.values():
+                group.clear()
+            self.displayed = defaultdict(DisplayedFiles)
         else:
-            groups = [self.displayed.get(account, ())]
-        for files in groups:
-            for file in list(files):
-                if not file.is_gone():
-                    file.invalidate_extension_info()
+            group = self.displayed.get(account)
+            files = group.snapshot() if group is not None else []
+        for file in files:
+            file.invalidate_extension_info()
 
     def _reset(self):
         self.epoch += 1
