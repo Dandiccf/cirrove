@@ -318,6 +318,19 @@ pub enum CheckoutState {
     CheckedOut { holder_matches: bool },
 }
 
+/// Operation kind for metadata-only write admission against an existing item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteTargetOperation {
+    /// Changing file content or truncating bytes.
+    EditContent,
+    /// Same-parent rename.
+    Rename,
+    /// Cross-parent move.
+    Move,
+    /// Deleting or trashing an item.
+    Remove,
+}
+
 /// Current user's SharePoint list rights. Positive bits never override
 /// mount policy, checkout, retention or an operation-specific refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +522,18 @@ pub trait ReadProvider: MetadataProvider {
     ) -> Result<(), ProviderError> {
         Ok(())
     }
+    /// Operation-specific metadata admission before changing an existing item.
+    /// Defaults to `validate_write_target` when an adapter checks representation
+    /// eligibility uniformly across operations.
+    async fn validate_write_target_for(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        _operation: WriteTargetOperation,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        self.validate_write_target(scope, node, cancel).await
+    }
     /// A completed change feed may cover only the root, while other folders
     /// become known through their own complete directory pages. In that case
     /// an absent directory snapshot must trigger a foreground fetch, even if
@@ -550,6 +575,22 @@ pub trait ReadProvider: MetadataProvider {
     /// provider with rules states them.
     fn name_problem(&self, _name: &str) -> Option<NameProblem> {
         None
+    }
+    /// Asynchronous name admission hook for out-of-process external plugins.
+    /// Built-in adapters use the synchronous `name_problem` check by default.
+    async fn validate_name_async(
+        &self,
+        name: &str,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<NameProblem>, ProviderError> {
+        Ok(self.name_problem(name))
+    }
+    /// Whether this provider supports identity-preserving mounted file rename/move.
+    /// Key-addressed external object stores that cannot preserve `node.id` across
+    /// relocation override this to `false` so mounted renames fail locally before
+    /// journal admission.
+    fn supports_file_relocate(&self) -> bool {
+        true
     }
     /// Opt into same-parent folder renames through the writable namespace.
     /// The default keeps existing providers' folder behavior unchanged while
