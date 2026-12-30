@@ -107,14 +107,51 @@ the other version byte-for-byte in the conflict journal.
 ## Browser and sharing actions
 
 **Open in Browser**, **Manage Sharing…** (in Files, Dolphin, Folio and Strata,
-or `cirrove-desktop --share`) and `cirrove share` resolve the verified
-`https://www.dropbox.com/…` page for a file or folder that has already reached
-Dropbox. Cirrove intentionally omits Dropbox's `sharing.write` OAuth permission
-from its default sign-in scopes so read-only and `files.content.write`
-connections do not request sharing-mutation rights. **Manage Sharing…** and
-`cirrove share --status` explain this scope boundary and offer opening the item
-in the browser instead of creating a link directly (`create-share-link` is
-refused; covered by synthetic provider and control-socket fixtures).
+or `cirrove-desktop --share`) and `cirrove share` resolve the verified Dropbox
+page for a file or folder that has already reached Dropbox. The current sign-in
+flow requests neither `sharing.read` nor `sharing.write`. For these grants,
+**Manage Sharing…** and `cirrove share --status` offer the browser page and
+explain the scope restriction. Enabling file changes alone does not grant
+permission to create links.
+
+### Adapter preview for developers
+
+The following opt-ins have synthetic coverage. Wave 2 still needs to wire the
+CLI, grant verification, account settings and service construction before
+users can select these capabilities. Existing connections keep their current
+permissions. Neither capability has been validated against a live shared
+folder or a live Dropbox link.
+
+- For a verified file-write grant, call `with_write_access(true)` on the
+  provider returned by `DropboxProvider::new_mounted_share`. It defaults to
+  read-only. Cirrove checks the original mount ID in the home namespace and
+  uses the selected namespace for file and folder requests, including upload
+  sessions and temporary folders. It supports the same ordinary operations as
+  the home adapter, including ID-bound staging, conditional file replacement,
+  file deletion and folder moves within that share. Folder removal stays
+  disabled. Dropbox can still deny changes to a viewer. The journal retains
+  sealed edits after conflicts or permission failures.
+- With both sharing scopes and a writable connection, the provider can opt in
+  with `with_native_sharing(true)`. The adapter offers **View** for **Anyone**
+  and, for verified team accounts, **Organization**. The mount root remains
+  browser-only. Missing sharing scopes leave the verified browser page
+  available. A missing write scope discovered during creation disables native
+  sharing on that provider until it is rebuilt.
+- Confirmation binds the collection, item ID, kind and file revision or folder
+  location. A folder location tag cannot detect changes to descendants. An
+  optional future date ends at 23:59:59 UTC. The adapter checks the item
+  again before issuing a single create request. It never retries that request
+  automatically or substitutes an existing link. Review existing links in
+  Dropbox. If Dropbox returns incomplete or different permissions, expiration
+  or identity, the link may have been created. Check Dropbox before trying
+  again.
+
+The [Dropbox sharing API specification](https://github.com/dropbox/dropbox-api-spec/blob/main/sharing.stone)
+marks the requested visibility field (`requested_visibility`) as deprecated
+and allows some responses to omit resolved visibility. Cirrove requires
+explicit matching visibility and viewer access before returning a link, and
+checks the effective audience when supplied. Verify these fields during live
+validation before enabling the opt-in for users.
 
 ## App registration for Cirrove maintainers
 

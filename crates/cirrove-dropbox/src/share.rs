@@ -19,7 +19,7 @@ pub struct MountedShare {
 }
 
 pub(super) struct Binding {
-    home_namespace: String,
+    pub(super) home_namespace: String,
     mount_id: String,
 }
 
@@ -62,6 +62,7 @@ impl DropboxProvider {
                 "invalid Dropbox mounted share binding",
             ));
         }
+        self.write_access = false;
         self.mounted_share = Some(Binding {
             home_namespace: std::mem::replace(&mut self.scope.collection, namespace),
             mount_id,
@@ -88,6 +89,20 @@ impl DropboxProvider {
         Ok(())
     }
 
+    pub(super) fn require_write(&self) -> Result<(), ProviderError> {
+        self.write_access
+            .then_some(())
+            .ok_or(ProviderError::Permission)
+    }
+
+    pub(super) async fn check_write_carrier(&self) -> Result<(), ProviderError> {
+        self.require_write()?;
+        if self.carrier().await?.is_some_and(|(_, writable)| !writable) {
+            return Err(ProviderError::Permission);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_location(&self, sharing: &SharingMetadata) -> Result<(), ProviderError> {
         sharing
             .is_in(self.share_namespace())
@@ -102,6 +117,10 @@ impl DropboxProvider {
     pub(super) async fn mounted_carrier_share(
         &self,
     ) -> Result<Option<MountedShare>, ProviderError> {
+        Ok(self.carrier().await?.map(|(share, _)| share))
+    }
+
+    pub(super) async fn carrier(&self) -> Result<Option<(MountedShare, bool)>, ProviderError> {
         let Some(binding) = &self.mounted_share else {
             return Ok(None);
         };
@@ -123,7 +142,7 @@ impl DropboxProvider {
         if share.namespace != self.scope.collection {
             return Err(ProviderError::Permission);
         }
-        Ok(Some(share))
+        Ok(Some((share, entry.item().sharing.check_writable().is_ok())))
     }
 
     /// Verify both the carrier in the original home and the selected API root.
@@ -242,6 +261,18 @@ impl SharingMetadata {
                 .as_ref()
                 .and_then(|info| info.parent_shared_folder_id.as_deref()),
         ]
+    }
+
+    pub(super) fn check_writable(&self) -> Result<(), ProviderError> {
+        if !self.readable()
+            || self
+                .sharing_info
+                .as_ref()
+                .is_some_and(|info| info.read_only)
+        {
+            return Err(ProviderError::Permission);
+        }
+        Ok(())
     }
 
     fn readable(&self) -> bool {

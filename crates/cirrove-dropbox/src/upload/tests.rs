@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::ROOT_ID;
 use crate::tests::{Step, content, file, fixture, folder, rpc};
 use cirrove_core::{Scope, upload::UploadRepresentation};
 

@@ -120,7 +120,9 @@ impl DropboxProvider {
         request: RequestBuilder,
         dispatch: &mut CreateDispatch,
     ) -> Result<Vec<u8>, WriteError> {
-        self.require_home()?;
+        // The carrier belongs to Home. Every write, including a resumed
+        // session or second move, stays rooted in the selected namespace.
+        self.check_write_carrier().await?;
         let response = self
             .send_response(&self.scope.collection, request, dispatch)
             .await?;
@@ -130,6 +132,9 @@ impl DropboxProvider {
                 let rejection: WriteRejection =
                     serde_json::from_slice(&bounded_body(response, MAX_ERROR_BODY).await?)
                         .map_err(|_| ProviderError::Protocol("invalid Dropbox write rejection"))?;
+                if access_denied(&rejection.error) {
+                    return Err(ProviderError::Permission.into());
+                }
                 Err(WriteError::Rejected(rejection.error))
             }
             StatusCode::UNAUTHORIZED => Err(ProviderError::Authentication.into()),
@@ -178,12 +183,11 @@ impl DropboxProvider {
         }
     }
 
-    async fn send_response(
+    pub(super) async fn rooted(
         &self,
         namespace: &str,
         request: RequestBuilder,
-        dispatch: &mut CreateDispatch,
-    ) -> Result<Response, ProviderError> {
+    ) -> Result<RequestBuilder, ProviderError> {
         if let Some(wait) = self
             .cooldown
             .lock()
@@ -199,9 +203,18 @@ impl DropboxProvider {
             "namespace_id": namespace,
         })
         .to_string();
-        let request = request
+        Ok(request
             .header("Dropbox-API-Path-Root", path_root)
-            .header(header::ACCEPT_ENCODING, "identity");
+            .header(header::ACCEPT_ENCODING, "identity"))
+    }
+
+    async fn send_response(
+        &self,
+        namespace: &str,
+        request: RequestBuilder,
+        dispatch: &mut CreateDispatch,
+    ) -> Result<Response, ProviderError> {
+        let request = self.rooted(namespace, request).await?;
         let token = self.tokens.access_token().await?;
         let first = request
             .try_clone()
@@ -369,11 +382,25 @@ pub(super) async fn bounded_body(
     Ok(body)
 }
 
+fn access_denied(error: &serde_json::Value) -> bool {
+    let tag = error[".tag"].as_str().unwrap_or_default();
+    matches!(
+        tag,
+        "access_error" | "no_permission" | "no_write_permission"
+    ) || matches!(
+        error[tag][".tag"].as_str(),
+        Some("access_error" | "no_permission" | "no_write_permission")
+    )
+}
+
 pub(super) async fn conflict(response: Response) -> Result<ProviderError, ProviderError> {
     let data: serde_json::Value =
         serde_json::from_slice(&bounded_body(response, MAX_ERROR_BODY).await?)
             .map_err(|_| ProviderError::Protocol("invalid Dropbox error"))?;
     let error = &data["error"];
+    if access_denied(error) {
+        return Ok(ProviderError::Permission);
+    }
     Ok(
         match (error[".tag"].as_str(), error["path"][".tag"].as_str()) {
             (Some("reset"), _) => ProviderError::CursorExpired,
