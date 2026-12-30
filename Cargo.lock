@@ -611,6 +611,7 @@ dependencies = [
  "cirrove-s3",
  "cirrove-service",
  "cirrove-store",
+ "cirrove-webdav",
  "clap",
  "fs2",
  "fuser",
