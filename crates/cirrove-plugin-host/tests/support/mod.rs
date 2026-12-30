@@ -236,6 +236,18 @@ impl ExternalPlugin for Memory {
         ))
     }
     async fn handle(&self, q: Q, bytes: Vec<u8>, _: &CancellationToken) -> Reply {
+        if let Q::ReadRange { node, .. } = &q
+            && let Some(port) = node.id.strip_prefix("stall:")
+        {
+            // Signal dispatch to the parent before stalling until SDK cancellation.
+            tokio::net::TcpStream::connect((
+                std::net::Ipv4Addr::LOCALHOST,
+                port.parse::<u16>().expect("port"),
+            ))
+            .await
+            .expect("notify test");
+            return std::future::pending().await;
+        }
         if matches!(q, Q::PollChangeHint { .. }) {
             return std::future::pending().await;
         }

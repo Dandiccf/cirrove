@@ -19,6 +19,8 @@ async fn verifies_real_subprocess_and_detects_partial_leak() -> anyhow::Result<(
     };
     let report = verify_plugin(dir.path(), options()).await?;
     assert!(report.checks.len() >= 20);
+    assert!(report.checks.contains(&"truncated header length"));
+    assert!(report.checks.contains(&"truncated header"));
     let mut leak = options();
     leak.config.insert("leak".into(), "yes".into());
     let err = verify_plugin(dir.path(), leak)
@@ -194,6 +196,50 @@ async fn rejects_writable_or_symlinked_ancestors() -> anyhow::Result<()> {
     assert!(verify_plugin(&link.join(ID), options()).await.is_err());
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o775))?;
     assert!(verify_plugin(&dir, options()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_drains_sixteen_stalled_reads() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let dir = tempfile::tempdir()?;
+    let account = account("test", false);
+    let scope = account.scope.clone();
+    let p = RemotePluginProvider::connect(
+        install(dir.path(), true)?,
+        account,
+        SandboxPolicy::AutoPreferBubblewrap,
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut node = p.node(&scope, "initial", &CancellationToken::new()).await?;
+    node.id = format!("stall:{}", listener.local_addr()?.port());
+    let mut reads = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let (p, scope, node) = (p.clone(), scope.clone(), node.clone());
+        reads.spawn(async move {
+            p.read_range(&scope, &node, 0, 1, &CancellationToken::new())
+                .await
+        });
+    }
+    timeout(Duration::from_secs(5), async {
+        for _ in 0..16 {
+            listener.accept().await.expect("read dispatched");
+        }
+    })
+    .await?;
+    timeout(Duration::from_secs(2), async {
+        p.shutdown().await;
+        while let Some(read) = reads.join_next().await {
+            assert!(matches!(
+                read.expect("read task"),
+                Err(ProviderError::Cancelled)
+            ));
+        }
+    })
+    .await?;
     Ok(())
 }
 

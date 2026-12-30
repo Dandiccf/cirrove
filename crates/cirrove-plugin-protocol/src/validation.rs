@@ -10,6 +10,15 @@ pub fn https_origin(raw: &str) -> Option<String> {
     (parsed.has_host() && parsed.port() != Some(0)).then(|| parsed.origin().ascii_serialization())
 }
 
+fn canonical_https_authority(raw: &str) -> bool {
+    // URL parsing normalizes hosts and drops explicit :443. Compare the
+    // serialized origin with the whole raw authority, leaving the path alone.
+    https_origin(raw).is_some_and(|origin| {
+        raw.strip_prefix(&origin)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    })
+}
+
 impl PluginManifest {
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -40,7 +49,10 @@ impl PluginManifest {
             "unsafe executable"
         );
         if let Some(homepage) = &self.homepage_url {
-            ensure!(https_origin(homepage).is_some(), "invalid plugin homepage");
+            ensure!(
+                canonical_https_authority(homepage),
+                "invalid plugin homepage"
+            );
         }
         for origin in &self.allowed_url_origins {
             ensure!(
@@ -66,7 +78,7 @@ impl PluginManifest {
                 );
                 for url in [authorization_endpoint, token_endpoint] {
                     ensure!(
-                        https_origin(url).is_some() && !url.contains('#'),
+                        canonical_https_authority(url) && !url.contains('#'),
                         "invalid OAuth endpoint"
                     );
                 }
@@ -150,6 +162,49 @@ mod tests {
         }
         m.homepage_url = Some("https://example.org/home".into());
         m.validate().expect("https homepage");
+    }
+
+    #[test]
+    fn homepage_and_oauth_require_canonical_https_authorities() {
+        for (url, valid) in [
+            ("https://example.org/path?port=:443", true),
+            ("https://example.org:8443/path", true),
+            ("https://[2001:db8::1]:65535/auth", true),
+            ("https://example.org:443/path", false),
+            ("https://EXAMPLE.org/path", false),
+            ("https://[::1]:443/path", false),
+            ("https://example.org:0443", false),
+            ("https://example.org:0", false),
+            ("https://example.org:65536", false),
+            ("https://example.org:", false),
+            ("https://%65xample.org", false),
+            ("https://@example.org", false),
+            ("https://user:pass@example.org", false),
+            ("https://example.org/path\\more", false),
+            ("https:///missing", false),
+            ("http://example.org", false),
+        ] {
+            let mut m = fixture();
+            m.homepage_url = Some(url.into());
+            let homepage = m.validate().is_ok();
+            m.homepage_url = None;
+            let good = "https://example.org/endpoint";
+            let mut oauth = |auth: &str, token: &str| {
+                m.auth = PluginAuthSpec::Oauth2Pkce {
+                    authorization_endpoint: auth.into(),
+                    token_endpoint: token.into(),
+                    read_scopes: vec![],
+                    write_scopes: vec![],
+                    extra_fields: vec![],
+                };
+                m.validate().is_ok()
+            };
+            assert_eq!(
+                [homepage, oauth(url, good), oauth(good, url)],
+                [valid; 3],
+                "{url}"
+            );
+        }
     }
 
     #[test]

@@ -462,7 +462,9 @@ async fn certify_s3_plugin() -> Result<()> {
             "stderr and error canary",
             "oversized header",
             "oversized payload",
-            "malformed JSON"
+            "malformed JSON",
+            "truncated header length",
+            "truncated header",
         ]
     );
     // VerifyAccount plus two pages each of Changes and Children.
@@ -762,6 +764,17 @@ async fn real_s3_plugin_mount() -> Result<()> {
     .await?;
     ready(&engine).await?;
     let bucket = &server.bucket;
+
+    for name in [" ", "\t", "\u{2003}"] {
+        let file = tokio::fs::write(path.join(name), b"rejected").await;
+        let folder = tokio::fs::create_dir(path.join(format!("{name}{name}"))).await;
+        assert_eq!(
+            [file, folder].map(|result| result.err().and_then(|e| e.raw_os_error())),
+            [Some(libc::EINVAL); 2]
+        );
+    }
+    assert!(session.uploads(0, 100).await?.is_empty());
+    assert!(session.mutations(0, 100).await?.is_empty());
 
     tokio::fs::write(path.join("new.txt"), b"created").await?;
     wait_for(&session, 1, UploadState::Uploaded).await?;

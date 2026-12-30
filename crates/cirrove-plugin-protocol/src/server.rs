@@ -2,7 +2,7 @@
 use super::{RpcRequest as Q, RpcResponse as R, WireErrorCode as Code, *};
 use cirrove_core::CancellationToken;
 use secrecy::zeroize::Zeroizing;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, io::ErrorKind, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     task::{Id, JoinError, JoinSet},
@@ -85,7 +85,7 @@ where
                 }
                 frame = &mut read => match frame {
                     Ok(value) => break value,
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(()),
+                    Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) => return Ok(()),
                     Err(e) => return Err(e.into()),
                 },
             }
