@@ -3497,9 +3497,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "subprocess fixture for the two-daemon capability tests"]
     async fn capability_peer() -> Result<()> {
-        let state = PathBuf::from(std::env::var("CIRROVE_TEST_PEER_STATE")?);
+        let Ok(state) = std::env::var("CIRROVE_TEST_PEER_STATE") else {
+            return Ok(());
+        };
+        let state = PathBuf::from(state);
         let _owner = daemon_lock(&state)?;
         let listener = tokio::net::UnixListener::bind(std::env::var("CIRROVE_TEST_PEER_SOCKET")?)?;
         let reply = if std::env::var("CIRROVE_TEST_PEER_VERSION")? == "0.8.0" {
@@ -3524,7 +3526,7 @@ mod tests {
     ) -> Result<tokio::process::Child> {
         use tokio::time::{Duration, sleep, timeout};
         let mut child = tokio::process::Command::new(std::env::current_exe()?)
-            .args(["--ignored", "--exact", "accounts::tests::capability_peer"])
+            .args(["--exact", "accounts::tests::capability_peer"])
             .env("CIRROVE_TEST_PEER_STATE", state)
             .env("CIRROVE_TEST_PEER_SOCKET", socket)
             .env("CIRROVE_TEST_PEER_VERSION", version)
