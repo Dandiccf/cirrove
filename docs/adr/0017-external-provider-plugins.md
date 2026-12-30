@@ -58,7 +58,7 @@ Treat every response as untrusted. Require six independent controls.
 
 ## Current integration and planned controls
 
-Installation and connection are **CLI-only** in Cirrove 0.9.0.
+Installation and connection are **CLI-only** in Cirrove 0.9.1.
 The GTK4 status window shows connected plugin accounts. Enrollment forms
 and interactive publisher trust dialogs are planned.
 

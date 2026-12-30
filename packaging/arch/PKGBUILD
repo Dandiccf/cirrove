@@ -11,7 +11,7 @@
 
 pkgbase=cirrove
 pkgname=(cirrove cirrove-desktop cirrove-dolphin)
-pkgver=0.9.1
+pkgver=1.0.0dev
 pkgrel=1
 pkgdesc="Cloud drive filesystem with on-demand reads, offline files and optional writes"
 arch=(x86_64)

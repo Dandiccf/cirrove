@@ -22,7 +22,7 @@ The loader needs the Thunarx 3.0 and GTK 3.0 Python bindings.
   and review and install [thunarx-python from the AUR](https://aur.archlinux.org/packages/thunarx-python)
   if it is absent from your repositories.
 
-The 0.9.1 desktop package installs the extension under
+The `cirrove-desktop` package installs the extension under
 `/usr/share/thunarx-python/extensions/`. If you already have that copy, skip
 both manual commands below. For an older package, install just one copy
 from this checkout. For a system-wide installation, run
