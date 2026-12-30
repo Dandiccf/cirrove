@@ -201,6 +201,8 @@ impl UploadProvider for WebDav {
         checkpoint: &SecretString,
         cancel: &CancellationToken,
     ) -> Result<UploadStep> {
+        use ProviderError::{Cancelled, NotFound, Throttled, Unavailable, VersionChanged};
+
         let path = self.target(r)?;
         let key = checkpoint.expose_secret();
         let step = || async {
@@ -212,17 +214,20 @@ impl UploadProvider for WebDav {
             Ok(session.step(key))
         };
         step().await?;
-        match (&r.intent, self.stat(&path, false, cancel).await) {
-            (UploadIntent::Create { .. }, Err(ProviderError::NotFound)) => (),
+        let terminal = match (&r.intent, self.stat(&path, false, cancel).await) {
+            (UploadIntent::Create { .. }, Err(NotFound)) => return step().await,
             (UploadIntent::Replace { expected_etag, .. }, Ok(current))
-                if current.etag.as_ref() == Some(expected_etag) => {}
-            (_, Ok(_) | Err(ProviderError::NotFound)) => {
-                self.take(r, key).await?;
-                return Err(Error::Conflict);
+                if current.etag.as_ref() == Some(expected_etag) =>
+            {
+                return step().await;
             }
-            (_, Err(e)) => return Err(e.into()),
-        }
-        step().await
+            (_, Ok(_) | Err(NotFound | VersionChanged)) => Error::Conflict,
+            (_, Err(e @ (Unavailable | Throttled(_) | Cancelled))) => return Err(e.into()),
+            (_, Err(e)) => e.into(),
+        };
+        // A concurrent commit may have consumed the checkpoint during PROPFIND.
+        self.take(r, key).await?;
+        Err(terminal)
     }
     async fn commit_upload(
         &self,

@@ -605,6 +605,109 @@ fn staged_offsets_digest_inspection_and_abort() {
     assert_eq!(s.count(), 3);
 }
 
+fn staging_files(p: &Plugin) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    // The plugin stages bytes in anonymous regular files.
+    fs::read_dir(format!("/proc/{}/fd", p.0.id()))
+        .unwrap()
+        .filter_map(|fd| fs::metadata(fd.unwrap().path()).ok())
+        .filter(|m| m.is_file() && m.nlink() == 0)
+        .count()
+}
+
+#[test]
+fn terminal_inspect_errors_retire_staging() {
+    let observed = [
+        multi(folder("a/")),
+        status(401),
+        status(403),
+        status(412),
+        multi(String::new()),
+    ]
+    .map(|reply| {
+        let mut first = Some(reply);
+        let s = Server::new(move |_, r| {
+            r.expect("PROPFIND", "a");
+            first.take().unwrap_or_else(|| status(403))
+        });
+        let mut p = Plugin::new(&s, true);
+        let request = upload(None, b"new");
+        let checkpoint = stage(&mut p, &request, b"new");
+        let inspect = || Q::InspectUpload {
+            request: request.clone(),
+            checkpoint: checkpoint.clone(),
+        };
+        assert_eq!(staging_files(&p), 1);
+        let R::Error { error: first } = p.rpc(inspect()) else {
+            panic!("expected terminal inspection failure")
+        };
+        let remaining = staging_files(&p);
+        let R::Error { error: second } = p.rpc(inspect()) else {
+            panic!("retired checkpoint resumed")
+        };
+        p.finish();
+        (first.code, remaining, second.code, s.count())
+    });
+    assert_eq!(
+        observed,
+        [
+            Code::Conflict,
+            Code::Authentication,
+            Code::Permission,
+            Code::Conflict,
+            Code::Protocol,
+        ]
+        .map(|code| (code, 0, Code::Uncertain, 1))
+    );
+}
+
+#[test]
+fn retryable_inspect_errors_preserve_staged_bytes() {
+    for (http, code) in [
+        (503, Code::Throttled),
+        (429, Code::Throttled),
+        (500, Code::Unavailable),
+    ] {
+        let s = Server::new(move |i, r| {
+            if i < 2 {
+                r.expect("PROPFIND", "a");
+                return if i == 0 {
+                    status(http)
+                } else {
+                    multi(file("a"))
+                };
+            }
+            r.expect("PUT", "a");
+            assert!(r.body == b"new" && r.headers["if-match"] == "\"old\"");
+            Reply(204, "ETag: \"saved\"\r\n".into(), vec![])
+        });
+        let mut p = Plugin::new(&s, true);
+        let request = upload(Some("\"old\""), b"new");
+        let checkpoint = stage(&mut p, &request, b"new");
+        let inspect = || Q::InspectUpload {
+            request: request.clone(),
+            checkpoint: checkpoint.clone(),
+        };
+        assert_eq!(staging_files(&p), 1);
+        error(p.rpc(inspect()), code);
+        assert_eq!(staging_files(&p), 1);
+        assert!(matches!(
+            p.rpc(inspect()),
+            R::UploadStepOk {
+                step: Step::ReadyToCommit { checkpoint: key }
+            } if key == checkpoint
+        ));
+        assert!(matches!(
+            commit(&mut p, &request, &checkpoint),
+            R::UploadStepOk {
+                step: Step::Complete { .. }
+            }
+        ));
+        p.finish();
+        assert_eq!(s.count(), 3);
+    }
+}
+
 #[test]
 fn conditional_mkdir_and_file_removal() {
     let s = Server::new(|i, r| match i {
@@ -737,24 +840,11 @@ fn rejected_operations_make_no_requests() {
     assert_eq!(s.count(), 0);
 }
 
-#[test]
-fn cancel_interrupts_a_stalled_https_read() {
+fn cancel_stalled_request(p: &mut Plugin, request: Q, waiting: std::sync::mpsc::Receiver<()>) {
     use cirrove_plugin_sdk::protocol::{
         RequestEnvelope, ResponseEnvelope, read_frame_sync, write_frame_sync,
     };
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-    let (started, waiting) = mpsc::channel();
-    let (release, gate) = mpsc::channel();
-    let s = Server::new(move |_, r| {
-        r.expect("GET", "a");
-        started.send(()).unwrap();
-        let _ = gate.recv_timeout(Duration::from_secs(5));
-        status(0)
-    });
-    let mut p = Plugin::new(&s, false);
+    use std::time::{Duration, Instant};
     let mut send = |id, request| {
         write_frame_sync(
             p.0.stdin.as_mut().unwrap(),
@@ -763,7 +853,7 @@ fn cancel_interrupts_a_stalled_https_read() {
         )
         .unwrap()
     };
-    send(2, read(0, 3));
+    send(2, request);
     waiting.recv_timeout(Duration::from_secs(3)).unwrap();
     let start = Instant::now();
     send(3, Q::ValidateName { name: "ok".into() });
@@ -786,8 +876,58 @@ fn cancel_interrupts_a_stalled_https_read() {
         }
     }
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn cancel_interrupts_a_stalled_https_read() {
+    use std::{sync::mpsc, time::Duration};
+    let (started, waiting) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let s = Server::new(move |_, r| {
+        r.expect("GET", "a");
+        started.send(()).unwrap();
+        let _ = gate.recv_timeout(Duration::from_secs(5));
+        status(0)
+    });
+    let mut p = Plugin::new(&s, false);
+    cancel_stalled_request(&mut p, read(0, 3), waiting);
     release.send(()).unwrap();
     p.finish();
+}
+
+#[test]
+fn cancelled_inspect_preserves_staging() {
+    use std::{sync::mpsc, time::Duration};
+    let (started, waiting) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let s = Server::new(move |i, r| {
+        r.expect("PROPFIND", "a");
+        if i == 0 {
+            started.send(()).unwrap();
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            return status(0);
+        }
+        status(404)
+    });
+    let mut p = Plugin::new(&s, true);
+    let request = upload(None, b"new");
+    let checkpoint = stage(&mut p, &request, b"new");
+    let inspect = || Q::InspectUpload {
+        request: request.clone(),
+        checkpoint: checkpoint.clone(),
+    };
+    assert_eq!(staging_files(&p), 1);
+    cancel_stalled_request(&mut p, inspect(), waiting);
+    assert_eq!(staging_files(&p), 1);
+    release.send(()).unwrap();
+    assert!(matches!(
+        p.rpc(inspect()),
+        R::UploadStepOk {
+            step: Step::ReadyToCommit { checkpoint: key }
+        } if key == checkpoint
+    ));
+    p.finish();
+    assert_eq!(s.count(), 2);
 }
 
 #[test]
