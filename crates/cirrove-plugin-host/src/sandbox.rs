@@ -29,7 +29,6 @@ pub enum Isolation {
 }
 
 pub(crate) struct Process {
-    pub input: ChildStdin,
     pub output: ChildStdout,
     pub child: Child,
     pub isolation: Isolation,
@@ -187,13 +186,15 @@ impl Process {
             }
         });
         Ok(Self {
-            input: child.stdin.take().context("no stdin")?,
             output: child.stdout.take().context("no stdout")?,
             child,
             isolation,
             stderr,
             _scratch: scratch,
         })
+    }
+    pub fn take_input(&mut self) -> Result<ChildStdin> {
+        self.child.stdin.take().context("no stdin")
     }
     pub async fn finish(&mut self) -> Result<()> {
         let status = timeout(Duration::from_secs(2), self.child.wait()).await??;

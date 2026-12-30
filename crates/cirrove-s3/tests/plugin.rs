@@ -107,6 +107,56 @@ fn framed_roundtrip_and_redacted_errors() {
 }
 
 #[test]
+fn truncated_frames_exit_cleanly_without_reply() {
+    for frame in [
+        &b"\0\0"[..],
+        b"\0\0\0\x20abcde",
+        b"\0\0\0\x24{\"id\":1,\"request\":{\"op\":\"shutdown\"}}\0\0\0\x03x",
+    ] {
+        let mut p = Plugin::start(false);
+        p.0.stdin
+            .take()
+            .expect("stdin")
+            .write_all(frame)
+            .expect("write");
+        let output = p.0.wait_with_output().expect("exit");
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn whitespace_only_names_fail_validation() {
+    let mut p = Plugin::start(false);
+    assert!(matches!(
+        p.rpc(handshake("https://s3.example.test", true), &secrets()),
+        R::HandshakeOk { .. }
+    ));
+    for name in [" ", "\t", "\u{2003}"] {
+        assert!(matches!(
+            p.rpc(Q::ValidateName { name: name.into() }, &[]),
+            R::NameValidation {
+                invalid_reason: Some(_),
+                ..
+            }
+        ));
+    }
+    assert!(matches!(
+        p.rpc(
+            Q::ValidateName {
+                name: " file ".into()
+            },
+            &[]
+        ),
+        R::NameValidation {
+            invalid_reason: None,
+            ..
+        }
+    ));
+    p.finish();
+}
+
+#[test]
 fn oversized_frames_rejected_before_body() {
     for header in [true, false] {
         let mut p = Plugin::start(false);
@@ -240,6 +290,17 @@ impl Plugin {
                 offset,
             },
             data,
+        )
+    }
+    fn reconcile(&mut self, intent: Intent) -> R {
+        self.rpc(
+            Q::ReconcileMutation {
+                request: MutationRequest {
+                    scope: scope(),
+                    intent,
+                },
+            },
+            &[],
         )
     }
     fn apply(&mut self, intent: Intent) -> R {
@@ -780,6 +841,88 @@ fn conditional_folder_mutations() {
             receipt: MutationReceipt::Removed { .. }
         }
     ));
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn missing_marker_after_lost_mkdir_cannot_authorize_replay() {
+    let mock = Mock::new(5, |i, r| match i {
+        0 | 3 => {
+            r.expect("HEAD", "/bucket/base/dir");
+            Reply::status(404)
+        }
+        2 => {
+            r.expect("PUT", "/bucket/base/dir/");
+            Reply::status(500)
+        }
+        _ => Reply::list(""),
+    });
+    let mut p = Plugin::connected(&mock, true);
+    let intent = Intent::CreateFolder {
+        parent: "s3-root".into(),
+        name: "dir".into(),
+    };
+    expect_error(p.apply(intent.clone()), Code::Uncertain);
+    expect_error(p.reconcile(intent), Code::Uncertain);
+    // A third party could have removed the marker after a successful PUT.
+    expect_error(
+        p.rpc(
+            Q::Node {
+                scope: scope(),
+                id: "dir:dir".into(),
+            },
+            &[],
+        ),
+        Code::NotFound,
+    );
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn identical_file_after_lost_delete_cannot_authorize_replay() {
+    let mock = Mock::new(3, |i, r| {
+        if i == 1 {
+            r.expect("DELETE", "/bucket/base/file");
+            Reply::status(500)
+        } else {
+            r.expect("HEAD", "/bucket/base/file");
+            Reply::head(3, "v1")
+        }
+    });
+    let mut p = Plugin::connected(&mock, true);
+    let before = file_node();
+    let intent = Intent::RemoveFile {
+        before: before.clone(),
+    };
+    expect_error(p.apply(intent.clone()), Code::Uncertain);
+    expect_error(p.reconcile(intent), Code::Uncertain);
+    let recreated = p.node(&before.id);
+    assert_eq!((recreated.etag, recreated.size), (before.etag, before.size));
+    p.finish();
+    mock.done();
+}
+
+#[test]
+fn identical_marker_after_lost_delete_cannot_authorize_replay() {
+    let mock = Mock::new(4, |i, r| match i {
+        2 => {
+            r.expect("DELETE", "/bucket/base/dir/");
+            Reply::status(500)
+        }
+        _ if r.method == "HEAD" => Reply::head(0, "marker"),
+        _ => Reply::list(&entry("dir/", 0, "marker")),
+    });
+    let mut p = Plugin::connected(&mock, true);
+    let before = p.node("dir:dir");
+    let intent = Intent::RemoveFolder {
+        before: before.clone(),
+    };
+    expect_error(p.apply(intent.clone()), Code::Uncertain);
+    expect_error(p.reconcile(intent), Code::Uncertain);
+    let recreated = p.node(&before.id);
+    assert_eq!((recreated.etag, recreated.size), (before.etag, before.size));
     p.finish();
     mock.done();
 }

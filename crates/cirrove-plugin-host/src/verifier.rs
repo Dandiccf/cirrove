@@ -44,6 +44,7 @@ pub struct VerificationReport {
 }
 
 struct Probe {
+    input: tokio::process::ChildStdin,
     process: Process,
     canary: String,
     next: u64,
@@ -52,7 +53,7 @@ impl Probe {
     async fn send(&mut self, request: Q, payload: &[u8]) -> Result<u64> {
         self.next += 1;
         write_frame(
-            &mut self.process.input,
+            &mut self.input,
             &RequestEnvelope {
                 id: self.next,
                 request,
@@ -125,9 +126,10 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
         .0
         .insert("cirrove_canary".into(), canary.clone().into());
     let payload = options.secrets.encode()?;
-    let process = Process::spawn(&plugin, options.policy, Some(canary.clone())).await?;
+    let mut process = Process::spawn(&plugin, options.policy, Some(canary.clone())).await?;
     let isolation = process.isolation;
     let mut p = Probe {
+        input: process.take_input()?,
         process,
         canary: canary.clone(),
         next: 0,
@@ -380,16 +382,25 @@ async fn exercise(plugin: TrustedPlugin, mut options: VerifyOptions) -> Result<V
     p.process.finish().await?;
     checks.extend(["clean shutdown", "stderr and error canary"]);
     // Poisoned streams are deliberately not reused. Require orderly EOF, never a signal.
-    for (name, data) in [
-        ("oversized header", &b"\x00\x10\x00\x01"[..]),
+    for (name, data, truncated) in [
+        ("oversized header", &b"\x00\x10\x00\x01"[..], false),
         (
             "oversized payload",
             &b"\0\0\0\x24{\"id\":1,\"request\":{\"op\":\"shutdown\"}}\x01\0\0\x01"[..],
+            false,
         ),
-        ("malformed JSON", &b"\0\0\0\x01!\0\0\0\0"[..]),
+        ("malformed JSON", &b"\0\0\0\x01!\0\0\0\0"[..], false),
+        ("truncated header length", &b"\0\0"[..], true),
+        ("truncated header", &b"\0\0\0\x20abcde"[..], true),
     ] {
         let mut process = Process::spawn(&plugin, options.policy, Some(canary.clone())).await?;
-        process.input.write_all(data).await?;
+        let mut input = process.take_input()?;
+        input.write_all(data).await?;
+        if truncated {
+            // Only incomplete frames need EOF. Oversized frames must be
+            // rejected immediately, even while the sender keeps stdin open.
+            drop(input);
+        }
         ensure!(
             timeout(Duration::from_secs(2), process.output.read(&mut [0])).await?? == 0,
             "invalid frame accepted"

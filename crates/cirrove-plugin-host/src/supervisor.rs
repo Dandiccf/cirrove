@@ -8,6 +8,7 @@ use cirrove_core::{CancellationToken, mutation::DeletionSupport};
 use secrecy::zeroize::Zeroizing;
 use std::{collections::HashMap, time::Duration};
 use tokio::{
+    process::ChildStdin,
     sync::{Mutex, mpsc, oneshot},
     time::{Instant, timeout},
 };
@@ -21,6 +22,7 @@ struct Job {
 #[derive(Clone)]
 pub(crate) struct Connection {
     queue: mpsc::Sender<Job>,
+    shutdown: mpsc::Sender<oneshot::Sender<Reply>>,
     isolation: Isolation,
     deletion: DeletionSupport,
 }
@@ -52,8 +54,9 @@ impl Supervisor {
     }
     async fn start(&self) -> Result<Connection> {
         let mut child = Process::spawn(&self.plugin, self.policy, None).await?;
+        let mut input = child.take_input()?;
         write_frame(
-            &mut child.input,
+            &mut input,
             &RequestEnvelope {
                 id: 1,
                 request: handshake(&self.plugin, &self.account),
@@ -76,11 +79,13 @@ impl Supervisor {
         );
         let isolation = child.isolation;
         let (queue, rx) = mpsc::channel(16);
+        let (shutdown, control) = mpsc::channel(1);
         tokio::spawn(async move {
-            let _ = run(child, rx).await;
+            let _ = run(child, input, rx, control).await;
         });
         Ok(Connection {
             queue,
+            shutdown,
             isolation,
             deletion,
         })
@@ -99,18 +104,9 @@ impl Supervisor {
     pub async fn shutdown(&self) {
         if let Some(session) = self.session.lock().await.take() {
             let (reply, rx) = oneshot::channel();
-            let _ = timeout(Duration::from_secs(3), async {
-                let _ = session
-                    .queue
-                    .send(Job {
-                        request: RpcRequest::Shutdown,
-                        payload: Default::default(),
-                        reply,
-                    })
-                    .await;
-                let _ = rx.await;
-            })
-            .await;
+            if session.shutdown.send(reply).await.is_ok() {
+                let _ = timeout(Duration::from_secs(3), rx).await;
+            }
         }
     }
     pub async fn call(
@@ -190,12 +186,7 @@ impl Connection {
     }
 }
 
-async fn send(
-    input: &mut tokio::process::ChildStdin,
-    id: u64,
-    request: RpcRequest,
-    bytes: &[u8],
-) -> Result<()> {
+async fn send(input: &mut ChildStdin, id: u64, request: RpcRequest, bytes: &[u8]) -> Result<()> {
     timeout(
         Duration::from_secs(5),
         write_frame(input, &RequestEnvelope { id, request }, bytes),
@@ -204,7 +195,12 @@ async fn send(
     Ok(())
 }
 
-async fn run(mut process: Process, mut jobs: mpsc::Receiver<Job>) -> Result<()> {
+async fn run(
+    mut process: Process,
+    mut input: ChildStdin,
+    mut jobs: mpsc::Receiver<Job>,
+    mut control: mpsc::Receiver<oneshot::Sender<Reply>>,
+) -> Result<()> {
     // Keep draining stdout even while a large upload fills stdin. A bounded
     // response channel prevents either pipe from starving the other.
     let (tx, mut rx) = mpsc::channel(2);
@@ -222,7 +218,7 @@ async fn run(mut process: Process, mut jobs: mpsc::Receiver<Job>) -> Result<()> 
         };
         tokio::select! {
             _ = reader => unreachable!(),
-            response = multiplex(&mut process.input, &mut jobs, &mut rx) => response?,
+            response = multiplex(&mut input, &mut jobs, &mut control, &mut rx) => response?,
         }
     };
     if let Some(reply) = response {
@@ -233,8 +229,9 @@ async fn run(mut process: Process, mut jobs: mpsc::Receiver<Job>) -> Result<()> 
 }
 
 async fn multiplex(
-    input: &mut tokio::process::ChildStdin,
+    input: &mut ChildStdin,
     jobs: &mut mpsc::Receiver<Job>,
+    control: &mut mpsc::Receiver<oneshot::Sender<Reply>>,
     frames: &mut mpsc::Receiver<(ResponseEnvelope, Zeroizing<Vec<u8>>)>,
 ) -> Result<Option<oneshot::Sender<Reply>>> {
     let mut next = 2u64;
@@ -246,10 +243,19 @@ async fn multiplex(
     loop {
         let (envelope, bytes) = tokio::select! {
             frame = frames.recv() => frame.ok_or_else(|| anyhow::anyhow!("plugin stream closed"))?,
+            // Shutdown must reach the plugin even when every ordinary slot
+            // is waiting for a read that only shutdown will cancel.
+            reply = control.recv(), if shutdown.is_none() => {
+                let Some(reply) = reply else { return Ok(None) };
+                send(input, next, RpcRequest::Shutdown, &[]).await?;
+                shutdown = Some(next);
+                pending.insert(next, reply);
+                next += 1;
+                continue;
+            }
             job = jobs.recv(), if pending.len() < 16 && shutdown.is_none() => {
                 let Some(job) = job else { return Ok(None) };
                 if job.reply.is_closed() { continue; }
-                if matches!(job.request, RpcRequest::Shutdown) { shutdown = Some(next); }
                 send(input, next, job.request, &job.payload).await?;
                 pending.insert(next, job.reply);
                 next += 1;

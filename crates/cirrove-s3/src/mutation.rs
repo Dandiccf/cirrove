@@ -147,26 +147,15 @@ impl MutationProvider for S3 {
                 if self.observed(&key, cancel).await?.is_some() {
                     return Ok(Outcome::Conflict);
                 }
-                if self.has_folder(&key, cancel).await? {
-                    return Ok(Outcome::Indeterminate);
-                }
-                Ok(Outcome::Uncommitted)
+                // Another writer may have created or removed the marker since
+                // our PUT. Neither listing result proves what happened to it.
+                Ok(Outcome::Indeterminate)
             }
             Intent::Relocate { .. } => Err(Error::Unsupported(RELOCATE)),
-            Intent::RemoveFolder { before } | Intent::RemoveFile { before } => {
-                let key = if before.kind == NodeKind::Folder {
-                    model::folder(&before.id)?
-                } else {
-                    source(before)?.0.into()
-                };
-                match self.observed(&key, cancel).await? {
-                    Some(n) if n.etag == before.etag && n.size == before.size => {
-                        Ok(Outcome::Uncommitted)
-                    }
-                    Some(_) => Ok(Outcome::Conflict),
-                    None => Ok(Outcome::Indeterminate),
-                }
-            }
+            // S3 keys can be reused with identical bytes, size and ETag.
+            // A HEAD cannot distinguish a recreated object from the original
+            // or attribute an absent object to our DELETE.
+            Intent::RemoveFolder { .. } | Intent::RemoveFile { .. } => Ok(Outcome::Indeterminate),
             Intent::TrashNativeDocument { .. } => Err(Error::Unsupported("package")),
         }
     }

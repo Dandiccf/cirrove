@@ -4,7 +4,8 @@ use cirrove_core::{NameProblem, Node, NodeKind};
 pub fn name_problem(name: &str) -> Option<NameProblem> {
     if name.len() > 255 {
         Some(NameProblem::TooLong)
-    } else if matches!(name, "" | "." | "..")
+    } else if name.trim().is_empty()
+        || matches!(name, "." | "..")
         || name.contains('/')
         || name.chars().any(char::is_control)
     {
