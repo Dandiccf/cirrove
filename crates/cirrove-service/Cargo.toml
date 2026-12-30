@@ -65,10 +65,12 @@ async-trait.workspace = true
 rpassword = "7.4"
 reqwest.workspace = true
 semver.workspace = true
+cirrove-plugin-host.workspace = true
+cirrove-plugin-protocol.workspace = true
 
 [dev-dependencies]
-cirrove-plugin-host.workspace = true
 cirrove-plugin-sdk.workspace = true
+cirrove-s3.workspace = true
 cirrove-icloud = { path = "../cirrove-icloud", features = ["test-support"] }
 base64.workspace = true
 tokio-rustls = "0.26.5"
