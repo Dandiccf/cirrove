@@ -61,7 +61,7 @@ impl Account {
         socket: Option<&Path>,
         access: AccessMode,
         tenant: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<VerifiedDaemon>> {
         let capability = match &self.registration {
             AppRegistration::Dropbox { .. } if self.is_dropbox_mounted_share() => {
                 dropbox_share_capability(access)
@@ -73,7 +73,7 @@ impl Account {
                 crate::NEXTCLOUD_WRITES_CAPABILITY
             }
             AppRegistration::Plugin { .. } => crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY,
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         require_daemon_capability(state, socket, capability).await
     }
@@ -1934,23 +1934,94 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
     }
 }
 
-fn peer_has_lock_open(stream: &tokio::net::UnixStream, lock: &std::fs::Metadata) -> Result<bool> {
-    let pid = stream
-        .peer_cred()?
-        .pid()
-        .context("missing Cirrove service peer PID")?;
-    let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .context("cannot verify the Cirrove service's open files")?;
-    for entry in descriptors {
-        // Follow the procfs link to the open file. Descriptors may close mid-scan.
-        if let Ok(file) = std::fs::metadata(entry?.path())
-            && file.dev() == lock.dev()
-            && file.ino() == lock.ino()
-        {
-            return Ok(true);
+#[derive(Debug)]
+struct VerifiedDaemon {
+    pid: i32,
+    start_ticks: u64,
+    lock_fd: u32,
+    lock_id: (u64, u64),
+    socket: PathBuf,
+    socket_id: (u64, u64),
+}
+
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn start_ticks(pid: i32) -> Result<u64> {
+    // Field 2 (comm) can itself contain spaces and closing parentheses.
+    let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+    let fields = stat
+        .rsplit(|&b| b == b')')
+        .next()
+        .context("missing process stat")?;
+    Ok(std::str::from_utf8(fields)?
+        .split_ascii_whitespace()
+        .nth(22 - 3)
+        .context("missing process start time")?
+        .parse()?)
+}
+
+fn owns_flock(pid: i32, fd: u32, lock_id: (u64, u64)) -> bool {
+    // Another descriptor can still refer to the same inode after unlock.
+    std::fs::metadata(format!("/proc/{pid}/fd/{fd}")).is_ok_and(|meta| file_id(&meta) == lock_id)
+        && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{fd}")).is_ok_and(|info| {
+            info.lines().any(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                fields.next() == Some("lock:")
+                    && fields.nth(1) == Some("FLOCK")
+                    && fields.next() == Some("ADVISORY")
+                    && fields.next() == Some("WRITE")
+                    && fields.next().and_then(|owner| owner.parse().ok()) == Some(pid)
+            })
+        })
+}
+
+impl VerifiedDaemon {
+    fn peer(
+        stream: &tokio::net::UnixStream,
+        lock: &std::fs::Metadata,
+        socket: &Path,
+        socket_id: (u64, u64),
+    ) -> Result<Option<Self>> {
+        let pid = stream
+            .peer_cred()?
+            .pid()
+            .context("missing Cirrove service peer PID")?;
+        let start_ticks = start_ticks(pid)?;
+        let lock_id = file_id(lock);
+        let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .context("cannot verify the Cirrove service's open files")?;
+        for entry in descriptors {
+            // Unrelated descriptors may close mid-scan.
+            let lock_fd = entry?.file_name().to_string_lossy().parse()?;
+            if owns_flock(pid, lock_fd, lock_id) {
+                return Ok(Some(Self {
+                    pid,
+                    start_ticks,
+                    lock_fd,
+                    lock_id,
+                    socket: socket.to_owned(),
+                    socket_id,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    // Only local checks here. A changed owner needs a new socket exchange
+    // after dropping the settings lock.
+    fn unchanged(state: &Path, verified: Option<&Self>) -> Result<bool> {
+        match (verified, held_daemon_lock(state)?) {
+            (None, None) => Ok(true),
+            (Some(peer), Some(lock)) => Ok(file_id(&lock) == peer.lock_id
+                && start_ticks(peer.pid).ok() == Some(peer.start_ticks)
+                && owns_flock(peer.pid, peer.lock_fd, peer.lock_id)
+                && std::fs::metadata(&peer.socket)
+                    .is_ok_and(|meta| file_id(&meta) == peer.socket_id)),
+            _ => Ok(false),
         }
     }
-    Ok(false)
 }
 
 /// Ignore absent or stale sockets and unrelated listeners found by discovery.
@@ -1959,25 +2030,38 @@ async fn check_daemon_socket(
     socket: &Path,
     explicit: bool,
     capability: &str,
-) -> Result<bool> {
+) -> Result<Option<VerifiedDaemon>> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
 
     tokio::time::timeout(crate::EXCHANGE_TIMEOUT, async {
+        // Snapshot the endpoint before connecting, including for a custom
+        // socket reached through a symlink.
+        let socket_id = match std::fs::metadata(socket) {
+            Ok(meta) => file_id(&meta),
+            Err(error) if error.kind() == NotFound => return Ok(None),
+            Err(error) => return Err(error).context("cannot inspect Cirrove service socket"),
+        };
         let stream = match tokio::net::UnixStream::connect(socket).await {
             Ok(stream) => stream,
-            Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(false),
+            Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(None),
             Err(error) => return Err(error).context("Cirrove service is not reachable"),
         };
-        if let Some(lock) = held_daemon_lock(state)?
-            && !peer_has_lock_open(&stream, &lock)?
-        {
-            if explicit {
-                bail!("the selected control socket belongs to a different Cirrove state directory");
+        let verified = if let Some(lock) = held_daemon_lock(state)? {
+            let peer = VerifiedDaemon::peer(&stream, &lock, socket, socket_id)?;
+            if peer.is_none() {
+                if explicit {
+                    bail!(
+                        "the selected control socket belongs to a different Cirrove state directory"
+                    );
+                }
+                return Ok(None);
             }
-            return Ok(false);
-        }
+            peer
+        } else {
+            None
+        };
         match crate::exchange::<crate::Capabilities>(stream, "capabilities\n").await {
-            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(true),
+            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(verified),
             _ => bail!(
                 "this connection needs the current Cirrove service; restart it with \
                  `systemctl --user restart cirroved.service` and try again"
@@ -2003,36 +2087,38 @@ async fn require_daemon_capability(
     state: &Path,
     socket: Option<&Path>,
     capability: &str,
-) -> Result<()> {
+) -> Result<Option<VerifiedDaemon>> {
     let local = state.join("control.sock");
-    let local_online =
-        check_daemon_socket(state, &local, socket == Some(&local), capability).await?;
-    let online = if let Some(path) = socket {
+    let local_peer = check_daemon_socket(state, &local, socket == Some(&local), capability).await?;
+    let verified = if let Some(path) = socket {
         if path == local {
-            local_online
+            local_peer
         } else {
             check_daemon_socket(state, path, true, capability).await?
         }
     } else {
         // cirroved --state-dir still defaults to the runtime socket. Only
         // consult it for custom state when an owner has no local listener.
-        if !is_default_state(state) && (local_online || held_daemon_lock(state)?.is_none()) {
-            return Ok(());
+        if !is_default_state(state) && (local_peer.is_some() || held_daemon_lock(state)?.is_none())
+        {
+            return Ok(local_peer);
         }
         match crate::socket_path() {
             Ok(runtime) if runtime != local => {
-                check_daemon_socket(state, &runtime, false, capability).await? || local_online
+                check_daemon_socket(state, &runtime, false, capability)
+                    .await?
+                    .or(local_peer)
             }
-            _ => local_online,
+            _ => local_peer,
         }
     };
-    if !online && held_daemon_lock(state)?.is_some() {
+    if verified.is_none() && held_daemon_lock(state)?.is_some() {
         bail!(
             "a running Cirrove service owns this state directory on another control socket; \
              pass its --socket path or stop the daemon first"
         );
     }
-    Ok(())
+    Ok(verified)
 }
 
 pub async fn begin_connect_google(

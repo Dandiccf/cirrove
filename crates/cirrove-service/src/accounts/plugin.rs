@@ -759,18 +759,25 @@ struct Publication<'a> {
     cancel: &'a CancellationToken,
 }
 
-fn daemon_identity(state: &Path) -> Result<Option<(u64, u64)>> {
-    Ok(held_daemon_lock(state)?.map(|lock| (lock.dev(), lock.ino())))
-}
-
-async fn wait_for_release(state: &Path, id: &str, cancel: &CancellationToken) -> Result<File> {
+async fn wait_for_release(
+    state: &Path,
+    id: &str,
+    cancel: &CancellationToken,
+) -> Result<ConfigLock> {
     use std::time::Duration;
     let directory = state.join("accounts").join(id);
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             check_cancelled(cancel)?;
             match account_lock(&directory) {
-                Ok(owner) => return Ok(owner),
+                // This lease ends with publication. Explicitly unlock it even
+                // if a concurrent fork retained a copy until exec.
+                Ok(file) => {
+                    return Ok(ConfigLock {
+                        file,
+                        pid: std::process::id(),
+                    });
+                }
                 Err(error) => {
                     let busy = error
                         .downcast_ref::<std::io::Error>()
@@ -855,7 +862,7 @@ impl Publication<'_> {
         Ok(account)
     }
 
-    async fn require_support(&self, account: &Account) -> Result<()> {
+    async fn require_support(&self, account: &Account) -> Result<Option<VerifiedDaemon>> {
         // For plugin accounts this calls require_daemon_capability.
         account
             .require_settings_support(
@@ -875,11 +882,10 @@ impl Publication<'_> {
     ) -> Result<()> {
         let state = self.state;
         // A manager can start or be replaced while its socket answers.
-        // Recheck the exact held inode inside the publication transaction.
+        // Recheck the responding lock owner just before publishing.
         for _ in 0..3 {
             check_cancelled(self.cancel)?;
-            let before = daemon_identity(state)?;
-            self.require_support(account).await?;
+            let verified = self.require_support(account).await?;
             let _lock = config_lock(state)?;
             let mut settings = Settings::load(state)?;
             let referenced = |settings: &Settings, key: &str| {
@@ -908,7 +914,7 @@ impl Publication<'_> {
                 settings.accounts.push(account.clone());
             }
             check_cancelled(self.cancel)?;
-            if before != daemon_identity(state)? {
+            if !VerifiedDaemon::unchanged(state, verified.as_ref())? {
                 continue;
             }
             // A failed directory sync can follow the rename. On an
@@ -934,15 +940,80 @@ pub async fn provider(
     vault: &dyn CredentialVault,
     recovery_only: bool,
 ) -> Result<Arc<RemotePluginProvider>> {
+    provider_with_owner(state, account, vault, recovery_only)
+        .await
+        .map(|(provider, _owner)| provider)
+}
+
+/// Hand the startup lease directly to the engine so a rotation cannot retire
+/// the grant between the last settings check and engine construction.
+pub async fn provider_with_owner(
+    state: &Path,
+    account: &Account,
+    vault: &dyn CredentialVault,
+    recovery_only: bool,
+) -> Result<(Arc<RemotePluginProvider>, Arc<File>)> {
+    let AppRegistration::Plugin { provider_id, .. } = &account.registration else {
+        bail!("expected a plugin registration");
+    };
     account.registration.validate()?;
     validate(account)?;
-    let trusted = resolve(state, account.registration.provider_id())?;
+    ensure!(
+        uuid::Uuid::parse_str(&account.id).is_ok(),
+        "invalid account ID"
+    );
+    let trusted = resolve(state, provider_id)?;
     let write_enabled = !recovery_only && account.access == AccessMode::ReadWrite;
     check_write_support(trusted.manifest(), write_enabled)?;
+
+    // The keyring may stall across suspension, rotation or a change of access.
+    // Wait without either lock, then check the grant under account ownership.
     let secrets = unseal(account, vault).await?;
+    let directory = state.join("accounts").join(&account.id);
+    private_dir(&directory)?;
+    let owner = Arc::new(account_lock(&directory)?);
+    {
+        let _lock = config_lock(state)?;
+        if state.join("accounts.json").try_exists()? {
+            let settings = Settings::load(state)?;
+            ensure!(
+                settings.accounts.iter().any(|current| {
+                    current.id == account.id
+                        && current.credential_id == account.credential_id
+                        && current.access == account.access
+                        && current.registration == account.registration
+                        && current.identity.subject == account.identity.subject
+                        && current.identity.tenant_id == account.identity.tenant_id
+                        && current.drive.id == account.drive.id
+                        && current.root_id == account.root_id
+                        && (recovery_only || current.enabled)
+                }),
+                "account settings changed during plugin startup"
+            );
+        }
+        check_pin(state, &trusted, None)
+            .context("account settings changed during plugin startup")?;
+    }
     let session = saved_session(account, secrets, write_enabled)?;
-    Ok(Arc::new(
+    let provider =
         RemotePluginProvider::connect(trusted, session, SandboxPolicy::AutoPreferBubblewrap)
-            .await?,
-    ))
+            .await?;
+    Ok((Arc::new(provider), owner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+
+    #[tokio::test]
+    async fn publication_releases_owner_even_when_a_child_retains_the_descriptor() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let owner = wait_for_release(tmp.path(), "fixture", &CancellationToken::new()).await?;
+        // Simulate an unrelated fork before exec closes its inherited copy.
+        let _inherited = owner.as_fd().try_clone_to_owned()?;
+        drop(owner);
+        account_lock(&tmp.path().join("accounts/fixture"))?;
+        Ok(())
+    }
 }
