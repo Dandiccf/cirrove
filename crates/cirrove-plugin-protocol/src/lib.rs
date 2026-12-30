@@ -212,7 +212,7 @@ pub enum WireErrorCode {
     UntrustedUrl,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireError {
     pub code: WireErrorCode,
@@ -497,4 +497,71 @@ impl std::fmt::Debug for SealedPluginSecrets {
 
 pub fn into_created_share_link(url: String) -> CreatedShareLink {
     CreatedShareLink { url }
+}
+
+mod frame;
+pub use frame::sync::{read_frame as read_frame_sync, write_frame as write_frame_sync};
+pub use frame::{read_frame, sync, write_frame};
+mod errors;
+mod validation;
+
+impl SealedPluginSecrets {
+    pub fn encode(&self) -> anyhow::Result<secrecy::zeroize::Zeroizing<Vec<u8>>> {
+        use secrecy::ExposeSecret;
+        let values: std::collections::BTreeMap<_, _> =
+            self.0.iter().map(|(k, v)| (k, v.expose_secret())).collect();
+        let mut bytes = secrecy::zeroize::Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *bytes, &values)
+            .map_err(|_| anyhow::anyhow!("secret encoding failed"))?;
+        Ok(bytes)
+    }
+    pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        use serde::de::{Deserializer, Error, MapAccess, Visitor};
+        struct SecretMap;
+        impl<'de> Visitor<'de> for SecretMap {
+            type Value = SealedPluginSecrets;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a secret map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut secrets = SealedPluginSecrets::default();
+                while let Some((id, value)) = map.next_entry::<String, String>()? {
+                    if secrets.0.insert(id, value.into()).is_some() {
+                        return Err(A::Error::custom("duplicate secret field"));
+                    }
+                }
+                Ok(secrets)
+            }
+        }
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let invalid = |_| anyhow::anyhow!("invalid secret map");
+        let secrets = (&mut decoder).deserialize_map(SecretMap).map_err(invalid)?;
+        decoder.end().map_err(invalid)?;
+        Ok(secrets)
+    }
+}
+pub use validation::https_origin;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_secret_fields_are_ambiguous() {
+        assert!(SealedPluginSecrets::decode(br#"{"key":"a","key":"b"}"#).is_err());
+    }
+
+    #[test]
+    fn secret_and_wire_diagnostics_are_redacted() -> anyhow::Result<()> {
+        let sealed = SealedPluginSecrets::decode(br#"{"key":"sentinel"}"#)?;
+        assert!(!format!("{sealed:?}").contains("sentinel"));
+        assert_eq!(&**sealed.encode()?, br#"{"key":"sentinel"}"#);
+        let error = WireError {
+            code: WireErrorCode::Protocol,
+            retry_after_ms: None,
+            message: "sentinel".into(),
+        };
+        assert!(!format!("{error:?}").contains("sentinel"));
+        Ok(())
+    }
 }

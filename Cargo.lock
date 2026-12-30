@@ -602,6 +602,8 @@ dependencies = [
  "cirrove-icloud",
  "cirrove-nextcloud",
  "cirrove-onedrive",
+ "cirrove-plugin-host",
+ "cirrove-plugin-sdk",
  "cirrove-service",
  "cirrove-store",
  "clap",
