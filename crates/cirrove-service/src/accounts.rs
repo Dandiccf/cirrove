@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
     io::Write,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -343,7 +343,7 @@ pub fn daemon_lock(state: &Path) -> Result<File> {
 
 // Probe the same flock as daemon_lock without creating state or holding a
 // lock across a control request. A stale lock file alone means nothing.
-fn daemon_lock_is_held(state: &Path) -> Result<bool> {
+fn held_daemon_lock(state: &Path) -> Result<Option<std::fs::Metadata>> {
     let file = match OpenOptions::new()
         .read(true)
         .write(true)
@@ -351,15 +351,16 @@ fn daemon_lock_is_held(state: &Path) -> Result<bool> {
         .open(state.join("daemon.lock"))
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("cannot open the Cirrove daemon lock"),
     };
     match fs2::FileExt::try_lock_exclusive(&file) {
         Ok(()) => {
             fs2::FileExt::unlock(&file)?;
-            Ok(false)
+            Ok(None)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        // Stat the exact file we probed, without resolving the path a second time.
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(Some(file.metadata()?)),
         Err(error) => Err(error).context("cannot check the Cirrove daemon lock"),
     }
 }
@@ -1933,24 +1934,58 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
     }
 }
 
-/// Return false only for an absent socket or a stale listener.
-async fn check_daemon_socket(socket: &Path, capability: &str) -> Result<bool> {
+fn peer_has_lock_open(stream: &tokio::net::UnixStream, lock: &std::fs::Metadata) -> Result<bool> {
+    let pid = stream
+        .peer_cred()?
+        .pid()
+        .context("missing Cirrove service peer PID")?;
+    let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .context("cannot verify the Cirrove service's open files")?;
+    for entry in descriptors {
+        // Follow the procfs link to the open file. Descriptors may close mid-scan.
+        if let Ok(file) = std::fs::metadata(entry?.path())
+            && file.dev() == lock.dev()
+            && file.ino() == lock.ino()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Ignore absent or stale sockets and unrelated listeners found by discovery.
+async fn check_daemon_socket(
+    state: &Path,
+    socket: &Path,
+    explicit: bool,
+    capability: &str,
+) -> Result<bool> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
 
-    match crate::capabilities(socket).await {
-        Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(true),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused)) =>
+    tokio::time::timeout(crate::EXCHANGE_TIMEOUT, async {
+        let stream = match tokio::net::UnixStream::connect(socket).await {
+            Ok(stream) => stream,
+            Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(false),
+            Err(error) => return Err(error).context("Cirrove service is not reachable"),
+        };
+        if let Some(lock) = held_daemon_lock(state)?
+            && !peer_has_lock_open(&stream, &lock)?
         {
-            Ok(false)
+            if explicit {
+                bail!("the selected control socket belongs to a different Cirrove state directory");
+            }
+            return Ok(false);
         }
-        _ => bail!(
-            "this connection needs the current Cirrove service; restart it with \
-             `systemctl --user restart cirroved.service` and try again"
-        ),
-    }
+        match crate::exchange::<crate::Capabilities>(stream, "capabilities\n").await {
+            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(true),
+            _ => bail!(
+                "this connection needs the current Cirrove service; restart it with \
+                 `systemctl --user restart cirroved.service` and try again"
+            ),
+        }
+    })
+    .await
+    .context("Cirrove capabilities timed out")?
 }
 
 fn is_default_state(state: &Path) -> bool {
@@ -1970,30 +2005,31 @@ async fn require_daemon_capability(
     capability: &str,
 ) -> Result<()> {
     let local = state.join("control.sock");
-    let local_online = check_daemon_socket(&local, capability).await?;
+    let local_online =
+        check_daemon_socket(state, &local, socket == Some(&local), capability).await?;
     let online = if let Some(path) = socket {
         if path == local {
             local_online
         } else {
-            check_daemon_socket(path, capability).await?
+            check_daemon_socket(state, path, true, capability).await?
         }
     } else {
         // cirroved --state-dir still defaults to the runtime socket. Only
         // consult it for custom state when an owner has no local listener.
-        if !is_default_state(state) && (local_online || !daemon_lock_is_held(state)?) {
+        if !is_default_state(state) && (local_online || held_daemon_lock(state)?.is_none()) {
             return Ok(());
         }
         match crate::socket_path() {
             Ok(runtime) if runtime != local => {
-                check_daemon_socket(&runtime, capability).await? || local_online
+                check_daemon_socket(state, &runtime, false, capability).await? || local_online
             }
             _ => local_online,
         }
     };
-    if !online && daemon_lock_is_held(state)? {
+    if !online && held_daemon_lock(state)?.is_some() {
         bail!(
-            "a running Cirrove service owns this state directory but its control socket is unavailable; \
-             pass the running daemon's --socket path or stop the daemon first"
+            "a running Cirrove service owns this state directory on another control socket; \
+             pass its --socket path or stop the daemon first"
         );
     }
     Ok(())
@@ -3458,6 +3494,107 @@ mod tests {
             return Ok(());
         }
         check_custom_daemon(Endpoint::Runtime).await
+    }
+
+    #[tokio::test]
+    #[ignore = "subprocess fixture for the two-daemon capability tests"]
+    async fn capability_peer() -> Result<()> {
+        let state = PathBuf::from(std::env::var("CIRROVE_TEST_PEER_STATE")?);
+        let _owner = daemon_lock(&state)?;
+        let listener = tokio::net::UnixListener::bind(std::env::var("CIRROVE_TEST_PEER_SOCKET")?)?;
+        let reply = if std::env::var("CIRROVE_TEST_PEER_VERSION")? == "0.8.0" {
+            serde_json::from_slice(OLD_DAEMON)?
+        } else {
+            crate::Capabilities::current()
+        };
+        loop {
+            let (mut client, _) = listener.accept().await?;
+            // A foreign peer can be rejected before the request is sent.
+            if let Ok(verb) = crate::read_request_line(&mut client).await {
+                assert_eq!(verb, "capabilities");
+                crate::write_reply(&mut client, &reply).await?;
+            }
+        }
+    }
+
+    async fn spawn_capability_peer(
+        state: &Path,
+        socket: &Path,
+        version: &str,
+    ) -> Result<tokio::process::Child> {
+        use tokio::time::{Duration, sleep, timeout};
+        let mut child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored", "--exact", "accounts::tests::capability_peer"])
+            .env("CIRROVE_TEST_PEER_STATE", state)
+            .env("CIRROVE_TEST_PEER_SOCKET", socket)
+            .env("CIRROVE_TEST_PEER_VERSION", version)
+            .kill_on_drop(true)
+            .spawn()?;
+        timeout(Duration::from_secs(5), async {
+            while crate::capabilities(socket).await.is_err() {
+                assert!(child.try_wait()?.is_none(), "capability peer exited");
+                sleep(Duration::from_millis(10)).await;
+            }
+            Ok(child)
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn foreign_runtime_socket_cannot_authorize_locked_state() -> Result<()> {
+        if isolated_runtime("foreign_runtime_socket_cannot_authorize_locked_state")? {
+            check_two_daemons(false).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn foreign_explicit_socket_cannot_authorize_locked_state() -> Result<()> {
+        if isolated_runtime("foreign_explicit_socket_cannot_authorize_locked_state")? {
+            check_two_daemons(true).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_two_daemons(explicit: bool) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let runtime = crate::socket_path()?;
+        private_dir(runtime.parent().unwrap())?;
+        let custom = temp.path().join("custom.sock");
+        let (sock_a, sock_b) = if explicit {
+            (runtime, custom)
+        } else {
+            (custom, runtime)
+        };
+        let mut old = spawn_capability_peer(&a, &sock_a, "0.8.0").await?;
+        let mut current = spawn_capability_peer(&b, &sock_b, "0.9.0").await?;
+        let cap = crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY;
+        let upgrade = require_daemon_capability(&a, Some(&sock_a), cap)
+            .await
+            .unwrap_err();
+        assert!(upgrade.to_string().contains("current Cirrove service"));
+        require_daemon_capability(&b, Some(&sock_b), cap).await?;
+        let foreign =
+            require_daemon_capability(&a, explicit.then_some(sock_b.as_path()), cap).await;
+        old.kill().await?;
+        current.kill().await?;
+        let error = foreign
+            .expect_err("an unrelated daemon authorized enrollment")
+            .to_string();
+        if explicit {
+            assert!(
+                error.contains("different Cirrove state directory"),
+                "{error}"
+            );
+        } else {
+            assert!(
+                error.contains("another control socket") && error.contains("--socket"),
+                "{error}"
+            );
+        }
+        Ok(())
     }
 
     async fn check_custom_daemon(endpoint: Endpoint) -> Result<()> {

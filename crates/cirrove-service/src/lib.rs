@@ -1426,19 +1426,24 @@ async fn request_within<B: Serialize, R: for<'a> Deserialize<'a>>(
     }
     line.push('\n');
     tokio::time::timeout(deadline, async {
-        let mut stream = UnixStream::connect(socket)
+        let stream = UnixStream::connect(socket)
             .await
             .context("Cirrove service is not reachable")?;
-        stream.write_all(line.as_bytes()).await?;
-        let mut reply = Vec::new();
-        stream.take(1024 * 1024 + 1).read_to_end(&mut reply).await?;
-        if reply.len() > 1024 * 1024 {
-            bail!("oversized control response");
-        }
-        Ok(serde_json::from_slice(&reply)?)
+        exchange(stream, &line).await
     })
     .await
     .with_context(|| format!("{what} timed out"))?
+}
+
+// Callers that inspect peer credentials must send the request on that same stream.
+async fn exchange<R: for<'a> Deserialize<'a>>(mut stream: UnixStream, line: &str) -> Result<R> {
+    stream.write_all(line.as_bytes()).await?;
+    let mut reply = Vec::new();
+    stream.take(1024 * 1024 + 1).read_to_end(&mut reply).await?;
+    if reply.len() > 1024 * 1024 {
+        bail!("oversized control response");
+    }
+    Ok(serde_json::from_slice(&reply)?)
 }
 
 /// Handle a control verb other than `status`.
