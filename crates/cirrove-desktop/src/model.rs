@@ -103,6 +103,12 @@ impl ConnectionState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyFolderCheck {
+    Destination,
+    SharePointPermissions,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountCard {
     pub id: String,
@@ -154,9 +160,11 @@ pub struct AccountCard {
     pub recovery_only: bool,
     /// Active daemon can list and export retained local bytes without admitting writes.
     pub local_recovery: bool,
+    /// Whether the desktop can request a change to the saved access mode.
     pub supports_writes: bool,
+    pub supports_reauthentication: bool,
     pub provider_id: &'static str,
-    pub(crate) check_copy_folders: bool,
+    pub(crate) check_copy_folders: Option<CopyFolderCheck>,
     /// Ordinary writes do not imply an irreversible provider deletion API.
     pub supports_permanent_delete: bool,
     pub supports_native_import: bool,
@@ -327,6 +335,31 @@ impl KeptOffline {
     }
 }
 impl AccountCard {
+    pub fn identity_title(&self) -> String {
+        match self.provider_id {
+            "googledrive" => gettext("Google account"),
+            "icloud" => gettext("Apple Account"),
+            "dropbox" => gettext("Dropbox account"),
+            "nextcloud" => gettext("Nextcloud account"),
+            "onedrive" => gettext("Microsoft account"),
+            // Plugin cards already carry the registered display name as their title.
+            _ => self.title.clone(),
+        }
+    }
+
+    pub fn show_sign_in(&self) -> bool {
+        self.supports_reauthentication && self.state == ConnectionState::SignInRequired
+    }
+
+    /// The access level to request if the user activates the consent button.
+    pub fn access_change(&self) -> Option<cirrove_auth::AccessMode> {
+        (self.controls_available && self.supports_writes).then_some(if self.writable {
+            cirrove_auth::AccessMode::ReadOnly
+        } else {
+            cirrove_auth::AccessMode::ReadWrite
+        })
+    }
+
     pub(crate) fn selected_mount(&self) -> cirrove_service::SelectedMountRequest {
         cirrove_service::SelectedMountRequest {
             label: self.label.clone(),
@@ -632,6 +665,7 @@ pub struct Overview {
     pub service_error: Option<ServiceFailure>,
     pub nextcloud_writes: bool,
     pub dropbox_mounted_shares: bool,
+    pub dropbox_writable_mounted_shares: bool,
     /// The daemon is running a version that is no longer the one on disk,
     /// because a package upgrade replaced its binary underneath it.
     pub service_restart_required: bool,
@@ -665,6 +699,10 @@ impl Overview {
         };
         let nextcloud_writes = supports(cirrove_service::NEXTCLOUD_WRITES_CAPABILITY);
         let dropbox_mounted_shares = supports(cirrove_service::DROPBOX_MOUNTED_SHARES_CAPABILITY);
+        let dropbox_writable_mounted_shares =
+            supports(cirrove_service::DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY);
+        let onedrive_personal_keep_both_check =
+            supports(cirrove_service::ONEDRIVE_PERSONAL_KEEP_BOTH_CHECK_CAPABILITY);
         // Only from a compatible daemon: an older one always answers false,
         // which would be indistinguishable from "no upgrade is pending".
         let service_restart_required = snapshot
@@ -692,6 +730,7 @@ impl Overview {
                     service_error,
                     nextcloud_writes,
                     dropbox_mounted_shares,
+                    dropbox_writable_mounted_shares,
                     service_restart_required,
                     desktop_restart_required: compatible && desktop_restart_required,
                     restart_required,
@@ -760,6 +799,9 @@ impl Overview {
                         cirrove_auth::AppRegistration::ICloud => "iCloud Drive".into(),
                         cirrove_auth::AppRegistration::Dropbox { .. } => "Dropbox".into(),
                         cirrove_auth::AppRegistration::Nextcloud { .. } => "Nextcloud".into(),
+                        cirrove_auth::AppRegistration::Plugin {
+                            ref display_name, ..
+                        } => display_name.clone(),
                     },
                     username: account.identity.username.clone(),
                     tenant: account.identity.tenant_id.clone(),
@@ -832,12 +874,16 @@ impl Overview {
                         s.local_recovery
                             || (s.mounted && account.access == cirrove_auth::AccessMode::ReadWrite)
                     }),
-                    supports_writes: !account.is_dropbox_mounted_share()
-                        && (nextcloud_writes
-                            || !matches!(
-                                account.registration,
-                                cirrove_auth::AppRegistration::Nextcloud { .. }
-                            )),
+                    supports_reauthentication: !matches!(
+                        account.registration,
+                        cirrove_auth::AppRegistration::Plugin { .. }
+                    ),
+                    supports_writes: match account.registration {
+                        cirrove_auth::AppRegistration::Plugin { .. } => false,
+                        cirrove_auth::AppRegistration::Nextcloud { .. } => nextcloud_writes,
+                        _ if account.is_dropbox_mounted_share() => dropbox_writable_mounted_shares,
+                        _ => true,
+                    },
                     supports_native_import: snapshot
                         .capabilities
                         .capabilities
@@ -859,11 +905,18 @@ impl Overview {
                         .get("watch-native-import")
                         == Some(&1),
                     provider_id: account.registration.provider_id(),
-                    check_copy_folders: account.registration.provider_id() == "onedrive"
-                        && matches!(
-                            account.drive.drive_type.as_str(),
-                            "business" | "documentLibrary"
-                        ),
+                    check_copy_folders: match (
+                        account.registration.provider_id(),
+                        account.drive.drive_type.as_str(),
+                    ) {
+                        ("onedrive", "business" | "documentLibrary") => {
+                            Some(CopyFolderCheck::SharePointPermissions)
+                        }
+                        ("onedrive", "personal") if onedrive_personal_keep_both_check => {
+                            Some(CopyFolderCheck::Destination)
+                        }
+                        _ => None,
+                    },
                     supports_permanent_delete: matches!(
                         account.registration,
                         cirrove_auth::AppRegistration::Microsoft { .. }
@@ -903,6 +956,7 @@ impl Overview {
             service_error,
             nextcloud_writes,
             dropbox_mounted_shares,
+            dropbox_writable_mounted_shares,
             service_restart_required,
             desktop_restart_required: compatible && desktop_restart_required,
             restart_required,
@@ -1053,4 +1107,19 @@ fn explain_pin_budget(budget: &cirrove_service::engine::PinBudget) -> Option<Str
             &mib(budget.cache_bytes),
         ],
     ))
+}
+
+#[test]
+fn older_services_still_check_sharepoint_permissions_but_skip_personal_previews() {
+    let mut sample = crate::demo::snapshot().expect("synthetic accounts");
+    sample
+        .capabilities
+        .capabilities
+        .remove(cirrove_service::ONEDRIVE_PERSONAL_KEEP_BOTH_CHECK_CAPABILITY);
+    let view = Overview::from_snapshot(sample);
+    assert_eq!(
+        view.accounts[0].check_copy_folders,
+        Some(CopyFolderCheck::SharePointPermissions)
+    );
+    assert_eq!(view.accounts[1].check_copy_folders, None);
 }

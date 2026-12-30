@@ -32,11 +32,13 @@ import datetime
 import gettext
 import json
 import os
+import re
 import socket
 import sys
 import time
 import traceback
 import uuid
+from urllib.parse import urlsplit
 
 SOCKET = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
@@ -62,7 +64,7 @@ STATUS_TTL = 5.0
 # The daemon asks the provider for an item's page and gives up after seven
 # seconds. Wait a little longer, so its reason arrives instead of a timeout.
 BROWSER_TIMEOUT = 11.0
-BROWSER_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
+SHARING_PROVIDERS = ("onedrive", "googledrive", "nextcloud", "dropbox")
 CONTROL_REQUEST_LIMIT = 8192
 # The daemon's ceiling per request. Larger listings go in several.
 PATHS_PER_REQUEST = 200
@@ -330,26 +332,53 @@ def states_for(label, entries, mount, path=None):
     return found
 
 
+def plugin_provider(provider):
+    # Match the two lowercase, 1..32 character segments in the plugin protocol.
+    segment = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
+    return isinstance(provider, str) and re.fullmatch(rf"ext\.{segment}\.{segment}", provider) is not None
+
+
+def supports_sharing(provider):
+    return provider in SHARING_PROVIDERS or plugin_provider(provider)
+
+
+def supports_browser(provider):
+    return provider == "icloud" or supports_sharing(provider)
+
+
 def trusted_browser_url(url, provider, server=None):
     """Repeat the daemon's origin check before anything reaches a browser.
 
     Compared as text on purpose: the daemon sends a normalized address, so
     anything a URL parser would have to repair is refused instead. ``server`` is
-    the configured Nextcloud instance from the same reply.
+    the configured Nextcloud base or the verified plugin origin from the reply.
     """
     def plain(value):
         return (isinstance(value, str) and len(value) <= 2048 and value.startswith("https://")
                 and value.isascii() and value.isprintable() and not set(value) & set(' \\"<>'))
 
-    if not plain(url):
+    if not plain(url) or not supports_browser(provider):
         return False
     host, slash, path = url[len("https://"):].partition("/")
     if not host or not slash or any(char in host for char in "@?#"):
         return False
+    if provider == "icloud":
+        return url in ("https://www.icloud.com/iclouddrive", "https://www.icloud.com/iclouddrive/")
+    if plugin_provider(provider):
+        if server != "https://" + host or any(c in host for c in "%^|") or host.endswith(":"):
+            return False
+        try:
+            parsed = urlsplit(url)
+            return bool(parsed.hostname) and parsed.port != 0
+        except ValueError:
+            return False
     if provider == "nextcloud":
         steps = path.split("?")[0].split("#")[0].lower().replace("%2e", ".").split("/")
         return (plain(server) and server.endswith("/") and url.startswith(server)
-                and not {".", ".."} & set(steps))
+                and "?" not in server and "#" not in server
+                and not {".", ".."} & set(steps)
+                and re.fullmatch(r"(?:index\.php/)?f/[0-9]{1,32}|apps/files/|s/[A-Za-z0-9_-]+",
+                                 url[len(server):]) is not None)
     if provider == "onedrive":
         return (host in ("onedrive.live.com", "1drv.ms")
                 or any(host.endswith(domain) and host[0] != "."
@@ -358,7 +387,8 @@ def trusted_browser_url(url, provider, server=None):
                     "dropbox": ("www.dropbox.com",)}.get(provider, ())
 
 
-trusted_sharing_url = trusted_browser_url
+def trusted_sharing_url(url, provider, server=None):
+    return supports_sharing(provider) and trusted_browser_url(url, provider, server)
 
 
 def valid_share_expiration(date_text, required=False, max_days=None, today=None):
@@ -400,7 +430,7 @@ def localized_sharing_restriction(restriction_code, fallback=None):
     if restriction_code == "nextcloud_mutable_path":
         return _("Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.")
     if restriction_code == "dropbox_oauth_scope":
-        return _("Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.")
+        return _("This Dropbox connection lacks the sharing.read or sharing.write permission needed to create links. Sign in again with Allow changes enabled, or manage sharing in Dropbox in your browser.")
     if restriction_code == "onenote_package":
         return _("OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.")
     if restriction_code == "shortcut_target":
@@ -570,6 +600,8 @@ def verify_created_share_reply(reply, provider, pinned_server):
         return None, localized_sharing_refusal("uncertain")
     link = reply.get("url")
     if not trusted_sharing_url(link, provider, pinned_server):
+        return None, localized_sharing_refusal("uncertain")
+    if provider == "dropbox" and not re.match(r"^/(scl|s|sh)/[^/]+", urlsplit(link).path):
         return None, localized_sharing_refusal("uncertain")
     return link, None
 
@@ -1572,7 +1604,7 @@ if Nautilus is not None:
         """Open one item's page. The provider is only asked after the click."""
         _file, label, relative, _is_dir = located[0]
         mount = mounts.offline.get(label)
-        if (mount is None or mount["provider"] not in BROWSER_PROVIDERS
+        if (mount is None or not supports_browser(mount["provider"])
                 or not hasattr(Gtk, "AlertDialog") or "\0" in relative
                 or any(0xD800 <= ord(c) <= 0xDFFF for c in relative)
                 or (relative and any(part in ("", ".", "..") for part in relative.split("/")))
@@ -1617,7 +1649,7 @@ if Nautilus is not None:
         """Manage cloud sharing or create a confirmed sharing link for one item."""
         _file, label, relative, _is_dir = located[0]
         mount = mounts.offline.get(label)
-        if (mount is None or mount["provider"] not in BROWSER_PROVIDERS
+        if (mount is None or not supports_sharing(mount["provider"])
                 or not hasattr(Gtk, "AlertDialog") or "\0" in relative
                 or any(0xD800 <= ord(c) <= 0xDFFF for c in relative)
                 or (relative and any(part in ("", ".", "..") for part in relative.split("/")))

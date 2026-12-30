@@ -4,6 +4,7 @@ mod feed;
 mod mutation;
 mod notifications;
 mod share;
+mod sharing;
 mod transport;
 mod upload;
 
@@ -19,6 +20,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
 pub use share::{MountedShare, valid_share_mount_id, valid_share_namespace};
+pub use sharing::is_sharing_url;
 
 pub const PROVIDER_ID: &str = "dropbox";
 pub const ROOT_ID: &str = "dropbox-root";
@@ -32,6 +34,8 @@ const PAGE_LIMIT: u16 = 200;
 pub struct DropboxProvider {
     scope: Scope,
     mounted_share: Option<share::Binding>,
+    write_access: bool,
+    native_sharing: Arc<std::sync::atomic::AtomicBool>,
     tokens: Arc<dyn TokenSource>,
     client: Client,
     metadata: Url,
@@ -118,6 +122,8 @@ impl DropboxProvider {
                 provider: PROVIDER_ID.into(),
             },
             mounted_share: None,
+            write_access: true,
+            native_sharing: Arc::default(),
             tokens,
             client,
             metadata: endpoint(metadata)?,
@@ -127,6 +133,18 @@ impl DropboxProvider {
             cooldown: Mutex::new(None),
             prepared: Mutex::new(None),
         })
+    }
+
+    /// Enable native link creation only for a grant with sharing.read and sharing.write.
+    pub fn with_native_sharing(mut self, enabled: bool) -> Self {
+        self.native_sharing = Arc::new(enabled.into());
+        self
+    }
+
+    /// Mounted shares default to read-only. Opt in only with a verified write grant.
+    pub fn with_write_access(mut self, enabled: bool) -> Self {
+        self.write_access = enabled;
+        self
     }
 
     fn check_scope(&self, scope: &Scope) -> Result<(), ProviderError> {
@@ -164,9 +182,8 @@ impl DropboxProvider {
         Ok(item)
     }
 
-    async fn home_folder(&self, id: &str) -> Result<Item, ProviderError> {
-        self.require_home()?;
-        self.scoped_folder(id).await
+    async fn writable_folder(&self, id: &str) -> Result<(), ProviderError> {
+        self.scoped_folder(id).await?.sharing.check_writable()
     }
 
     async fn entry_with_parent(&self, entry: Entry) -> Result<Node, ProviderError> {
@@ -350,10 +367,6 @@ impl SharingMetadata {
                     && !info.no_access
             })
     }
-
-    fn check_home(&self) -> Result<(), ProviderError> {
-        self.is_home().then_some(()).ok_or(ProviderError::NotFound)
-    }
 }
 
 impl Entry {
@@ -363,6 +376,7 @@ impl Entry {
         }
     }
 
+    #[cfg(test)]
     fn node(self, parent: &str) -> Result<Option<Node>, ProviderError> {
         self.node_in(parent, None)
     }
@@ -619,11 +633,44 @@ fn map_dropbox_url_error(err: ProviderError) -> cirrove_core::sharing::ShareErro
 #[async_trait]
 impl ReadProvider for DropboxProvider {
     fn supports_same_parent_folder_rename(&self) -> bool {
-        self.mounted_share.is_none()
+        self.write_access
     }
 
     fn supports_cross_parent_folder_move(&self) -> bool {
-        self.mounted_share.is_none()
+        self.write_access
+    }
+
+    async fn validate_write_target(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        self.check_scope(scope)?;
+        self.require_write()?;
+        if self.mounted_share.is_none() {
+            return Ok(());
+        }
+        let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = async {
+                self.check_write_carrier().await?;
+                if node.id == self.root_id() {
+                    return Ok(());
+                }
+                valid_id(&node.id)?;
+                let entry = self.lookup(&node.id).await?;
+                if entry.item().id != node.id {
+                    return Err(ProviderError::VersionChanged);
+                }
+                entry.item().sharing.check_writable()
+            } => match result {
+                // Preserve offline writeback. Dispatch still requires fresh checks.
+                Err(ProviderError::Unavailable | ProviderError::Throttled(_)) => Ok(()),
+                other => other,
+            },
+        }
     }
 
     fn name_problem(&self, name: &str) -> Option<NameProblem> {
@@ -659,28 +706,7 @@ impl ReadProvider for DropboxProvider {
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
-                let share = self.mounted_carrier_share().await?;
-                let entry = self.lookup(id).await?;
-                let item = entry.item();
-                if item.id != id {
-                    return Err(ProviderError::Protocol("Dropbox metadata ID mismatch"));
-                }
-                self.check_location(&item.sharing)?;
-                let Some(lower) = item.path_lower.as_deref() else {
-                    return Err(ProviderError::Protocol("missing Dropbox path"));
-                };
-                parent_path(Some(lower))?;
-                let path = item
-                    .path_display
-                    .as_deref()
-                    .filter(|display| parent_path(Some(display)).is_ok())
-                    .unwrap_or(lower);
-                let is_folder = matches!(entry, Entry::Folder { .. });
-                dropbox_browser_url(
-                    share.as_ref().map(|s| s.path.as_str()),
-                    Some((path, &item.name, is_folder)),
-                )
-                .map(Some)
+                self.browser_item(id).await.map(|(_, url, _)| Some(url))
             } => result,
         }
     }
@@ -704,64 +730,10 @@ impl ReadProvider for DropboxProvider {
         cancel: &CancellationToken,
     ) -> Result<cirrove_core::sharing::ProviderSharingInquiry, cirrove_core::sharing::ShareError>
     {
-        const DROPBOX_RESTRICTION: &str = "Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.";
         self.check_scope(scope)?;
-        if cancel.is_cancelled() {
-            return Err(ProviderError::Cancelled.into());
-        }
-        if id == self.root_id() {
-            let url = self
-                .item_web_url(scope, id, cancel)
-                .await
-                .map_err(map_dropbox_url_error)?
-                .ok_or(cirrove_core::sharing::ShareError::UnsupportedProvider)?;
-            return Ok(cirrove_core::sharing::ProviderSharingInquiry {
-                item_name: "Dropbox".into(),
-                url: Some(url),
-                native: None,
-                restriction: Some(DROPBOX_RESTRICTION.into()),
-                restriction_code: Some(
-                    cirrove_core::sharing::ShareRestrictionCode::DropboxOauthScope,
-                ),
-            });
-        }
-        valid_id(id)?;
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
-            result = async {
-                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
-                let share = self.mounted_carrier_share().await?;
-                let entry = self.lookup(id).await?;
-                let item = entry.item();
-                if item.id != id {
-                    return Err(ProviderError::Protocol("Dropbox metadata ID mismatch").into());
-                }
-                self.check_location(&item.sharing)?;
-                let Some(lower) = item.path_lower.as_deref() else {
-                    return Err(ProviderError::Protocol("missing Dropbox path").into());
-                };
-                parent_path(Some(lower))?;
-                let path = item
-                    .path_display
-                    .as_deref()
-                    .filter(|display| parent_path(Some(display)).is_ok())
-                    .unwrap_or(lower);
-                let is_folder = matches!(entry, Entry::Folder { .. });
-                let url = dropbox_browser_url(
-                    share.as_ref().map(|s| s.path.as_str()),
-                    Some((path, &item.name, is_folder)),
-                )
-                .map_err(map_dropbox_url_error)?;
-                Ok(cirrove_core::sharing::ProviderSharingInquiry {
-                    item_name: item.name.clone(),
-                    url: Some(url),
-                    native: None,
-                    restriction: Some(DROPBOX_RESTRICTION.into()),
-                    restriction_code: Some(
-                        cirrove_core::sharing::ShareRestrictionCode::DropboxOauthScope,
-                    ),
-                })
-            } => result,
+            result = self.sharing_inquiry(scope, id, cancel) => result,
         }
     }
 
@@ -769,12 +741,15 @@ impl ReadProvider for DropboxProvider {
         &self,
         scope: &Scope,
         _tenant: &str,
-        _params: &cirrove_core::sharing::ShareLinkParams,
-        _cancel: &CancellationToken,
+        params: &cirrove_core::sharing::ShareLinkParams,
+        cancel: &CancellationToken,
     ) -> Result<Box<dyn cirrove_core::sharing::PreparedShareLink>, cirrove_core::sharing::ShareError>
     {
         self.check_scope(scope)?;
-        Err(cirrove_core::sharing::ShareError::PolicyRestricted)
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
+            result = self.prepare_link(params, cancel) => result,
+        }
     }
 
     async fn node(

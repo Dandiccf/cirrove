@@ -15,13 +15,8 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const SHARING_FIELDS: &str =
     "id,name,mimeType,driveId,trashed,version,webViewLink,capabilities(canShare)";
-const PERMISSION_FIELDS: &str = "id,type,role";
-const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
-const NATIVE_DOC_MIMES: [&str; 3] = [
-    "application/vnd.google-apps.document",
-    "application/vnd.google-apps.spreadsheet",
-    "application/vnd.google-apps.presentation",
-];
+const PERMISSION_FIELDS: &str = "id,type,role,allowFileDiscovery";
+const DOMAIN_PERMISSION_FIELDS: &str = "id,type,role,domain,allowFileDiscovery";
 const MAX_SHARE_REPLY_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -65,18 +60,47 @@ struct SharingFile {
     capabilities: Option<ShareCapabilities>,
 }
 
+/// The tenant comes from the authenticated account, never the email address,
+/// the item owner, a sharing URL, or user input from the confirmation.
+pub fn workspace_domain(tenant: &str) -> Option<&str> {
+    let (_, tld) = tenant.rsplit_once('.')?;
+    if tenant.len() > 253
+        || matches!(tenant, "gmail.com" | "googlemail.com")
+        || tld.len() < 2
+        || !tld.bytes().all(|b| b.is_ascii_lowercase())
+        || !tenant.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(tenant)
+}
+
+pub fn is_browser_url(url: &Url) -> bool {
+    url.as_str().len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES
+        && url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(url.host_str(), Some("drive.google.com" | "docs.google.com"))
+}
+
+pub fn is_sharing_url(url: &Url) -> bool {
+    is_browser_url(url)
+}
+
 fn parse_google_sharing_url(raw: &str) -> Option<String> {
     if !cirrove_core::sharing::valid_raw_https_url(raw) {
         return None;
     }
     let url = Url::parse(raw).ok()?;
-    let trusted = url.as_str().len() <= cirrove_core::sharing::MAX_SHARING_URL_BYTES
-        && url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && matches!(url.host_str(), Some("drive.google.com" | "docs.google.com"));
-    trusted.then(|| String::from(url))
+    is_sharing_url(&url).then(|| String::from(url))
 }
 
 struct CheckedSharingFile {
@@ -92,7 +116,7 @@ impl CheckedSharingFile {
     fn target_kind(&self) -> ShareTargetKind {
         if self.mime_type == files::FOLDER {
             ShareTargetKind::Folder
-        } else if NATIVE_DOC_MIMES.contains(&self.mime_type.as_str()) {
+        } else if files::native_package_mime(&self.mime_type) {
             ShareTargetKind::Package
         } else {
             ShareTargetKind::File
@@ -107,6 +131,7 @@ struct PreparedGoogleShareLink {
     post_url: Url,
     payload: Vec<u8>,
     expected_role: &'static str,
+    expected_domain: Option<String>,
     verified_url: String,
 }
 
@@ -121,11 +146,12 @@ impl PreparedShareLink for PreparedGoogleShareLink {
         }
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(ShareError::Uncertain),
-            result = self.drive.post_anyone_permission(
+            result = self.drive.post_permission(
                 self.initial_token,
                 self.post_url,
                 self.payload,
                 self.expected_role,
+                self.expected_domain.as_deref(),
             ) => {
                 result?;
                 let url = parse_google_sharing_url(&self.verified_url)
@@ -149,7 +175,8 @@ impl GoogleDrive {
     }
 
     async fn fetch_sharing_file(&self, id: &str) -> Result<CheckedSharingFile, ShareError> {
-        valid_id(id)?;
+        let requested = id;
+        let id = files::lookup_source_id(requested)?;
         let url = self.sharing_endpoint(&["files", id], SHARING_FIELDS)?;
         let file: SharingFile = self.json(url).await?;
         if file.id != id {
@@ -161,12 +188,16 @@ impl GoogleDrive {
         if file.trashed {
             return Err(ProviderError::NotFound.into());
         }
+        if !files::matches_source_mime(requested, &file.mime_type) {
+            return Err(ShareError::ItemChanged);
+        }
         let version = file
             .version
             .and_then(StringOrUint::into_digits)
             .ok_or(ProviderError::Protocol("missing Google file version"))?;
         let url = match file.web_view_link {
             Some(link) => parse_google_sharing_url(&link).ok_or(ShareError::UntrustedUrl)?,
+            None if file.mime_type == files::NATIVE_DRAWING => files::drawing_url(id),
             None if file.mime_type == files::FOLDER => {
                 parse_google_sharing_url(&format!("https://drive.google.com/drive/folders/{id}"))
                     .ok_or(ShareError::UntrustedUrl)?
@@ -192,6 +223,7 @@ impl GoogleDrive {
         &self,
         scope: &Scope,
         id: &str,
+        tenant: &str,
         cancel: &CancellationToken,
     ) -> Result<ProviderSharingInquiry, ShareError> {
         self.check_scope(scope)?;
@@ -207,7 +239,7 @@ impl GoogleDrive {
         } else {
             file.name.clone()
         };
-        if file.mime_type == SHORTCUT_MIME {
+        if file.mime_type == files::SHORTCUT {
             return Ok(ProviderSharingInquiry {
                 item_name,
                 url: Some(file.url),
@@ -242,7 +274,11 @@ impl GoogleDrive {
                     revision: Some(file.version),
                     kind,
                 },
-                audiences: vec![ShareAudience::Anyone],
+                audiences: if workspace_domain(tenant).is_some() {
+                    vec![ShareAudience::Organization, ShareAudience::Anyone]
+                } else {
+                    vec![ShareAudience::Anyone]
+                },
                 access_levels: vec![ShareAccess::View, ShareAccess::Edit],
                 supports_expiration: false,
                 expiration_required: false,
@@ -256,12 +292,19 @@ impl GoogleDrive {
     pub(super) async fn prepare_item_share_link(
         &self,
         scope: &Scope,
+        tenant: &str,
         params: &ShareLinkParams,
         cancel: &CancellationToken,
     ) -> Result<Box<dyn PreparedShareLink>, ShareError> {
         self.check_scope(scope)?;
-        if params.audience != ShareAudience::Anyone
-            || params.expires_on.is_some()
+        let domain = match params.audience {
+            ShareAudience::Organization => {
+                Some(workspace_domain(tenant).ok_or(ShareError::InvalidRequest)?)
+            }
+            ShareAudience::Anyone => None,
+        };
+        if params.expires_on.is_some()
+            || files::is_generated_representation_id(&params.confirmation.item_id)
             || params.confirmation.collection != scope.collection
             || params
                 .confirmation
@@ -284,7 +327,7 @@ impl GoogleDrive {
             result = async {
                 let permit = self.budget.acquire(Priority::Interactive, cancel).await?;
                 let current = self.fetch_sharing_file(&params.confirmation.item_id).await?;
-                if current.mime_type == SHORTCUT_MIME {
+                if current.mime_type == files::SHORTCUT {
                     return Err(ShareError::InvalidRequest);
                 }
                 if current.target_kind() != params.confirmation.kind
@@ -301,13 +344,14 @@ impl GoogleDrive {
                 };
                 let post_url = self.sharing_endpoint(
                     &["files", &params.confirmation.item_id, "permissions"],
-                    PERMISSION_FIELDS,
+                    if domain.is_some() { DOMAIN_PERMISSION_FIELDS } else { PERMISSION_FIELDS },
                 )?;
-                let payload = serde_json::to_vec(&serde_json::json!({
-                    "type": "anyone",
-                    "role": expected_role,
-                }))
-                .map_err(|_| ProviderError::Protocol("invalid Google permission payload"))?;
+                let permission = match domain {
+                    Some(domain) => serde_json::json!({"type":"domain", "domain":domain, "role":expected_role, "allowFileDiscovery":false}),
+                    None => serde_json::json!({"type":"anyone", "role":expected_role, "allowFileDiscovery":false}),
+                };
+                let payload = serde_json::to_vec(&permission)
+                    .map_err(|_| ProviderError::Protocol("invalid Google permission payload"))?;
                 let initial_token = self.tokens.access_token().await?;
                 Ok(Box::new(PreparedGoogleShareLink {
                     drive: self.clone(),
@@ -316,18 +360,20 @@ impl GoogleDrive {
                     post_url,
                     payload,
                     expected_role,
+                    expected_domain: domain.map(str::to_owned),
                     verified_url: current.url,
                 }) as Box<dyn PreparedShareLink>)
             } => result,
         }
     }
 
-    async fn post_anyone_permission(
+    async fn post_permission(
         &self,
         initial_token: SecretString,
         url: Url,
         payload: Vec<u8>,
         expected_role: &str,
+        expected_domain: Option<&str>,
     ) -> Result<(), ShareError> {
         // Strictly single-POST: never retry a 401 here without re-running the
         // daemon's local pre-POST fence first.
@@ -349,20 +395,34 @@ impl GoogleDrive {
         match status {
             StatusCode::OK | StatusCode::CREATED => {
                 #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
                 struct CreatedPermission {
                     id: String,
                     #[serde(rename = "type")]
                     kind: String,
                     role: String,
+                    domain: Option<String>,
+                    allow_file_discovery: Option<bool>,
                 }
                 let bytes = transport::body(response, MAX_SHARE_REPLY_BYTES)
                     .await
                     .map_err(|_| ShareError::Uncertain)?;
                 let created: CreatedPermission =
                     serde_json::from_slice(&bytes).map_err(|_| ShareError::Uncertain)?;
+                let audience_matches = match expected_domain {
+                    Some(domain) => {
+                        created.kind == "domain"
+                            && created
+                                .domain
+                                .as_deref()
+                                .is_some_and(|d| d.eq_ignore_ascii_case(domain))
+                    }
+                    None => created.kind == "anyone" && created.domain.is_none(),
+                };
                 if created.id.is_empty()
-                    || created.kind != "anyone"
+                    || !audience_matches
                     || created.role != expected_role
+                    || created.allow_file_discovery != Some(false)
                 {
                     return Err(ShareError::Uncertain);
                 }

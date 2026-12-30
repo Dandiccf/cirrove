@@ -67,8 +67,9 @@ used its own isolated profile and passed.
 
 OneDrive 1.0 is the scope of milestones 1–6. No open blocker means its agreed
 checklist is met. It does not mean that a 1.0 build has been released, or that
-every tenant, policy or long session has been tried. The other four providers
-ship in the same packages, but the OneDrive count says nothing about them.
+every tenant, policy or long session has been tried. The other four built-in
+providers ship in the same packages. Their trials and the external plugin
+platform are outside the OneDrive count.
 
 | Provider | Standing for 1.0 | Next evidence needed |
 | --- | --- | --- |
@@ -77,6 +78,7 @@ ship in the same packages, but the OneDrive count says nothing about them.
 | Dropbox | Outside the 1.0 count. Home drive checked live. Mounted shares have fixture coverage only. | Real mounted shares, Business namespaces, production app review |
 | Nextcloud | Outside the 1.0 count. One server version checked live. | More server versions and account policies |
 | iCloud Drive | Experimental, separate 6/6 bounded scope on an undocumented transport | Natural session expiry, broader document fidelity |
+| External plugins and S3 | Development builds only, outside the 1.0 count | Endpoint-specific trials and distribution sandbox checks |
 
 The [provider comparison](compatibility.md#provider-maturity-at-a-glance) lists
 what is implemented, what only fixtures cover and what is refused.
@@ -327,6 +329,15 @@ need tenant administrator approval or a tenant-specific app registration.
       matched the reported rights in one tenant. Other grants and tenants remain open.
 - [x] Pin/unpin policy, cache reservations and offline availability semantics.
 - [x] Fault injection at every journal transition; verify original and edited bytes.
+- [x] In development builds targeting 0.9.0, add the GTK4 SharePoint site
+      URL row to the discovery already available via `--sharepoint-site`
+      in 0.8.0. Add `keep-both --check` for Personal accounts (synthetic).
+- [x] In the same builds, add mounted OneDrive ordinary-folder rename and
+      cross-parent move within a drive.
+      [Synthetic kernel tests](../crates/cirrove-service/tests/onedrive_folder_relocation.rs)
+      cover restart, conditional conflicts and a lost PATCH response.
+- [ ] Check this mounted folder path and GTK4 SharePoint site discovery on
+      real accounts, separately from the earlier CLI and file-move trials.
 
 ## 5 — Desktop experience and distribution
 
@@ -361,20 +372,46 @@ These GitHub issues extend the desktop beyond the historical M5 checklist.
 Checked items passed within the stated scope. Unchecked items are plans or
 missing evidence, and nothing here promises them for 1.0.
 
+The following sections include earlier trial results alongside work targeting 0.9.0. The
+[development coverage table](compatibility.md#development-coverage)
+identifies which checks use kernel FUSE and which use an adapter or subprocess
+alone. They do not change the historical acceptance totals.
+
+### External provider plugins and S3
+
+- [x] Define the [v1 protocol and Rust SDK](plugin-authoring.md), publish the
+      [coding-agent specification](PLUGIN_AGENT_SPEC.md) in the site source and
+      add local verification for the 0.9.0 external provider plugin platform.
+- [x] Exercise the out-of-process host with a synthetic SDK provider and
+      register the S3 kernel mount suite. Bundle [`ext.cirrove.s3`](../crates/cirrove-s3)
+      in the Arch, Ubuntu and Fedora core package recipes.
+- [ ] Check sandbox availability, trust renewal on upgrade and removal on
+      clean installations. Qualify AWS S3, Cloudflare R2, Backblaze B2,
+      Hetzner Object Storage and MinIO independently, starting read-only.
+      Verify server-enforced conditions before considering write support for
+      any endpoint. Mounted relocation needs an identity-change design.
+
 ### Dropbox
 
 - [x] [Personal home](dropbox.md) passed bounded live reads, writes, conflict,
       offline restart and notification checks. Folder deletion is refused.
-- [x] Implement separate read-only connections for mounted shares (fixture coverage).
-- [ ] Validate mounted shares and broader Business namespaces on real accounts.
+- [x] Add opt-in writes to separately mounted shares (kernel fixtures) and
+      confirmed native view-only links with browser fallback when sharing scopes
+      are absent (loopback). Both additions target 0.9.0.
+- [ ] Validate mounted shares, sharing grants and Business namespaces on real accounts.
 - [ ] Complete production review for the Cirrove app.
 
 ### Nextcloud
 
 - [x] [Nextcloud 34.0.7](nextcloud.md) passed isolated sign-in, write opt-in
       and downgrade, ordinary saves, offline restart, conflict and trash checks.
-- [ ] Extend the server and account-policy matrix. Received shares, group
-      folders and external mounts are outside the current write scope.
+- [x] Add the fast root ETag watch and check `<oc:permissions>` before writes in
+      received shares and group folders (0.9.0 kernel fixtures). Test the
+      `NextcloudProvider::with_index_php_urls` adapter option and allow
+      `/index.php/f/<id>` in the client URL allowlist. There is no automatic
+      fallback or UI toggle.
+- [ ] Exercise change hints, varying permission masks and URL rewrites on
+      additional live servers. Keep share deletion and folder moves disabled.
 
 ### Google Drive
 
@@ -382,7 +419,12 @@ missing evidence, and nothing here promises them for 1.0.
       ordinary-file operations, conflicts and restart checks.
 - [x] Verify read-only Docs and Sheets exports on selected documents, including
       [individual large formats on demand](product-milestones.md#provider-extensibility-throughout).
-- [ ] Check restricted roles, longer sessions and broader export fidelity.
+- [x] In 0.8.0, project read-only shortcuts and check all child pages before
+      conditionally trashing an observed-empty folder.
+- [x] In development for 0.9.0, protect mounted shortcuts against writes,
+      export Drawings (`.gdraw`) and resolve the strong ETag after the
+      empty-folder scan. Workspace domain sharing targets `allowFileDiscovery: false`.
+- [ ] Check these workflows, restricted roles, longer sessions and broader export fidelity.
       Native writeback remains disabled.
 - [ ] Complete public OAuth verification and clean-package sign-in.
       The [Google 0.2.0 checklist](google-release-gate.json) records nine closed,
@@ -399,6 +441,8 @@ missing evidence, and nothing here promises them for 1.0.
       [six bounded criteria](benchmarks/icloud-full-integration-acceptance-2026-10-10.json).
       Native sign-in uses an undocumented transport. New connections default
       to read-only and ordinary writes require explicit opt-in.
+- [x] Check 0.9.0 Open in Browser against a synthetic active-item lookup and the
+      exact Drive landing page. Item-specific web links remain unsupported.
 - [ ] Extend iCloud evidence beyond the recorded session rejection scenarios
       to naturally elapsed sessions and broader document fidelity. See the
       [experimental support limits](../README.md#icloud-integration-progress).

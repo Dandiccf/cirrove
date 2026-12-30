@@ -7,6 +7,7 @@
   <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
   <a href="#install-cirrove">Install and update</a> ·
   <a href="#cloud-services">Cloud services</a> ·
+  <a href="#external-provider-plugins--coding-agent-specification">Plugins</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -19,16 +20,51 @@ transfers in one place.
 
 ## Cloud services
 
-All five services appear as folders. Open files on demand and keep selected
-items offline.
+The five built-in services mount as folders. Open files on demand and keep
+selected items offline. The installation examples use **0.8.0**. The last
+column describes **development builds targeting 0.9.0** until the next tag.
+The [compatibility matrix](docs/compatibility.md) separates synthetic tests,
+including kernel FUSE mounts, from bounded live trials.
 
-| Service | Drive scope and support | Setup |
+| Service and setup | Available in 0.8.0 | In development |
 | --- | --- | --- |
-| **OneDrive** | Ordinary-file writes and linked SharePoint libraries. Live use has focused on OneDrive for Business. | [OneDrive](docs/onedrive-setup.md) |
-| **Google Drive** | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Google Docs, Sheets, and Slides appear as read-only export folders. | [Google Drive](docs/google-drive.md) |
-| **iCloud Drive** | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | [iCloud Drive](docs/user-guide.md#icloud-development-preview) |
-| **Dropbox** | Personal home with browser sign-in and opt-in ordinary-file writes. Connect mounted shares separately with read-only access. | [Dropbox](docs/dropbox.md) |
-| **Nextcloud** | Your own or hosted server. Read home files and opt in to ordinary-file writes. | [Nextcloud](docs/nextcloud.md) |
+| [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint site discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary mounted folders within one drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
+| [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. Paginated empty-folder checks and conditional trash. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain sharing with `allowFileDiscovery: false` and mounted shortcut write protection. Removal resolves the strong ETag after the child scan. A concurrent addition can still race removal. |
+| [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** opens the iCloud Drive landing page after checking the selected item. |
+| [Dropbox](docs/dropbox.md) | Personal home with browser sign-in and opt-in writes. Separate read-only mounts for shared folders. | Opt-in writes on eligible mounted shares and confirmed native view-only links with the required sharing scopes. |
+| [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`), `<oc:permissions>` checks for writable shares and group folders. The client also allows `/index.php/f/<id>` through the tested `NextcloudProvider::with_index_php_urls` adapter option. No automatic fallback or UI toggle. |
+
+## External Provider Plugins & Coding-Agent Specification
+
+**Development builds targeting 0.9.0 only.** A v1 provider runs in its own
+process and supplies metadata and file ranges. Cirrove handles FUSE, the
+local index, cache, offline pins and recovery. The host pins the executable’s
+SHA-256, clears inherited environment variables and supports a Bubblewrap
+(`bwrap`) sandbox. The daemon brokers keyring access.
+**Review the publisher before verification.**
+A plugin sees the credentials and data you supply. Check that `bwrap` works
+first. The CLI and daemon grant the plugin your filesystem access if the
+namespace probe fails. Verification runs the executable before reporting
+isolation. Installation and connection are CLI-only. GTK4 shows status for
+connected accounts.
+
+The Arch, Ubuntu and Fedora development packages bundle the
+[S3 reference plugin](crates/cirrove-s3) (`ext.cirrove.s3`) without desktop
+libraries. It targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage
+and MinIO. Start read-only. Each endpoint needs its own validation of conditional
+writes, and deletion can be irreversible.
+
+1. Follow the [authoring guide](docs/plugin-authoring.md) or give any coding
+   agent the [standalone specification](docs/PLUGIN_AGENT_SPEC.md) at
+   [cirrove.org/PLUGIN_AGENT_SPEC.md](https://cirrove.org/PLUGIN_AGENT_SPEC.md)
+   and name the provider. Start with one read-only collection and synthetic data.
+2. Choose an `ext.<vendor>.<name>` ID, check the
+   [v1 manifest schema](docs/schemas/plugin-manifest-v1.schema.json) and review
+   the [process and trust boundaries](docs/adr/0017-external-provider-plugins.md).
+3. Run the twelve loopback cases, review the executable and run
+   `cirrove plugin verify ./ext.acme.archive --secret-stdin token` for the
+   completed example using a synthetic read-only token. This certifies
+   local conformance only. Record live-provider trials separately.
 
 ## Install Cirrove
 
@@ -158,7 +194,7 @@ For a source or developer installation, see the
   availability badges where their Cirrove extensions are installed.
 - **Browse from Folio on Omarchy.** Open your drives in Folio's Cloud location.
   The optional [Folio integration](docs/folio.md) adds offline actions and file details.
-- **Open in Browser and Manage Sharing.** Open mounted OneDrive, Google Drive,
+- **Open in Browser and Manage Sharing in 0.8.0.** Open mounted OneDrive, Google Drive,
   Dropbox, or Nextcloud items on their provider's website without changing
   permissions (`Open in Browser` / `cirrove open-in-browser`), or choose
   **Manage Sharing…** (`cirrove share`) to create explicitly confirmed sharing
@@ -204,7 +240,8 @@ cargo build --workspace --locked
 ```
 
 The demo uses synthetic metadata and needs no cloud account. A plain
-`cargo build --locked` builds the service and CLI. The [development guide](docs/development.md)
+`cargo build --locked` builds the service, CLI and S3 plugin.
+The [development guide](docs/development.md)
 covers FUSE requirements, installing from source, and running `scripts/check.sh`.
 
 ## iCloud integration progress

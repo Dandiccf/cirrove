@@ -140,8 +140,7 @@ void checkAction(KAbstractFileItemActionPlugin *plugin,
     return;
   }
   // Only a provider with a web page costs the capability question.
-  require(requests.removeAll("capabilities") ==
-              (expected["provider"] == "icloud" ? 0 : 1),
+  require(requests.removeAll("capabilities") == 1,
           "one local capability question for a supported item");
   require(requests.size() == 3 && requests[0] == "status" &&
               requests[1].startsWith("paths-selected "),
@@ -277,7 +276,20 @@ void checkBrowser(KAbstractFileItemActionPlugin *plugin) {
                 1,
                 {}},
            Case{"onedrive", 0, {name}, good, 0, {}},
-           Case{"icloud", 1, {name}, good, 0, {}},
+           Case{"icloud",
+                1,
+                {name},
+                {{"url", "https://www.icloud.com/iclouddrive"}},
+                1,
+                {}},
+           Case{"ext.acme.cloud",
+                1,
+                {name},
+                {{"url", "https://cloud.test/a"},
+                 {"server", "https://cloud.test"}},
+                1,
+                {}},
+           Case{"ext.invalid", 1, {name}, good, 0, {}},
            Case{"onedrive", 1, {name, "other"}, good, 0, {}},
        }) {
     account["provider"] = test.provider;
@@ -394,6 +406,13 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
   QWidget parent;
   KFileItemList items{KFileItem(
       QUrl::fromLocalFile("/cloud/team/Budget.xlsx"), "text/plain", S_IFREG)};
+  for (const auto *provider : {"icloud", "dropbox", "ext.acme.cloud"}) {
+    account["provider"] = provider;
+    const auto menu = plugin->actions(KFileItemListProperties(items), &parent);
+    require(menu.size() == (account["provider"] == "icloud" ? 0 : 1),
+            "sharing must exclude iCloud and include plugins and Dropbox");
+  }
+  account["provider"] = "onedrive";
   const auto actions =
       plugin->actions(KFileItemListProperties(items), &parent);
   QAction *manageAction = nullptr;
@@ -667,6 +686,29 @@ void checkSharing(KAbstractFileItemActionPlugin *plugin) {
                   QStringLiteral("createShareLinkButton")) == nullptr,
           "dialog without create-share-link capability must omit Create Sharing Link button");
   browseOnlyDialog->close();
+
+  account["provider"] = "dropbox";
+  sharingReply = QJsonObject{
+      {"item_name", "Budget.xlsx"},
+      {"url", "https://www.dropbox.com/home/Budget.xlsx"},
+      {"restriction_code", "dropbox_oauth_scope"}};
+  const auto dropboxActions =
+      plugin->actions(KFileItemListProperties(items), &parent);
+  require(dropboxActions.size() == 1, "Dropbox sharing action");
+  dialog = nullptr;
+  poll.start(10);
+  QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+  dropboxActions.first()->trigger();
+  loop.exec();
+  poll.stop();
+  require(dialog != nullptr, "Dropbox sharing dialog");
+  QString notice;
+  for (auto *label : dialog->findChildren<QLabel *>())
+    notice += label->text();
+  for (const auto *text : {"sharing.read", "sharing.write", "Sign in again",
+                           "Allow changes", "browser"})
+    require(notice.contains(QLatin1String(text)), text);
+  dialog->close();
 
   stopServing(server);
   QDesktopServices::unsetUrlHandler("https");

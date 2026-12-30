@@ -171,6 +171,7 @@ impl Writeback {
         inner: &Inner,
         view: &View,
     ) -> Result<FileLease> {
+        view.check_write_route()?;
         let edit_guard = self.acquire_view_edit_guard(inner, view)?;
         let check = self
             .check_right(
@@ -318,9 +319,10 @@ impl Writeback {
         engine: &Engine,
         scope: &Scope,
         node: &Node,
+        operation: WriteTargetOperation,
         cancel: &CancellationToken,
     ) -> Result<WriteAdmission> {
-        self.admit_write_path(engine, scope, node, None, cancel)
+        self.admit_write_path(engine, scope, node, None, operation, cancel)
             .await
     }
     pub(super) async fn admit_write_path(
@@ -329,6 +331,7 @@ impl Writeback {
         scope: &Scope,
         node: &Node,
         pathname: Option<Node>,
+        operation: WriteTargetOperation,
         cancel: &CancellationToken,
     ) -> Result<WriteAdmission> {
         let scope = scope.clone();
@@ -364,7 +367,7 @@ impl Writeback {
                 _ = cancel.cancelled() => return Err(Errno::ENODEV),
                 result = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
-                    engine.provider.validate_write_target(&admission.scope, &remote, cancel),
+                    engine.provider.validate_write_target_for(&admission.scope, &remote, operation, cancel),
                 ) => result.map_err(|_| Errno::ETIMEDOUT)?.map_err(|e| errno(&e))?,
             }
         }

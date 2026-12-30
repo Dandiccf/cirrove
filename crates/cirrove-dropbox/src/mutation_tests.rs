@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::ROOT_ID;
 use crate::tests::{file, fixture, folder, rpc, rpc_status};
 use cirrove_core::{NameProblem, ReadProvider, upload::CreateDispatch};
 use serde_json::{Value, from_value};
@@ -753,7 +754,7 @@ async fn nested_mkdir_rejection_never_issues_recursive_folder_delete() {
         matches!(error, MutationError::Conflict),
         "move race: {error:?}"
     );
-    provider.home_folder("id:folder").await.unwrap();
+    provider.writable_folder("id:folder").await.unwrap();
     task.await.unwrap();
 }
 
@@ -915,6 +916,6 @@ async fn nested_mkdir_lost_move_never_deletes_or_adopts_by_path() {
             .unwrap(),
         MutationReconciliation::Indeterminate
     ));
-    provider.home_folder("id:folder").await.unwrap();
+    provider.writable_folder("id:folder").await.unwrap();
     task.await.unwrap();
 }

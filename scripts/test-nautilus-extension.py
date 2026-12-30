@@ -545,7 +545,7 @@ class ItemAccess(unittest.TestCase):
         def names(rows, paths=("team/Q1 ü%20.docx",), count=None, capability=1):
             with patch.object(ext, "Nautilus") as nautilus, patch.object(ext, "Gtk"), \
                     patch.object(ext, "_", lambda message: message), \
-                    patch.object(ext, "request", return_value=dict(capabilities={"item-web-url": capability})) as ask, \
+                    patch.object(ext, "request", return_value=dict(capabilities={"item-web-url": capability, "item-sharing": capability})) as ask, \
                     patch.object(ext, "request_async") as send:
                 menu = Mock()
                 menu._mounts = ext.Mounts()
@@ -558,10 +558,12 @@ class ItemAccess(unittest.TestCase):
                 send.assert_not_called()
                 return [call.kwargs["name"] for call in nautilus.MenuItem.call_args_list], ask.call_count
 
-        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
-            self.assertIn(browser, names([dict(row, provider=name)])[0], name)
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud", "ext.acme.cloud"):
+            items = names([dict(row, provider=name)])[0]
+            self.assertIn(browser, items, name)
+            self.assertEqual("CirroveNautilus::manage_sharing" in items, name != "icloud", name)
         self.assertIn(browser, names([row], paths=("",))[0])
-        for case in (dict(rows=[dict(row, provider="icloud")]), dict(rows=[dict(row, recovery_only=True)]),
+        for case in (dict(rows=[dict(row, provider="ext.invalid")]), dict(rows=[dict(row, recovery_only=True)]),
                      dict(rows=[row], paths=("a", "b")), dict(rows=[row], count=2)):
             found, asked = names(**case)
             self.assertNotIn(browser, found, case)
@@ -593,6 +595,35 @@ class ItemAccess(unittest.TestCase):
                 done(page)
                 done(None)
                 self.assertEqual(gtk.AlertDialog.call_count, 2)
+
+    def test_created_links_check_dropbox_routes_and_plugin_origins(self):
+        origin = "https://cloud.test:8443"
+        reply = {"server": origin, "url": origin + "/s/key"}
+        check = ext.verify_created_share_reply
+        self.assertEqual(check(reply, "ext.acme.cloud", origin), (reply["url"], None))
+        self.assertIsNone(check(reply, "ext.acme.cloud", "https://cloud.test")[0])
+        self.assertIsNone(check(dict(reply, url="https://cloud.test/s/key"), "ext.acme.cloud", origin)[0])
+        page = "https://www.dropbox.com/home"
+        self.assertTrue(ext.trusted_sharing_url(page, "dropbox"))
+        self.assertIsNone(check({"url": page}, "dropbox", None)[0])
+        link = "https://www.dropbox.com/scl/fi/key"
+        self.assertEqual(check({"url": link}, "dropbox", None), (link, None))
+
+    def test_nextcloud_file_pages_require_a_bare_ascii_id(self):
+        base = "https://cloud.example.test/nc/"
+        for check in (ext.trusted_browser_url, ext.trusted_sharing_url):
+            self.assertTrue(check(base + "apps/files/", "nextcloud", base))
+            for route in ("index.php/f/", "f/"):
+                self.assertTrue(check(base + route + "42", "nextcloud", base))
+                for suffix in ("", "abc", "４２", "%34", "42/extra", "42?download", "42#section"):
+                    with self.subTest(check=check.__name__, path=route + suffix):
+                        self.assertFalse(check(base + route + suffix, "nextcloud", base))
+        self.assertTrue(ext.trusted_sharing_url(base + "s/Tok1", "nextcloud", base))
+
+    def test_dropbox_sharing_scope_notice_offers_reauthorization_and_browser(self):
+        notice = ext.localized_sharing_restriction("dropbox_oauth_scope")
+        for text in ("sharing.read", "sharing.write", "Sign in again", "Allow changes", "browser"):
+            self.assertIn(text, notice)
 
     def test_pure_sharing_helpers_validate_urls_expirations_and_requests(self):
         self.assertTrue(ext.trusted_sharing_url("https://1drv.ms/w/s!AbCd123", "onedrive"))

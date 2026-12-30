@@ -122,10 +122,12 @@ impl Engine {
         if let Ok(nodes) = self.status_children(scope, id, true).await {
             return Ok(nodes);
         }
-        if id.starts_with("cirrove_format_") {
+        // Browser actions must never materialize an export or a cold iWork
+        // package. iCloud only provides the Drive landing page.
+        if id.starts_with("cirrove_format_") || self.provider.provider_id() == "icloud" {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                "generated export is not cached",
+                "package contents are not cached",
             )
             .into());
         }

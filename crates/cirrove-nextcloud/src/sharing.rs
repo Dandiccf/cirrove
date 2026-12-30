@@ -4,7 +4,7 @@
 //! addresses target items only by mutable server path (`path=/...`) without an
 //! `oc:fileid` or `If-Match` precondition. Because concurrent moves and path
 //! reuse could attach a public link to a different file, Cirrove verifies the
-//! item's `oc:fileid` and returns its `/f/<fileid>` browser address while
+//! item's `oc:fileid` and returns its configured browser address while
 //! refusing direct OCS link creation.
 use super::*;
 use cirrove_core::sharing::{
@@ -14,6 +14,20 @@ use cirrove_core::sharing::{
 pub const NEXTCLOUD_PATH_SHARING_RESTRICTION: &str = "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.";
 
 impl NextcloudProvider {
+    fn file_page(&self, id: &str) -> Result<String, ProviderError> {
+        let url = if self.index_php_urls {
+            self.instance.endpoint(&["index.php", "f", id])?
+        } else {
+            self.instance.endpoint(&["f", id])?
+        };
+        if !self.valid_instance_sharing_url(url.as_str())
+            || !self.instance.is_file_page(url.as_str())
+        {
+            return Err(ProviderError::Permission);
+        }
+        Ok(url.into())
+    }
+
     fn valid_instance_sharing_url(&self, raw: &str) -> bool {
         if !raw.starts_with(self.instance.as_str()) {
             return false;
@@ -72,10 +86,7 @@ impl NextcloudProvider {
                     .last()
                     .cloned()
                     .ok_or(ProviderError::Protocol("Nextcloud entry lacks a name"))?;
-                let url = String::from(self.instance.endpoint(&["f", id])?);
-                if !self.valid_instance_sharing_url(&url) {
-                    return Err(ShareError::UntrustedUrl);
-                }
+                let url = self.file_page(id).map_err(|_| ShareError::UntrustedUrl)?;
                 Ok(ProviderSharingInquiry {
                     item_name,
                     url: Some(url),

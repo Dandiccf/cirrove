@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::accounts::Account;
 use crate::{
     filesystem::{CloudFs, WriteControl},
     journal::UploadJournal,
     manager::Manager,
 };
+use cirrove_auth::AppRegistration;
 use cirrove_core::{
     CancellationToken, ChangePage, Cursor, DirectoryPage, MetadataProvider, ReadProvider,
     sharing::{
@@ -2906,4 +2908,167 @@ async fn mount_root_inquire_sharing_preserves_untrusted_url_refusal_on_onedrive_
         assert!(reply.url.is_none());
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn plugin_sharing_pins_the_browser_origin_through_creation() {
+    let provider = "ext.vendor.storage";
+    let origin = "https://cloud.example.test:8443";
+    let f = SharingFixture::new(provider, AccessMode::ReadWrite).await;
+    f.provider
+        .urls
+        .lock()
+        .unwrap()
+        .insert(("drive".into(), "root".into()), format!("{origin}/"));
+    let f = native_fixture(f, &format!("{origin}/file"), &format!("{origin}/s/token")).await;
+    assert_eq!(f.ask_sharing("").await.server.as_deref(), Some(origin));
+    let inquiry = f.ask_sharing("a").await;
+    assert_eq!(inquiry.server.as_deref(), Some(origin));
+    assert_eq!(
+        normalize_pinned_server(provider, Some(origin)),
+        Some(Some(origin.into()))
+    );
+    assert!(normalize_pinned_server(provider, None).is_none());
+    assert!(normalize_pinned_server(provider, Some(&format!("{origin}/path"))).is_none());
+    let req = native_request(&f, inquiry);
+    let link = f.create_link(&req).await;
+    assert_eq!(link.server.as_deref(), Some(origin));
+    assert_eq!(
+        link.url.as_deref(),
+        Some("https://cloud.example.test:8443/s/token")
+    );
+    for url in [
+        "https://cloud.example.test/s/token",
+        "https://user@cloud.example.test:8443/s/token",
+        "http://cloud.example.test:8443/s/token",
+    ] {
+        assert!(validate_sharing_url(provider, Some(origin), url).is_none());
+    }
+    assert!(!supports_provider("ext.vendor."));
+    assert!(!supports_provider("icloud"));
+}
+
+async fn native_fixture(f: SharingFixture, page: &str, link: &str) -> SharingFixture {
+    f.list("drive", "root", &[file("item", "root", "a")]);
+    f.set_sharing(
+        "drive",
+        "item",
+        ProviderSharingInquiry {
+            url: Some(page.into()),
+            native: Some(NativeSharingOptions {
+                confirmation: ShareConfirmation {
+                    collection: "drive".into(),
+                    item_id: "item".into(),
+                    revision: Some("etag-item".into()),
+                    kind: ShareTargetKind::File,
+                },
+                audiences: vec![ShareAudience::Anyone],
+                access_levels: vec![ShareAccess::View],
+                supports_expiration: true,
+                expiration_required: false,
+                max_expiration_days: None,
+            }),
+            ..Default::default()
+        },
+        Some(link),
+    );
+    f.mounted_writable(|_, _| {}).await
+}
+
+fn native_request(f: &SharingFixture, inquiry: ItemSharingReply) -> CreateShareLinkRequest {
+    CreateShareLinkRequest {
+        selection: f.selection(),
+        path: "a".into(),
+        confirmation: inquiry.native.unwrap().confirmation,
+        audience: ShareAudience::Anyone,
+        access: ShareAccess::View,
+        expires_on: None,
+    }
+}
+
+#[tokio::test]
+async fn dropbox_allows_home_for_inquiry_but_only_link_routes_after_dispatch() {
+    let page = "https://www.dropbox.com/home?preview=a";
+    let url = "https://www.dropbox.com/scl/fi/key/a";
+    let f = native_fixture(
+        SharingFixture::new("dropbox", AccessMode::ReadWrite).await,
+        page,
+        url,
+    )
+    .await;
+    let inquiry = f.ask_sharing("a").await;
+    assert_eq!(inquiry.url.as_deref(), Some(page));
+    let req = native_request(&f, inquiry);
+    assert_eq!(f.create_link(&req).await.url.as_deref(), Some(url));
+    f.provider
+        .created_urls
+        .lock()
+        .unwrap()
+        .insert(("drive".into(), "item".into()), page.into());
+    assert_eq!(f.create_link(&req).await.code, Some(Refusal::Uncertain));
+}
+
+#[tokio::test]
+async fn dropbox_and_plugin_file_confirmations_require_a_matching_local_revision() {
+    for provider in ["dropbox", "ext.vendor.storage"] {
+        let f = SharingFixture::new(provider, AccessMode::ReadWrite).await;
+        let mut item = file("item", "root", "a");
+        for (etag, version, matches) in [
+            (Some("v1"), None, true),
+            (None, Some("v1"), true),
+            (Some("v2"), Some("v2"), false),
+            (Some(""), None, false),
+            (None, None, false),
+            (Some("working:1"), Some("v1"), false),
+        ] {
+            item.etag = etag.map(str::to_owned);
+            item.content_version = version.map(str::to_owned);
+            assert_eq!(
+                check_local_revision(&f.engine, &f.scope(), &item, "item", Some("v1")).await,
+                matches,
+                "{provider}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn dropbox_folder_local_location_is_checked_independently_of_the_remote_path_hash() {
+    use sha2::{Digest, Sha256};
+    let f = SharingFixture::new("dropbox", AccessMode::ReadWrite).await;
+    let mut dir = folder("id:abc", "id:parent", "Plans");
+    dir.etag = Some(format!(
+        "dropbox-folder-{}",
+        hex::encode(Sha256::digest(b"id:parent\0Plans"))
+    ));
+    let remote = format!(
+        "dropbox-folder-{}",
+        hex::encode(Sha256::digest(b"/work/plans\0Plans"))
+    );
+    assert!(check_local_revision(&f.engine, &f.scope(), &dir, &dir.id, Some(&remote)).await);
+    assert!(!check_local_revision(&f.engine, &f.scope(), &dir, &dir.id, Some("bad")).await);
+    dir.name = "Moved".into();
+    assert!(!check_local_revision(&f.engine, &f.scope(), &dir, &dir.id, Some(&remote)).await);
+}
+
+#[test]
+fn sharing_selection_refuses_icloud_before_dialog_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut status: crate::Status = serde_json::from_value(serde_json::json!({
+        "version": "fixture", "milestone": "", "indexed_feeds": 0, "indexed_items": 0, "active_mounts": 1
+    })).unwrap();
+    status.accounts.push(crate::manager::AccountStatus {
+        provider: "icloud".into(),
+        mount_path: dir.path().to_owned(),
+        mounted: true,
+        ..Default::default()
+    });
+    let path = dir.path().join("item");
+    assert!(browser_url::supports_provider("icloud"));
+    assert_eq!(
+        select_mounted_path(&status, &path).unwrap_err().to_string(),
+        Refusal::UnsupportedProvider.to_string()
+    );
+    status.accounts[0].provider = "googledrive".into();
+    assert!(select_mounted_path(&status, &path).is_ok());
 }

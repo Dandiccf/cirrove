@@ -10,8 +10,12 @@ mod transport;
 mod upload;
 
 use cirrove_core::{CollectionInfo, ProviderError, RequestBudget, Scope, TokenSource};
-pub use files::{derived_native_link_id, format_source_id, matches_cached_sharing_version};
+pub use files::{
+    derived_native_link_id, format_source_id, is_generated_representation_id,
+    matches_cached_sharing_version,
+};
 use reqwest::{Client, Url, redirect::Policy};
+pub use sharing::{is_browser_url, is_sharing_url, workspace_domain};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 

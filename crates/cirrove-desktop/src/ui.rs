@@ -1,6 +1,6 @@
 //! GTK widgets and asynchronous desktop controller.
 use crate::i18n::{fill, gettext, n};
-use crate::model::{AccountCard, ConnectionState, Overview};
+use crate::model::{AccountCard, ConnectionState, CopyFolderCheck, Overview};
 use adw::prelude::*;
 use cirrove_service::accounts;
 use gtk::{gio, glib};
@@ -1432,7 +1432,7 @@ impl Window {
             .subtitle_selectable(true)
             .subtitle_lines(0)
             .build();
-        // An optional Apple session renewal belongs with the account.
+        // Optional session renewal and Dropbox sharing consent belong with the account.
         // Only a required sign-in belongs next to the mount button.
         let renew_session = gtk::Button::builder()
             .label(gettext("Sign in again"))
@@ -1873,7 +1873,7 @@ impl Window {
         // Offered wherever the state says so, in the preview too: the preview
         // shows what the window does, and the actions themselves are what
         // check for a live service.
-        let sign_in_required = card.state == ConnectionState::SignInRequired;
+        let sign_in_required = card.show_sign_in();
         // Avoid squeezing the account name between two wide action labels.
         // Keep the same mount control available in the expanded status row.
         if sign_in_required != row.mount.is_ancestor(&row.status) {
@@ -1887,21 +1887,17 @@ impl Window {
         }
         row.sign_in.set_visible(sign_in_required);
         row.sign_in.set_sensitive(idle);
+        let renew_dropbox = card.provider_id == "dropbox" && card.writable && card.supports_writes;
         row.renew_session
-            .set_visible(card.provider_id == "icloud" && !sign_in_required);
-        row.renew_session.set_sensitive(idle);
+            .set_visible((card.provider_id == "icloud" || renew_dropbox) && !sign_in_required);
+        row.renew_session
+            .set_sensitive(idle && (!renew_dropbox || card.controls_available));
         row.spinner
             .set_spinning(writing.is_some() || card.state.busy());
         row.location
             .set_subtitle(&card.mount_path.to_string_lossy());
         row.identity
-            .set_title(&glib::markup_escape_text(&match card.provider_id {
-                "googledrive" => gettext("Google account"),
-                "icloud" => gettext("Apple Account"),
-                "dropbox" => gettext("Dropbox account"),
-                "nextcloud" => gettext("Nextcloud account"),
-                _ => gettext("Microsoft account"),
-            }));
+            .set_title(&glib::markup_escape_text(&card.identity_title()));
         // Keep the full drive name available to keyboard users even when
         // the single-line header only shows its beginning.
         row.identity
@@ -1944,7 +1940,7 @@ impl Window {
         }
         row.consent.set_visible(card.supports_writes);
         row.consent
-            .set_sensitive(idle && card.controls_available && card.supports_writes);
+            .set_sensitive(idle && card.access_change().is_some());
         row.storage.set_subtitle(&fill(
             &gettext("Up to {} GiB · downloaded as needed"),
             &[&format!(
@@ -2412,13 +2408,8 @@ impl Window {
     /// current one kept. Google's in-app data notice immediately precedes its
     /// browser consent; Microsoft still goes straight to its consent screen.
     pub fn change_access(self: &Rc<Self>, id: &str) {
-        let Some(card) = self.card(id).filter(|card| card.supports_writes) else {
+        let Some(wanted) = self.card(id).and_then(|card| card.access_change()) else {
             return;
-        };
-        let wanted = if card.writable {
-            cirrove_auth::AccessMode::ReadOnly
-        } else {
-            cirrove_auth::AccessMode::ReadWrite
         };
         self.reauthenticate(id, Some(wanted));
     }
@@ -2480,16 +2471,22 @@ impl Window {
         self.start_reauthentication(id, access);
     }
     fn start_reauthentication(self: &Rc<Self>, id: &str, access: Option<cirrove_auth::AccessMode>) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card(id).filter(|card| card.supports_reauthentication) else {
             return;
         };
-        let Backend::Live { runtime, state, .. } = &self.backend else {
+        let Backend::Live {
+            runtime,
+            state,
+            socket,
+        } = &self.backend
+        else {
             return;
         };
         if !self.begin_operation(id, n("Signing in in your browser…")) {
             return;
         }
         let state = state.clone();
+        let socket = socket.clone();
         let label = card.label.clone();
         let google = card.provider_id == "googledrive";
         let dropbox = card.provider_id == "dropbox";
@@ -2500,7 +2497,12 @@ impl Window {
         // about that needs to be Send.
         runtime.spawn_blocking(move || {
             let result = tokio::runtime::Handle::current()
-                .block_on(accounts::reauthenticate(state, label, access))
+                .block_on(accounts::reauthenticate_with_socket(
+                    state,
+                    label,
+                    access,
+                    Some(&socket),
+                ))
                 .map_err(|error| format!("{error:#}"));
             let _ = send.send(result);
         });
@@ -3161,16 +3163,18 @@ impl Window {
         else {
             return;
         };
-        if !card.check_copy_folders {
-            return self.queue_both(&card, None);
-        }
+        let progress = match card.check_copy_folders {
+            None => return self.queue_both(&card, None),
+            Some(CopyFolderCheck::Destination) => n("Checking destination folders…"),
+            Some(CopyFolderCheck::SharePointPermissions) => n("Checking folder permissions…"),
+        };
         let Backend::Live {
             runtime, socket, ..
         } = &self.backend
         else {
             return;
         };
-        if !self.begin_operation(id, n("Checking folder permissions…")) {
+        if !self.begin_operation(id, progress) {
             return;
         }
         let socket = socket.clone();
@@ -3197,7 +3201,7 @@ impl Window {
                     ui.present_copy_check(card, report)
                 }
                 _ => ui.notify(&gettext(
-                    "Could not check folder permissions. Check the connection and service version.",
+                    "Could not verify the destination folders. Check the connection and service version.",
                 )),
             }
             ui.refresh();
@@ -3256,16 +3260,19 @@ impl Window {
                 "Cirrove rechecks up to 1,000 refused saves before queuing copies.",
             ));
         }
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Check folder permissions")),
-            Some(&lines.join("\n")),
-        );
+        let heading = if card.check_copy_folders == Some(CopyFolderCheck::Destination) {
+            gettext("Check destination folders")
+        } else {
+            gettext("Check folder permissions")
+        };
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(&lines.join("\n")));
         if report.passed == 0 {
             dialog.add_response("close", &gettext("Close"));
             dialog.set_close_response("close");
             guard_alert_dialog(&dialog, &window, Some(gettext("Close")));
         } else {
             dialog.add_response("cancel", &gettext("Cancel"));
+            dialog.add_css_class("cirrove-copy-check");
             dialog.add_response("queue", &gettext("Recheck and queue"));
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
@@ -3281,9 +3288,11 @@ impl Window {
     }
 
     fn queue_both(self: &Rc<Self>, card: &AccountCard, revision: Option<[u8; 32]>) {
-        if card.check_copy_folders != revision.is_some() || !self.copy_selection_matches(card) {
+        if card.check_copy_folders.is_some() != revision.is_some()
+            || !self.copy_selection_matches(card)
+        {
             self.notify(&gettext(
-                "Could not check folder permissions. Check the connection and service version.",
+                "Could not verify the destination folders. Check the connection and service version.",
             ));
             return;
         }

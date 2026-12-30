@@ -114,6 +114,16 @@ int main() {
            Address{"onedrive", "file:///etc/passwd", "", false},
            Address{"googledrive", "https://contoso.sharepoint.com/a", "",
                    false},
+           Address{"icloud", "https://www.icloud.com/iclouddrive", "", true},
+           Address{"ext.acme.cloud", "https://cloud.test:8443/a",
+                   "https://cloud.test:8443", true},
+           Address{"ext.acme.cloud", "https://cloud.test:8443/a",
+                   "https://cloud.test", false},
+           Address{"ext.acme.cloud", "https://cloud.test/a", "", false},
+           Address{"ext.acme.cloud", "https://@cloud.test/a",
+                   "https://@cloud.test", false},
+           Address{"ext.acme-", "https://cloud.test/a", "https://cloud.test",
+                   false},
            Address{"icloud", "https://www.icloud.com/a", "", false},
            Address{"nextcloud", "https://a.test/f/42", "", false},
            Address{"nextcloud", "https://a.test/based/f/42",
@@ -130,6 +140,44 @@ int main() {
     require(!found || found->toEncoded() == item.url,
             "the browser must get exactly the checked address");
   }
+
+  const auto base = QStringLiteral("https://cloud.example.test/nc/");
+  const auto nextcloud = QStringLiteral("nextcloud");
+  for (auto check : {trustedBrowserUrl, trustedSharingUrl}) {
+    require(check(base + QStringLiteral("apps/files/"), nextcloud, base)
+                .has_value(),
+            "Nextcloud Files root");
+    for (const auto &route :
+         {QStringLiteral("index.php/f/"), QStringLiteral("f/")}) {
+      require(check(base + route + QStringLiteral("42"), nextcloud, base)
+                  .has_value(),
+              "Nextcloud file page");
+      for (const auto *suffix :
+           {"", "abc", "%34", "42/extra", "42?download", "42#section"}) {
+        const auto address = base + route + QLatin1String(suffix);
+        require(!check(address, nextcloud, base), qPrintable(address));
+      }
+    }
+  }
+
+  require(
+      !trustedSharingUrl(QStringLiteral("https://www.icloud.com/iclouddrive"),
+                         QStringLiteral("icloud"), {}),
+      "iCloud is browser only");
+  const auto origin = QStringLiteral("https://cloud.test:8443");
+  const auto plugin = QStringLiteral("ext.acme.cloud");
+  const QJsonObject created{{"server", origin}, {"url", origin + "/s/key"}};
+  require(verifyCreatedShareReply(created, plugin, origin).has_value() &&
+              !verifyCreatedShareReply(created, plugin,
+                                       QStringLiteral("https://cloud.test")),
+          "plugin links must match the pinned origin");
+  require(
+      verifyCreatedShareReply({{"url", "https://www.dropbox.com/scl/fi/key"}},
+                              QStringLiteral("dropbox"), {})
+              .has_value() &&
+          !verifyCreatedShareReply({{"url", "https://www.dropbox.com/home"}},
+                                   QStringLiteral("dropbox"), {}),
+      "Dropbox creation requires a link route");
 
   require(trustedSharingUrl(QStringLiteral("https://1drv.ms/w/s!Share123"),
                             QStringLiteral("onedrive"), {})

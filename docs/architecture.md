@@ -20,7 +20,7 @@ those claims. See
 [durable local edits](adr/0002-durable-local-edits.md).
 
 A cloud API cannot provide instant uncached access or complete local POSIX semantics.
-The service reconciles metadata using incremental delta feeds. OneDrive Socket.IO
+The service reconciles metadata using incremental feeds or full snapshots. OneDrive Socket.IO
 notifications now wake those feeds, while polling continues at 30 seconds by default
 as a safeguard. A notification is a hint to fetch changes, not file content or proof
 that the visible index is current. Provider delivery can itself be delayed; this is
@@ -39,9 +39,56 @@ flowchart LR
     Engine --> Cache[Version-keyed disk blocks]
     Engine --> Provider[OneDrive / Google Drive / iCloud Drive / Dropbox / Nextcloud]
     Provider --> Auth
+    Engine --> Host[External provider host]
+    Host --> Auth
+    Host <-->|v1 framed pipes| Plugin[S3 or custom provider process]
     Settings --> Manager[Mount and worker manager]
     Manager --> Engine
 ```
+
+## External provider plugins in development builds
+
+The v1 platform targets 0.9.0. A provider with an
+`ext.<vendor>.<name>` ID implements the [wire protocol](plugin-authoring.md#wire-protocol-v1)
+in a subprocess. The [Rust SDK](../crates/cirrove-plugin-sdk) supplies the
+framing and dispatch types. The [host](../crates/cirrove-plugin-host) adapts
+the replies to the same engine used by built-in providers. FUSE, SQLite,
+cache checksums, offline pins and journal ownership remain in Cirrove.
+Each request carries an ID. A pair of big-endian lengths bounds the JSON
+header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
+
+1. **Discovery and launch.** Check the manifest, owner, permissions and
+   executable. The host checks the SHA-256 pin while staging the executable
+   for each launch, including a restart. Core Linux packages supply the
+   root-owned S3 bundle in `/usr/lib/cirrove/plugins/ext.cirrove.s3/`.
+   A digest alone cannot establish publisher trust.
+2. **Isolation.** The host calls `env_clear()`, supplies a minimal environment
+   and allocates private disk-backed scratch space. `RequireBubblewrap`
+   refuses launch without usable `bwrap` namespaces. `AutoPreferBubblewrap`
+   permits `EnvironmentOnly` fallback with the user's filesystem access.
+   The CLI and daemon use the latter policy. Verification runs the binary
+   before reporting isolation, so review it and check `bwrap` first. Network
+   access remains available. The plugin must enforce its own HTTPS policy.
+3. **Account binding.** Handshake binds the protocol, provider and account.
+   The daemon brokers keyring access. Only the handshake and account
+   verification requests can carry credentials, in the binary payload.
+   Never log either frame section or child diagnostics. Validate the selected
+   collection and root and check returned browser URLs against approved origins.
+4. **Operations and recovery.** Keep plugin I/O outside SQLite transactions
+   and shared filesystem locks. Publish the visible index and completed cursor
+   together. Writes require separate consent, the operation capability and
+   verified access. Replacement requires `write_replace_if_match` and a
+   server-enforced commit condition. A child exit after dispatch leaves the
+   outcome uncertain. Reconcile against the original identity before retrying.
+
+The [S3 reference](../crates/cirrove-s3) uses a bucket as the collection,
+an optional prefix and paged full snapshots. A copy followed by deletion
+changes object identity, so it cannot satisfy the journal's same-ID move
+contract. Keep mounted relocation disabled. The [local verifier](plugin-authoring.md#verify-install-and-connect)
+and [synthetic mount suites](compatibility.md#development-coverage)
+exercise conformance and recovery. They cannot establish that an endpoint
+enforces conditional writes. See [ADR 0017](adr/0017-external-provider-plugins.md)
+for the security requirements.
 
 ## Allocated space in the mounted view
 
@@ -118,11 +165,14 @@ acquiring the edit lease or at journal publication.
 | Replace another file by rename | Delete on source, edit on victim |
 | Unlink or remove an empty directory | Delete on item |
 
-The OneDrive adapter leaves both mounted folder relocation capabilities
-disabled. FUSE returns EOPNOTSUPP before checking item rights for a
-folder rename or a move of a folder. The worker's ability to validate
-a queued folder operation does not enable it on the mount. When a
-source rights mask is present, the worker checks [Edit and Delete
+Development builds enable mounted same-parent rename and cross-parent
+move for ordinary OneDrive folders within one drive. The GTK4 SharePoint
+site URL row exposes the library discovery available in 0.8.0 through
+`cirrove connect --sharepoint-site`.
+The selected drive and root IDs bind the mount. Discovery grants no rights.
+The [kernel fixtures](../crates/cirrove-service/tests/onedrive_folder_relocation.rs)
+check child identity across restart, stale versions and lost PATCH replies.
+When a source rights mask is present, the worker checks [Edit and Delete
 on the source and Add on the current parent](benchmarks/microsoft-folder-relocation-2026-12-24.md#individual-rename-rights-result)
 even for a folder rename. [Direct Write on a child alone was
 insufficient](benchmarks/microsoft-folder-relocation-2026-12-24.md#separate-grants-result).
@@ -198,9 +248,12 @@ abort a whole delta page or directory. This projection does not implement OneNot
 editing or claim compatibility with native notebook applications.
 
 The same provider-neutral parent-metadata hook expands generated provider
-representations without teaching the engine Google item types. Native Google Docs
-and Sheets are read-only package folders. The source package lists a browser link
-and DOCX/PDF/ODT or XLSX/PDF/ODS format folders without downloading content.
+representations without teaching the engine Google item types. Google Docs,
+Sheets, Slides and, in development builds, Drawings are read-only package
+folders. The source package lists a browser link and available formats
+without downloading content. A `.gdraw` folder offers SVG, PNG and PDF.
+Drive shortcuts retain their own identity and a separate target reference.
+An upload cannot use a shortcut ID as the file to replace.
 Entering one format folder requests only that export through Drive's bounded
 long-running download operation. The adapter checks the source version before and
 after conversion, and derives each representation identity from account,
@@ -902,9 +955,9 @@ In the development OneDrive adapter, the worker reads the source by
 drive and item ID before each ordinary rename, move or removal. It checks
 the returned drive, item, name, parent, kind and ETag. For moves between
 folders it also reads the destination ID in the same drive and requires
-an ordinary folder. A same-parent file rename with reported rights
-uses the same destination check. Folder renames and same-parent
-renames without a source mask skip the second read. Removing
+an ordinary folder. On organizational accounts configured for item-rights
+checks the worker also reads the current parent for a same-parent rename,
+even if the source omitted its rights mask. Removing
 a folder requires an empty children response without a continuation.
 The final conditional request still decides write access. These reads
 cannot prevent an intervening change to a destination or its children.
@@ -986,11 +1039,11 @@ client. A throttled response updates the shared interval and leaves the
 deletion outcome uncertain. See [ADR 0008](adr/0008-deletion-and-the-recycle-bin.md).
 
 Google's mutation adapter implements exact-ID conditional folder relocation and
-observed-empty folder trash. The latter lists
-children immediately before its conditional PATCH, but Google offers no atomic
-empty-folder operation: a child can appear between those requests. This exercises
-the shared contract in production while explicitly retaining the non-atomic
-`rmdir` boundary.
+observed-empty folder trash. Version 0.8.0 already paginates the child scan
+and trashes conditionally. Development builds resolve the strong v2 ETag
+after the empty scan and use it for the conditional trash PATCH. A nonempty
+folder fails with `ENOTEMPTY`. A stale condition leaves a conflict. The scan
+and PATCH are separate requests, so a new child can still race `rmdir`.
 
 The mount root refuses to hold a local wastebasket. The freedesktop trash
 specification points a file manager at `$topdir/.Trash-$uid`, and on a mount
@@ -1013,11 +1066,29 @@ the service rechecks the engine, writer ownership and visible mount after
 the Graph checks within the original deadline. No status lock spans a
 provider call. A change after the last check can still race dispatch.
 
-Experimental writable mounts now connect regular-file rename/move to this worker.
-Experimental FUSE also supports folder creation and dependent child destinations
-as described below. Folder rename and move need a provider that declares support,
-which regular iCloud mounts now do. Safe removal remains unimplemented. Personal
-accounts, permissions changes and broader live concurrency still require coverage.
+## Change hints, permissions and browser actions in development builds
+
+Nextcloud polls the root with a `Depth: 0` WebDAV PROPFIND. A changed
+collection ETag (strong `getetag` or fallback `oc:etag`) wakes refresh.
+It cannot advance the cursor or stand in for a file revision. Active
+directories refresh separately. The adapter checks `oc:permissions` for
+each operation in received shares and group folders. Deletion and replacement
+by rename over an existing file remain restricted to personal storage.
+The browser and sharing handoffs preserve the configured HTTPS origin and
+installation prefix. The client URL allowlist accepts both the default
+`/f/<id>` and `/index.php/f/<id>`. The latter requires the tested adapter
+option `NextcloudProvider::with_index_php_urls(true)`. There is no automatic
+fallback or UI toggle.
+
+Google Workspace sharing binds a confirmed `domain` permission to the
+verified domain and checks the returned role and audience. Dropbox allows
+opt-in writes on eligible mounted shares. Its native view links require
+`sharing.read` and `sharing.write`. Without them the verified Dropbox page
+remains available. Link creation needs separate confirmation and a lost
+response must never cause an automatic second POST. iCloud Open in Browser
+checks the selected remote item before returning the Drive landing page.
+It creates no sharing grant. See [fixture coverage](compatibility.md#development-coverage)
+for the distinction between adapter tests and kernel mounts.
 
 ## Experimental local working files
 
@@ -1548,8 +1619,8 @@ metadata through the existing handoff path without owning working bytes.
 
 Folder rename and cross-parent moves within one collection are mounted only where
 the provider adapter declares support; every other provider refuses them with
-`EOPNOTSUPP`. Regular iCloud mounts declare it, with
-[synthetic evidence for that path](icloud-write-integration.md#ordinary-folder-rename-and-move-in-regular-mounts).
+`EOPNOTSUPP`. Google Drive, Dropbox and [iCloud Drive](icloud-write-integration.md#ordinary-folder-rename-and-move-in-regular-mounts)
+declare support, joined by OneDrive in development builds.
 A folder's destination must be captured by the journal. The one exception is the
 mount's own root in the same collection, which has no parent and is never captured.
 
@@ -1633,10 +1704,10 @@ index captures a change token before listing, stages every listing page and catc
 up from that token before publishing completion. Binary reads use v3
 `headRevisionId` as content lineage, require exact byte ranges and compare the head
 revision before and after every range or staged window. The separate numeric v3
-file `version` is a metadata/write observation. Native Docs and Sheets use explicit
-read-only package folders containing DOCX/PDF/ODT or XLSX/PDF/ODS format folders and a browser
-link. The selected format is staged before its file entry is published, avoiding
-unselected exports and content downloads for ordinary parent listings.
+file `version` is a metadata/write observation. Native Google exports use the
+read-only packages described above. The selected format is staged before its
+file entry is published, avoiding unselected exports and content downloads
+for ordinary parent listings.
 
 Settings version 2 discriminates authentication through `registration.provider`
 (`microsoft` or `google`); runtime scope IDs remain `onedrive` and `googledrive`.

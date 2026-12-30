@@ -61,15 +61,16 @@ public:
     }
 
     auto result = offlineActions(identity, selection, parentWidget);
-    if (selection.size() == 1 &&
-        opensInBrowser(identity.value(QStringLiteral("provider")).toString())) {
+    const auto provider = identity.value(QStringLiteral("provider")).toString();
+    if (selection.size() == 1 && opensInBrowser(provider)) {
       const auto reply = requestSync(QStringLiteral("capabilities"));
       if (reply) {
         if (supportsCapability(*reply, QStringLiteral("item-web-url"))) {
           result.append(browserAction(identity, selection.first().relative,
                                       parentWidget));
         }
-        if (supportsCapability(*reply, QStringLiteral("item-sharing"))) {
+        if (managesSharing(provider) &&
+            supportsCapability(*reply, QStringLiteral("item-sharing"))) {
           result.append(sharingAction(identity, selection.first().relative,
                                       parentWidget));
         }
@@ -171,11 +172,10 @@ private:
                   "browser to manage sharing safely.");
     }
     if (code == QLatin1String("dropbox_oauth_scope")) {
-      return i18n("Creating Dropbox shared links requires the Dropbox "
-                  "sharing.write permission, which Cirrove does not request by "
-                  "default so existing read and file-write grants need no "
-                  "extra scope. Open this item in Dropbox in your browser to "
-                  "create or manage shared links.");
+      return i18n("This Dropbox connection lacks the sharing.read or "
+                  "sharing.write permission needed to create links. Sign in "
+                  "again with Allow changes enabled, or manage sharing in "
+                  "Dropbox in your browser.");
     }
     if (code == QLatin1String("onenote_package")) {
       return i18n("OneNote notebooks and cloud packages cannot be shared with "

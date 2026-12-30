@@ -1,0 +1,36 @@
+[package]
+name = "cirrove-s3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+cirrove-core.workspace = true
+cirrove-plugin-protocol.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+httpdate.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+roxmltree.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

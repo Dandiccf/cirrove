@@ -13,8 +13,10 @@ pub use mutation::validate_replacement;
 
 use async_trait::async_trait;
 use cirrove_core::{
-    CancellationToken, Change, ChangePage, Checkpoint, Cursor, DirectoryPage, MetadataProvider,
-    Node, NodeKind, Priority, ProviderError, ReadProvider, RequestBudget, Scope, TokenSource,
+    CancellationToken, Change, ChangePage, CheckoutState, Checkpoint, Cursor, DirectoryPage,
+    ItemAccessState, MetadataProvider, Node, NodeKind, Priority, ProviderError, ReadProvider,
+    RequestBudget, Scope, TokenSource, WriteTargetOperation,
+    notifications::{ChangeHintSender, WatchEnd},
 };
 use dav::Entry;
 use reqwest::{Client, Url};
@@ -39,6 +41,8 @@ pub struct NextcloudProvider {
     client: Client,
     home: Url,
     budget: RequestBudget,
+    watch_interval: Duration,
+    index_php_urls: bool,
     cooldown: Mutex<Option<Instant>>,
     prepared: Mutex<Option<mutation::Prepared>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -98,6 +102,8 @@ impl NextcloudProvider {
             client,
             home,
             budget: RequestBudget::default(),
+            watch_interval: Duration::from_secs(15),
+            index_php_urls: false,
             cooldown: Mutex::new(None),
             prepared: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
@@ -111,6 +117,18 @@ impl NextcloudProvider {
     pub fn with_test_chunk_size(mut self, bytes: u32) -> Self {
         assert!((1..=10 * 1024 * 1024).contains(&bytes));
         self.test_chunk_size = Some(bytes);
+        self
+    }
+
+    /// Override the interval between completed home collection probes.
+    pub fn with_watch_interval(mut self, interval: Duration) -> Self {
+        self.watch_interval = interval.max(Duration::from_millis(10));
+        self
+    }
+
+    /// Use the front controller on servers without pretty URL rewrites.
+    pub fn with_index_php_urls(mut self, enabled: bool) -> Self {
+        self.index_php_urls = enabled;
         self
     }
 
@@ -281,6 +299,42 @@ impl MetadataProvider for NextcloudProvider {
         PROVIDER_ID
     }
 
+    async fn watch_changes(
+        &self,
+        scope: &Scope,
+        hints: ChangeHintSender,
+        cancel: &CancellationToken,
+    ) -> Result<WatchEnd, ProviderError> {
+        self.check_scope(scope)?;
+        let mut baseline = None;
+        loop {
+            let home = tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                result = async {
+                    let _permit = self.budget.acquire(Priority::Background, cancel).await?;
+                    self.stat(&[], true).await
+                } => result?,
+            };
+            if !home.collection {
+                return Err(ProviderError::Protocol(
+                    "Nextcloud home is not a collection",
+                ));
+            }
+            if let Some(tag) = home.etag {
+                match &baseline {
+                    None => hints.connected(),
+                    Some(previous) if previous != &tag => hints.changed(),
+                    _ => {}
+                }
+                baseline = Some(tag);
+            }
+            tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                _ = tokio::time::sleep(self.watch_interval) => {}
+            }
+        }
+    }
+
     async fn changes(
         &self,
         scope: &Scope,
@@ -322,12 +376,45 @@ impl ReadProvider for NextcloudProvider {
         cancel: &CancellationToken,
     ) -> Result<Node, ProviderError> {
         self.check_scope(scope)?;
+        if id == ROOT_ID {
+            return if cancel.is_cancelled() {
+                Err(ProviderError::Cancelled)
+            } else {
+                Ok(root_node())
+            };
+        }
+        Ok(self.access_metadata(scope, id, "", cancel).await?.0)
+    }
+
+    async fn access_metadata(
+        &self,
+        scope: &Scope,
+        id: &str,
+        _tenant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Node, ItemAccessState), ProviderError> {
+        self.check_scope(scope)?;
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
-                if id == ROOT_ID { return Ok(root_node()); }
                 let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
-                let entry = self.resolve(id).await?;
+                let entry = if id == ROOT_ID {
+                    self.stat(&[], true).await?
+                } else {
+                    self.resolve(id).await?
+                };
+                let state = ItemAccessState {
+                    list_without_item: false,
+                    item_rights: entry.rights(),
+                    checkout: CheckoutState::Unknown,
+                    pending_content_update: false,
+                };
+                if id == ROOT_ID {
+                    if !entry.collection {
+                        return Err(ProviderError::Protocol("Nextcloud home is not a collection"));
+                    }
+                    return Ok((root_node(), state));
+                }
                 let (_, parent) = entry.path.split_last().ok_or(ProviderError::VersionChanged)?;
                 let parent = if parent.is_empty() {
                     ROOT_ID.into()
@@ -338,8 +425,72 @@ impl ReadProvider for NextcloudProvider {
                     self.remember(&row).await;
                     parent_id
                 };
-                entry.into_node(parent)
+                Ok((entry.into_node(parent)?, state))
             } => result,
+        }
+    }
+
+    async fn validate_write_target(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        self.validate_write_target_for(scope, node, WriteTargetOperation::EditContent, cancel)
+            .await
+    }
+
+    async fn validate_write_target_for(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        operation: WriteTargetOperation,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        self.check_scope(scope)?;
+        // DAV cannot condition a collection mutation on the folder's ETag.
+        if node.kind != NodeKind::File {
+            return Err(ProviderError::Permission);
+        }
+        let result = tokio::select! { biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            result = tokio::time::timeout(Duration::from_millis(2500), async {
+                let _permit = self.budget.acquire(Priority::Interactive, cancel).await?;
+                self.resolve(&node.id).await
+            }) => result.unwrap_or(Err(ProviderError::Unavailable)),
+        };
+        match result {
+            // Preserve offline writeback. No grant is cached or inferred.
+            Err(ProviderError::Unavailable | ProviderError::Throttled(_)) => Ok(()),
+            Err(error) => Err(error),
+            Ok(entry) if entry.collection || entry.etag != node.etag => {
+                Err(ProviderError::VersionChanged)
+            }
+            Ok(entry) => match operation {
+                WriteTargetOperation::EditContent => entry.require('W'),
+                WriteTargetOperation::Rename => entry.require('N'),
+                WriteTargetOperation::Move => entry.require('V'),
+                // Deleting a received share may unshare it or bypass Trash.
+                WriteTargetOperation::Remove if entry.in_personal_home(false) => entry.require('D'),
+                WriteTargetOperation::Remove => Err(ProviderError::Permission),
+            },
+        }
+    }
+
+    async fn item_web_url(
+        &self,
+        scope: &Scope,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ProviderError> {
+        use cirrove_core::sharing::ShareError;
+        // The inquiry only verifies the DAV identity and constructs a page.
+        // Keep both browser actions on exactly the same route.
+        match self.inquire_item_sharing(scope, id, cancel).await {
+            Ok(inquiry) => Ok(inquiry.url),
+            Err(ShareError::Provider(error)) => Err(error),
+            Err(ShareError::ItemChanged) => Err(ProviderError::VersionChanged),
+            Err(_) => Err(ProviderError::Permission),
         }
     }
 

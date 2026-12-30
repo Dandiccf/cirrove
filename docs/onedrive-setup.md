@@ -185,3 +185,23 @@ Offline pins, the tray and Files integration are implemented; see the
 [user guide](user-guide.md) for their installation and use. Uploads require a
 connection explicitly configured to allow changes; this read-only bootstrap does
 not grant write access.
+
+## Rename or move a folder
+
+On a writable connection, you can rename an ordinary folder or move it
+to another folder in the same OneDrive or SharePoint library. You can
+change the name during the move and move a nested folder back to the
+drive root. Choose an unused name. Cirrove moves the folder by its
+Microsoft item ID, so its children do not need to be uploaded again.
+
+Where SharePoint reports permissions, the source folder needs Edit and
+Delete, and the receiving folder needs Add. For a rename in place, the
+receiving folder is the current parent. Microsoft can still refuse the
+operation. A local rename can finish before Microsoft responds. Check
+Transfers for conflicts if the folder changed remotely or the destination
+name was taken.
+
+The drive root, OneNote notebooks and other packages, and shortcuts
+cannot themselves be moved or renamed this way. Moves between drives
+or libraries are unsupported. Personal drive coverage for folder moves
+uses a synthetic Graph server.

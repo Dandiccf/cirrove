@@ -163,10 +163,10 @@ class FolioCommands(SyntheticSocket):
             return self.folio.run(self.client, "poll")["actions"]
         self.assertEqual(poll(), ["pin", "unpin"])
         self.server.capabilities["item-web-url"] = 1
-        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "ext.acme.cloud", "icloud"):
             self.server.accounts = [{**ACCOUNT, "provider": name}]
             self.assertEqual(poll(), ["pin", "unpin", "open-in-browser"], name)
-        for account in ({**ACCOUNT, "provider": "icloud"}, {**ACCOUNT, "recovery_only": True}, {**ACCOUNT, "mounted": False}):
+        for account in ({**ACCOUNT, "provider": "ext.invalid"}, {**ACCOUNT, "recovery_only": True}, {**ACCOUNT, "mounted": False}):
             self.server.accounts = [account]
             self.assertNotIn("open-in-browser", poll())
 
@@ -193,9 +193,15 @@ class FolioCommands(SyntheticSocket):
         self.assertEqual(len(opened), 1)
         self.server.requests.clear()
         self.assertIn("error", open_item("/elsewhere/file"))
-        self.server.accounts = [{**ACCOUNT, "provider": "icloud"}]
-        self.assertIn("error", open_item())
         self.assertNotIn("item-web-url", [verb for verb, _ in self.server.requests])
+        self.server.accounts = [{**ACCOUNT, "provider": "icloud"}]
+        self.server.page = {"url": "https://www.icloud.com/iclouddrive"}
+        self.assertIn("notice", open_item())
+        self.server.accounts = [{**ACCOUNT, "provider": "ext.acme.cloud"}]
+        self.server.page = {"url": "https://cloud.test/a", "server": "https://cloud.test"}
+        self.assertIn("notice", open_item())
+        self.server.page["server"] = "https://other.test"
+        self.assertIn("error", open_item())
 
     def test_manage_sharing_polls_launches_dialog_and_falls_back_to_browser(self):
         def poll():
@@ -203,7 +209,7 @@ class FolioCommands(SyntheticSocket):
             return self.folio.run(self.client, "poll")["actions"]
         self.assertNotIn("manage-sharing", poll())
         self.server.capabilities["item-sharing"] = 1
-        for name in ("onedrive", "googledrive", "nextcloud", "dropbox"):
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "ext.acme.cloud"):
             self.server.accounts = [{**ACCOUNT, "provider": name}]
             self.assertIn("manage-sharing", poll(), name)
         self.server.accounts = [{**ACCOUNT, "provider": "icloud"}]
@@ -322,11 +328,12 @@ class FolioPlugin(SyntheticSocket):
                                           "mount_path": "/fixtures/photos"}]
         self.install()
         scopes = {item["id"]: item["under"] for item in json.loads((self.plugin / "manifest.json").read_text())["actions"]}
-        self.assertEqual(scopes["open-in-browser"], [ACCOUNT["mount_path"] + "/"])
+        self.assertCountEqual(scopes["open-in-browser"], [ACCOUNT["mount_path"] + "/", "/fixtures/photos/"])
+        self.assertEqual(scopes["manage-sharing"], [ACCOUNT["mount_path"] + "/"])
         self.assertEqual(len(scopes["pin"]), 2)
         self.server.accounts = self.server.accounts[1:]
         self.install()
-        self.assertNotIn("open-in-browser", [item["id"] for item in
+        self.assertNotIn("manage-sharing", [item["id"] for item in
                                              json.loads((self.plugin / "manifest.json").read_text())["actions"]])
 
     def test_installed_manage_sharing_action_is_translated_and_scoped(self):

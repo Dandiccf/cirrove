@@ -30,10 +30,22 @@ impl Writeback {
         };
         let _victim_lease = self.lease(&scope, &victim.id, &inner.cancel).await?;
         let source_admission = self
-            .admit_write(&inner.engine, &scope, &source, &inner.cancel)
+            .admit_write(
+                &inner.engine,
+                &scope,
+                &source,
+                WriteTargetOperation::Remove,
+                &inner.cancel,
+            )
             .await?;
         let victim_admission = self
-            .admit_write(&inner.engine, &scope, &victim, &inner.cancel)
+            .admit_write(
+                &inner.engine,
+                &scope,
+                &victim,
+                WriteTargetOperation::EditContent,
+                &inner.cancel,
+            )
             .await?;
         if scope.provider == cirrove_nextcloud::PROVIDER_ID {
             self.validate_nextcloud_replacement(&scope, &source, &victim, &inner.cancel)

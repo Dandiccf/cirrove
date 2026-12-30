@@ -47,6 +47,9 @@ cargo clippy -p cirrove-service --features icloud-write-probe \
 if [[ $fast != --fast ]]; then
   step "workspace tests"
   cargo test --workspace --locked
+  # The platform tests re-exec this exact ignored helper inside the plugin.
+  cargo test -p cirrove-plugin-host --test platform --locked support::reference_process -- --ignored --exact --list \
+    | grep -Fx 'support::reference_process: test'
   cargo test -p cirrove-icloud --features write-probe --locked
   cargo test -p cirrove-service --features icloud-write-probe \
     --bin cirrove-icloud-mounted-write-probe --locked
@@ -80,6 +83,18 @@ if [[ $fast != --fast ]]; then
       cargo test -p cirrove-service --test read_only --locked real_ \
         -- --ignored --test-threads=1
     cargo test -p cirrove-service --lib --locked journal::package_replacement::worker_transport::fuse_https:: -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test onedrive_folder_relocation --locked \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test google_shortcuts_drawings_and_sharing --locked \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test dropbox_native_sharing_and_shares --locked \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test nextcloud_fast_poll_and_permissions --locked \
+      -- --ignored --test-threads=1
+    cargo test -p cirrove-service --test external_plugin_mount --locked real_external_plugin_mount \
+      -- --ignored --exact --test-threads=1
+    cargo test -p cirrove-service --test s3_plugin_end_to_end --locked real_s3_plugin_mount \
+      -- --ignored --exact --test-threads=1
     cargo test -p cirrove-service --test google_drive --locked real_ \
       -- --ignored --test-threads=1
     cargo test -p cirrove-service --test google_slides_and_folders --locked real_ \
@@ -121,6 +136,7 @@ python=$(command -v /usr/bin/python3 || command -v python3)
 "$python" scripts/test-folio-plugin.py
 "$python" scripts/test-omarchy-plugin.py
 "$python" scripts/test-file-manager-docs.py
+"$python" scripts/test-plugin-docs.py
 "$python" scripts/check-oauth-site.py --release
 "$python" scripts/google-release-gate.py
 scripts/check-dolphin.sh

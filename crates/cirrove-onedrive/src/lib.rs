@@ -86,11 +86,26 @@ pub struct SharePointSite {
     name: String,
 }
 
+impl SharePointSite {
+    /// Validate a site address using the same rules as the CLI.
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        value.parse()
+    }
+
+    /// Canonical address for display, without a trailing slash.
+    pub fn as_url(&self) -> String {
+        format!("https://{}/{}/{}", self.host, self.path, self.name)
+    }
+}
+
 impl std::str::FromStr for SharePointSite {
     type Err = &'static str;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let error = "expected https://tenant.sharepoint.com/sites/name or /teams/name";
-        let value = value.strip_prefix("https://").ok_or(error)?;
+        let (scheme, value) = value.split_once("://").ok_or(error)?;
+        if !scheme.eq_ignore_ascii_case("https") {
+            return Err(error);
+        }
         let value = value.strip_suffix('/').unwrap_or(value);
         let mut parts = value.split('/');
         let host = parts.next().ok_or(error)?.to_ascii_lowercase();
@@ -100,6 +115,7 @@ impl std::str::FromStr for SharePointSite {
         if parts.next().is_some()
             || !matches!(path, "sites" | "teams")
             || tenant.is_empty()
+            || tenant.len() > 63
             || tenant.starts_with('-')
             || tenant.ends_with('-')
             || !tenant
@@ -604,6 +620,7 @@ impl MetadataProvider for OneDrive {
 
 #[derive(Deserialize)]
 struct AccessItem {
+    root: Option<serde::de::IgnoredAny>,
     #[serde(rename = "listItem")]
     list_item: Option<serde_json::Value>,
     #[serde(rename = "pendingOperations")]
@@ -627,7 +644,7 @@ struct Publication {
 }
 
 impl AccessItem {
-    const SELECT: &'static str = "id,name,parentReference,eTag,file,folder,package,remoteItem,deleted,publication,sharepointIds";
+    const SELECT: &'static str = "id,name,parentReference,eTag,file,folder,package,remoteItem,deleted,publication,sharepointIds,root";
 
     // Keep only three WSS rights bits from the same response as the
     // selected drive item. A shortcut's own list entry is not its target.
@@ -747,6 +764,25 @@ impl AccessItem {
             })
     }
 
+    fn matches_connection(&self, connection: &OneDrive) -> bool {
+        connection
+            .checkout_identity
+            .as_ref()
+            .is_none_or(|(_, tenant)| self.tenant_consistent(tenant))
+    }
+
+    // Only the freshly checked item can identify the drive type. The mounted
+    // drive may differ from the linked library containing the write target.
+    fn personal_drive(&self) -> bool {
+        self.item
+            .parent_reference
+            .as_ref()
+            .and_then(|p| p.drive_type.as_deref())
+            == Some("personal")
+            && self.sharepoint_ids.is_none()
+            && self.list_item.is_none()
+    }
+
     fn write_rights(
         &self,
         connection: &OneDrive,
@@ -853,6 +889,14 @@ impl AccessItem {
 
 #[async_trait]
 impl ReadProvider for OneDrive {
+    fn supports_same_parent_folder_rename(&self) -> bool {
+        true
+    }
+
+    fn supports_cross_parent_folder_move(&self) -> bool {
+        true
+    }
+
     async fn access_metadata(
         &self,
         scope: &Scope,
@@ -2358,6 +2402,25 @@ mod tests {
                 .await,
             Err(ProviderError::Protocol(_))
         ));
+    }
+
+    #[test]
+    fn sharepoint_site_normalizes_named_sites_only() {
+        for path in ["sites", "teams"] {
+            let canonical = format!("https://tenant.sharepoint.com/{path}/Our_Team-1");
+            for suffix in ["", "/"] {
+                let input = format!("HTTPS://Tenant.SharePoint.com/{path}/Our_Team-1{suffix}");
+                assert_eq!(SharePointSite::parse(&input).unwrap().as_url(), canonical);
+            }
+            for invalid in [
+                canonical.replace("https:", "http:"),
+                format!("{canonical}?view=1"),
+                format!("{canonical}#fragment"),
+                format!("{canonical}//"),
+            ] {
+                assert!(SharePointSite::parse(&invalid).is_err());
+            }
+        }
     }
 
     #[test]

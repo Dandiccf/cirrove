@@ -4,7 +4,7 @@
 //! The same steps the CLI's `connect` walks, in the same order, against the
 //! same service code -- `accounts::begin_connect` and
 //! `PendingConnection::finish`. What the CLI asks on stdin, this asks with
-//! a list. Dropbox only offers its home drive, which is connected after consent.
+//! a list. Dropbox home connects directly unless a mounted share was requested.
 use super::{Backend, BusySpinner, Window};
 use crate::i18n::{fill, gettext};
 use adw::prelude::*;
@@ -86,6 +86,7 @@ pub(super) fn provider_guides() -> [(String, &'static str); 5] {
 }
 
 struct Form {
+    socket: PathBuf,
     dialog: adw::Dialog,
     stack: gtk::Stack,
     name: adw::EntryRow,
@@ -97,12 +98,15 @@ struct Form {
     tenant: adw::EntryRow,
     microsoft_drive: adw::EntryRow,
     drive_hint: gtk::Label,
+    microsoft_site: adw::EntryRow,
+    site_hint: gtk::Label,
     provider: adw::ComboRow,
     google_client: adw::ActionRow,
     google_client_path: RefCell<Option<PathBuf>>,
     existing_google_account: Option<String>,
     dropbox_registration: Option<AppRegistration>,
     dropbox_shared: adw::SwitchRow,
+    dropbox_writable_mounted_shares: bool,
     nextcloud_server: adw::EntryRow,
     apple_id: adw::EntryRow,
     apple_password: adw::PasswordEntryRow,
@@ -139,6 +143,22 @@ impl Form {
         *self.folder_path.borrow_mut() = path;
         self.check();
     }
+    fn sharepoint_site(&self) -> Result<Option<cirrove_onedrive::SharePointSite>, String> {
+        let text = self.microsoft_site.text();
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if !self.microsoft_drive.text().trim().is_empty() {
+            return Err(gettext(
+                "Enter either a drive ID or a SharePoint site URL, not both.",
+            ));
+        }
+        text.parse::<cirrove_onedrive::SharePointSite>()
+            .map(Some)
+            .map_err(|_| gettext("Enter a SharePoint site URL such as https://contoso.sharepoint.com/sites/Engineering."))
+    }
+
     /// Sign-in waits for a usable name, folder and provider configuration.
     fn check(&self) {
         let provider_ready = match self.provider.selected() {
@@ -172,6 +192,14 @@ impl Form {
                 } else {
                     self.microsoft_drive.add_css_class("error");
                 }
+                let site = self.sharepoint_site();
+                if let Err(message) = &site {
+                    self.microsoft_site.add_css_class("error");
+                    self.site_hint.set_text(message);
+                } else {
+                    self.microsoft_site.remove_css_class("error");
+                }
+                self.site_hint.set_visible(site.is_err());
                 let client_text = self.client.text();
                 let client_trimmed = client_text.trim();
                 let tenant_text = self.tenant.text();
@@ -201,7 +229,7 @@ impl Form {
                 } else {
                     self.tenant.add_css_class("error");
                 }
-                drive_valid && registration.validate().is_ok()
+                drive_valid && site.is_ok() && registration.validate().is_ok()
             }
         };
         let name = self.name.text();
@@ -216,6 +244,11 @@ impl Form {
         let ready = valid && self.folder_path.borrow().is_some() && provider_ready;
         self.sign_in.set_sensitive(ready && !*self.busy.borrow());
     }
+
+    fn supports_writes(&self) -> bool {
+        !self.dropbox_shared.is_active() || self.dropbox_writable_mounted_shares
+    }
+
     fn set_busy(&self, busy: bool, message: &str) {
         *self.busy.borrow_mut() = busy;
         self.spinner.set_spinning(busy);
@@ -232,6 +265,7 @@ impl Form {
             &self.client,
             &self.tenant,
             &self.microsoft_drive,
+            &self.microsoft_site,
             &self.nextcloud_server,
         ] {
             row.set_sensitive(!busy);
@@ -244,7 +278,8 @@ impl Form {
         self.apple_password.set_sensitive(!busy);
         self.apple_code.set_sensitive(!busy);
         self.folder.set_sensitive(choosing);
-        self.writable.set_sensitive(choosing);
+        self.writable
+            .set_sensitive(choosing && self.supports_writes());
         self.check();
     }
 
@@ -261,20 +296,30 @@ pub(super) fn present(ui: &Rc<Window>) {
     let Some(window) = ui.window.upgrade() else {
         return;
     };
-    let Backend::Live { runtime, state, .. } = &ui.backend else {
+    let Backend::Live {
+        runtime,
+        state,
+        socket,
+    } = &ui.backend
+    else {
         ui.notify(&gettext(
             "Connecting a drive needs the running service. This is the interface preview.",
         ));
         return;
     };
-    let nextcloud_writes = ui.current().is_none_or(|view| view.nextcloud_writes);
-    let dropbox_mounted_shares = ui.current().is_none_or(|view| view.dropbox_mounted_shares);
+    let overview = ui.current();
+    let nextcloud_writes = overview.as_ref().is_none_or(|view| view.nextcloud_writes);
+    let dropbox_mounted_shares = overview
+        .as_ref()
+        .is_none_or(|view| view.dropbox_mounted_shares);
+    let dropbox_writable_mounted_shares = overview
+        .as_ref()
+        .is_none_or(|view| view.dropbox_writable_mounted_shares);
     // Keep the optional client ID blank when previous connections used Cirrove's
     // built-in registration, while prefilling a custom registration if one was saved.
     let default_microsoft_client = cirrove_auth::microsoft::default_client_id();
     let default_microsoft_authority = cirrove_auth::microsoft::DEFAULT_AUTHORITY;
-    let (client_id, authority) = ui
-        .current()
+    let (client_id, authority) = overview
         .and_then(|view| {
             let microsoft_accounts = || {
                 view.accounts
@@ -388,6 +433,21 @@ pub(super) fn present(ui: &Rc<Window>) {
         .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
             drive_hint.upcast_ref()
         ])]);
+    let microsoft_site = adw::EntryRow::builder()
+        .title(gettext("SharePoint site URL (optional)"))
+        .build();
+    let site_hint = gtk::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .visible(false)
+        .css_classes(["error", "caption"])
+        .build();
+    microsoft_site
+        .upcast_ref::<gtk::Widget>()
+        .update_relation(&[gtk::accessible::Relation::DescribedBy(&[
+            site_hint.upcast_ref()
+        ])]);
     let apple_id = adw::EntryRow::builder()
         .title(gettext("Apple Account email"))
         .visible(false)
@@ -426,7 +486,9 @@ pub(super) fn present(ui: &Rc<Window>) {
         .then_some(dropbox_registration);
     let dropbox_shared = adw::SwitchRow::builder()
         .title(gettext("Connect a Dropbox shared folder"))
-        .subtitle(gettext("Choose a shared folder already mounted in your Dropbox. Shared folders are read-only in Cirrove."))
+        .subtitle(gettext(
+            "Choose a shared folder already mounted in your Dropbox.",
+        ))
         .visible(false)
         .build();
     let nextcloud_server = adw::EntryRow::builder()
@@ -439,7 +501,9 @@ pub(super) fn present(ui: &Rc<Window>) {
     sign.add(&client);
     sign.add(&tenant);
     sign.add(&microsoft_drive);
+    sign.add(&microsoft_site);
     sign.add(&drive_hint);
+    sign.add(&site_hint);
     sign.add(&apple_id);
     sign.add(&apple_password);
     sign.add(&apple_code);
@@ -508,6 +572,7 @@ pub(super) fn present(ui: &Rc<Window>) {
     stack.add_named(&drives_page, Some("drives"));
 
     let form = Rc::new(Form {
+        socket: socket.clone(),
         dialog: dialog.clone(),
         stack,
         name,
@@ -519,12 +584,15 @@ pub(super) fn present(ui: &Rc<Window>) {
         tenant,
         microsoft_drive,
         drive_hint,
+        microsoft_site,
+        site_hint,
         provider,
         google_client,
         google_client_path: RefCell::new(None),
         existing_google_account,
         dropbox_registration,
         dropbox_shared,
+        dropbox_writable_mounted_shares,
         nextcloud_server,
         apple_id,
         apple_password,
@@ -550,6 +618,17 @@ pub(super) fn present(ui: &Rc<Window>) {
                 form.apple_password.set_text("");
                 form.apple_code.set_text("");
                 form.icloud_session.borrow_mut().take();
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&form);
+        form.dropbox_shared.connect_active_notify(move |_| {
+            if let Some(form) = weak.upgrade() {
+                // Changing the destination never carries over consent from the other drive.
+                form.writable.set_active(false);
+                form.writable
+                    .set_sensitive(!*form.busy.borrow() && form.supports_writes());
             }
         });
     }
@@ -586,7 +665,9 @@ pub(super) fn present(ui: &Rc<Window>) {
             form.client.set_visible(microsoft);
             form.tenant.set_visible(microsoft);
             form.microsoft_drive.set_visible(microsoft);
+            form.microsoft_site.set_visible(microsoft);
             form.drive_hint.set_visible(false);
+            form.site_hint.set_visible(false);
             form.nextcloud_server.set_visible(nextcloud);
             form.apple_id.set_visible(icloud);
             form.apple_password.set_visible(icloud);
@@ -655,19 +736,6 @@ pub(super) fn present(ui: &Rc<Window>) {
     }
     {
         let form = form.clone();
-        form.dropbox_shared
-            .clone()
-            .connect_active_notify(move |row| {
-                if form.provider.selected() == DROPBOX_PROVIDER {
-                    if row.is_active() {
-                        form.writable.set_active(false);
-                    }
-                    form.writable.set_visible(!row.is_active());
-                }
-            });
-    }
-    {
-        let form = form.clone();
         let window = window.clone();
         form.google_client.clone().connect_activated(move |_| {
             let chooser = gtk::FileDialog::builder()
@@ -696,6 +764,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         &form.client,
         &form.tenant,
         &form.microsoft_drive,
+        &form.microsoft_site,
         &form.nextcloud_server,
         &form.apple_id,
     ] {
@@ -774,6 +843,14 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     let dropbox = selected == DROPBOX_PROVIDER;
     let dropbox_shared = dropbox && form.dropbox_shared.is_active();
     let microsoft_drive = form.microsoft_drive.text().trim().to_owned();
+    let site = if google || dropbox {
+        None
+    } else {
+        let Ok(site) = form.sharepoint_site() else {
+            return;
+        };
+        site
+    };
     let google_client = form.google_client_path.borrow().clone();
     let existing_google_account = form.existing_google_account.clone();
     let app = if dropbox {
@@ -784,7 +861,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
     } else {
         microsoft_registration(&form.client.text(), &form.tenant.text())
     };
-    let access = if !dropbox_shared && form.writable.is_active() {
+    let access = if form.supports_writes() && form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
         AccessMode::ReadOnly
@@ -795,6 +872,7 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
         else if dropbox { gettext("Your browser opens the Dropbox sign-in.") }
         else { gettext("Your browser opens the Microsoft sign-in. Choose the account there; this window continues when it is done.") },
     );
+    let socket = form.socket.clone();
     let state_for_finish = state.to_path_buf();
     let state = state_for_finish.clone();
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -837,8 +915,8 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                         _ = cancel.cancelled() => Err(anyhow::anyhow!("Dropbox sign-in cancelled")),
                         result = async {
                             if dropbox_shared {
-                                return accounts::begin_connect_dropbox_shared(
-                                    state, label, app.client_id().to_owned(), folder,
+                                return accounts::begin_connect_dropbox_shared_with_socket(
+                                    state, label, app.client_id().to_owned(), folder, access, Some(&socket),
                                 ).await;
                             }
                             accounts::begin_connect(state, label, app, folder, access).await
@@ -847,8 +925,16 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
                 } else {
                     let drive_id =
                         (!microsoft_drive.is_empty()).then_some(microsoft_drive.as_str());
-                    accounts::begin_connect_microsoft(state, label, app, folder, access, drive_id)
-                        .await
+                    accounts::begin_connect_microsoft_with_site(
+                        state,
+                        label,
+                        app,
+                        folder,
+                        access,
+                        drive_id,
+                        site.as_ref(),
+                    )
+                    .await
                 }
             })
             .map_err(|error| format!("{error:#}"));
@@ -875,11 +961,16 @@ fn begin(form: &Rc<Form>, ui: &Rc<Window>, runtime: &tokio::runtime::Handle, sta
             }
             Ok(Ok(pending)) => {
                 let weak = Rc::downgrade(&form);
-                show_drives(&form.drives, pending.drives(), dropbox_shared, move |id| {
-                    if let Some(form) = weak.upgrade() {
-                        finish(&form, &ui, &runtime, &state, id);
-                    }
-                });
+                show_drives(
+                    &form.drives,
+                    pending.drives(),
+                    dropbox_shared.then_some(access),
+                    move |id| {
+                        if let Some(form) = weak.upgrade() {
+                            finish(&form, &ui, &runtime, &state, id);
+                        }
+                    },
+                );
                 *form.pending.borrow_mut() = Some(pending);
                 form.set_busy(false, "");
                 form.stack.set_visible_child_name("drives");
@@ -902,6 +993,7 @@ fn begin_nextcloud(
     let state = state.to_path_buf();
     let label = form.name.text().trim().to_owned();
     let server = form.nextcloud_server.text().trim().to_owned();
+    let socket = form.socket.clone();
     let access = if form.writable.is_active() {
         AccessMode::ReadWrite
     } else {
@@ -912,8 +1004,14 @@ fn begin_nextcloud(
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current()
-            .block_on(accounts::connect_nextcloud(
-                state, label, server, folder, access, cancel,
+            .block_on(accounts::connect_nextcloud_with_socket(
+                state,
+                label,
+                server,
+                folder,
+                access,
+                cancel,
+                Some(&socket),
             ))
             .map_err(|error| format!("{error:#}"));
         let _ = send.send(result);
@@ -1127,7 +1225,7 @@ fn drive_page() -> (adw::PreferencesPage, gtk::ListBox) {
 fn show_drives(
     list: &gtk::ListBox,
     drives: &[cirrove_core::CollectionInfo],
-    dropbox_shared: bool,
+    dropbox_access: Option<AccessMode>,
     select: impl Fn(String) + 'static,
 ) {
     while let Some(child) = list.first_child() {
@@ -1135,10 +1233,10 @@ fn show_drives(
     }
     let select = Rc::new(select);
     for (drive, detail) in drives.iter().zip(accounts::drive_choice_subtitles(drives)) {
-        let subtitle = if dropbox_shared {
-            gettext("Dropbox shared folder · Read-only")
-        } else {
-            detail
+        let subtitle = match dropbox_access {
+            Some(AccessMode::ReadOnly) => gettext("Dropbox shared folder · Read-only"),
+            Some(AccessMode::ReadWrite) => gettext("Dropbox shared folder · Changes allowed"),
+            None => detail,
         };
         let row = adw::ActionRow::builder()
             .title(&drive.name)
@@ -1166,13 +1264,14 @@ fn finish(
     };
     form.stack.set_visible_child_name("form");
     form.set_busy(true, &gettext("Saving the connection…"));
+    let socket = form.socket.clone();
     let dropbox = form.provider.selected() == DROPBOX_PROVIDER;
     let state = state.to_path_buf();
     let (send, receive) = tokio::sync::oneshot::channel();
     runtime.spawn_blocking(move || {
         let result = tokio::runtime::Handle::current()
             .block_on(async {
-                let account = pending.finish(&drive_id).await?;
+                let account = pending.finish_with_socket(&drive_id, Some(&socket)).await?;
                 if !account.enabled {
                     accounts::set_enabled_by_id(&state, &account.id, true)?;
                 }
@@ -1583,7 +1682,7 @@ mod tests {
         let chosen = Rc::new(RefCell::new(Vec::new()));
         for choices in [&drives[..], &drives[1..]] {
             let selected = chosen.clone();
-            show_drives(&list, choices, false, move |id| {
+            show_drives(&list, choices, None, move |id| {
                 selected.borrow_mut().push(id)
             });
             let row = list
@@ -1603,9 +1702,7 @@ mod tests {
             web_url: "https://example.invalid/sites/Project/Documents".into(),
         });
         let selected = chosen.clone();
-        show_drives(&list, &long, false, move |id| {
-            selected.borrow_mut().push(id)
-        });
+        show_drives(&list, &long, None, move |id| selected.borrow_mut().push(id));
         let first = list.row_at_index(0).expect("first row");
         let second = list.row_at_index(1).expect("second row");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

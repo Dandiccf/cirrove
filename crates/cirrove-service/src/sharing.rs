@@ -6,8 +6,8 @@
 //! confirmation token matching the resolved item and revision, and re-checks
 //! mount and item identity before and after network I/O. Sharing URLs are never
 //! logged and are redacted in `Debug` output.
-use crate::{SelectedMountRequest, accounts::Account, browser_url, engine::Engine};
-use cirrove_auth::{AccessMode, AppRegistration};
+use crate::{SelectedMountRequest, browser_url, engine::Engine};
+use cirrove_auth::AccessMode;
 pub use cirrove_core::sharing::{
     NativeSharingOptions, ShareAccess, ShareAudience, ShareConfirmation, ShareRestrictionCode,
     ShareTargetKind, parse_expiration_days_ahead, parse_yyyy_mm_dd, utc_date_after_days,
@@ -16,6 +16,7 @@ use cirrove_core::{
     Node, NodeKind, ProviderError, Scope,
     sharing::{PreparedShareLink, ShareError, ShareLinkParams, validate_expiration},
 };
+use cirrove_plugin_protocol::{https_origin, is_valid_plugin_id};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,10 +31,14 @@ pub const ITEM_SHARING_CAPABILITY: &str = "item-sharing";
 /// Advertised by the daemon as `create-share-link: 1`.
 pub const CREATE_SHARE_LINK_CAPABILITY: &str = "create-share-link";
 /// Providers whose items support sharing inspection in Cirrove.
-pub const PROVIDERS: [&str; 4] = browser_url::PROVIDERS;
+pub const PROVIDERS: [&str; 4] = ["onedrive", "googledrive", "nextcloud", "dropbox"];
+
+pub fn supports_provider(id: &str) -> bool {
+    PROVIDERS.contains(&id) || is_valid_plugin_id(id)
+}
 
 pub const MAX_CONTROL_REQUEST_BYTES: usize = 8192;
-const MAX_URL: usize = 2048;
+const MAX_URL: usize = cirrove_core::sharing::MAX_SHARING_URL_BYTES;
 const PROVIDER_DEADLINE: Duration = Duration::from_secs(5);
 const PREPARE_DEADLINE: Duration = Duration::from_secs(4);
 const DISPATCH_DEADLINE: Duration = Duration::from_secs(4);
@@ -229,35 +234,14 @@ pub(crate) fn valid_path(path: &str) -> bool {
     browser_url::valid_path(path)
 }
 
-fn configured_server(account: &Account) -> Option<cirrove_nextcloud::Instance> {
-    match &account.registration {
-        AppRegistration::Nextcloud { server } => cirrove_nextcloud::Instance::parse(server).ok(),
-        _ => None,
-    }
-}
-
 /// Validate a provider sharing page or newly created sharing link before it
 /// leaves the daemon or is opened/copied by a client.
 pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> Option<Url> {
+    if is_valid_plugin_id(provider) {
+        return browser_url::validate_browser_url(provider, server, raw);
+    }
     if !cirrove_core::sharing::valid_raw_https_url(raw) {
         return None;
-    }
-    let after_scheme = raw.strip_prefix("https://")?;
-    if provider == "nextcloud" {
-        let raw_path = after_scheme
-            .split_once('/')
-            .map_or("", |(_, tail)| tail)
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .replace("%2e", ".");
-        if raw_path
-            .split('/')
-            .any(|segment| matches!(segment, "." | ".."))
-        {
-            return None;
-        }
     }
     let url = Url::parse(raw).ok()?;
     if url.as_str().len() > MAX_URL
@@ -276,43 +260,30 @@ pub fn validate_sharing_url(provider: &str, server: Option<&str>, raw: &str) -> 
         "dropbox" => url.port().is_none() && host == "www.dropbox.com",
         "nextcloud" => {
             let base = cirrove_nextcloud::Instance::parse(server?).ok()?;
-            let base = Url::parse(base.as_str()).ok()?;
-            url.origin() == base.origin() && url.path().starts_with(base.path())
+            base.is_sharing_url(raw)
+                || raw.strip_prefix(base.as_str()) == Some("apps/files/")
+                || raw
+                    .strip_prefix(base.as_str())
+                    .and_then(|path| path.strip_prefix("s/"))
+                    .is_some_and(|token| {
+                        !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
         }
         _ => false,
     };
     trusted.then_some(url)
 }
 
-fn google_format_source(id: &str) -> Option<&str> {
-    cirrove_googledrive::format_source_id(id)
-}
-
-pub(crate) fn google_source_id(node: &Node) -> Result<&str, Refusal> {
-    let source = if let Some(source) = google_format_source(&node.id) {
-        source
-    } else if node.id.starts_with("cirrove_export_") || node.id.starts_with("cirrove_native_link_")
-    {
-        let parent = node.parent_id.as_deref().ok_or(Refusal::Unavailable)?;
-        google_format_source(parent).unwrap_or(parent)
-    } else {
-        &node.id
-    };
-    if source.is_empty()
-        || source.len() > 128
-        || source.starts_with("cirrove_")
-        || !source
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return Err(Refusal::Unavailable);
-    }
-    Ok(source)
+// Dropbox returns a /home page for inspection, but only interactive link
+// routes are acceptable as the receipt of a mutation.
+fn validate_created_url(provider: &str, server: Option<&str>, raw: &str) -> Option<Url> {
+    validate_sharing_url(provider, server, raw)
+        .filter(|url| provider != "dropbox" || cirrove_dropbox::is_sharing_url(url))
 }
 
 pub(crate) fn resolved_target_id<'a>(provider: &str, node: &'a Node) -> Result<&'a str, Refusal> {
     match provider {
-        "googledrive" => google_source_id(node),
+        "googledrive" => browser_url::google_source_id(node).map_err(Into::into),
         _ => Ok(node.id.as_str()),
     }
 }
@@ -334,6 +305,28 @@ pub(crate) fn resolved_target_kind(
     }
 }
 
+fn matches_dropbox_folder(node: &Node, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    // The adapter verifies its path_lower + name confirmation during remote
+    // preflight. The index instead binds the parent ID and exact name, so
+    // recompute that tag independently at both local fences.
+    let Some(parent) = node.parent_id.as_deref().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let Some(hash) = expected.strip_prefix("dropbox-folder-") else {
+        return false;
+    };
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let digest = Sha256::new()
+        .chain_update(parent)
+        .chain_update([0])
+        .chain_update(&node.name)
+        .finalize();
+    node.etag.as_deref() == Some(format!("dropbox-folder-{}", hex::encode(digest)).as_str())
+}
+
 /// Compare the locally indexed/projected revision with `confirmation.revision`,
 /// including looking up the cached enclosing Google package node (and format
 /// folder) without waking cold package exports.
@@ -344,7 +337,7 @@ pub(crate) async fn check_local_revision(
     target_id: &str,
     expected_revision: Option<&str>,
 ) -> bool {
-    let Some(expected) = expected_revision.filter(|rev| !rev.is_empty()) else {
+    let Some(expected) = expected_revision.filter(|rev| !rev.trim().is_empty()) else {
         return false;
     };
     if node
@@ -403,7 +396,18 @@ pub(crate) async fn check_local_revision(
             .as_deref()
             .filter(|tag| !tag.is_empty())
             .is_some_and(|local_etag| local_etag == expected),
-        _ => true,
+        "dropbox" if node.kind == NodeKind::Folder => matches_dropbox_folder(node, expected),
+        id if id == "dropbox" || is_valid_plugin_id(id) => {
+            if node.kind != NodeKind::File {
+                return is_valid_plugin_id(id);
+            }
+            node.content_version
+                .as_deref()
+                .filter(|rev| !rev.is_empty())
+                .or(node.etag.as_deref())
+                == Some(expected)
+        }
+        _ => false,
     }
 }
 
@@ -423,12 +427,7 @@ async fn bounded<T>(lookup: impl Future<Output = Result<T, ShareError>>) -> Resu
     bounded_within(PROVIDER_DEADLINE, Refusal::Unavailable, lookup).await
 }
 
-async fn root_sharing_url(
-    engine: &Engine,
-    scope: &Scope,
-    node: &Node,
-    server: Option<&str>,
-) -> Result<Url, Refusal> {
+async fn root_sharing_url(engine: &Engine, scope: &Scope, node: &Node) -> Result<String, Refusal> {
     let account = &engine.account;
     let provider = engine.provider.provider_id();
     let item = resolved_target_id(provider, node)?;
@@ -463,7 +462,7 @@ async fn root_sharing_url(
             }
         }
         (None, "nextcloud") => {
-            let instance = configured_server(account).ok_or(Refusal::UntrustedUrl)?;
+            let instance = browser_url::configured_server(account).ok_or(Refusal::UntrustedUrl)?;
             let url = instance
                 .endpoint(&["apps", "files", ""])
                 .map_err(|_| Refusal::UntrustedUrl)?;
@@ -471,7 +470,7 @@ async fn root_sharing_url(
         }
         (None, _) => return Err(Refusal::UnsupportedProvider),
     };
-    validate_sharing_url(provider, server, &raw_url).ok_or(Refusal::UntrustedUrl)
+    Ok(raw_url)
 }
 
 pub(crate) async fn inquire_sharing(
@@ -483,12 +482,14 @@ pub(crate) async fn inquire_sharing(
 ) -> Result<ItemSharingReply, Refusal> {
     let account = &engine.account;
     let provider = engine.provider.provider_id();
-    let server = configured_server(account).map(|instance| instance.as_str().to_owned());
 
     let is_root =
         at_mount_root || (node.id == account.root_id && scope.collection == account.drive.id);
     if is_root {
-        let checked = root_sharing_url(engine, scope, node, server.as_deref()).await?;
+        let raw_url = root_sharing_url(engine, scope, node).await?;
+        let server = browser_url::reply_server(account, provider, &raw_url);
+        let checked = validate_sharing_url(provider, server.as_deref(), &raw_url)
+            .ok_or(Refusal::UntrustedUrl)?;
         let drive_name = if !account.drive.name.is_empty() {
             account.drive.name.clone()
         } else {
@@ -514,6 +515,7 @@ pub(crate) async fn inquire_sharing(
     ))
     .await?;
     let raw_url = inquiry.url.ok_or(Refusal::UntrustedUrl)?;
+    let server = browser_url::reply_server(account, provider, &raw_url);
     let checked_url =
         validate_sharing_url(provider, server.as_deref(), &raw_url).ok_or(Refusal::UntrustedUrl)?;
 
@@ -578,7 +580,6 @@ pub(crate) async fn execute_prepared_share_link(
 ) -> Result<CreateShareLinkReply, Refusal> {
     let account = &engine.account;
     let provider = engine.provider.provider_id();
-    let server = configured_server(account).map(|instance| instance.as_str().to_owned());
 
     let created = bounded_within(
         DISPATCH_DEADLINE,
@@ -590,7 +591,8 @@ pub(crate) async fn execute_prepared_share_link(
         Refusal::UntrustedUrl => Refusal::Uncertain,
         other => other,
     })?;
-    let checked = validate_sharing_url(provider, server.as_deref(), &created.url)
+    let server = browser_url::reply_server(account, provider, &created.url);
+    let checked = validate_created_url(provider, server.as_deref(), &created.url)
         .ok_or(Refusal::Uncertain)?;
     Ok(CreateShareLinkReply {
         url: Some(checked.into()),
@@ -687,6 +689,9 @@ fn normalize_pinned_server(provider: &str, server: Option<&str>) -> Option<Optio
     if provider == "nextcloud" {
         let instance = cirrove_nextcloud::Instance::parse(server?).ok()?;
         Some(Some(instance.as_str().to_owned()))
+    } else if is_valid_plugin_id(provider) {
+        let origin = https_origin(server?)?;
+        (Some(origin.as_str()) == server).then_some(Some(origin))
     } else if server.is_some() {
         None
     } else {
@@ -831,7 +836,7 @@ pub async fn create_share_link(
     raw_reply
         .url
         .and_then(|url| {
-            validate_sharing_url(
+            validate_created_url(
                 &request.selection.provider,
                 pinned_expected.as_deref(),
                 &url,
@@ -948,6 +953,9 @@ pub fn select_mounted_path(
         .context("this path is not inside a mounted Cirrove drive")?;
     if account.recovery_only {
         anyhow::bail!("{}", Refusal::RecoveryOnly);
+    }
+    if !supports_provider(&account.provider) {
+        anyhow::bail!("{}", Refusal::UnsupportedProvider);
     }
     let mount = normalize_lexical(&account.mount_path);
     let relative = resolved

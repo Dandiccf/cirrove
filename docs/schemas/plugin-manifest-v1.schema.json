@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cirrove PluginManifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version", "provider_id", "display_name", "vendor",
+    "plugin_version", "executable", "capabilities", "auth"
+  ],
+  "properties": {
+    "protocol_version": { "type": "integer", "const": 1 },
+    "provider_id": {
+      "type": "string",
+      "pattern": "^ext\\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?![\\s\\S])"
+    },
+    "display_name": { "$ref": "#/$defs/text" },
+    "vendor": { "$ref": "#/$defs/text" },
+    "plugin_version": { "$ref": "#/$defs/text" },
+    "executable": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "not": { "pattern": "\\.\\.|\\s" }
+    },
+    "homepage_url": { "oneOf": [{ "$ref": "#/$defs/httpsUrl" }, { "type": "null" }] },
+    "capabilities": { "$ref": "#/$defs/PluginCapabilities" },
+    "auth": { "$ref": "#/$defs/PluginAuthSpec" },
+    "allowed_url_origins": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/httpsUrl",
+        "description": "A canonical HTTPS origin only. Check equality with the parsed, serialized origin at runtime.",
+        "pattern": "^https://[^/?#]+$"
+      }
+    },
+    "allow_configured_https_origin": { "type": "boolean", "default": false }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "httpsUrl": {
+      "type": "string",
+      "description": "Lowercase HTTPS authority with optional non-default port 1 through 65535. Runtime URL parsing, canonical host checks and the 2048-byte limit remain mandatory.",
+      "maxLength": 2048,
+      "pattern": "^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\\[[0-9a-f]*:[0-9a-f:]+\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(?:[/?#].*)?$",
+      "not": { "pattern": "^https://[^/?#]*:443(?:[/?#]|$)|[\\s\\u0000-\\u001f\\u007f-\\u009f\\\\]" }
+    },
+    "oauthEndpoint": {
+      "$ref": "#/$defs/httpsUrl",
+      "not": { "pattern": "#" }
+    },
+    "scopes": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "PluginCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feed_mode"],
+      "properties": {
+        "feed_mode": { "type": "string", "enum": ["incremental", "full_snapshot"] },
+        "unknown_directories_require_fetch": { "type": "boolean", "default": false },
+        "watch_changes": { "type": "boolean", "default": false },
+        "write_create": { "type": "boolean", "default": false },
+        "write_replace_if_match": { "type": "boolean", "default": false },
+        "folder_create": { "type": "boolean", "default": false },
+        "file_relocate": { "type": "boolean", "default": false },
+        "folder_rename": { "type": "boolean", "default": false },
+        "folder_move": { "type": "boolean", "default": false },
+        "file_remove": { "type": "boolean", "default": false },
+        "empty_folder_remove": { "type": "boolean", "default": false },
+        "recycle_bin": { "type": "boolean", "default": false },
+        "permanent_delete": { "type": "boolean", "default": false },
+        "browser_url": { "type": "boolean", "default": false },
+        "native_sharing": { "type": "boolean", "default": false }
+      }
+    },
+    "PluginAuthField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "not": { "pattern": "\\s" } },
+        "label": { "$ref": "#/$defs/text" },
+        "secret": { "type": "boolean", "default": false },
+        "required": { "type": "boolean", "default": false },
+        "placeholder": { "type": ["string", "null"] },
+        "default_value": { "type": ["string", "null"] }
+      }
+    },
+    "fields": {
+      "type": "array",
+      "description": "At runtime reject duplicate field IDs, even when other field properties differ.",
+      "items": { "$ref": "#/$defs/PluginAuthField" }
+    },
+    "PluginAuthSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "fields"],
+          "properties": {
+            "kind": { "const": "fields" },
+            "fields": { "$ref": "#/$defs/fields" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Reserved wire variant. The current service only connects plugins using fields.",
+          "required": ["kind", "authorization_endpoint", "token_endpoint", "read_scopes"],
+          "properties": {
+            "kind": { "const": "oauth2_pkce" },
+            "authorization_endpoint": { "$ref": "#/$defs/oauthEndpoint" },
+            "token_endpoint": { "$ref": "#/$defs/oauthEndpoint" },
+            "read_scopes": { "$ref": "#/$defs/scopes" },
+            "write_scopes": { "$ref": "#/$defs/scopes", "default": [] },
+            "extra_fields": { "$ref": "#/$defs/fields", "default": [] }
+          }
+        }
+      ]
+    }
+  }
+}

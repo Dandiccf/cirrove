@@ -99,6 +99,51 @@ pub enum AppRegistration {
     Nextcloud {
         server: String,
     },
+    /// Public fields only. Credentials belong in the account's vault entry.
+    Plugin {
+        provider_id: String,
+        display_name: String,
+        config: std::collections::BTreeMap<String, String>,
+    },
+}
+
+// Auth has no dependency on the plugin host. Mirror protocol v1 here so even
+// standalone registration validation rejects invalid and built-in IDs.
+fn valid_plugin_id(id: &str) -> bool {
+    let Some((vendor, name)) = id.strip_prefix("ext.").and_then(|v| v.split_once('.')) else {
+        return false;
+    };
+    [vendor, name].into_iter().all(|part| {
+        (1..=32).contains(&part.len())
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+// The desktop card and core provider interface carry static IDs. Intern each
+// validated plugin ID once across settings reloads.
+fn plugin_id(id: &str) -> &'static str {
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, OnceLock},
+    };
+    static IDS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    if !valid_plugin_id(id) {
+        return "";
+    }
+    let mut ids = IDS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("plugin IDs");
+    if let Some(&known) = ids.get(id) {
+        return known;
+    }
+    let known: &'static str = id.to_owned().leak();
+    ids.insert(known);
+    known
 }
 impl AppRegistration {
     pub fn provider_id(&self) -> &'static str {
@@ -108,6 +153,7 @@ impl AppRegistration {
             Self::Dropbox { .. } => "dropbox",
             Self::ICloud => "icloud",
             Self::Nextcloud { .. } => "nextcloud",
+            Self::Plugin { provider_id, .. } => plugin_id(provider_id),
         }
     }
     pub fn client_id(&self) -> &str {
@@ -115,7 +161,7 @@ impl AppRegistration {
             Self::Microsoft { client_id, .. }
             | Self::Google { client_id }
             | Self::Dropbox { client_id } => client_id,
-            Self::ICloud | Self::Nextcloud { .. } => "",
+            Self::ICloud | Self::Nextcloud { .. } | Self::Plugin { .. } => "",
         }
     }
     /// Empty for providers without a Microsoft tenant selection. Retained for
@@ -123,9 +169,7 @@ impl AppRegistration {
     pub fn authority(&self) -> &str {
         match self {
             Self::Microsoft { authority, .. } => authority,
-            Self::Google { .. } | Self::Dropbox { .. } | Self::ICloud | Self::Nextcloud { .. } => {
-                ""
-            }
+            _ => "",
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -163,6 +207,23 @@ impl AppRegistration {
                     bail!("invalid Dropbox app key");
                 }
             }
+            Self::Plugin {
+                provider_id,
+                display_name,
+                config,
+            } => {
+                let valid = |v: &str, max| v.len() <= max && !v.chars().any(char::is_control);
+                if !valid_plugin_id(provider_id)
+                    || display_name.trim().is_empty()
+                    || !valid(display_name, 256)
+                    || config.len() > 64
+                    || !config
+                        .iter()
+                        .all(|(k, v)| !k.trim().is_empty() && valid(k, 32) && valid(v, 4096))
+                {
+                    bail!("invalid plugin registration");
+                }
+            }
             Self::ICloud | Self::Nextcloud { .. } => {}
         }
         Ok(())
@@ -185,6 +246,7 @@ impl AppRegistration {
             }
             .into()),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
             Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
@@ -200,6 +262,7 @@ impl AppRegistration {
                 AccessMode::ReadWrite => dropbox::WRITE_SCOPES,
             }),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
             Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
@@ -210,6 +273,7 @@ impl AppRegistration {
             Self::Google { .. } => google::validate_grant(access, granted),
             Self::Dropbox { .. } => dropbox::validate_grant(access, granted),
             Self::ICloud => bail!("iCloud uses native sign-in, not OAuth"),
+            Self::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
             Self::Nextcloud { .. } => bail!("Nextcloud uses the server's Login Flow v2"),
         }
     }
@@ -217,7 +281,7 @@ impl AppRegistration {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identity {
-    /// Microsoft tenant or Dropbox home namespace. Empty for other providers.
+    /// Microsoft tenant, verified Google hosted domain, Dropbox home namespace or plugin tenant.
     pub tenant_id: String,
     pub subject: String,
     pub username: String,
@@ -897,9 +961,7 @@ pub async fn saved_client_secret(
     vault: &dyn CredentialVault,
     key: &str,
 ) -> Result<Option<SecretString>> {
-    let stored = tokio::time::timeout(Duration::from_secs(30), vault.load(key))
-        .await
-        .context("desktop keyring operation timed out")??;
+    let stored = load_raw_secret(vault, key).await?;
     let Some(stored) = stored else {
         return Ok(None);
     };
@@ -914,6 +976,23 @@ pub async fn save_credentials(
     credentials: &Credentials,
 ) -> Result<()> {
     let encoded = SecretString::from(serde_json::to_string(credentials)?);
+    save_raw_secret(vault, key, encoded).await
+}
+
+pub async fn load_raw_secret(
+    vault: &dyn CredentialVault,
+    key: &str,
+) -> Result<Option<SecretString>> {
+    tokio::time::timeout(Duration::from_secs(30), vault.load(key))
+        .await
+        .context("desktop keyring operation timed out")?
+}
+
+pub async fn save_raw_secret(
+    vault: &dyn CredentialVault,
+    key: &str,
+    encoded: SecretString,
+) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(30), vault.save(key, encoded))
         .await
         .context("desktop keyring operation timed out")?
@@ -952,6 +1031,7 @@ impl TokenBroker {
                 }
                 AppRegistration::Dropbox { .. } => dropbox::ACCOUNT_URL,
                 AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+                AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
                 AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
             }
             .into(),
@@ -1014,7 +1094,11 @@ impl TokenBroker {
             ("grant_type", "refresh_token"),
             ("refresh_token", previous.refresh_token.as_str()),
         ];
-        form.push(("scope", self.app.scopes(previous.access)?));
+        // Omit scope to retain the Dropbox grant as issued. Asking for the new
+        // sharing scopes during refresh would reject older four-scope grants.
+        if !matches!(self.app, AppRegistration::Dropbox { .. }) {
+            form.push(("scope", self.app.scopes(previous.access)?));
+        }
         if let Some(secret) = &previous.client_secret {
             form.push(("client_secret", secret.as_str()));
         }
@@ -1053,6 +1137,7 @@ impl TokenBroker {
                 }
             }
             AppRegistration::ICloud => bail!("iCloud does not use OAuth tokens"),
+            AppRegistration::Plugin { .. } => bail!("plugin sign-in requires connect-plugin"),
             AppRegistration::Nextcloud { .. } => bail!("Nextcloud does not use OAuth tokens"),
         }
         let next = credentials_for(&self.app, reply, Some(previous), previous.access)?;
@@ -1084,6 +1169,28 @@ impl TokenSource for TokenBroker {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn plugin_registration_is_bounded_and_cannot_shadow_builtins() {
+        let registration = |id: &str, name: &str, value: &str| {
+            serde_json::from_value::<AppRegistration>(serde_json::json!({
+                "provider":"plugin", "provider_id":id, "display_name":name, "config":{"region":value}
+            })).unwrap()
+        };
+        let id = "ext.vendor.storage";
+        let valid = registration(id, "Storage", "eu");
+        valid.validate().unwrap();
+        assert_eq!(valid.provider_id(), id);
+        for bad in ["onedrive", "ext.bad-.name", "ext.vendor.Upper", "ext.a.b.c"] {
+            assert!(registration(bad, "Storage", "eu").validate().is_err());
+        }
+        for name in [" ", "bad\nname", &"x".repeat(257)] {
+            assert!(registration(id, name, "eu").validate().is_err());
+        }
+        for value in ["bad\0value", &"x".repeat(4097)] {
+            assert!(registration(id, "Storage", value).validate().is_err());
+        }
+    }
+
     #[test]
     fn callback_requires_bound_host_single_matching_state_and_code() {
         let url = Url::parse("http://localhost:1234/").unwrap();

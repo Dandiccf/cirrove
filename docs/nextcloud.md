@@ -35,6 +35,16 @@ stored file version, byte range and size to keep cached revisions consistent.
 [File operations](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/basic.html) ·
 [File ID search](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/search.html)
 
+### Change detection
+
+The adapter checks the home collection with one background Depth-0 `PROPFIND`
+every 15 seconds by default. The first nonempty ETag starts the notification
+session and requests a catch-up. A different ETag wakes the metadata feed.
+Repeated or missing tags leave the last known tag in place. The service retries
+failed sessions with backoff and continues its scheduled polling. Active folders
+refresh on their own schedule. The root check neither lists descendants nor
+identifies which folder changed.
+
 ## Supported write operations
 
 With **Allow changes** enabled, Cirrove journals ordinary file creation and
@@ -42,6 +52,29 @@ replacement, folder creation, regular-file renames and moves, and regular-file
 removals to Deleted files. Check the transfer status after a local change. A
 server can refuse an operation after the mount has accepted it. Cirrove keeps
 local file bytes on conflict or when it cannot verify a save.
+
+### Group folders, received shares and external storage
+
+When the server reports `oc:permissions`, Cirrove checks the specific operation
+before sending the change. A shared (`S`) or mounted (`M`) item can be writable.
+An empty permission string grants nothing.
+
+| Operation | Required flag |
+| --- | --- |
+| Create a file | `C` on the parent |
+| Create a folder | `K` on the parent |
+| Replace file contents | `W` on the file |
+| Rename a file within its folder | `N` on the file |
+| Move a file to another folder | `V` on the file and `C` on the destination folder |
+| Remove a file | `D` on the file and the personal storage and Deleted files checks below |
+
+A server that identifies nonlocal storage without reporting permissions cannot
+authorize these operations there. For older home listings without permissions,
+the existing conditional requests and storage checks still apply. The adapter
+can refuse edits of a read-only remote file before local staging. Some actions,
+including creation, can still be accepted locally and refused by the worker.
+A rename over an existing file involves both replacement and source cleanup
+and remains restricted to personal storage.
 
 ### Uploads
 
@@ -65,10 +98,14 @@ and contents cannot identify who created the file.
 
 ### File moves, Deleted files and folder boundaries
 
-Cirrove requests regular-file renames and moves to unoccupied names in personal
-home storage, sending `If-Match` and `Overwrite: F`. Moves and removals require
-verified personal storage and exclude received shares, group folders and
-external mounts. Regular-file removal also requires
+Cirrove requests regular-file renames and moves to unoccupied names with
+`If-Match` and `Overwrite: F`. The resulting file must retain its identity and
+revision. A backend that implements a move as a copy and deletion may leave the
+operation unconfirmed.
+
+Removal requires verified personal storage and excludes mount roots and items
+marked `S` or `M` even with `D`. Their deletion can detach a share or bypass the
+user's trash. Cirrove also requires
 [Nextcloud Deleted files](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html).
 Cirrove checks the trashed file's ID, size and original location; a missing
 original alone cannot confirm deletion.
@@ -84,16 +121,28 @@ revision at execution time. Rename, move or delete folders in Nextcloud itself.
 **Manage Sharing…** (in Files, Dolphin, Folio and Strata, or
 `cirrove-desktop --share`) and `cirrove share` verify the item's `oc:fileid`
 with a Depth-0 WebDAV `PROPFIND` and resolve its verified `/f/<fileid>` page on
-the configured Nextcloud server. Because Nextcloud's OCS Share API v1
+the configured Nextcloud server. For servers without URL rewriting, the
+provider builder supports `with_index_php_urls(true)` to use
+`/index.php/f/<fileid>` for browser and sharing inquiries. This is an adapter
+option, with no automatic probe or settings switch. Both file routes require
+the configured HTTPS origin and install prefix, a numeric ID and no URL
+credentials, query or fragment.
+
+Because Nextcloud's OCS Share API v1
 (`/ocs/v2.php/apps/files_sharing/api/v1/shares`) addresses target items only by
 mutable server path (`path=/…`) without an `oc:fileid` or `If-Match`
 precondition, concurrent moves and path reuse could attach a public link to a
 different file; Cirrove therefore refuses direct Nextcloud link creation
 (`create-share-link` returns `policy_restricted`), explains the path-only API
-boundary, and opens `/f/<fileid>` in the browser so sharing is managed safely on
+boundary, and opens the verified file page so sharing is managed safely on
 Nextcloud itself.
 
 ### Validation limits
+
+The root watch, permission checks for shared storage and front-controller
+routes have synthetic coverage only. Loopback DAV and kernel FUSE fixtures
+exercise the mounted feed, file writes and read-only refusals. Server-specific
+mount behavior and ETag propagation still need live validation.
 
 On 2026-12-21, an isolated Nextcloud 34.0.7 installation accepted browser sign-in,
 the switch from read-only to writable, and the switch back. A FUSE mount created

@@ -31,6 +31,7 @@ pub(super) enum GraphBody {
 struct CheckedTarget {
     location: Option<(String, String)>,
     business_in_tenant: bool,
+    personal_drive: bool,
 }
 
 // Sixteen 320 KiB units: below Graph's 60 MiB maximum and bounded in memory.
@@ -143,8 +144,14 @@ impl OneDrive {
             serde_json::from_slice(&bytes).map_err(|_| protocol("invalid destination metadata"))?;
         let rights = observed.write_rights(self, scope)?;
         let folder = observed.item;
+        // A root can omit its parent entirely. A nested destination must
+        // identify this drive, even if the request used the right item ID.
         if folder.id != parent
             || folder.check_drive(&scope.collection).is_err()
+            || folder
+                .parent_reference
+                .as_ref()
+                .is_some_and(|p| p.id.is_some() && p.drive_id.is_none())
             || folder.ordinary_kind() != Some(NodeKind::Folder)
         {
             return Err(UploadError::Conflict);
@@ -517,6 +524,7 @@ impl OneDrive {
                 return Ok(CheckedTarget {
                     location: None,
                     business_in_tenant: false,
+                    personal_drive: false,
                 });
             }
             UploadIntent::Replace {
@@ -574,6 +582,7 @@ impl OneDrive {
                 .is_some_and(|id| {
                     id != super::permissions::PERSONAL_TENANT && self.checkout_identity.is_some()
                 });
+        let personal_drive = observed.personal_drive();
         let current = observed.item;
         let parent = current
             .parent_reference
@@ -587,16 +596,21 @@ impl OneDrive {
         Ok(CheckedTarget {
             location: Some((parent, name)),
             business_in_tenant,
+            personal_drive,
         })
     }
 
     // Check only after validating the current version and recorded location.
     // Never use a deletion flag, a record lock or an earlier inquiry as
     // evidence about changing this file's contents.
-    async fn check_replacement_policy(&self, request: &UploadRequest) -> Result<()> {
+    async fn check_replacement_policy(
+        &self,
+        request: &UploadRequest,
+        personal_drive: bool,
+    ) -> Result<()> {
         if let UploadIntent::Replace { item, .. } = &request.intent
             && self
-                .write_retention(&request.scope, item)
+                .write_retention(&request.scope, item, personal_drive)
                 .await?
                 .content_update_allowed
                 == Some(false)
@@ -610,10 +624,15 @@ impl OneDrive {
         &self,
         scope: &Scope,
         item: &str,
+        personal_drive: bool,
     ) -> Result<cirrove_core::RetentionSettings> {
         let Some((_, tenant)) = &self.checkout_identity else {
             return Ok(Default::default());
         };
+        // A missing directory alone cannot exempt a SharePoint item.
+        if tenant.is_empty() && personal_drive {
+            return Ok(Default::default());
+        }
         match self.retention_in_budget(scope, item, tenant).await {
             Ok(policy) => Ok(policy),
             Err(ProviderError::Permission | ProviderError::Protocol(_)) => {
@@ -666,7 +685,7 @@ impl OneDrive {
             if original.is_some() && commit_target.as_ref() != original {
                 return Err(UploadError::Conflict);
             }
-            self.check_replacement_policy(request).await?;
+            self.check_replacement_policy(request, target.personal_drive).await?;
             // Choose one transport before dispatch. Never turn a refusal or
             // uncertain session outcome into a second write.
             let direct = payload.filter(|_| target.business_in_tenant);
@@ -857,10 +876,12 @@ impl UploadProvider for OneDrive {
         }
         let end = offset + bytes.len() as u64;
         self.upload_call(cancel, async {
-            if self.checked_upload_target(request).await?.location != session.commit_target {
+            let target = self.checked_upload_target(request).await?;
+            if target.location != session.commit_target {
                 return Err(UploadError::Conflict);
             }
-            self.check_replacement_policy(request).await?;
+            self.check_replacement_policy(request, target.personal_drive)
+                .await?;
             self.check_cooldown().await?;
             let response = self
                 .uploads
@@ -922,10 +943,11 @@ impl UploadProvider for OneDrive {
             // The drive type, not the account's primary drive, determines the
             // commit endpoint (a linked library may have different semantics).
             let drive = self.drive(&request.scope.collection, cancel).await?;
-            if self.checked_upload_target(request).await?.location != session.commit_target {
+            let target = self.checked_upload_target(request).await?;
+            if target.location != session.commit_target {
                 return Err(UploadError::Conflict);
             }
-            self.check_replacement_policy(request).await?;
+            self.check_replacement_policy(request, target.personal_drive).await?;
             let (response, session_response) = match drive.drive_type.as_str() {
                 "business" | "documentLibrary" => {
                     self.check_cooldown().await?;

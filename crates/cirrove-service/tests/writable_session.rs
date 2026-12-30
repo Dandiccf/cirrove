@@ -71,6 +71,7 @@ struct NativePublicationPause {
 }
 #[derive(Default)]
 struct Cloud {
+    refuse_file_relocate: AtomicBool,
     add_right: Mutex<Option<Result<bool, ProviderError>>>,
     retention: Mutex<HashMap<String, Result<RetentionSettings, ProviderError>>>,
     retention_checks: Mutex<Vec<String>>,
@@ -239,6 +240,22 @@ impl ReadProvider for Cloud {
     }
     fn supports_cross_parent_folder_move(&self) -> bool {
         self.cross_parent_folder_move.load(Ordering::SeqCst)
+    }
+
+    fn supports_file_relocate(&self) -> bool {
+        !self.refuse_file_relocate.load(Ordering::SeqCst)
+    }
+
+    async fn validate_name_async(
+        &self,
+        name: &str,
+        _: &CancellationToken,
+    ) -> Result<Option<NameProblem>, ProviderError> {
+        match name {
+            "async-denied" => Err(ProviderError::Permission),
+            "async-invalid" => Ok(Some(NameProblem::Invalid("fixture"))),
+            _ => Ok(self.name_problem(name)),
+        }
     }
 
     /// OneDrive's rules, so the mount is tested against the real ones.
@@ -8156,9 +8173,8 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
     );
     assert_eq!(std::fs::read(&active_cli_export).unwrap(), EDIT_A);
 
-    // Step 4: `keep-both --check` preview on a Personal drive reports that SharePoint
-    // folder rights checks apply only to work/school drives and leaves the conflict
-    // untouched and exportable; then `keep-both` queues the conflict copy.
+    // Step 4: Preview the Personal copy destination without consuming the
+    // conflict. The same operation must still export the original edit.
     let check_cli = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
@@ -8170,11 +8186,28 @@ async fn real_personal_onedrive_mount_reads_writes_exports_and_recovers_same_siz
     .await
     .unwrap()
     .unwrap();
-    assert!(!check_cli.status.success());
-    let check_stderr = String::from_utf8_lossy(&check_cli.stderr);
     assert!(
-        check_stderr.contains("work or school"),
-        "unexpected Personal keep-both --check message: {check_stderr}"
+        check_cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check_cli.stderr)
+    );
+    assert!(check_cli.stderr.is_empty());
+    let preview = String::from_utf8(check_cli.stdout).unwrap();
+    assert!(
+        preview
+            .lines()
+            .any(|line| line == "No copies queued by this check. Refused saves examined: 1"),
+        "{preview}"
+    );
+    assert!(
+        preview
+            .lines()
+            .any(|line| line == "Passed preliminary checks: 1"),
+        "{preview}"
+    );
+    assert_eq!(
+        cirrove_service::status(socket).await.unwrap().accounts[0].failed_uploads,
+        1
     );
     let post_check_export = export_dir.join("step4-after-preview-edit-a.txt");
     let post_check_reply = cirrove_service::export_save(
@@ -8387,4 +8420,57 @@ async fn real_standalone_edits_seal_without_a_writable_close() {
             (UploadState::Pending, vec![])
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "mounts a real FUSE filesystem"]
+async fn real_async_name_checks_and_file_relocation_policy_precede_journal_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let account = account(&mount);
+    let cloud = Arc::new(Cloud::default());
+    namespace_fixture(&cloud);
+    let journal = Arc::new(Mutex::new(
+        UploadJournal::open(&temp.path().join("journal"), &account.id, 1024 * 1024).unwrap(),
+    ));
+    let engine = Engine::new(account, cloud.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let session = WritableSession::mount(
+        engine,
+        journal.clone(),
+        cloud.clone(),
+        Arc::new(Vault::default()),
+    )
+    .await
+    .unwrap();
+
+    let source = mount.join("occupied.bin");
+    let errors = [
+        tokio::fs::File::create_new(mount.join("async-invalid"))
+            .await
+            .map(drop),
+        tokio::fs::create_dir(mount.join("async-denied")).await,
+        tokio::fs::rename(&source, mount.join("async-invalid")).await,
+    ]
+    .map(|r| r.err().and_then(|e| e.raw_os_error()));
+    cloud.refuse_file_relocate.store(true, Ordering::SeqCst);
+    let moves = [
+        tokio::fs::rename(mount.join("online.bin"), mount.join("renamed")).await,
+        tokio::fs::rename(mount.join("online.bin"), mount.join("folder/moved")).await,
+    ]
+    .map(|r| r.err().and_then(|e| e.raw_os_error()));
+    let uploads = session.uploads(0, 10).await.unwrap();
+    let mutations = session.mutations(0, 10).await.unwrap();
+    session.shutdown().await.unwrap();
+    assert_eq!(
+        (errors, moves),
+        (
+            [Some(libc::EINVAL), Some(libc::EACCES), Some(libc::EINVAL)],
+            [Some(libc::EOPNOTSUPP); 2]
+        )
+    );
+    assert!(uploads.is_empty() && mutations.is_empty());
+    assert!(cloud.admission_targets.lock().unwrap().is_empty());
 }

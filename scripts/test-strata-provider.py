@@ -193,9 +193,9 @@ class Protocol(unittest.TestCase):
         self.daemon.browser = True
         self.assertNotIn("open_in_browser", self.ids(paths=["/cloud/file", "/cloud/folder"]))
         self.assertNotIn("open_in_browser", self.ids(paths=["/cloud/file", "/home/other"]))
-        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud"):
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud", "ext.acme.cloud"):
             self.daemon.accounts[0]["provider"] = name
-            self.assertEqual("open_in_browser" in self.ids(), name != "icloud", name)
+            self.assertIn("open_in_browser", self.ids(), name)
         self.daemon.accounts[0]["provider"] = "onedrive"
         self.assertIn("open_in_browser", self.ids(paths=["/cloud"]))
         self.assertFalse(any(verb == "item-web-url" for verb, _ in self.daemon.requests), "a menu asks no provider")
@@ -247,6 +247,17 @@ class Protocol(unittest.TestCase):
         nautilus = load("nautilus_utf8", "packaging/nautilus/cirrove.py")
         nautilus_reply = nautilus.request("item-web-url", {"selection": selection, "path": unicode_rel}, path=self.daemon.path)
         self.assertEqual(nautilus_reply, self.daemon.page)
+    def test_nextcloud_file_pages_require_a_bare_ascii_id(self):
+        base = "https://cloud.example.test/nc/"
+        for check in (provider.trusted_browser_url, provider.trusted_sharing_url):
+            self.assertTrue(check(base + "apps/files/", "nextcloud", base))
+            for route in ("index.php/f/", "f/"):
+                self.assertTrue(check(base + route + "42", "nextcloud", base))
+                for suffix in ("", "abc", "４２", "%34", "42/extra", "42?download", "42#section"):
+                    with self.subTest(check=check.__name__, path=route + suffix):
+                        self.assertFalse(check(base + route + suffix, "nextcloud", base))
+        self.assertTrue(provider.trusted_sharing_url(base + "s/Tok1", "nextcloud", base))
+
     def test_only_the_providers_own_pages_are_trusted(self):
         nautilus = load("nautilus", "packaging/nautilus/cirrove.py")
         cloud = "https://cloud.example.test/base/"
@@ -272,6 +283,28 @@ class Protocol(unittest.TestCase):
                 self.assertTrue(module.trusted_browser_url(url, name, server), (module.__name__, name, url))
             for name, url, server in refused:
                 self.assertFalse(module.trusted_browser_url(url, name, server), (module.__name__, name, url))
+    def test_plugin_origins_and_icloud_browser_only(self):
+        origin = "https://cloud.test:8443"
+        page = origin + "/a"
+        for module in (provider, load("nautilus", "packaging/nautilus/cirrove.py")):
+            icloud = "https://www.icloud.com/iclouddrive"
+            self.assertTrue(module.trusted_browser_url(icloud, "icloud"))
+            self.assertFalse(module.trusted_sharing_url(icloud, "icloud"))
+            for check in (module.trusted_browser_url, module.trusted_sharing_url):
+                self.assertTrue(check(page, "ext.acme.cloud", origin))
+                for bad in ("ext.", "ext.acme", "ext.a-.b", "ext.Acme.xyz", "ext.a.b.c"):
+                    self.assertFalse(check(page, bad, origin))
+                for server in (None, "https://cloud.test", origin + "/", origin + "/a"):
+                    self.assertFalse(check(page, "ext.acme.cloud", server))
+                for bad in ("http://host", "https://user@host", "https://@host", "https://host:0",
+                            "https://:8443", "https://[bad", "https://host:99999", "https://bad|host"):
+                    self.assertFalse(check(bad + "/a", "ext.acme.cloud", bad))
+        self.daemon.sharing = True
+        self.daemon.accounts[0]["provider"] = "icloud"
+        self.client.launch_dialog = lambda *_: self.fail("iCloud cannot launch the sharing dialog")
+        self.ask("activate", action="manage_sharing")
+        self.assertNotIn("item-sharing", [v for v, _ in self.daemon.requests])
+
     def test_the_launcher_falls_back_and_never_uses_a_shell(self):
         seen = Path(self.temp.name) / "seen"
         for name, code in (("gio", 1), ("xdg-open", 0)):
@@ -291,7 +324,7 @@ class Protocol(unittest.TestCase):
         self.assertNotIn("manage_sharing", self.ids())
         self.daemon.sharing = True
         self.assertNotIn("manage_sharing", self.ids(paths=["/cloud/file", "/cloud/folder"]))
-        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud"):
+        for name in ("onedrive", "googledrive", "nextcloud", "dropbox", "icloud", "ext.acme.cloud"):
             self.daemon.accounts[0]["provider"] = name
             self.assertEqual("manage_sharing" in self.ids(), name != "icloud", name)
         self.daemon.accounts[0]["provider"] = "onedrive"

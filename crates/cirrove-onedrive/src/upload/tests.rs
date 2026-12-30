@@ -203,12 +203,208 @@ async fn foreign_checkout_stops_queued_rename_move_and_recycle_before_dispatch()
 }
 
 #[tokio::test]
-async fn onedrive_mount_does_not_offer_folder_relocation() {
+async fn onedrive_mount_offers_folder_relocation() {
     use cirrove_core::ReadProvider;
     let (graph, task) = fixture(vec![]).await;
-    assert!(!graph.supports_same_parent_folder_rename());
-    assert!(!graph.supports_cross_parent_folder_move());
+    assert!(graph.supports_same_parent_folder_rename());
+    assert!(graph.supports_cross_parent_folder_move());
     assert!(task.await.unwrap().is_empty());
+}
+
+fn folder_move() -> cirrove_core::mutation::MutationRequest {
+    let mut request = mutation_request(false);
+    if let cirrove_core::mutation::MutationIntent::Relocate { before, .. } = &mut request.intent {
+        before.kind = NodeKind::Folder;
+        before.size = 0;
+        before.content_version = None;
+    }
+    request
+}
+
+fn folder_source() -> serde_json::Value {
+    json!({"id":"file","name":"old.txt","folder":{},"eTag":"\"original\"",
+        "parentReference":{"driveId":"drive","id":"source"}})
+}
+
+#[tokio::test]
+async fn folder_move_distinguishes_unsent_checks_from_patch_outcomes() {
+    use cirrove_core::mutation::*;
+    for status in [None, Some(0), Some(403), Some(409), Some(412), Some(423)] {
+        let replies = match status {
+            None => vec![reply(403, "")],
+            Some(code) => vec![
+                reply(200, folder_source().to_string()),
+                destination_metadata(),
+                reply(code, ""),
+            ],
+        };
+        let (graph, task) = fixture(replies).await;
+        let mut dispatch = CreateDispatch::Unknown;
+        let result = graph
+            .mutate_tracking_create(
+                "test",
+                &folder_move(),
+                None,
+                &CancellationToken::new(),
+                &mut dispatch,
+            )
+            .await;
+        let calls = task.await.unwrap();
+        if status.is_none() {
+            assert!(
+                dispatch == CreateDispatch::Checking,
+                "lost pre-dispatch signal"
+            );
+            assert!(matches!(
+                result,
+                Err(MutationError::CreateNotSent(ProviderError::Permission))
+            ));
+            assert_eq!(calls.len(), 1);
+            continue;
+        }
+        assert!(dispatch == CreateDispatch::Unknown);
+        assert!(calls[2].head.starts_with("PATCH "));
+        assert!(
+            calls[2]
+                .head
+                .to_lowercase()
+                .contains("if-match: \"original\"")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&calls[2].body).unwrap();
+        assert_eq!(body["@microsoft.graph.conflictBehavior"], "fail");
+        assert!(matches!(
+            (status, result),
+            (Some(0), Err(MutationError::Uncertain))
+                | (
+                    Some(403),
+                    Err(MutationError::Provider(ProviderError::Permission))
+                )
+                | (Some(409 | 412), Err(MutationError::Conflict))
+                | (Some(423), Err(MutationError::Locked))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn folder_move_rejects_foreign_tenant_and_root_evidence() {
+    use cirrove_core::mutation::*;
+    let cancel = CancellationToken::new();
+    for facet in ["sharepointIds", "root"] {
+        let mut changed = json!({"id":"file","name":"Grüße & #1.txt","folder":{},"eTag":"new",
+            "parentReference":{"driveId":"drive","id":"destination"}});
+        changed[facet] = json!({"tenantId":OTHER_TENANT});
+        let (graph, task) = fixture(vec![
+            reply(200, folder_source().to_string()),
+            destination_metadata(),
+            reply(404, ""),
+            reply(200, changed.to_string()),
+            reply(200, changed.to_string()),
+        ])
+        .await;
+        let graph = graph.with_checkout_identity("me", ACCOUNT_TENANT);
+        let request = folder_move();
+        let response = graph.mutate(&request, &cancel).await;
+        let observed = graph.reconcile_mutation(&request, &cancel).await;
+        assert!(
+            matches!(response, Err(MutationError::Uncertain)),
+            "accepted contradictory PATCH receipt"
+        );
+        assert!(
+            matches!(observed, Ok(MutationReconciliation::Conflict)),
+            "accepted contradictory reconciliation"
+        );
+        let calls = task.await.unwrap();
+        assert_eq!(calls.len(), 5);
+        assert!(
+            calls[4].head.contains("sharepointIds"),
+            "recovery omitted the tenant probe"
+        );
+    }
+}
+
+#[tokio::test]
+async fn folder_move_requires_scoped_destination_and_single_version() {
+    use cirrove_core::mutation::*;
+    let cancel = CancellationToken::new();
+    for parent in [json!({"id":"root"}), json!({"id":"root","driveId":"other"})] {
+        let destination = json!({"id":"destination","folder":{},"parentReference":parent});
+        let (graph, task) = fixture(vec![
+            reply(200, folder_source().to_string()),
+            reply(200, destination.to_string()),
+        ])
+        .await;
+        assert!(
+            matches!(
+                graph.mutate(&folder_move(), &cancel).await,
+                Err(MutationError::Conflict)
+            ),
+            "nested destination did not prove its drive"
+        );
+        assert!(
+            task.await
+                .unwrap()
+                .iter()
+                .all(|call| call.head.starts_with("GET "))
+        );
+    }
+    let (graph, task) = fixture(vec![]).await;
+    let mut request = folder_move();
+    if let MutationIntent::Relocate { before, .. } = &mut request.intent {
+        before.etag = Some(r#""original", "other""#.into());
+    }
+    assert!(matches!(
+        graph.prepare_mutation(&request, &cancel).await,
+        Err(MutationError::Invalid)
+    ));
+    assert!(task.await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn folder_move_refuses_root_source_even_with_a_parent_reference() {
+    use cirrove_core::mutation::*;
+    let mut root = folder_source();
+    root["root"] = json!({});
+    let (graph, task) = fixture(vec![reply(200, root.to_string())]).await;
+    assert!(
+        matches!(
+            graph
+                .mutate(&folder_move(), &CancellationToken::new())
+                .await,
+            Err(MutationError::Conflict)
+        ),
+        "root source passed the identity check"
+    );
+    assert_eq!(task.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn personal_replacement_without_directory_requires_confirmed_personal_drive() {
+    for drive in ["business", "documentLibrary", "personal"] {
+        let request = spec(b"", true);
+        let mut current = node(&request, "\"original\"");
+        current["parentReference"]["driveType"] = json!(drive);
+        let mut replies = vec![reply(200, current.to_string())];
+        if drive == "personal" {
+            replies.push(reply(412, ""));
+        }
+        let (graph, task) = fixture(replies).await;
+        let result = graph
+            .with_checkout_identity("me", "")
+            .begin_upload(&request, &CancellationToken::new())
+            .await;
+        if drive == "personal" {
+            assert!(
+                matches!(result, Err(UploadError::Conflict)),
+                "personal replacement did not reach conditional PUT"
+            );
+            let calls = task.await.unwrap();
+            assert!(!calls[0].head.contains("PermMask"));
+            assert!(calls[1].head.starts_with("PUT "));
+        } else {
+            assert!(matches!(result, Err(UploadError::RetentionUnavailable)));
+            assert_eq!(task.await.unwrap().len(), 1);
+        }
+    }
 }
 
 #[tokio::test]
@@ -285,8 +481,14 @@ async fn relocation_checks_edit_delete_and_parent_add_for_files_and_folders() {
                 assert!(calls[3].head.starts_with("PATCH "));
             } else {
                 assert!(matches!(
-                    result,
-                    Err(MutationError::Provider(ProviderError::Permission))
+                    (folder_source, result),
+                    (
+                        true,
+                        Err(MutationError::CreateNotSent(ProviderError::Permission))
+                    ) | (
+                        false,
+                        Err(MutationError::Provider(ProviderError::Permission))
+                    )
                 ));
                 assert!(calls.iter().all(|c| c.head.starts_with("GET ")));
             }

@@ -7,6 +7,7 @@
 use crate::{SelectedMountRequest, accounts::Account, engine::Engine};
 use cirrove_auth::AppRegistration;
 use cirrove_core::{Node, NodeKind, ProviderError, Scope};
+use cirrove_plugin_protocol::{https_origin, is_valid_plugin_id};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -14,8 +15,12 @@ use std::{path::Path, time::Duration};
 /// Advertised by the daemon as `item-web-url: 1`.
 pub const CAPABILITY: &str = "item-web-url";
 /// Providers whose items can have a verified browser address.
-pub const PROVIDERS: [&str; 4] = ["onedrive", "googledrive", "nextcloud", "dropbox"];
-const MAX_URL: usize = 2048;
+pub const PROVIDERS: [&str; 5] = cirrove_plugin_protocol::BUILTIN_PROVIDER_IDS;
+
+pub fn supports_provider(id: &str) -> bool {
+    PROVIDERS.contains(&id) || is_valid_plugin_id(id)
+}
+const MAX_URL: usize = cirrove_core::sharing::MAX_SHARING_URL_BYTES;
 /// One provider lookup. A person is waiting for a window to open.
 const PROVIDER_DEADLINE: Duration = Duration::from_secs(5);
 /// Path resolution and the lookup together.
@@ -36,8 +41,8 @@ pub struct ItemWebUrlRequest {
 pub struct ItemWebUrlReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// The Nextcloud instance this account is configured with, so a client can
-    /// repeat the origin check. Absent for providers with fixed origins.
+    /// Configured Nextcloud base or verified plugin origin for the client's
+    /// second check. Absent for providers with fixed origins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// Stable reason for programs, for example `pending_upload`.
@@ -130,38 +135,36 @@ pub(crate) fn valid_path(path: &str) -> bool {
 
 /// The instance a Nextcloud account is configured with, as a base address that
 /// ends in a slash. A client can then compare it as plain text.
-fn configured_server(account: &Account) -> Option<cirrove_nextcloud::Instance> {
+pub(crate) fn configured_server(account: &Account) -> Option<cirrove_nextcloud::Instance> {
     match &account.registration {
         AppRegistration::Nextcloud { server } => cirrove_nextcloud::Instance::parse(server).ok(),
         _ => None,
     }
 }
 
-/// The only way an address leaves the daemon, and the check a client repeats.
-/// `server` is the configured instance and only applies to Nextcloud.
-pub fn validate_browser_url(provider: &str, server: Option<&str>, raw: &str) -> Option<Url> {
-    // Look at the text before parsing: the parser drops tabs and newlines,
-    // turns backslashes into slashes and forgets an empty `user@`.
-    if raw.len() > MAX_URL
-        || raw
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return None;
+/// RemotePluginProvider checks the manifest and configured endpoint before
+/// handing us an address. Echo only its origin, never the path or query.
+pub(crate) fn reply_server(account: &Account, provider: &str, raw: &str) -> Option<String> {
+    if is_valid_plugin_id(provider) {
+        https_origin(raw)
+    } else {
+        configured_server(account).map(|instance| instance.as_str().to_owned())
     }
-    let authority = raw
-        .strip_prefix("https://")?
-        .split(['/', '?', '#'])
-        .next()?;
-    if authority.is_empty() || authority.contains('@') {
+}
+
+/// Repeat the provider check with the same base or origin on the client.
+pub fn validate_browser_url(provider: &str, server: Option<&str>, raw: &str) -> Option<Url> {
+    // Check before parsing too: URL normalization can discard empty userinfo.
+    if !cirrove_core::sharing::valid_raw_https_url(raw) {
         return None;
     }
     let url = Url::parse(raw).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.as_str().len() > MAX_URL || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
     let host = url.host_str()?;
     let trusted = match provider {
+        "icloud" => cirrove_icloud::is_browser_url(raw),
         "onedrive" => cirrove_onedrive::is_browser_url(&url),
         "googledrive" => {
             url.port().is_none() && matches!(host, "drive.google.com" | "docs.google.com")
@@ -171,44 +174,28 @@ pub fn validate_browser_url(provider: &str, server: Option<&str>, raw: &str) -> 
         // so a sibling such as `/nextcloud-other` cannot match the prefix.
         "nextcloud" => {
             let base = cirrove_nextcloud::Instance::parse(server?).ok()?;
-            let base = Url::parse(base.as_str()).ok()?;
-            url.origin() == base.origin() && url.path().starts_with(base.path())
+            base.is_browser_url(raw) || raw.strip_prefix(base.as_str()) == Some("apps/files/")
+        }
+        id if is_valid_plugin_id(id) => {
+            url.port() != Some(0) && server? == url.origin().ascii_serialization()
         }
         _ => false,
     };
     trusted.then_some(url)
 }
 
-const GOOGLE_FORMAT_PREFIXES: [&str; 9] = [
-    "cirrove_format_docx_",
-    "cirrove_format_document_pdf_",
-    "cirrove_format_odt_",
-    "cirrove_format_xlsx_",
-    "cirrove_format_spreadsheet_pdf_",
-    "cirrove_format_ods_",
-    "cirrove_format_pptx_",
-    "cirrove_format_presentation_pdf_",
-    "cirrove_format_odp_",
-];
-
-fn google_format_source(id: &str) -> Option<&str> {
-    GOOGLE_FORMAT_PREFIXES
-        .iter()
-        .find_map(|prefix| id.strip_prefix(prefix))
-}
-
-/// The document behind a generated entry of a Google Docs, Sheets or Slides package.
+/// The source of a generated Google document or drawing entry.
 ///
 /// Only a format folder spells out its source ID. An export or browser link
 /// carries a digest of it, so those two are followed through their parent: a
 /// format folder for an export, the document itself for the link.
-fn google_source_id(node: &Node) -> Result<&str, Refusal> {
-    let source = if let Some(source) = google_format_source(&node.id) {
+pub(crate) fn google_source_id(node: &Node) -> Result<&str, Refusal> {
+    let source = if let Some(source) = cirrove_googledrive::format_source_id(&node.id) {
         source
     } else if node.id.starts_with("cirrove_export_") || node.id.starts_with("cirrove_native_link_")
     {
         let parent = node.parent_id.as_deref().ok_or(Refusal::Unavailable)?;
-        google_format_source(parent).unwrap_or(parent)
+        cirrove_googledrive::format_source_id(parent).unwrap_or(parent)
     } else {
         &node.id
     };
@@ -239,7 +226,6 @@ pub(crate) async fn item_url(
 ) -> Result<ItemWebUrlReply, Refusal> {
     let account = &engine.account;
     let provider = engine.provider.provider_id();
-    let server = configured_server(account);
     let item = match provider {
         "googledrive" => google_source_id(node)?,
         _ => node.id.as_str(),
@@ -249,10 +235,19 @@ pub(crate) async fn item_url(
     let url = match (known, provider) {
         (Some(url), _) => url,
         (None, "googledrive") => google_url(engine, scope, item, root).await?,
-        (None, "nextcloud") => nextcloud_url(engine, scope, item, root, server.as_ref()).await?,
+        (None, "nextcloud") => {
+            nextcloud_url(
+                engine,
+                scope,
+                item,
+                root,
+                configured_server(account).as_ref(),
+            )
+            .await?
+        }
         (None, _) => return Err(Refusal::UnsupportedProvider),
     };
-    let server = server.as_ref().map(|instance| instance.as_str().to_owned());
+    let server = reply_server(account, provider, &url);
     let url =
         validate_browser_url(provider, server.as_deref(), &url).ok_or(Refusal::UntrustedUrl)?;
     Ok(ItemWebUrlReply {

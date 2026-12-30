@@ -43,6 +43,9 @@ fn provider_display_name(provider: &str) -> String {
         "nextcloud" => gettext("Nextcloud"),
         "dropbox" => gettext("Dropbox"),
         "icloud" => gettext("iCloud Drive"),
+        id if cirrove_plugin_protocol::is_valid_plugin_id(id) => {
+            fill(&gettext("External plugin ({})"), &[id])
+        }
         _ => provider.to_owned(),
     }
 }
@@ -99,7 +102,7 @@ fn localized_restriction_text(
             "Nextcloud's sharing API addresses items by path rather than immutable file ID, so Cirrove does not create Nextcloud sharing links directly. Open this item in Nextcloud in your browser to manage sharing safely.",
         ),
         Some(ShareRestrictionCode::DropboxOauthScope) => gettext(
-            "Creating Dropbox shared links requires the Dropbox sharing.write permission, which Cirrove does not request by default so existing read and file-write grants need no extra scope. Open this item in Dropbox in your browser to create or manage shared links.",
+            "This Dropbox connection lacks the sharing.read or sharing.write permission needed to create links. Sign in again with Allow changes enabled, or manage sharing in Dropbox in your browser.",
         ),
         Some(ShareRestrictionCode::OnenotePackage) => gettext(
             "OneNote notebooks and cloud packages cannot be shared with a link here. Open this item in the browser to manage notebook sharing.",
@@ -890,5 +893,34 @@ impl ShareWindow {
             self.toast
                 .add_toast(adw::Toast::new(&gettext("Could not open the browser.")));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropbox_scope_notice_offers_reauthorization_and_browser() {
+        let notice =
+            localized_restriction_text(Some(ShareRestrictionCode::DropboxOauthScope), None);
+        for text in [
+            "sharing.read",
+            "sharing.write",
+            "Sign in again",
+            "Allow changes",
+            "browser",
+        ] {
+            assert!(notice.contains(text), "{text} missing from {notice}");
+        }
+    }
+
+    #[test]
+    fn external_providers_are_identified_by_their_full_plugin_id() {
+        assert_eq!(
+            provider_display_name("ext.example.cloud-drive"),
+            "External plugin (ext.example.cloud-drive)"
+        );
+        assert_eq!(provider_display_name("dropbox"), "Dropbox");
     }
 }

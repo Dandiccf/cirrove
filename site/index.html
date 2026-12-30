@@ -8,6 +8,16 @@
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
     <script src="assets/site.js" defer></script>
+    <style>
+      #clouds .provider-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+      #clouds .provider-card header { flex-wrap: wrap; }
+      #clouds .provider-card, #plugins { overflow-wrap: anywhere; }
+      #plugins .callout-actions { max-width: 100%; }
+      #plugins p + p { margin-top: 0.85rem; }
+      .callout > div { min-width: 0; }
+      .callout p code { background: var(--surface-code); border-color: transparent; }
+      .callout details { margin-top: 1rem; color: var(--text); overflow-wrap: anywhere; }
+    </style>
   </head>
   <body>
     <div class="site-header-wrap">
@@ -22,6 +32,7 @@
         <nav aria-label="Primary navigation">
           <a aria-current="page" href="#why">Why Cirrove</a>
           <a href="#clouds">Clouds</a>
+          <a href="plugins.html">Plugins</a>
           <a href="#install">Install</a>
           <a href="#desktop">Desktop</a>
           <a href="#faq">FAQ</a>
@@ -224,11 +235,13 @@
       <section class="section" id="clouds" aria-labelledby="clouds-heading">
         <div class="section-intro">
           <p class="eyebrow">Supported Providers</p>
-          <h2 id="clouds-heading">Five clouds, clear and honest boundaries</h2>
+          <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
-            Cirrove identifies every item by stable provider account, collection,
-            and item ID rather than fragile path strings — and documents exact
-            validated capabilities per provider.
+            The downloads below are for <strong>0.8.0</strong>. Features marked
+            <strong>Dev</strong> are in development for 0.9.0. Their tests use
+            synthetic services, including local Linux mounts. See the
+            <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/compatibility.md">compatibility matrix</a>
+            for results from real accounts.
           </p>
         </div>
 
@@ -239,12 +252,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Built-in 1-click Microsoft sign-in (<code>cirrove.org</code>) for
-              OneDrive Personal and admin-approved Business or SharePoint
-              tenants — plus optional custom Entra client ID &amp; tenant
-              overrides. Permission-aware ordinary-file writes, file moves,
-              confirmed link sharing, Recycle Bin deletion, and
-              <code>cirrove item-access</code> role inspection.
+              Discover libraries with <code>cirrove connect --sharepoint-site</code>
+              in 0.8.0. <strong>Dev</strong> adds a SharePoint site URL row in
+              GTK4, mounted folder rename and move within one writable drive,
+              and <code>keep-both --check</code> for Personal accounts.
             </p>
           </article>
 
@@ -254,10 +265,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              My Drive and selected Shared Drives. Ordinary-file reads, writes,
-              and folder moves. Native Google Docs, Sheets, and Slides mount as
-              read-only export folders (<code>DOCX</code>/<code>XLSX</code>/<code>PPTX</code>,
-              <code>PDF</code>, OpenDocument, and browser links).
+              0.8.0 shows read-only shortcuts and exports Docs, Sheets and Slides.
+              <strong>Dev</strong> adds Drawings (<code>.gdraw</code>) exports
+              and Workspace domain sharing with <code>allowFileDiscovery: false</code>.
+              It also blocks writes through mounted shortcuts.
             </p>
           </article>
 
@@ -267,10 +278,9 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Personal home drives via browser PKCE sign-in with ordinary-file
-              writes, ID-bound nested <code>mkdir -p</code>, two-step case-only
-              renames, and folder moves. Mounted shared folders connect
-              read-only.
+              Connect your personal home and mount shared folders separately.
+              Shares are read-only in 0.8.0. <strong>Dev</strong> adds opt-in
+              writes on eligible shares and confirmed native view-only links.
             </p>
           </article>
 
@@ -280,9 +290,10 @@
               <span class="badge-mode">Read &amp; Write</span>
             </header>
             <p>
-              Self-hosted or hosted Nextcloud servers over HTTPS using Login Flow
-              v2, conditional WebDAV <code>PUT</code> replacements, and resumable
-              Chunked Upload v2 (<code>10 MiB</code> chunks) for large new files.
+              Connect over HTTPS with Login Flow v2 and upload large new files
+              in chunks. <strong>Dev</strong> watches the root <code>oc:etag</code>
+              for changes and checks <code>&lt;oc:permissions&gt;</code> before writes
+              to received shares and group folders.
             </p>
           </article>
 
@@ -292,10 +303,23 @@
               <span class="badge-mode preview">Experimental</span>
             </header>
             <p>
-              Native Apple SRP + trusted-device 2FA sign-in without third-party
-              bridges. Supports ordinary-file reads, opt-in writes, and folder
-              moves while keeping native iWork packages protected against
-              accidental corruption.
+              Sign in with Apple and a trusted device. Ordinary files support
+              opt-in writes. Native iWork packages have separate protections.
+              <strong>Dev</strong> adds Open in Browser for the iCloud Drive
+              landing page.
+            </p>
+          </article>
+
+          <article class="provider-card">
+            <header>
+              <h3>S3 &amp; External Plugins</h3>
+              <span class="badge-mode preview">Dev</span>
+            </header>
+            <p>
+              Browse S3-compatible object storage with the bundled
+              <code>ext.cirrove.s3</code> plugin. Use the
+              <a href="plugins.html">v1 SDK</a> to connect a custom provider
+              in a separate process with sandbox support.
             </p>
           </article>
         </div>
@@ -315,9 +339,9 @@
             <tbody>
               <tr>
                 <td><strong>OneDrive</strong></td>
-                <td>Personal, Business, SharePoint libraries</td>
+                <td>Personal, Business, SharePoint libraries (CLI in 0.8.0, GTK4 site URL in Dev)</td>
                 <td>Create, replace, rename, move, Recycle Bin</td>
-                <td>Refused on FUSE (file moves role-checked)</td>
+                <td>Dev · Rename and move ordinary folders within a drive</td>
                 <td>Open in Browser + confirmed view/edit links (org or anyone, optional expiry)</td>
                 <td>Built-in <code>cirrove.org</code> sign-in (or custom Entra ID); direct Write/Owner check for permanent delete.</td>
               </tr>
@@ -325,36 +349,103 @@
                 <td><strong>Google Drive</strong></td>
                 <td>My Drive, selected Shared Drives</td>
                 <td>Create, replace, rename, move, Drive trash</td>
-                <td>Supported (raw titles preserved)</td>
-                <td>Open in Browser + confirmed anyone view/edit links (zero cold exports)</td>
-                <td>Native Docs, Sheets &amp; Slides stay read-only export packages.</td>
+                <td>Supported. 0.8.0 checks every child page before conditional folder trash. Dev resolves the strong ETag after that scan. A child can still race removal.</td>
+                <td>Open in Browser + confirmed anyone links. Dev · Workspace <code>domain</code> links</td>
+                <td>Read-only shortcuts. Dev · Drawings (<code>.gdraw</code> to SVG, PNG or PDF)</td>
               </tr>
               <tr>
                 <td><strong>Dropbox</strong></td>
-                <td>Personal home (writable), shared folders (read-only)</td>
+                <td>Personal home, mounted shared folders (Dev adds opt-in share writes)</td>
                 <td>Create, replace, case-only rename, move, delete</td>
                 <td>Supported (incl. nested <code>mkdir -p</code>)</td>
-                <td>Open in Browser + verified browser sharing handoff</td>
+                <td>Browser handoff. Dev · Confirmed native view links with sharing scopes</td>
                 <td>Folder deletion stays disabled through FUSE for safety.</td>
               </tr>
               <tr>
                 <td><strong>Nextcloud</strong></td>
-                <td>Personal home over HTTPS</td>
-                <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, Trashbin</td>
+                <td>Home over HTTPS. Dev · Shares and group folders with <code>oc:permissions</code></td>
+                <td>Chunked v2 creates (&gt;10 MiB), conditional <code>PUT</code> replace, personal Trashbin</td>
                 <td>Refused (SabreDAV collection ETag limit)</td>
-                <td>Open in Browser + verified <code>/f/&lt;id&gt;</code> browser sharing handoff</td>
-                <td>App password sign-in via Nextcloud Login Flow v2.</td>
+                <td>Default <code>/f/&lt;id&gt;</code>. Dev · The client also allows <code>/index.php/f/&lt;id&gt;</code> via the tested adapter option <code>NextcloudProvider::with_index_php_urls</code>. No automatic fallback or UI toggle.</td>
+                <td>Dev · Fast root <code>oc:etag</code> watch (<code>Depth: 0</code>)</td>
               </tr>
               <tr>
                 <td><strong>iCloud Drive</strong></td>
                 <td>Personal iCloud Drive (experimental preview)</td>
                 <td>Create, replace, rename, move, iCloud Trash</td>
                 <td>Supported (incl. moves to root)</td>
-                <td>Not offered</td>
+                <td>Dev · Open in Browser opens Drive. No sharing</td>
                 <td>Native iWork document packages remain protected.</td>
+              </tr>
+              <tr>
+                <td><strong>S3 &amp; External Plugins</strong> (Dev)</td>
+                <td><code>ext.cirrove.s3</code> bucket and optional prefix, or custom v1 provider</td>
+                <td>Conditional creates and replacements where supported. Deletion may be irreversible</td>
+                <td>Unavailable on S3</td>
+                <td>S3 unsigned browser URLs where available. No native sharing</td>
+                <td>Custom capabilities depend on the plugin and account.</td>
               </tr>
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section class="callout" id="plugins" aria-labelledby="plugins-heading">
+        <div>
+          <p class="eyebrow">Development builds · 0.9.0 preview</p>
+          <h2 id="plugins-heading">Official External Provider Plugin Platform &amp; AI Coding-Agent Spec</h2>
+          <p>
+            Build an adapter for your storage API and reuse Cirrove’s mounts,
+            cache and offline pins. The v1 host runs each
+            <code>ext.&lt;vendor&gt;.&lt;name&gt;</code> plugin out of process
+            with SHA-256 binary pinning, <code>env_clear()</code> and
+            daemon-brokered keyring access. Use Bubblewrap (<code>bwrap</code>)
+            for sandboxing. If its namespace probe fails, the CLI and daemon
+            run the plugin with your filesystem access.
+          </p>
+          <p>
+            The bundled <strong>ext.cirrove.s3</strong> reference plugin targets
+            AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.
+            Each endpoint needs separate live validation.
+          </p>
+          <p>
+            Give any AI coding agent <strong>https://cirrove.org/PLUGIN_AGENT_SPEC.md</strong>
+            and your provider’s name. Review the code and check that
+            <code>bwrap</code> works first. Verification runs the executable
+            before reporting isolation. For the spec’s completed read-only
+            example, run <code>cirrove plugin verify ./ext.acme.archive --secret-stdin token</code>
+            and enter the synthetic token.
+          </p>
+          <p>
+            Installation and connection are <strong>CLI-only</strong>. The GTK4
+            status window shows connected accounts. Plugin enrollment forms
+            and interactive publisher trust dialogs are planned.
+          </p>
+          <details class="faq-item">
+            <summary>Plugin commands and options</summary>
+            <table class="matrix-table">
+              <thead><tr><th>Action</th><th>CLI syntax</th></tr></thead>
+              <tbody>
+                <tr><td>List and recheck pins</td><td><code>cirrove plugin list [--state-dir &lt;DIR&gt;] [--json]</code></td></tr>
+                <tr><td>Trust a user bundle</td><td><code>cirrove plugin install &lt;DIR&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Run read-only checks</td><td><code>cirrove plugin verify &lt;DIR&gt; [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...] [--json]</code></td></tr>
+                <tr><td>Forget a user bundle</td><td><code>cirrove plugin remove &lt;PROVIDER_ID&gt; [--state-dir &lt;DIR&gt;]</code></td></tr>
+                <tr><td>Connect an account</td><td><code>cirrove connect-plugin &lt;PROVIDER_ID&gt; --label &lt;NAME&gt; --mount-path &lt;DIR&gt; [--state-dir &lt;DIR&gt;] [--collection &lt;ID&gt;] [--write-access] [--field KEY=VALUE ...] [--secret KEY=VALUE ...] [--secret-env KEY=VARIABLE ...] [--secret-stdin KEY ...]</code></td></tr>
+              </tbody>
+            </table>
+            <div class="faq-body">
+              Install pins the reviewed directory in place and records the
+              executable’s SHA-256. For multiple collections, pass the selected
+              ID with <code>--collection</code>. Connections start read-only.
+              Prefer <code>--secret-stdin</code> (one line per key) because
+              <code>--secret</code> can expose credentials in process arguments
+              and shell history.
+            </div>
+          </details>
+        </div>
+        <div class="callout-actions">
+          <a class="button" href="plugins.html">Explore plugins</a>
+          <a class="button ghost" href="PLUGIN_AGENT_SPEC.md">AI coding-agent spec</a>
         </div>
       </section>
 
@@ -532,7 +623,9 @@ cirrove update</code></pre>
               <strong>Manage Sharing…</strong> / <code>cirrove share</code> to
               create explicitly confirmed sharing links on writable OneDrive
               and Google Drive mounts (with zero cold exports) and open verified
-              Nextcloud <code>/f/&lt;id&gt;</code> and Dropbox sharing pages.
+              Nextcloud and Dropbox sharing pages. Development builds also
+              open iCloud Drive, create confirmed Dropbox links and offer
+              Workspace domain sharing on eligible Google accounts.
             </p>
           </article>
         </div>
@@ -730,6 +823,7 @@ cirrove update</code></pre>
         <p>Apache-2.0 open-source cloud filesystem for Linux · Operated by Christian Dandachi (Vienna, Austria)</p>
       </div>
       <div class="footer-links">
+        <a href="plugins.html">Plugins</a>
         <a href="privacy.html">Privacy policy</a>
         <a href="remove-data.html">Remove data</a>
         <a href="terms.html">Terms</a>

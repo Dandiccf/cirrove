@@ -1,7 +1,42 @@
 //! Google-specific OAuth/OIDC endpoints, scopes and claims. The callback, PKCE,
 //! keyring and serialized refresh lifecycle are shared with Microsoft.
 use super::*;
-use openidconnect::core::CoreIdToken;
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct GoogleClaims {
+    // A non-string hd is unusable, but need not invalidate an ordinary login.
+    #[serde(default)]
+    hd: Option<serde_json::Value>,
+}
+impl AdditionalClaims for GoogleClaims {}
+type GoogleIdToken = IdToken<
+    GoogleClaims,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJwsSigningAlgorithm,
+>;
+
+// Keep this check aligned with cirrove_googledrive::workspace_domain. Only the
+// signed hosted-domain claim can establish a Workspace tenant.
+fn hosted_domain(claims: &GoogleClaims) -> Option<String> {
+    let domain = claims.hd.as_ref()?.as_str()?.to_ascii_lowercase();
+    let (_, tld) = domain.rsplit_once('.')?;
+    if domain.len() > 253
+        || matches!(domain.as_str(), "gmail.com" | "googlemail.com")
+        || tld.len() < 2
+        || !tld.bytes().all(|b| b.is_ascii_lowercase())
+        || !domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(domain)
+}
 
 /// Public Desktop OAuth client ID for Cirrove's Google project. The Cloud app
 /// remains limited to approved testers until its production review is complete.
@@ -127,7 +162,7 @@ fn verify_identity(
     nonce: &Nonce,
     keys: CoreJsonWebKeySet,
 ) -> Result<Identity> {
-    let token: CoreIdToken = raw
+    let token: GoogleIdToken = raw
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid Google identity token"))?;
     let verifier = CoreIdTokenVerifier::new_public_client(
@@ -154,7 +189,7 @@ fn verify_identity(
         .map(|n| n.as_str().to_owned())
         .unwrap_or_else(|| username.clone());
     Ok(Identity {
-        tenant_id: String::new(),
+        tenant_id: hosted_domain(claims.additional_claims()).unwrap_or_default(),
         subject: subject.clone(),
         username,
         // Kept under the legacy field spelling for status compatibility. Google
@@ -231,10 +266,73 @@ mod tests {
         );
     }
     #[test]
+    fn only_a_valid_signed_hosted_domain_identifies_workspace() {
+        use openidconnect::{
+            Audience, EndUserEmail, IdTokenClaims, PrivateSigningKey, StandardClaims,
+            SubjectIdentifier, core::CoreRsaPrivateSigningKey,
+        };
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        struct FixtureClaims {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            hd: Option<serde_json::Value>,
+        }
+        impl AdditionalClaims for FixtureClaims {}
+        let key = CoreRsaPrivateSigningKey::from_pem(
+            include_str!("../tests/fixtures/synthetic-rsa.pem"),
+            None,
+        )
+        .unwrap();
+        let keys = CoreJsonWebKeySet::new(vec![key.as_verification_key()]);
+        let nonce = Nonce::new("synthetic-nonce".into());
+        let client = "123-example.apps.googleusercontent.com";
+        for (hd, expected) in [
+            (None, ""),
+            (Some("gmail.com".into()), ""),
+            (Some("GoogleMail.com".into()), ""),
+            (Some("bad..example".into()), ""),
+            (Some("example.test ".into()), ""),
+            (Some(7.into()), ""),
+            (Some("Org.Example".into()), "org.example"),
+        ] {
+            let token = IdToken::<
+                FixtureClaims,
+                CoreGenderClaim,
+                CoreJweContentEncryptionAlgorithm,
+                CoreJwsSigningAlgorithm,
+            >::new(
+                IdTokenClaims::new(
+                    IssuerUrl::new("https://accounts.google.com".into()).unwrap(),
+                    vec![Audience::new(client.into())],
+                    chrono::Utc::now() + chrono::Duration::minutes(5),
+                    chrono::Utc::now(),
+                    StandardClaims::new(SubjectIdentifier::new("synthetic-user".into()))
+                        .set_email(Some(EndUserEmail::new("fixture@different.example".into())))
+                        .set_email_verified(Some(true)),
+                    FixtureClaims { hd },
+                )
+                .set_nonce(Some(nonce.clone())),
+                &key,
+                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+                None,
+                None,
+            )
+            .unwrap()
+            .to_string();
+            assert_eq!(
+                verify_identity(&token, client, &nonce, keys.clone())
+                    .unwrap()
+                    .tenant_id,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn google_identity_requires_signature_issuer_audience_nonce_expiry_and_verified_email() {
         use openidconnect::{
             Audience, EmptyAdditionalClaims, EndUserEmail, IdTokenClaims, PrivateSigningKey,
-            StandardClaims, SubjectIdentifier, core::CoreRsaPrivateSigningKey,
+            StandardClaims, SubjectIdentifier,
+            core::{CoreIdToken, CoreRsaPrivateSigningKey},
         };
         let key = CoreRsaPrivateSigningKey::from_pem(
             include_str!("../tests/fixtures/synthetic-rsa.pem"),

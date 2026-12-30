@@ -41,3 +41,9 @@ scrolledwindow.cirrove-dialog-scroll.cirrove-dialog-scroll-focused {
 toast {
   border-radius: 14px;
 }
+
+/* Short windows put both responses side by side. Keep the queue action legible. */
+.cirrove-copy-check button {
+  padding-left: 6px;
+  padding-right: 6px;
+}
