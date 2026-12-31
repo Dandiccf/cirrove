@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -31,9 +32,9 @@ def queue_write(path, doc):
 import os, sys, time
 from pathlib import Path
 path = Path(sys.argv[1])
-time.sleep(float(os.getenv("SAVE_DELAY", "0.125")))
-pending = path.with_suffix(".pending")
+pending = path.with_suffix(".json.pending")
 pending.write_text(sys.argv[2])
+time.sleep(float(os.getenv("SAVE_DELAY", "0.125")))
 pending.replace(path)
 path.with_suffix(".saved").touch()
 ''', str(path), json.dumps(doc)], start_new_session=True, stdin=subprocess.DEVNULL,
@@ -683,6 +684,11 @@ if not os.getenv("IGNORE_WRITE"):
     widget[args[3]] = json.loads(args[4])
     if os.getenv("ASYNC"):
         queue_write(user, doc)
+    elif os.getenv("LOST_REPLY"):
+        temporary = user.with_suffix(".json.saving")
+        temporary.write_text(json.dumps(doc))
+        temporary.replace(user)
+        sys.exit(1)
     else:
         user.write_text(json.dumps(doc))
 print("ok")
@@ -810,11 +816,13 @@ print("ok")
 
     def test_late_hide_survives_intermediate_probe(self):
         self.fake_tray()
-        self.env.update(ASYNC="1", SAVE_DELAY="2.2")
+        self.env.update(ASYNC="1", SAVE_DELAY="2.5")
         self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
         interim = self.invoke("probe")
         intent = json.loads(self.receipt.read_text())
         await_save(self.shell)
+        saved = self.shell.stat()
+        self.assertEqual(intent["pending_tray"]["inodes"], [[saved.st_dev, saved.st_ino]])
         self.assertFalse(interim["trayHidden"])
         self.assertFalse(interim["trayOwned"])
         after = self.invoke("probe")
@@ -830,11 +838,13 @@ print("ok")
     def test_late_restore_keeps_ownership_until_saved(self):
         self.fake_tray()
         self.invoke("hide-tray")
-        self.env.update(ASYNC="1", SAVE_DELAY="2.2")
+        self.env.update(ASYNC="1", SAVE_DELAY="2.5")
         self.assertTrue(self.invoke("restore-tray", success=False)["failed"])
         interim = self.invoke("probe")
         intent = json.loads(self.receipt.read_text())
         await_save(self.shell)
+        saved = self.shell.stat()
+        self.assertEqual(intent["pending_tray"]["inodes"], [[saved.st_dev, saved.st_ino]])
         self.assertTrue(interim["trayOwned"])
         self.assertTrue(intent["added_tray_hidden"])
         self.assertEqual(intent["pending_tray"]["op"], "restore")
@@ -846,23 +856,48 @@ print("ok")
 
     def test_ignored_hide_does_not_claim_user_edits(self):
         self.fake_tray()
-        for stale in (False, True):
-            with self.subTest(stale=stale):
-                self.write_tray(["other"])
-                self.env["IGNORE_WRITE"] = "1"
-                self.invoke("hide-tray", success=False)
-                del self.env["IGNORE_WRITE"]
-                state = json.loads(self.receipt.read_text())
-                self.assertEqual(state["pending_tray"]["op"], "hide")
-                if stale:
-                    state["pending_tray"]["started_at"] -= 31
-                    self.receipt.write_text(json.dumps(state))
-                hidden = ["other" if stale else "different", "cirrove"]
-                self.write_tray(hidden)
-                self.assertFalse(self.invoke("probe")["trayOwned"])
-                self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": False})
-                self.invoke("restore-tray")
-                self.assertEqual(self.hidden(), hidden)
+        # Even a pre-existing, identical QSaveFile must not count as ours.
+        hidden = ["other", "cirrove"]
+        self.write_tray(hidden)
+        self.shell.replace(self.shell.with_suffix(".json.preexisting"))
+        self.write_tray(["other"])
+        self.env["IGNORE_WRITE"] = "1"
+        self.invoke("hide-tray", success=False)
+        del self.env["IGNORE_WRITE"]
+        ignored = json.loads(self.receipt.read_text())
+        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(hidden), "--json"],
+                       env=self.env, check=True, capture_output=True)
+        probe = self.invoke("probe")
+        self.assertTrue(probe["trayHidden"])
+        self.assertFalse(probe["trayOwned"])
+        self.assertEqual(ignored, {"added_tray_hidden": False})
+        self.invoke("restore-tray")
+        self.assertEqual(self.hidden(), hidden)
+
+    def test_atomic_save_completed_before_lost_reply(self):
+        self.fake_tray()
+        self.env["LOST_REPLY"] = "1"
+        for action, owned in (("hide-tray", True), ("restore-tray", False)):
+            self.assertEqual(self.invoke(action)["trayOwned"], owned)
+            self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": owned})
+
+    def test_superseded_tray_save_cannot_claim_identical_settings(self):
+        self.fake_tray()
+        self.write_tray(["other", "cirrove"])
+        pending = self.shell.with_suffix(".json.pending")
+        pending.write_bytes(self.shell.read_bytes())
+        info = pending.stat()
+        self.receipt.parent.mkdir(parents=True)
+        for inodes in (None, [], [[info.st_dev, info.st_ino]]):
+            intent = dict(op="hide", expected=self.hidden(), started_at=time.time())
+            if inodes is not None:
+                intent["inodes"] = inodes
+            self.receipt.write_text(json.dumps(dict(added_tray_hidden=False, pending_tray=intent)))
+            self.assertFalse(self.invoke("probe")["trayOwned"])
+        self.assertIn("pending_tray", json.loads(self.receipt.read_text()))
+        pending.unlink()
+        self.assertFalse(self.invoke("probe")["trayOwned"])
+        self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": False})
 
     def test_async_panel_tray_restoration(self):
         self.fake_tray(["private", "cirrove"])
@@ -1131,6 +1166,10 @@ if args == ["shell", "reloadPlugins"]:
     sys.exit(0)
 if args[:2] == ["shell", "putBarWidget"]:
     st["placed"].append((args[2], json.loads(args[3])))
+    shell = pathlib.Path({str(shell_json)!r})
+    doc = json.loads(shell.read_text())
+    doc["bar"]["layout"]["right"].append(dict(id=args[2]))
+    shell.write_text(json.dumps(doc))
     st_path.write_text(json.dumps(st))
     print("ok")
     sys.exit(0)
@@ -1250,6 +1289,9 @@ rows = doc["bar"]["layout"]["right"]
 args = sys.argv[1:]
 if args[1] == "probe":
     print('{"health":"ready"}')
+    sys.exit(0)
+if args[1] == "listPlugins":
+    print(json.dumps([{"id": r["id"], "enabled": True} for r in rows if isinstance(r, dict)]))
     sys.exit(0)
 if args[1] == "setPluginEnabled":
     rows[:] = [r for r in rows if not isinstance(r, dict) or r["id"] != args[2]]
@@ -1452,16 +1494,21 @@ print("ok")
             self.assertEqual(defaults.read_bytes(), original)
             log = home / "calls"
             calls = log.read_text().splitlines() if log.exists() else []
-            if fault and fault not in ("lost reply", "dropped"):
+            if fault == "after disable":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(published)
+                self.assertIs(at_exit["pending_legacy_disable"], False)
+                self.assertTrue(shell.is_symlink())
+                saved = json.loads(shell.read_text())["bar"]["layout"]
+                self.assertEqual(saved["centerEnd"], ["clock", dict(replacement, updateCheckHours=6), "volume"])
+            elif fault and fault not in ("lost reply", "dropped"):
                 if fault == "duplicate during validation":
                     layout["right"].extend([PLUGIN_DIR.name] * 2)
                     before = json.dumps(doc).encode()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(shell.read_bytes() if shell.exists() else None, before)
                 self.assertEqual(json.loads((home / "memory").read_text()), doc)
-                self.assertEqual("plugin disable" in calls, fault == "after disable")
-                if fault == "after disable":
-                    self.assertTrue(shell.is_symlink())
+                self.assertNotIn("plugin disable", calls)
                 if not existing:
                     self.check_registry(home, doc)
                 self.assertEqual(destination.exists(), existing)
@@ -1505,8 +1552,6 @@ print("ok")
                 self.assertTrue((destination / "manifest.json").is_file())
                 intent = json.loads((home / "at-disable").read_text())
                 self.assertTrue(intent["pending_legacy_disable"])
-                self.assertEqual(intent["expected_section"], "centerEnd")
-                self.assertEqual(intent["expected_prefs"], prefs)
                 self.assertIs(json.loads(receipt.read_text())["pending_legacy_disable"], False)
                 self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
                 migrated = json.loads(shell.read_text())
@@ -1514,7 +1559,7 @@ print("ok")
                     "version": 1, "bar": {"layout": {
                         "centerEnd": ["clock", replacement, "volume"], "right": []}}})
                 self.assertIs(migrated["bar"]["layout"]["centerEnd"][1]["checkUpdates"], False)
-                self.assertEqual(calls[-1], "plugin disable")
+                self.assertIn("plugin disable", calls)
             self.assertEqual(calls[1:4], ["shell reloadConfig", "shell rescanPlugins", "shell reloadPlugins"])
             self.assertEqual(calls[4], f"{PLUGIN_DIR.name} probe")
             self.assertEqual(json.loads((home / "at-probe").read_text()),
@@ -1536,7 +1581,7 @@ print("ok")
                     with self.subTest(action=action, state=state, case=case), tempfile.TemporaryDirectory() as home:
                         self.run_offscreen_migration(Path(home), source, installer, action, state, case)
 
-    def run_offscreen_migration(self, home, source, installer, action, state, case):
+    def prepare_shell(self, home, source):
         harness = home / "shell"
         harness.mkdir()
         shutil.copy2(ROOT / "scripts/omarchy-test-shell.qml", harness / "shell.qml")
@@ -1563,6 +1608,10 @@ Item {
     function fittedContentHeight(n, limit) { return Math.min(n, limit) }
 }
 """)
+        return harness
+
+    def run_offscreen_migration(self, home, source, installer, action, state, case):
+        harness = self.prepare_shell(home, source)
         shell = home / ".config/omarchy/shell.json"
         legacy = shell.parent / "plugins/cirrove.tray"
         legacy.mkdir(parents=True)
@@ -1593,6 +1642,7 @@ Item {
 echo "$*" >> "$HOME/calls"
 case "$1 $2" in
     "plugin validate") exit 0 ;;
+    "plugin list") exec quickshell ipc -n -p "$HOME/shell" call shell listPlugins ;;
     "plugin disable")
         quickshell ipc -n -p "$HOME/shell" call shell disableLegacy || exit 1
         case "$CASE" in lost|stale) exit 1 ;; esac ;;
@@ -1640,6 +1690,145 @@ esac
             self.assertEqual(saved["centerEnd"], ["clock", replacement, "volume"])
             self.assertEqual(saved["right"], [])
             self.assertTrue((destination / "manifest.json").is_file())
+
+    @contextmanager
+    def delayed_shell(self, case, delay):
+        # Hold the real Qt commit after FileView has opened and written its
+        # QSaveFile. A QML timer before setText would leave no inode to identify.
+        source = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy") / "shell"
+        if not ((source / "services/PluginRegistry.qml").is_file()
+                and all(shutil.which(x) for x in ("quickshell", "dbus-run-session", "g++", "pkg-config", "omarchy"))
+                and subprocess.run(["pkg-config", "--exists", "Qt6Core"]).returncode == 0):
+            self.skipTest("Omarchy, Quickshell and Qt6Core development files required")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            harness = self.prepare_shell(home, source)
+            lib = home / "delay.so"
+            flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "Qt6Core"], text=True)
+            subprocess.run(["g++", "-shared", "-fPIC", ROOT / "scripts/omarchy-delay-save.cpp",
+                            "-o", lib, *flags.split(), "-ldl"], check=True)
+            shell = home / ".config/omarchy/shell.json"
+            legacy = shell.parent / "plugins/cirrove.tray"
+            legacy.mkdir(parents=True)
+            manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text())
+            (legacy / "manifest.json").write_text(json.dumps(dict(manifest, id=legacy.name)))
+            layout = dict(right=[dict(id="omarchy.tray", hidden=["other"])])
+            if case in ("populated", "absent", "empty"):
+                layout["centerEnd"] = ["clock", dict(id=legacy.name, checkUpdates=False, updateCheckHours=17)]
+            original = json.dumps(dict(version=1, bar=dict(layout=layout)))
+            defaults = home / "config/omarchy/shell.json"
+            defaults.parent.mkdir(parents=True)
+            defaults.write_text(original)
+            if case != "absent":
+                shell.write_text("" if case == "empty" else original)
+            for name, script in {
+                # Prefix arrays so the Quickshell CLI does not split them into positional arguments.
+                "omarchy-shell": """if [ "$2" = setBarWidget ]; then
+    set -- "$1" "$2" "$3" "$4" "json:$5" "$6"
+fi
+exec quickshell ipc -n -p "$HOME/shell" call "$@"
+""",
+                "cirrove": 'echo "{}"',
+            }.items():
+                tool = home / name
+                tool.write_text("#!/bin/sh\n" + script + "\n")
+                tool.chmod(0o700)
+            env = dict(HOME=tmp, PATH=f"{home}:/usr/bin", LANG="C.UTF-8", XDG_RUNTIME_DIR=tmp,
+                       TMPDIR=tmp, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                       PLUGIN=PLUGIN_DIR.name, FIXTURE=original, OMARCHY_PATH=tmp, MANUAL="1",
+                       OMARCHY_PACKAGED_BIN_DIR="/usr/bin", CASE=case, SAVE_MS=str(delay))
+            log = home / "log"
+            with log.open("w") as stream, subprocess.Popen(
+                    ["dbus-run-session", "--", "env", f"LD_PRELOAD={lib}", "quickshell", "-p", harness, "--no-color"],
+                    env=env, stdout=stream, stderr=subprocess.STDOUT) as proc:
+                try:
+                    self.await_event(lambda: "fixture ready" in log.read_text(), log)
+                    yield home, shell, env
+                finally:
+                    subprocess.run(["omarchy-shell", "shell", "finish"], env=env, capture_output=True, timeout=3)
+                    proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, 0, log.read_text())
+            self.assertNotIn("ERROR", log.read_text())
+            self.assertEqual(defaults.read_text(), original)
+
+    def await_event(self, predicate, log):
+        deadline = time.monotonic() + 8
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail(log.read_text())
+            time.sleep(0.02)
+
+    def test_offscreen_tray_save_provenance(self):
+        for case, delay in (("ignored", 0), ("delayed", 2500)):
+            with self.subTest(case=case), self.delayed_shell(case, delay) as (home, shell, env):
+                receipt = home / ".local/state/cirrove-omarchy-companion/state.json"
+                def invoke(command, code=0):
+                    result = subprocess.run([sys.executable, PLUGIN_DIR / "companion.py", command], env=env, text=True,
+                                            capture_output=True, timeout=8)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    return json.loads(result.stdout)
+
+                def hidden():
+                    return json.loads(shell.read_text())["bar"]["layout"]["right"][0]["hidden"]
+
+                for action, expected in (("hide-tray", ["other", "cirrove"]), ("restore-tray", ["other"])):
+                    invoke(action, 1)
+                    interim = json.loads(receipt.read_text())
+                    if case == "ignored":
+                        self.assertIn("ignored tray write", (home / "log").read_text())
+                        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(expected),
+                                        "--json"], env=env, capture_output=True, check=True, timeout=5)
+                    else:
+                        self.assertEqual(invoke("probe")["trayOwned"], action == "restore-tray")
+                    self.await_event(lambda: hidden() == expected, home / "log")
+                    probe = invoke("probe")
+                    owned = case == "delayed" and action == "hide-tray"
+                    self.assertEqual(probe["trayHidden"], action == "hide-tray")
+                    self.assertEqual(probe["trayOwned"], owned)
+                    self.assertEqual(json.loads(receipt.read_text()), {"added_tray_hidden": owned})
+                    if case == "ignored":
+                        self.assertEqual(interim, {"added_tray_hidden": False})
+                        invoke("restore-tray")
+                        self.assertEqual(hidden(), expected)
+                        break
+                    info = shell.stat()
+                    self.assertEqual(interim["pending_tray"]["inodes"], [[info.st_dev, info.st_ino]])
+
+    def test_offscreen_edit_during_retirement(self):
+        for action in ("enable", "sync-if-enabled"):
+            for state in ("populated", "absent", "empty"):
+                with self.subTest(action=action, state=state), self.delayed_shell(state, 6000) as (home, shell, env):
+                    log = home / "log"
+                    manifest = shell.parent / "plugins" / PLUGIN_DIR.name / "manifest.json"
+                    receipt = home / ".local/state/cirrove-omarchy-panel/installation.json"
+                    with subprocess.Popen([INSTALLER, action], env=env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE) as first:
+                        self.await_event(lambda: (home / "saving").exists() or first.poll() is not None, log)
+                        if first.poll() is not None:
+                            self.fail(first.communicate()[1].decode() + log.read_text())
+                        time.sleep(0.4)
+                        doc = json.loads(shell.read_text())
+                        layout = doc["bar"]["layout"]
+                        entry = layout["centerEnd"].pop(2)
+                        self.assertEqual(entry["id"], PLUGIN_DIR.name)
+                        entry["updateCheckHours"] = 18
+                        layout["right"].append(entry)
+                        edit = home / "edit"
+                        edit.write_text(json.dumps(doc))
+                        edit.replace(shell)
+                        _, error = first.communicate(timeout=9)
+                    self.assertEqual(first.returncode, 1, error)
+                    self.assertTrue(manifest.is_file(), error)
+                    self.assertTrue(json.loads(receipt.read_text())["pending_legacy_disable"])
+                    self.assertIn(b"retirement is still pending", error)
+                    self.await_event(lambda: (home / "saved").exists(), log)
+                    result = subprocess.run([INSTALLER, "sync-if-enabled"], env=env, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIs(json.loads(receipt.read_text())["pending_legacy_disable"], False)
+                    entry = json.loads(manifest.read_text())["entryPoints"]["barWidget"]
+                    self.assertTrue((manifest.parent / entry).is_file())
+                    probe = subprocess.check_output(["omarchy-shell", PLUGIN_DIR.name, "probe"], env=env, timeout=5)
+                    self.assertIn("health", json.loads(probe))
 
     def test_async_migration_and_lost_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1702,6 +1891,64 @@ print("ok")
                        check=True, capture_output=True, timeout=10)
         self.assertEqual(json.loads(shell.read_text())["bar"]["layout"]["right"], ["clock"])
         self.assertFalse(json.loads(receipt.read_text()).get("pending_cleanup"))
+
+    def test_pending_retirement_preserves_independent_edits(self):
+        for action in ("enable", "sync-if-enabled"):
+            for legacy, manifest in ((True, True), (False, True), (False, False)):
+                with self.subTest(action=action, legacy=legacy, manifest=manifest), tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp)
+                    shell = home / ".config/omarchy/shell.json"
+                    dest = shell.parent / "plugins" / PLUGIN_DIR.name
+                    dest.mkdir(parents=True)
+                    if manifest:
+                        (dest / "manifest.json").write_text('{"entryPoints":{"barWidget":"versions/old/Widget.qml"}}')
+                    prefs = dict(checkUpdates=False, updateCheckHours=17)
+                    edited = dict(id=PLUGIN_DIR.name, checkUpdates=False, updateCheckHours=18)
+                    layout = dict(centerEnd=[dict(id="cirrove.tray", **prefs)] if legacy else [], right=[edited])
+                    shell.write_text(json.dumps(dict(version=1, bar=dict(layout=layout))))
+                    receipt = home / ".local/state/cirrove-omarchy-panel/installation.json"
+                    receipt.parent.mkdir(parents=True)
+                    receipt.write_text(json.dumps(dict(pending_legacy_disable=True, expected_section="centerEnd",
+                                                       expected_prefs=prefs)))
+                    cli = home / "omarchy"
+                    cli.write_text("""#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+home = Path.home()
+shell = home / ".config/omarchy/shell.json"
+doc = json.loads(shell.read_text())
+layout = doc["bar"]["layout"]
+with (home / "calls").open("a") as log:
+    print(sys.argv[2], file=log)
+if sys.argv[2] == "disable":
+    assert sys.argv[3] == "cirrove.tray" and "probe" in (home / "calls").read_text()
+    layout["centerEnd"].clear()
+    shell.write_text(json.dumps(doc))
+elif sys.argv[2] == "list":
+    print("[]")
+elif sys.argv[2] == "probe":
+    print('{"health":"ready"}')
+else:
+    assert sys.argv[2] in ("validate", "rescanPlugins", "reloadPlugins", "reloadConfig", "refresh", "clearUpdate")
+""")
+                    cli.chmod(0o700)
+                    (home / "omarchy-shell").symlink_to(cli)
+                    env = dict(HOME=tmp, PATH=tmp)
+                    result = subprocess.run([INSTALLER, action], env=env, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(shell.read_text())["bar"]["layout"], dict(centerEnd=[], right=[edited]))
+                    self.assertIs(json.loads(receipt.read_text())["pending_legacy_disable"], False)
+                    entry = json.loads((dest / "manifest.json").read_text())["entryPoints"]["barWidget"]
+                    self.assertTrue((dest / entry).is_file())
+                    if legacy or not manifest or action == "enable":
+                        self.assertIn("probe", (home / "calls").read_text())
+                    if not legacy and action == "sync-if-enabled":
+                        layout["right"].clear()
+                        shell.write_text(json.dumps(dict(version=1, bar=dict(layout=layout))))
+                        receipt.write_text('{"pending_legacy_disable":true}')
+                        subprocess.run([INSTALLER, action], env=env, capture_output=True, check=True, timeout=10)
+                        self.assertIs(json.loads(receipt.read_text())["pending_legacy_disable"], False)
+                        self.assertEqual(json.loads(shell.read_text())["bar"]["layout"], layout)
 
     def test_slow_legacy_retirement(self):
         for delay, fault in ((0.95, "lost reply"), (4.2, ""), (6.0, ""), (None, "dropped")):
@@ -1874,4 +2121,4 @@ config.write_text(json.dumps(doc))
 
 
 if __name__ == "__main__":
-    unittest.main(argv=[sys.argv[0], "-v"])
+    unittest.main(verbosity=2)

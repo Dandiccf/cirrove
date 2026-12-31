@@ -131,42 +131,28 @@ def reload_config():
     subprocess.run(["omarchy-shell", "shell", "reloadConfig"], text=True, capture_output=True, check=False)
 
 
-def restore_shell(shell_config, backup, sent_disable_legacy):
-    original = backup.read_bytes() if backup.is_file() else None
-    for _ in range(2):
-        if original is None:
-            shell_config.unlink(missing_ok=True)
-        else:
-            with shell_update(shell_config) as temporary:
-                shutil.copy2(backup, temporary)
-        reload_config()
-        if not sent_disable_legacy:
-            return
-        # A late atomic rename can race reloadConfig itself. Check the exact
-        # backup (including absent versus empty) and repair once if necessary.
-        time.sleep(0.15)
-        if (shell_config.read_bytes() if shell_config.exists() else None) == original:
-            return
-    raise RuntimeError("Could not confirm restoration of the Omarchy shell settings.")
+def restore_shell(shell_config, backup):
+    if backup.is_file():
+        with shell_update(shell_config) as temporary:
+            shutil.copy2(backup, temporary)
+    else:
+        shell_config.unlink(missing_ok=True)
+    reload_config()
 
 
-class ReplacementMismatch(RuntimeError):
-    """The saved replacement itself is corrupt, independent of legacy state."""
-
-
-def verify_replacement(expected_section, expected_prefs, *, legacy_enabled):
+def verify_replacement(expected_section, expected_prefs):
     layout, _ = effective_bar()
     entries = [(section, entry) for section, rows in layout.items()
                for entry in rows if widget_id(entry) == PLUGIN]
     if len(entries) != 1 or entries[0][0] != expected_section:
-        raise ReplacementMismatch("Could not confirm Cirrove widget placement.")
+        raise RuntimeError("Could not confirm Cirrove widget placement.")
     entry = entries[0][1]
     if not isinstance(entry, dict) or any(
             key not in entry or type(entry[key]) is not type(value) or entry[key] != value
             for key, value in expected_prefs.items()):
-        raise ReplacementMismatch("Could not confirm Cirrove update preferences.")
+        raise RuntimeError("Could not confirm Cirrove update preferences.")
     legacy_count = sum(widget_id(item) == LEGACY for rows in layout.values() for item in rows)
-    if legacy_count != int(legacy_enabled):
+    if legacy_count != 1:
         raise RuntimeError("Could not confirm legacy Cirrove widget state.")
 
 
@@ -175,14 +161,17 @@ def legacy_listed():
         plugins = json.loads(run("omarchy", "plugin", "list", "--json"))
     except subprocess.CalledProcessError as error:
         raise RuntimeError("Could not confirm the legacy Cirrove widget state.") from error
+    if not isinstance(plugins, list) or not all(isinstance(p, dict) for p in plugins):
+        raise ValueError("Invalid Omarchy plugin list.")
     return any(p.get("id") == LEGACY and p.get("enabled") is True for p in plugins)
 
 
-def verify_retirement(staged):
-    if staged is not None:
-        verify_replacement(*staged, legacy_enabled=False)
-    elif legacy_listed():
-        raise RuntimeError("Legacy Cirrove widget is still enabled.")
+def verify_retirement():
+    # Placement and preferences belong to the user after the initial probe.
+    layout, _ = effective_bar()
+    placed = [widget_id(entry) for rows in layout.values() for entry in rows]
+    if placed.count(PLUGIN) != 1 or LEGACY in placed or legacy_listed():
+        raise RuntimeError("Could not confirm legacy Cirrove widget retirement.")
 
 
 def write_receipt(path, data):
@@ -298,16 +287,17 @@ def main(argv: list[str] | None = None) -> int:
     layout, _ = effective_bar()
     placed = [widget_id(entry) for rows in layout.values() for entry in rows]
     legacy_enabled = LEGACY in placed
+    pending = prior.get("pending_legacy_disable") is True
+    resume = pending and PLUGIN in placed
     if args.action in ("enable", "sync-if-enabled"):
         if placed.count(PLUGIN) > 1 or (legacy_enabled and placed.count(LEGACY) > 1):
             raise ValueError("Ambiguous Cirrove widget layout")
         if destination.is_symlink():
             raise RuntimeError("Refusing to install Cirrove into a symlinked plugin directory.")
-        if legacy_enabled and PLUGIN in placed and destination.exists():
+        if not pending and legacy_enabled and PLUGIN in placed and destination.exists():
             # Even a failed migration reloads the previous widget on rollback.
             entries = {widget_id(entry): entry for rows in layout.values() for entry in rows}
             check_update_preferences(entries[LEGACY], entries[PLUGIN])
-    pending = prior.get("pending_legacy_disable")
     if not legacy_enabled and (pending or (destination.parent / LEGACY / "manifest.json").is_file()):
         legacy_enabled = legacy_listed()
 
@@ -324,17 +314,13 @@ def main(argv: list[str] | None = None) -> int:
                 if args.action == "sync-if-enabled":
                     return 0  # Never take ownership of an independent Marketplace checkout.
                 raise RuntimeError("An independent Cirrove plugin is installed. Enable it from Omarchy.")
-        if pending:
-            # Even a missing manifest can leave a valid layout from a delayed save.
-            # Check its preferences before publishing or reloading any code.
-            if prior.get("expected_section"):
-                verify_replacement(prior["expected_section"], prior.get("expected_prefs") or {},
-                                   legacy_enabled=LEGACY in placed)
-            if not legacy_enabled and entry:
-                prior["pending_legacy_disable"] = False
-                write_receipt(receipt, prior)
-            else:
-                args.action = "enable"
+        # A pending receipt is written only after verifying the migration.
+        # Never restage over a subsequent user move or preference change.
+        if pending and not legacy_enabled and (entry or PLUGIN not in placed):
+            prior["pending_legacy_disable"] = False
+            write_receipt(receipt, prior)
+            if args.action == "sync-if-enabled" and PLUGIN not in placed:
+                return 0
         if args.action == "sync-if-enabled" and prior.get("pending_cleanup"):
             if PLUGIN in placed or prior.get("placement_seen"):
                 cleanup_placement(receipt, prior)
@@ -418,19 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     staged = None
     placed_new = False
 
-    def rollback(sent_disable_legacy=False):
+    def rollback():
         # Withdraw the new manifest before restoring any stale layout references.
         if published_destination:
             shutil.move(str(destination), str(backup / "failed-plugin"))
             if had_destination:
                 shutil.copytree(backup / PLUGIN, destination)
         if staged is not None:
-            restore_shell(shell_config, backup / "shell.json", sent_disable_legacy)
-        if sent_disable_legacy:
-            if prior:
-                write_receipt(receipt, prior)
-            else:
-                receipt.unlink(missing_ok=True)
+            restore_shell(shell_config, backup / "shell.json")
         if staged is not None or published_destination:
             if staged is None:
                 reload_config()
@@ -441,7 +422,8 @@ def main(argv: list[str] | None = None) -> int:
     # Until retirement the migration only asks FileView to read the staged layout.
     try:
         # The file watcher can discover the manifest before any explicit rescan.
-        staged = stage_replacement(shell_config, had_destination) if legacy_enabled else None
+        if legacy_enabled and not resume:
+            staged = stage_replacement(shell_config, had_destination)
         revision = write_versioned_plugin(payload, destination)
         published_destination = True
         installation = {
@@ -449,10 +431,8 @@ def main(argv: list[str] | None = None) -> int:
             "backup": str(backup),
             "payload_revision": revision,
             "pending_legacy_disable": False,
-            "expected_section": staged[0] if staged else None,
-            "expected_prefs": staged[1] if staged else None,
         }
-        if staged is not None:
+        if staged is not None or resume:
             reload_config()
         run("omarchy-shell", "shell", "rescanPlugins")
         if staged is not None or PLUGIN in placed:
@@ -476,25 +456,22 @@ def main(argv: list[str] | None = None) -> int:
 
         # Confirm both the live probe and the saved settings before retiring the old widget.
         if staged is not None:
-            verify_replacement(*staged, legacy_enabled=True)
+            verify_replacement(*staged)
         installation["pending_legacy_disable"] = bool(legacy_enabled)
         write_receipt(receipt, installation)
     except Exception:
         if placed_new:
             cleanup_placement(receipt, dict(installation, pending_cleanup=True))
-        else:
+        elif not resume:
             rollback()
         raise
 
     if legacy_enabled:
         # IPC can lose its reply after queuing a successful FileView write.
         # From here on even a receipt I/O failure must leave the panel installed.
-        subprocess.run(["omarchy", "plugin", "disable", LEGACY], text=True, capture_output=True, check=False)
         try:
-            wait_until(lambda: verify_retirement(staged), timeout=5.0)
-        except ReplacementMismatch:
-            rollback(sent_disable_legacy=True)
-            raise
+            subprocess.run(["omarchy", "plugin", "disable", LEGACY], text=True, capture_output=True, check=False)
+            wait_until(verify_retirement, timeout=5.0)
         except (OSError, ValueError, RuntimeError) as error:
             raise RuntimeError("Legacy Cirrove widget retirement is still pending; "
                                "run sync-if-enabled or enable again to confirm.") from error

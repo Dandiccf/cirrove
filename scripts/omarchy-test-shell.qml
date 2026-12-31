@@ -14,6 +14,7 @@ ShellRoot {
     property var widget: null
     property string loaded: ""
     property bool started: false
+    property bool ignoreNextWrite: Quickshell.env("CASE") === "ignored"
 
     FileView {
         id: file
@@ -39,6 +40,21 @@ ShellRoot {
             shell.unload()
             registry.rescan()
         }
+        function finish(): void { Qt.callLater(Qt.quit) }
+        function listPlugins(): string {
+            return JSON.stringify([{id: "cirrove.tray", enabled: registry.inBar("cirrove.tray")}])
+        }
+        function setBarWidget(id: string, key: string, value: string, selector: string): string {
+            if (shell.ignoreNextWrite) {
+                shell.ignoreNextWrite = false
+                console.log("ignored tray write")
+                return "ok"
+            }
+            return registry.setBarWidget(id, key, JSON.parse(value.slice(5)), JSON.parse(selector)) || "ok"
+        }
+        function setPluginEnabled(id: string, enabled: string): string {
+            return registry.setEnabled(id, enabled === "true") ? "ok" : "failed"
+        }
         function disableLegacy(): string {
             return registry.setEnabled("cirrove.tray", false) ? "ok" : "failed"
         }
@@ -57,7 +73,8 @@ ShellRoot {
             shell.syncWidget()
             if (!shell.started && installedPlugins["cirrove.tray"]) {
                 shell.started = true
-                start.start()
+                if (Quickshell.env("MANUAL")) console.log("fixture ready")
+                else start.start()
             }
         }
         onLocalPluginChanged: rescanTimer.restart()

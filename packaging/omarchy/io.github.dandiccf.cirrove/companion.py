@@ -42,6 +42,9 @@ def tray_state():
     if not (isinstance(pending, dict) and pending.get("op") in ("hide", "restore")
             and isinstance(pending.get("expected"), list)
             and all(isinstance(item, str) for item in pending["expected"])
+            and isinstance(pending.get("inodes"), list) and pending["inodes"]
+            and all(isinstance(pair, list) and len(pair) == 2
+                    and all(type(n) is int and n >= 0 for n in pair) for pair in pending["inodes"])
             and isinstance(pending.get("started_at"), float) and math.isfinite(pending["started_at"])):
         pending = None
     return owned, pending
@@ -169,27 +172,96 @@ def stop_auto(command):
     wait_until(verify, timeout=1.0)
 
 
+def inode(info):
+    return info.st_dev, info.st_ino
+
+
+def shell_saves(path, *, snapshot=False):
+    """Snapshot named saves and Qt's Linux O_TMPFILE saves before atomic rename."""
+    directory = path.parent
+    if not directory.is_dir():
+        return
+    prefix = path.name if snapshot else path.name + "."
+    for sibling in directory.iterdir():
+        if not sibling.name.startswith(prefix) and sibling.name not in ("shell.pending", ".pending"):
+            continue
+        try:
+            info = sibling.lstat()
+        except FileNotFoundError:
+            continue
+        if snapshot or (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()):
+            yield inode(info), sibling
+
+    # On Btrfs Qt can keep the file anonymous and its contents buffered until
+    # commit. Inspect only metadata for Quickshell's registered instances.
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return
+    directory = directory.resolve()
+    for instance in (Path(runtime) / "quickshell/by-pid").glob("*"):
+        if not instance.name.isdecimal():
+            continue
+        for fd in (Path("/proc") / instance.name / "fd").glob("*"):
+            try:
+                target = fd.readlink()
+                if target.parent != directory or not target.name.startswith("#"):
+                    continue
+                info = fd.stat()
+                if (target.name == f"#{info.st_ino} (deleted)" and info.st_nlink == 0
+                        and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()):
+                    yield inode(info), None
+            except OSError:
+                continue
+
+
+def matching_save(path, identity, expected):
+    # Read the same regular file we identified, even if a rename races the scan.
+    def open_temporary(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        with open(path, encoding="utf-8", opener=open_temporary) as stream:
+            info = os.fstat(stream.fileno())
+            return (inode(info) == identity and info.st_uid == os.getuid() and stat.S_ISREG(info.st_mode)
+                    and parse_shell(stream.read(), require_tray=True)[2] == expected)
+    except (OSError, ValueError):
+        return False
+
+
+def saved_tray(path):
+    # Bind the contents and identity to one open file across a racing rename.
+    with path.open(encoding="utf-8") as stream:
+        return inode(os.fstat(stream.fileno())), parse_shell(stream.read(), require_tray=True)[2]
+
+
 def tray(hide=False, restore=False):
     if not shutil.which("omarchy"):
         if hide or restore:
             raise ValueError("Missing Omarchy CLI")
         return False, False, False
     owned, pending = tray_state()
-    # Only a confirmed tray can establish that the user restored the icon.
-    items = tray_items(require_tray=bool(hide or restore or owned or pending))
+    path = shell_config_path()
+    # Scan temporary files first so a rename during the scan is visible below.
+    if pending:
+        identities = {tuple(pair) for pair in pending["inodes"]}
+        active = time.time() <= pending["started_at"] + 30 and any(
+            key in identities for key, _ in shell_saves(path))
+    if pending and has_shell_settings(path):
+        saved, items = saved_tray(path)
+    else:
+        saved = None
+        items = tray_items(require_tray=bool(hide or restore or owned or pending))
     hidden = "cirrove" in items
     if pending:
-        deadline = pending["started_at"] + 30.0
-        if pending["op"] == "hide":
-            # A later user edit must not give us permission to undo their choice.
-            path = shell_config_path()
-            mtime = path.stat().st_mtime if has_shell_settings(path) else None
-            owned = hidden and items == pending["expected"] and (mtime is None or mtime <= deadline)
-            complete = hidden
+        if saved in identities and items == pending["expected"]:
+            owned = pending["op"] == "hide"
+            record_tray(owned)
+        elif active:
+            # Do not dispatch a second write over an in-flight save.
+            if hide or restore:
+                raise ValueError("Tray settings are still being saved")
+            return hidden, owned, True
         else:
-            owned = hidden
-            complete = not hidden
-        if complete or time.time() > deadline:
             record_tray(owned)
     elif owned and not hidden and not hide:
         owned = False
@@ -201,16 +273,35 @@ def tray(hide=False, restore=False):
     elif restore and owned and hidden:
         updated = [item for item in items if item != "cirrove"]
     if updated != items:
-        record_tray(owned, {"op": "hide" if hide else "restore",
-                            "expected": updated, "started_at": time.time()})
+        # Establish that we can persist ownership before sending any IPC.
+        record_tray(owned)
+        before = {key for key, _ in shell_saves(path, snapshot=True)}
 
         def verify():
             if tray_items(require_tray=True) != updated:
                 raise ValueError("Tray settings did not persist")
 
-        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-        wait_until(verify, timeout=1.5)
+        try:
+            subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+            wait_until(verify, timeout=1.5)
+        except ERRORS:
+            matches = [key for key, file in shell_saves(path)
+                       if key not in before and (file is None or matching_save(file, key, updated))]
+            # The rename may have completed between the last poll and our scan.
+            try:
+                saved, current = saved_tray(path) if has_shell_settings(path) else (None, None)
+            except (OSError, ValueError):
+                saved, current = None, None
+            if saved not in before and current == updated:
+                record_tray(hide)
+                return "cirrove" in updated, hide, True
+            intent = None
+            if matches:
+                intent = {"op": "hide" if hide else "restore", "expected": updated,
+                          "inodes": matches, "started_at": time.time()}
+            record_tray(owned, intent)
+            raise
         owned = hide
         record_tray(owned)
     elif hide and not RECEIPT.exists():
