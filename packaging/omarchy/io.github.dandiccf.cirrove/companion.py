@@ -375,6 +375,7 @@ def capture_tray(path, updated):
 
 def write_tray(path, updated):
     """Only the worker may identify saves. A suspended parent cannot widen the handoff."""
+    started = time.monotonic()
     result = subprocess.run([sys.executable, __file__, "--_write-tray-worker"],
                             start_new_session=True, input=json.dumps(updated), text=True,
                             stdout=subprocess.PIPE, timeout=5, check=True)
@@ -384,7 +385,7 @@ def write_tray(path, updated):
     if capture["committed"]:
         return []
     pinned = {tuple(pair) for pair in capture["pinned"]}
-    deadline = time.monotonic() + 1.5
+    deadline = started + 1.8
     while time.monotonic() < deadline:
         if committed_tray(path, updated) in pinned:
             return []
@@ -411,7 +412,7 @@ def tray(hide=False, restore=False):
         identities = {tuple(pair) for pair in pending["inodes"]}
         active = time.time() <= pending["started_at"] + 30 and any(
             key in identities for key, _ in shell_saves(path))
-    if pending and has_shell_settings(path):
+    if (pending or hide or restore) and has_shell_settings(path):
         saved, items = saved_tray(path)
     else:
         saved = None
@@ -427,8 +428,13 @@ def tray(hide=False, restore=False):
                 raise ValueError("Tray settings are still being saved")
             return hidden, owned, True
         else:
+            # Only an aborted restore with the original file still in place
+            # can retain ownership. A later user save may hide the same items.
+            before = pending.get("before_inode")
+            owned = (owned and pending["op"] == "restore" and hidden
+                     and isinstance(before, list) and len(before) == 2 and saved == tuple(before))
             record_tray(owned)
-    elif owned and not hidden:
+    if owned and not hidden:
         owned = False
         record_tray(False)
 
@@ -438,6 +444,7 @@ def tray(hide=False, restore=False):
     elif restore and owned and hidden:
         updated = [item for item in items if item != "cirrove"]
     if updated != items:
+        before_inode = list(saved) if saved is not None else None
         # Establish that we can persist ownership before sending any IPC.
         record_tray(owned)
         try:
@@ -449,7 +456,7 @@ def tray(hide=False, restore=False):
             raise
         if live:
             record_tray(owned, {"op": "hide" if hide else "restore", "expected": updated,
-                                "inodes": live, "started_at": time.time()})
+                                "before_inode": before_inode, "inodes": live, "started_at": time.time()})
             raise ValueError("Tray settings are still being saved")
         owned = hide
         record_tray(owned)
