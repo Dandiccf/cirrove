@@ -55,6 +55,8 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
         self.assertEqual(manifest.get("aliases"), [
             "onedrive", "gdrive", "dropbox", "nextcloud", "icloud", "s3", "webdav", "folio"])
         readme = (PLUGIN_DIR / "README.md").read_text()
+        self.assertIn("The Linux Secret Service keyring protects credentials and seals encrypted "
+                      "session state, and secrets never enter widget files.", " ".join(readme.split()))
         for text in ("![Cirrove for Omarchy](preview.png)", "## Why Cirrove on Omarchy", "0.9.2",
                      "en", "de", "pt-BR", "zh-CN", "Folio"):
             self.assertIn(text, readme)
@@ -105,6 +107,14 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
                     self.assertNotRegex(source.name, r"(?:^|[-_])(install|installer|setup|uninstall)(?:[-_.]|$)")
                     self.assertNotIn(chr(0), source.read_text())
                     self.assertEqual((dest / source.relative_to(PLUGIN_DIR)).read_bytes(), source.read_bytes())
+
+            # The packaged helper must find its own reader outside the source tree.
+            helper = Path(tmp) / "usr/lib/cirrove/cirrove-omarchy-panel"
+            shell = Path(tmp) / ".config/omarchy/shell.json"
+            shell.parent.mkdir(parents=True)
+            shell.write_text('{"bar":{"layout":{"tray":["clock",{"id":"omarchy.tray","hidden":["cirrove"]}]}}}')
+            status = subprocess.check_output([helper, "status"], cwd=tmp, env=dict(HOME=tmp, PATH="/usr/bin"))
+            self.assertTrue(json.loads(status)["sni_hidden_in_generic_tray"])
 
     def test_qml_follows_omarchy_bar_foreground_and_panel_tokens(self) -> None:
         widget_src = (PLUGIN_DIR / "Widget.qml").read_text(encoding="utf-8")
@@ -338,7 +348,7 @@ assert.deepEqual(calls, ["update", "restart", "empty", "drive", "manager0"])
     @unittest.skipUnless(shutil.which("node"), "node is optional on minimal test hosts")
     def test_drive_focus_tracks_identity_across_refreshes(self):
         widget = (PLUGIN_DIR / "Widget.qml").read_text()
-        self.assertIn("onEffectiveStatusChanged: ensureCursor()", widget)
+        self.assertRegex(widget, r"onEffectiveStatusChanged:\s*\{?\s*ensureCursor\(\)")
         functions = "\n".join(re.findall(
             r"^  function (?:availableSections|driveFocusKey|ensureCursor|moveCursor|setDriveCursor|"
             r"selectedDrive|activateCursor)\(.*?^  }", widget, re.M | re.S))
@@ -375,6 +385,77 @@ if (change === "reordered") {
                    [false, "", 0, "header", 0])
 }
 """, change], check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which("qml6"), "Qt Quick runner unavailable")
+    def test_reordered_drive_scrolls_into_view(self):
+        widget = (PLUGIN_DIR / "Widget.qml").read_text()
+        functions = "\n".join(re.findall(
+            r"^  function (?:availableSections|driveFocusKey|ensureCursor|setDriveCursor|"
+            r"scrollCursorIntoView|scrollItemIntoView)\(.*?^  }", widget, re.M | re.S))
+        handler = widget[widget.index("  onEffectiveStatusChanged:"):widget.index("  onManagersChanged:")]
+        # Real Qt positioners and deferred calls, without requiring the Omarchy shell.
+        with tempfile.TemporaryDirectory() as tmp:
+            qml = Path(tmp) / "focus.qml"
+            (qml.parent / "Style.js").write_text("function space(n) { return n }")
+            qml.write_text("""import QtQuick
+import "Style.js" as Style
+Window {
+  id: root
+  width: 420; height: 540; visible: true
+  property var effectiveStatus: ({ accounts: [] })
+  property bool cursorActive: false
+  property string focusSection: "header"
+  property string focusedDriveId: ""
+  property int headerActionIndex: 0
+  property int driveIndex: 0
+  property bool onboarding: false
+  property bool showUpdateSection: false
+  property bool showRestartSection: false
+  property bool showEmptySection: false
+  property bool showDrivesSection: true
+  property var managers: []
+  Flickable {
+    id: panelFlick
+    anchors.fill: parent
+    contentHeight: driveColumn.implicitHeight
+    Column {
+      id: driveColumn
+      Repeater {
+        id: driveRepeater
+        model: root.effectiveStatus.accounts
+        Item { required property var modelData; width: 420; height: 64 }
+      }
+    }
+  }
+  Component.onCompleted: {
+    let rows = []
+    for (let i = 0; i < 12; ++i) rows.push({id: String.fromCharCode(65 + i)})
+    effectiveStatus = {accounts: rows}
+    setDriveCursor(0)
+  }
+  Timer {
+    running: true; repeat: true; interval: 100
+    onTriggered: {
+      if (root.effectiveStatus.accounts[0].id === "A") {
+        let rows = root.effectiveStatus.accounts.slice()
+        rows.push(rows.shift())
+        root.effectiveStatus = {accounts: rows}
+        return
+      }
+      let row = driveRepeater.itemAt(root.driveIndex)
+      let y = row.mapToItem(panelFlick, 0, 0).y
+      console.log("position", root.driveIndex, y, panelFlick.contentY)
+      if (root.cursorActive && root.driveIndex === 11 && row.modelData.id === "A"
+          && panelFlick.contentY > 0 && y >= 0 && y + row.height <= panelFlick.height)
+        console.log("focused drive visible")
+      Qt.quit()
+    }
+  }
+""" + functions + "\n" + handler + "}\n")
+            result = subprocess.run(["qml6", qml], timeout=10, capture_output=True, text=True,
+                                    env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                                             QT_FORCE_STDERR_LOGGING="1"))
+            self.assertIn("focused drive visible", result.stdout + result.stderr)
 
 
 class CompanionTests(unittest.TestCase):
@@ -429,6 +510,29 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(self.invoke("probe", "--auto-folio")["folioPluginState"], "custom")
         self.invoke("folio-disable", success=False)
         self.assertEqual(svg.read_text(), "custom")
+
+    def test_probe_never_opens_folio_files_through_untrusted_parents(self):
+        self.invoke("folio-enable")
+        audit = self.root / "sitecustomize.py"
+        audit.write_text("""import os, sys
+def observe(event, args):
+    if event == "open" and str(args[0]).startswith(os.environ["TARGET"] + "/"):
+        print("opened plugin file", file=sys.stderr)
+sys.addaudithook(observe)
+""")
+        self.env.update(PYTHONPATH=str(self.root), TARGET=str(self.target))
+        def probe():
+            result = subprocess.run([sys.executable, PLUGIN_DIR / "companion.py", "probe"],
+                                    env=self.env, check=True, capture_output=True, timeout=10)
+            return json.loads(result.stdout)["folioPluginState"], result.stderr.count(b"opened plugin file")
+        self.assertGreater(probe()[1], 0)  # Ensure the audit hook observes a trusted install.
+        for directory in (self.data, self.data / "folio", self.target.parent):
+            with self.subTest(directory=directory):
+                directory.chmod(0o777)
+                try:
+                    self.assertEqual(probe(), ("custom", 0))
+                finally:
+                    directory.chmod(0o700)
 
     def test_sync_and_enable_keep_explicit_folio_socket(self):
         explicit = self.root / "explicit.sock"
@@ -532,8 +636,8 @@ else: hidden.write_text(sys.argv[5])
         return hidden
 
     def test_restore_with_auto_hide_does_not_set_anything_on_invalid_layout(self):
-        shell = self.root / "omarchy/shell.json"
-        shell.parent.mkdir()
+        shell = self.root / ".config/omarchy/shell.json"
+        shell.parent.mkdir(parents=True)
         shell.write_text('{"bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":false}]}}}')
         cli = self.bin / "omarchy"
         cli.write_text('#!/bin/sh\n[ "$2" = set ] && echo "$4" >> "$HOME/sets"\n')
@@ -544,24 +648,57 @@ else: hidden.write_text(sys.argv[5])
     def test_user_shell_precedence_and_cli_without_user_config(self):
         hidden = self.fake_tray()
         hidden.write_text('["cirrove"]')
-        xdg = self.root / "omarchy/shell.json"
         home = self.root / ".config/omarchy/shell.json"
-        for path in (xdg, home):
-            path.parent.mkdir(parents=True)
-            path.touch()
-        self.env["OMARCHY_PATH"] = str(self.root / "defaults")
-        defaults = Path(self.env["OMARCHY_PATH"]) / "config/omarchy/shell.json"
-        defaults.parent.mkdir(parents=True)
-        defaults.write_text("{")
+        home.parent.mkdir(parents=True)
+        home.touch()
         self.assertTrue(self.invoke("probe")["trayHidden"])
-        home.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray","hidden":null}]}}}')
+        home.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
         self.assertFalse(self.invoke("probe")["trayHidden"])
-        xdg.write_text("{")
-        self.assertFalse(self.invoke("restore-tray", success=False)["trayAvailable"])
-        xdg.unlink()
-        xdg.mkdir()
+        home.unlink()
+        home.mkdir()
         self.assertFalse(self.invoke("hide-tray", success=False)["trayAvailable"])
         self.assertEqual(hidden.read_text(), '["cirrove"]')
+
+    def test_ambiguous_or_unwritable_tray_never_changes_settings_or_ownership(self):
+        hidden = self.fake_tray()
+        home = self.root / ".config/omarchy/shell.json"
+        home.parent.mkdir(parents=True)
+        xdg = self.root / "omarchy/shell.json"
+        xdg.parent.mkdir()
+        receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
+        panel_receipt = self.root / ".local/state/cirrove-omarchy-panel/installation.json"
+        panel_receipt.parent.mkdir(parents=True)
+        tray = {"id": "omarchy.tray", "hidden": ["private"]}
+        for case, layout in {
+            "split": {"right": [tray]},
+            "broken split link": {"right": [tray]},
+            "duplicate sections": {"right": [tray], "left": [{"id": "omarchy.tray"}]},
+            "duplicate rows": {"centerBegin": [tray, tray]},
+            "shorthand duplicate": {"centerEnd": ["omarchy.tray", tray]},
+            "bare tray": {"tray": ["omarchy.tray"]},
+            "unknown section": {"other": [tray]},
+            "null hidden": {"center": [{"id": "omarchy.tray", "hidden": None}]},
+        }.items():
+            hidden.write_text('["other"]')
+            receipt.unlink(missing_ok=True)
+            original = json.dumps({"bar": {"layout": layout}})
+            home.write_text(original)
+            if case == "split":
+                xdg.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
+            elif case == "broken split link":
+                xdg.symlink_to(self.root / "missing")
+            with self.subTest(case=case, tool="companion"):
+                self.assertFalse(self.invoke("hide-tray", success=False)["trayAvailable"])
+                self.assertFalse(receipt.exists())
+                self.assertEqual(hidden.read_text(), '["other"]')
+                self.assertEqual(home.read_text(), original)
+            with self.subTest(case=case, tool="panel"):
+                panel_receipt.write_text('{"hid_cirrove":true}')
+                result = subprocess.run([sys.executable, INSTALLER, "disable"], env=self.env,
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(json.loads(panel_receipt.read_text())["hid_cirrove"])
+            xdg.unlink(missing_ok=True)
 
     def test_default_probe_and_restore_preserve_existing_tray_choice(self):
         hidden = self.fake_tray()
@@ -742,6 +879,7 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             env = {
                 **os.environ,
                 "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin')}",
+                "HOME": str(root),
                 "XDG_CONFIG_HOME": str(cfg_dir),
                 "XDG_STATE_HOME": str(state_dir),
             }
@@ -817,6 +955,61 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             subprocess.run([sys.executable, INSTALLER, "sync-if-enabled", "--payload", PLUGIN_DIR],
                            env=env, check=True, capture_output=True)
             self.assertEqual(marketplace.read_bytes(), original)
+
+    @unittest.skipUnless(Path("/usr/bin/omarchy").is_file(), "Omarchy CLI unavailable")
+    def test_migrated_mixed_tray_restoration_requires_confirmed_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            shell = home / ".config/omarchy/shell.json"
+            shell.parent.mkdir(parents=True)
+            receipt = home / ".local/state/cirrove-omarchy-panel/installation.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text('{"hid_cirrove":true}')
+            original = ["private", "cirrove", "another"]
+            rows = ["clock", {"id": "omarchy.tray", "hidden": original}, {"id": "cirrove.tray"}]
+            shell.write_text(json.dumps({"bar": {"layout": {"right": rows}}}))
+            ipc = home / "omarchy-shell"
+            ipc.write_text("""#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+path = Path.home() / ".config/omarchy/shell.json"
+doc = json.loads(path.read_text())
+rows = doc["bar"]["layout"]["right"]
+args = sys.argv[1:]
+if args[1] == "probe":
+    print('{"health":"ready"}')
+    sys.exit(0)
+if args[1] == "setPluginEnabled":
+    rows[:] = [r for r in rows if not isinstance(r, dict) or r["id"] != args[2]]
+elif args[1] == "setBarWidget":
+    assert args[2:4] == ["omarchy.tray", "hidden"]
+    if os.getenv("WRITE") == "fail":
+        sys.exit(1)
+    if os.getenv("WRITE") == "apply":
+        rows[1]["hidden"] = json.loads(args[4])
+else:
+    assert args[1] in ("rescanPlugins", "reloadPlugins")
+path.write_text(json.dumps(doc))
+print("ok")
+""")
+            ipc.chmod(0o700)
+            env = dict(HOME=tmp, PATH=tmp + ":/usr/bin", OMARCHY_PATH=tmp, OMARCHY_PACKAGED_BIN_DIR="/usr/bin")
+            def run(action, write=""):
+                return subprocess.run([sys.executable, INSTALLER, action], env=dict(env, WRITE=write),
+                                      capture_output=True, timeout=10)
+            def layout():
+                return json.loads(shell.read_text())["bar"]["layout"]["right"]
+            result = run("sync-if-enabled")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(layout(), rows[:2] + [{"id": PLUGIN_DIR.name}])
+            self.assertTrue(json.loads(receipt.read_text())["hid_cirrove"])
+            for write in ("fail", "ignored", "apply"):
+                with self.subTest(write=write):
+                    result = run("disable", write)
+                    restored = write == "apply"
+                    self.assertEqual(layout()[1]["hidden"], ["private", "another"] if restored else original)
+                    self.assertEqual(json.loads(receipt.read_text())["hid_cirrove"], not restored)
+                    self.assertEqual(result.returncode == 0, restored, result.stderr)
 
     def test_migration_preserves_settings_and_placement_even_after_failed_probe(self):
         for interrupt in (False, True):

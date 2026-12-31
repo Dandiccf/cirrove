@@ -33,33 +33,25 @@ def resolve_payload(explicit: Path | None = None) -> Path:
     repo_from_scripts = Path(__file__).resolve().parents[1] / "packaging/omarchy" / PLUGIN
     if repo_from_scripts.is_dir():
         return repo_from_scripts
-    return Path("/usr/share/cirrove/omarchy") / PLUGIN
+    # The package installs this helper in <prefix>/lib/cirrove.
+    return Path(__file__).resolve().parents[2] / "share/cirrove/omarchy" / PLUGIN
 
 
-def hidden_items() -> list[str]:
-    result = subprocess.run(
-        ["omarchy", "bar", "get", "omarchy.tray", "hidden"],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    # `omarchy bar get` uses jq -e: an unset optional key exits 1 with no output.
-    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
-        return []
-    result.check_returncode()
-    value = json.loads(result.stdout)
-    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        raise RuntimeError("The current tray visibility setting is invalid; nothing was changed.")
-    return value
+# Share the standalone widget's reader. Never import code from --payload or
+# from the installed user copy, which may be an independent Marketplace checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(resolve_payload()))
+from companion import bar_sections, has_shell_settings, shell_config_path, tray_items
+
+
+def hidden_items(shell_config: Path) -> list[str]:
+    if shell_config != shell_config_path(allow_xdg_only=True):
+        raise ValueError("Shell settings changed during restoration")
+    return tray_items(shell_config)
 
 
 def widget_id(entry):
     return entry.get("id") if isinstance(entry, dict) else entry
-
-
-def bar_sections(config):
-    return [rows for rows in config.get("bar", {}).get("layout", {}).values()
-            if isinstance(rows, list)]
 
 
 def stage_replacement(shell_config):
@@ -68,7 +60,7 @@ def stage_replacement(shell_config):
     Set the network preference before discovery. Setting it after putBarWidget
     would briefly run a default-enabled update check for opted-out users.
     """
-    if not shell_config.is_file():
+    if not has_shell_settings(shell_config):
         return False
     original = shell_config.read_bytes()
     config = json.loads(original)
@@ -179,8 +171,9 @@ def main(argv: list[str] | None = None) -> int:
     receipt = state / "installation.json"
     destination = config / "omarchy/plugins" / PLUGIN
 
+    shell_config = shell_config_path(allow_xdg_only=True)
     if args.action == "status":
-        hidden = hidden_items()
+        hidden = hidden_items(shell_config)
         installed = (destination / "manifest.json").is_file()
         print(
             json.dumps(
@@ -195,8 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     manifest_path = destination / "manifest.json"
-    shell_config = config / "omarchy/shell.json"
-    layout = json.loads(shell_config.read_bytes()) if shell_config.is_file() else {}
+    layout = json.loads(shell_config.read_bytes()) if has_shell_settings(shell_config) else {}
     placed = [widget_id(entry) for rows in bar_sections(layout) for entry in rows]
     legacy_enabled = LEGACY in placed
     if not legacy_enabled and (destination.parent / LEGACY / "manifest.json").is_file():
@@ -255,22 +247,17 @@ def main(argv: list[str] | None = None) -> int:
     prior = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
 
     if args.action == "disable":
-        hidden = hidden_items()
+        hidden = hidden_items(shell_config)
         if legacy_enabled:
             run("omarchy", "plugin", "disable", LEGACY)
         if manifest_path.is_file():
             run("omarchy", "plugin", "disable", PLUGIN)
-        if prior.get("hid_cirrove") and SNI_ID in hidden:
-            run(
-                "omarchy",
-                "bar",
-                "set",
-                "omarchy.tray",
-                "hidden",
-                json.dumps([x for x in hidden if x != SNI_ID]),
-                "--json",
-            )
         if prior.get("hid_cirrove"):
+            if SNI_ID in hidden:
+                restored = [item for item in hidden if item != SNI_ID]
+                run("omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(restored), "--json")
+                if hidden_items(shell_config) != restored:
+                    raise RuntimeError("Could not confirm tray restoration. Please retry.")
             prior["hid_cirrove"] = False
             receipt.write_text(json.dumps(prior, indent=2) + "\n")
         print("Cirrove Omarchy panel disabled.")

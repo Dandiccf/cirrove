@@ -560,7 +560,15 @@ Panel {
   onSniItemChanged: requestStatus()
   onSniTooltipDescChanged: requestStatus()
   onSniStatusValChanged: requestStatus()
-  onEffectiveStatusChanged: ensureCursor()
+  onEffectiveStatusChanged: {
+    ensureCursor()
+    // Resolve the row after the Repeater has replaced the old delegates.
+    if (cursorActive && focusSection === "drives") Qt.callLater(function() {
+      if (!cursorActive || focusSection !== "drives" || !driveColumn) return
+      driveColumn.forceLayout()
+      scrollCursorIntoView()
+    })
+  }
   onManagersChanged: ensureCursor()
   onOnboardingChanged: ensureCursor()
   onShowUpdateSectionChanged: ensureCursor()

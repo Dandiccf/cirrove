@@ -20,8 +20,9 @@ Open a cloud folder, check transfers and review failed saves from the bar.
   on Omarchy 4.0–4.5, provider-enabled Strata builds and Yazi.
 - **Read-only by default.** Enable changes for supported drives when ready.
   Remote version checks protect concurrent edits. On eligible OneDrive saves,
-  **Keep Both** queues a dated conflict copy. Tokens stay in the Linux Secret
-  Service keyring and never enter widget files. The updater checks SHA-256.
+  **Keep Both** queues a dated conflict copy. The Linux Secret Service keyring
+  protects credentials and seals encrypted session state, and secrets never
+  enter widget files. The updater checks SHA-256.
   You can also [verify Sigstore SLSA v1 build attestations](https://github.com/Dandiccf/cirrove/blob/main/docs/release-procedure.md#the-signature-and-the-one-decision-it-needs).
 - **Live theme and language changes.** The widget follows Omarchy colors and
   motion settings, runs without elevated privileges and switches live between

@@ -21,6 +21,7 @@ STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "cirro
 RECEIPT = STATE / "state.json"
 FOLIO = Path("folio/plugins/cirrove")
 YAZI = Path(os.environ.get("YAZI_CONFIG_HOME") or CONFIG / "yazi") / "plugins/cirrove.yazi"
+BAR_SECTIONS = ("left", "centerBegin", "center", "centerEnd", "right", "tray")
 ERRORS = (OSError, ValueError, TypeError, subprocess.SubprocessError)
 
 
@@ -44,40 +45,56 @@ def record_tray(owned):
     os.replace(stream.name, RECEIPT)
 
 
-def layout_hidden(path):
+def has_shell_settings(path):
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise ValueError("Unreadable shell settings") from error
+        info = path.stat()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError("Broken shell settings link")
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Invalid shell settings file")
+    return info.st_size > 0
+
+
+def shell_config_path(*, allow_xdg_only=False):
+    # The shell and omarchy-shell-config always use HOME, even with XDG set.
+    home = HOME / ".config/omarchy/shell.json"
+    xdg = CONFIG / "omarchy/shell.json"
+    if xdg != home and (xdg.exists() or xdg.is_symlink()):
+        if allow_xdg_only and not has_shell_settings(home):
+            return xdg
+        raise ValueError("Ambiguous shell settings")
+    return home
+
+
+def bar_sections(document):
     if not isinstance(document, dict) or not isinstance(document.get("bar", {}), dict):
         raise ValueError("Invalid shell settings")
     layout = document.get("bar", {}).get("layout", {})
-    if not isinstance(layout, dict) or not all(isinstance(rows, list) for rows in layout.values()):
+    if not isinstance(layout, dict) or any(
+            key not in BAR_SECTIONS or not isinstance(rows, list) for key, rows in layout.items()):
         raise ValueError("Invalid bar layout")
-    for rows in layout.values():
-        for entry in rows:
-            if isinstance(entry, dict) and entry.get("id") == "omarchy.tray":
-                hidden = entry.get("hidden")
-                return [] if hidden is None else hidden
-    return []
+    return [layout[key] for key in BAR_SECTIONS if key in layout]
 
 
-def tray_hidden():
+def layout_hidden(path):
+    document = json.loads(path.read_text(encoding="utf-8"))
+    trays = [entry for rows in bar_sections(document) for entry in rows
+             if entry == "omarchy.tray" or (isinstance(entry, dict) and entry.get("id") == "omarchy.tray")]
+    if len(trays) > 1:
+        raise ValueError("Ambiguous tray layout")
+    if not trays:
+        return []
+    if not isinstance(trays[0], dict):
+        raise ValueError("Tray widget entry must be an object")
+    return trays[0].get("hidden", [])
+
+
+def tray_hidden(path):
     # A shorthand widget before the tray makes bar get fail just like an unset key.
-    # Validate the whole active layout even when the CLI can read the first tray.
-    for path in (CONFIG / "omarchy/shell.json", HOME / ".config/omarchy/shell.json"):
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            if path.is_symlink():
-                raise ValueError("Broken shell settings link")
-            continue
-        except OSError as error:
-            raise ValueError("Unreadable shell settings") from error
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("Invalid shell settings file")
-        if info.st_size:
-            return layout_hidden(path)
+    if has_shell_settings(path):
+        return layout_hidden(path)
     result = subprocess.run(["omarchy", "bar", "get", "omarchy.tray", "hidden"],
                             capture_output=True, timeout=3)
     if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
@@ -87,8 +104,8 @@ def tray_hidden():
     return json.loads(result.stdout)
 
 
-def tray_items():
-    items = tray_hidden()
+def tray_items(shell_config=None):
+    items = tray_hidden(shell_config if shell_config is not None else shell_config_path())
     if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
         raise ValueError("Invalid tray settings")
     return items
@@ -122,16 +139,13 @@ def tray(hide=False, restore=False):
 
 def folio_state(installed):
     target = DATA / FOLIO
-    if target.is_symlink():
-        return "custom"
-    if target.exists():
-        try:
-            if not folio.trusted(target):
-                return "custom"
-            if folio.verify(target):
-                return "active"
-        except ERRORS:
+    try:
+        if folio.checked_installation(DATA, target):
+            return "active"
+        if target.exists() or target.is_symlink():
             return "custom"
+    except ERRORS:
+        return "custom"
     if not installed:
         return "absent"
     return "packaged" if (SYSTEM / FOLIO / "manifest.json").is_file() else "available"
