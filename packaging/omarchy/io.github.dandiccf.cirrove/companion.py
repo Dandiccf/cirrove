@@ -176,6 +176,11 @@ def inode(info):
     return info.st_dev, info.st_ino
 
 
+def file_stamp(info):
+    # ext4 reuses unlinked inode numbers across atomic saves in the same directory.
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 def shell_saves(path, *, snapshot=False):
     """Snapshot named saves and Qt's Linux O_TMPFILE saves before atomic rename."""
     directory = path.parent
@@ -229,9 +234,10 @@ def matching_save(path, identity, expected):
 
 
 def saved_tray(path):
-    # Bind the contents and identity to one open file across a racing rename.
+    # Bind the contents and metadata to one open file across a racing rename.
     with path.open(encoding="utf-8") as stream:
-        return inode(os.fstat(stream.fileno())), parse_shell(stream.read(), require_tray=True)[2]
+        info = os.fstat(stream.fileno())
+        return inode(info), file_stamp(info), parse_shell(stream.read(), require_tray=True)[2]
 
 
 def process_ancestors():
@@ -301,7 +307,7 @@ def external_tray_writer(own_pgid, ancestors):
 def committed_tray(path, updated):
     try:
         if has_shell_settings(path):
-            saved, current = saved_tray(path)
+            saved, _, current = saved_tray(path)
             if current == updated:
                 return saved
     except (OSError, ValueError):
@@ -413,9 +419,9 @@ def tray(hide=False, restore=False):
         active = time.time() <= pending["started_at"] + 30 and any(
             key in identities for key, _ in shell_saves(path))
     if (pending or hide or restore) and has_shell_settings(path):
-        saved, items = saved_tray(path)
+        saved, stamp, items = saved_tray(path)
     else:
-        saved = None
+        saved = stamp = None
         items = tray_items(require_tray=bool(hide or restore or owned or pending))
     hidden = "cirrove" in items
     if pending:
@@ -429,10 +435,11 @@ def tray(hide=False, restore=False):
             return hidden, owned, True
         else:
             # Only an aborted restore with the original file still in place
-            # can retain ownership. A later user save may hide the same items.
+            # can retain ownership. ext4 can reuse st_ino across later saves.
             before = pending.get("before_inode")
             owned = (owned and pending["op"] == "restore" and hidden
-                     and isinstance(before, list) and len(before) == 2 and saved == tuple(before))
+                     and isinstance(before, list) and len(before) == 5
+                     and all(type(n) is int for n in before) and stamp == before)
             record_tray(owned)
     if owned and not hidden:
         owned = False
@@ -444,7 +451,6 @@ def tray(hide=False, restore=False):
     elif restore and owned and hidden:
         updated = [item for item in items if item != "cirrove"]
     if updated != items:
-        before_inode = list(saved) if saved is not None else None
         # Establish that we can persist ownership before sending any IPC.
         record_tray(owned)
         try:
@@ -456,7 +462,7 @@ def tray(hide=False, restore=False):
             raise
         if live:
             record_tray(owned, {"op": "hide" if hide else "restore", "expected": updated,
-                                "before_inode": before_inode, "inodes": live, "started_at": time.time()})
+                                "before_inode": stamp, "inodes": live, "started_at": time.time()})
             raise ValueError("Tray settings are still being saved")
         owned = hide
         record_tray(owned)

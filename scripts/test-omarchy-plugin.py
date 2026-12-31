@@ -941,9 +941,31 @@ print("ok")
         self.assertEqual(self.shell.stat().st_ino, before.st_ino)
         self.assertTrue(self.invoke("probe")["trayOwned"])
         self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": True})
-        self.assertEqual(intent["pending_tray"].get("before_inode"), [before.st_dev, before.st_ino])
+        self.assertEqual(
+            intent["pending_tray"].get("before_inode"),
+            [before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns],
+        )
         self.assertFalse(self.invoke("restore-tray")["trayOwned"])
         self.assertEqual(self.hidden(), ["other"])
+
+    def test_recycled_inode_after_superseded_restore_relinquishes_ownership(self):
+        self.fake_tray(["other", "cirrove"])
+        info = self.shell.stat()
+        self.receipt.parent.mkdir(parents=True, exist_ok=True)
+        stamps = (
+            [info.st_dev, info.st_ino],
+            [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns - 1_800_000_000, info.st_ctime_ns - 1_800_000_000],
+            [info.st_dev, info.st_ino, info.st_size + 4, info.st_mtime_ns, info.st_ctime_ns],
+        )
+        for before_stamp in stamps:
+            with self.subTest(before_stamp=before_stamp):
+                pending = dict(op="restore", expected=["other"], before_inode=before_stamp,
+                               inodes=[[info.st_dev, info.st_ino + 1]], started_at=time.time())
+                self.receipt.write_text(json.dumps(dict(added_tray_hidden=True, pending_tray=pending)))
+                self.assertFalse(self.invoke("probe")["trayOwned"])
+                self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": False})
+                self.invoke("restore-tray")
+                self.assertEqual(self.hidden(), ["other", "cirrove"])
 
     def test_legacy_pending_restore_without_original_inode_relinquishes_ownership(self):
         self.fake_tray(["other", "cirrove"])
@@ -2092,7 +2114,10 @@ exec quickshell ipc -n -p "$HOME/shell" call "$@"
                 subprocess.run(["omarchy-shell", "shell", "reloadConfig"], env=env, check=True, timeout=5)
                 self.assertTrue(self.tray_command(env, "probe")["trayOwned"])
                 self.assertEqual(json.loads(receipt.read_text()), {"added_tray_hidden": True})
-                self.assertEqual(pending.get("before_inode"), [before.st_dev, before.st_ino])
+                self.assertEqual(
+                    pending.get("before_inode"),
+                    [before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns],
+                )
                 self.tray_command(env, "restore-tray", 1)
                 self.await_event(lambda: (home / "saved").exists(), home / "log")
                 probe = self.tray_command(env, "probe")
