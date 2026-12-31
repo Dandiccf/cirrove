@@ -248,6 +248,31 @@ def process_ancestors():
     return ancestors
 
 
+def tray_writer_command(argv):
+    # /proc includes the interpreter for scripts. Only unwrap command prefixes,
+    # never search arbitrary arguments (such as shell source) for a command.
+    args = iter(argv)
+    env = False
+    for arg in args:
+        if env and arg in (b"-u", b"--unset", b"-C", b"--chdir"):
+            next(args, None)
+            continue
+        if env and (arg.startswith(b"-") or b"=" in arg):
+            continue
+        prog = os.path.basename(arg)
+        env = prog == b"env"
+        if env or prog in (b"sh", b"bash", b"dash", b"python", b"python3"):
+            continue
+        if prog in (b"socat", b"nc", b"ncat"):
+            return any(b"omarchy-shell-" in token and b".sock" in token for token in args)
+        if prog not in (b"omarchy", b"omarchy-bar", b"omarchy-shell", b"qs", b"quickshell"):
+            return False
+        words = {token for token in args if not token.startswith(b"-")}
+        return (b"omarchy.tray" in words and b"hidden" in words
+                and (b"set" in words or b"setBarWidget" in words))
+    return False
+
+
 def external_tray_writer(own_pgid, ancestors):
     """Recognize concurrent tray setters without searching arbitrary command text."""
     uid = os.getuid()
@@ -258,74 +283,116 @@ def external_tray_writer(own_pgid, ancestors):
             try:
                 if entry.stat().st_uid != uid or os.getpgid(int(entry.name)) == own_pgid:
                     continue
+                # timeout puts Omarchy's own socat in a new group within the
+                # session whose leader is the CLI we launched.
+                if own_pgid is not None and os.getsid(int(entry.name)) == own_pgid:
+                    continue
                 with open(entry.path + "/cmdline", "rb") as stream:
-                    argv = stream.read(4096).split(b"\0", 6)
+                    raw = stream.read(16384).rstrip(b"\0")
             except OSError:
                 continue  # Exited or inaccessible.
-            # Linux prepends the interpreter for Omarchy's shell scripts.
-            if len(argv) > 1 and os.path.basename(argv[1]) in (b"omarchy", b"omarchy-bar", b"omarchy-shell"):
-                argv = argv[1:]
-            if (argv[1:5] == [b"bar", b"set", b"omarchy.tray", b"hidden"]
-                    or argv[1:4] == [b"set", b"omarchy.tray", b"hidden"]
-                    or argv[1:5] == [b"shell", b"setBarWidget", b"omarchy.tray", b"hidden"]):
+            if not raw:
+                continue
+            if tray_writer_command(raw.split(b"\0")):
                 return True
     return False
 
 
-def write_tray(path, updated):
-    """Return only saves still in flight that were observed at the IPC handoff."""
-    ancestors = process_ancestors()
+def committed_tray(path, updated):
+    try:
+        if has_shell_settings(path):
+            saved, current = saved_tray(path)
+            if current == updated:
+                return saved
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def capture_tray(path, updated):
+    """Observe dispatch and the IPC handoff in one independently scheduled process."""
+    ancestors = process_ancestors()  # Includes the companion waiting for this worker.
     before = {key for key, _ in shell_saves(path, snapshot=True)}
     ambiguous = external_tray_writer(None, ancestors)
+    hide = "cirrove" in updated
+    pinned = set()
+    descheduled = False
+
+    def candidates():
+        saved = committed_tray(path, updated)
+        if saved is not None and saved not in before:
+            return {saved}
+        return {key for key, file in shell_saves(path)
+                if key not in before and (file is None or matching_save(file, key, updated))}
+
+    def scheduling_gap():
+        return (hide and time.monotonic_ns() - mono > 15_000_000
+                and time.process_time_ns() - cpu < 5_000_000)
+
+    mono, cpu = time.monotonic_ns(), time.process_time_ns()
     with subprocess.Popen(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
                           start_new_session=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-        own_pgid = proc.pid
         deadline = time.monotonic() + 3
-        while proc.poll() is None:
-            if time.monotonic() >= deadline:
-                proc.kill()
-                raise subprocess.TimeoutExpired(proc.args, 3)
-            if not ambiguous:
-                ambiguous = external_tray_writer(own_pgid, ancestors)
-            time.sleep(0.002)
-        if proc.returncode:
-            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+        handoff = None
+        while True:
+            if handoff is None:
+                status = proc.poll()
+                if status is None:
+                    if time.monotonic() >= deadline:
+                        proc.kill()
+                        raise subprocess.TimeoutExpired(proc.args, 3)
+                elif status:
+                    raise subprocess.CalledProcessError(status, proc.args)
+                else:
+                    handoff = time.monotonic() + 0.025
+            elif time.monotonic() >= handoff:
+                raise ValueError("Tray settings did not persist")
 
-    def committed(pinned=None):
-        try:
-            if has_shell_settings(path):
-                saved, current = saved_tray(path)
-                return current == updated and (saved not in before if pinned is None else saved in pinned)
-        except (OSError, ValueError):
-            pass
-        return False
+            ambiguous = ambiguous or external_tray_writer(proc.pid, ancestors)
+            # Freeze the last observed identities across a scheduling gap. Check
+            # both the sleep and the scan itself before trusting any new inode.
+            if not descheduled:
+                observed = candidates()
+                descheduled = scheduling_gap()
+                if not descheduled:
+                    pinned = observed
+            if handoff is not None:
+                if ambiguous:
+                    raise ValueError("Concurrent tray modification; preserving user ownership")
+                if pinned:
+                    if committed_tray(path, updated) in pinned:
+                        return {"committed": True, "pinned": []}
+                    return {"committed": False, "pinned": sorted(pinned)}
+                if descheduled:
+                    raise ValueError("Process descheduled during tray attribution; preserving user ownership")
 
-    # An acknowledgement alone may mean the request was ignored. Once this
-    # handoff closes, a later identical user edit cannot establish ownership.
-    handoff_deadline = time.monotonic() + 0.040
-    while time.monotonic() < handoff_deadline:
-        if ambiguous or external_tray_writer(own_pgid, ancestors):
-            raise ValueError("Concurrent tray modification; preserving user ownership")
-        if committed():
-            return []
-        pinned = {key for key, file in shell_saves(path)
-                  if key not in before and (file is None or matching_save(file, key, updated))}
-        if pinned:
-            break
-        time.sleep(0.002)
-    else:
-        raise ValueError("Tray settings did not persist")
+            mono, cpu = time.monotonic_ns(), time.process_time_ns()
+            time.sleep(0.001)
+            descheduled = descheduled or scheduling_gap()
+            mono, cpu = time.monotonic_ns(), time.process_time_ns()
 
+
+def write_tray(path, updated):
+    """Only the worker may identify saves. A suspended parent cannot widen the handoff."""
+    result = subprocess.run([sys.executable, __file__, "--_write-tray-worker"],
+                            start_new_session=True, input=json.dumps(updated), text=True,
+                            stdout=subprocess.PIPE, timeout=5, check=True)
+    capture = json.loads(result.stdout)
+    if capture.get("error"):
+        raise ValueError(capture["error"])
+    if capture["committed"]:
+        return []
+    pinned = {tuple(pair) for pair in capture["pinned"]}
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
-        if committed(pinned):
+        if committed_tray(path, updated) in pinned:
             return []
         time.sleep(0.02)
 
     # Scan first, then check for a rename that raced the scan.
     live = [key for key, _ in shell_saves(path) if key in pinned]
-    if committed(pinned):
+    if committed_tray(path, updated) in pinned:
         return []
     if not live:
         raise ValueError("Tray settings did not persist")
@@ -361,7 +428,7 @@ def tray(hide=False, restore=False):
             return hidden, owned, True
         else:
             record_tray(owned)
-    elif owned and not hidden and not hide:
+    elif owned and not hidden:
         owned = False
         record_tray(False)
 
@@ -455,6 +522,16 @@ def probe(args):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--_write-tray-worker"]:
+        try:
+            result = capture_tray(shell_config_path(), json.load(sys.stdin))
+        except ValueError as error:
+            result = {"committed": False, "pinned": [], "error": str(error)}
+        except (OSError, subprocess.SubprocessError):
+            result = {"committed": False, "pinned": [], "error": "Tray command failed"}
+        print(json.dumps(result))
+        sys.exit(0)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("probe", "folio-enable", "folio-disable",
                                             "yazi-enable", "yazi-disable", "hide-tray", "restore-tray"))
