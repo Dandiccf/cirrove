@@ -60,17 +60,21 @@ Use `sudo pacman -U` with the exact core and desktop package paths printed
 by the script. Include its Dolphin package if you use that extension.
 A wildcard can also select debug packages or older builds.
 
-**Ubuntu 24.04 / Fedora:** On Ubuntu 24.04 (`noble`, `amd64`), configure the
+**Ubuntu 24.04 and 26.04 LTS** (`amd64`). Configure the
 signed APT repository (`https://dandiccf.github.io/cirrove-apt`, archive master
 fingerprint `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) as shown in the
-[README](../README.md#ubuntu-2404) and install with
-`sudo apt install cirrove cirrove-desktop`. On Fedora 43 and Fedora 44
-(`x86_64`), enable the offline-built COPR channel with
+[README](../README.md#ubuntu-2404-and-2604-lts). The commands select `noble`
+for 24.04 or `resolute` for 26.04 and run `sudo apt install cirrove cirrove-desktop`.
+
+**Fedora 44 and 45** (`x86_64`). Fedora 43 also receives native packages
+during the transition. Enable the offline-built COPR channel with
 `sudo dnf copr enable dandiccf/cirrove` and run
 `sudo dnf install cirrove cirrove-desktop` (plus `cirrove-dolphin` for KDE
 Dolphin; public COPR SRPMs omit bundled Google OAuth secrets, so select
 **Use another Google OAuth app** for Google Drive or install the GitHub Release
-RPMs). To build from source instead, `scripts/build-deb-package.sh` builds the
+RPMs).
+
+To build from source instead, `scripts/build-deb-package.sh` builds the
 core and desktop `.deb` packages (Ubuntu 24.04 omits `cirrove-dolphin` because
 it ships no KF6 KIO development package), and `scripts/build-rpm-package.sh`
 builds `cirrove`, `cirrove-desktop` and `cirrove-dolphin`; see
@@ -120,7 +124,7 @@ the extension, check that AppIndicator is enabled and that `cirrove-tray`
 is running. You can use the Cirrove window while the icon is missing.
 
 For Dolphin on Arch or Fedora, install the separate `cirrove-dolphin`
-package. The Ubuntu 24.04 release packages omit this extension.
+package. The shared Ubuntu release packages omit this extension.
 
 The desktop package includes [Nemo](nemo.md) and
 [Thunar](thunar.md) extensions. Install your file manager's Python loader
@@ -1528,8 +1532,10 @@ adds the experimental iCloud preview.
 The supported-release policy is the latest regular release and the one before
 it for one release cycle. Canary releases do not change that policy.
 The [distribution policy](distribution.md#supported-versions) covers x86_64
-on Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and current Arch.
-The 0.9.2, 0.9.1, 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were
-built on Fedora 42.
+on Ubuntu 24.04 and 26.04 LTS, Fedora 44 and 45 and current Arch.
+CI checks installation in `ubuntu:24.04` and `ubuntu:26.04` and builds RPMs
+in `fedora:45`. GitHub Release RPMs from 0.5.0 through 0.9.2 were built on
+Fedora 42. The Ubuntu and Fedora desktop VM trials cover Ubuntu 24.04 and
+Fedora 44.
 See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
 and [compatibility matrix](compatibility.md) for the versions and workflows tested.

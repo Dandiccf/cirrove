@@ -7,12 +7,19 @@
 > `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) and the offline Fedora COPR
 > repository (`https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/`,
 > signing fingerprint `92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2`,
-> `fedora-43-x86_64` and `fedora-44-x86_64`, `--enable-net off`) are live and
+> `fedora-43-x86_64` and `fedora-44-x86_64`, `--enable-net off`) were
 > verified across `0.5.1-1` (`N-1`) and `0.6.0-1` (`N`). Full pre-registered
 > clean-VM upgrade, pending-edit, rollback and uninstall evidence is recorded in
 > [apt-and-copr-live-channels-2026-12-27.md](benchmarks/apt-and-copr-live-channels-2026-12-27.md).
 > CI-attested packages also remain published on GitHub Releases
 > ([distribution.md](distribution.md), [release-procedure.md](release-procedure.md)).
+
+Current targets are Ubuntu 24.04 and 26.04 LTS (`noble` and `resolute`)
+and Fedora 44 and 45. COPR also retains Fedora 43 during the transition.
+CI checks installation in `ubuntu:24.04` and `ubuntu:26.04` and uses
+`fedora:45` for `rpm-package`. GitHub Release RPMs from 0.5.0 through
+0.9.2 were built on Fedora 42. The desktop VM checklists below record
+Ubuntu 24.04 and Fedora 44 only.
 
 This runbook provides copy-paste-ready procedures to take Cirrove's validated
 local packaging scripts — [scripts/stage-apt.sh](../scripts/stage-apt.sh),
@@ -28,15 +35,15 @@ also close).
 ## Contents
 
 1. [Shared release boundaries and provenance rules](#1-shared-release-boundaries-and-provenance-rules)
-2. [Signed APT channel for Ubuntu 24.04](#2-signed-apt-channel-for-ubuntu-2404)
+2. [Signed APT channel for Ubuntu 24.04 and 26.04 LTS](#2-signed-apt-channel-for-ubuntu-2404-and-2604-lts)
    - [OpenPGP key hierarchy and offline custody](#21-openpgp-key-hierarchy-and-offline-custody)
    - [Staging, clearsigning `InRelease` and static HTTPS publication](#22-staging-clearsigning-inrelease-and-static-https-publication)
    - [Seven-day `Valid-Until` metadata refresh automation](#23-seven-day-valid-until-metadata-refresh-automation)
-   - [Ubuntu 24.04 client configuration with `Signed-By`](#24-ubuntu-2404-client-configuration-with-signed-by)
+   - [Ubuntu LTS client configuration with `Signed-By`](#24-ubuntu-lts-client-configuration-with-signed-by)
    - [Signing key rotation and emergency revocation](#25-signing-key-rotation-and-emergency-revocation)
    - [Ubuntu 24.04 clean-VM upgrade and rollback acceptance checklist](#26-ubuntu-2404-clean-vm-upgrade-and-rollback-acceptance-checklist)
 3. [Fedora COPR channel](#3-fedora-copr-channel)
-   - [Resolving the Rust 1.98 toolchain floor on Fedora 42 and 44 chroots](#31-resolving-the-rust-198-toolchain-floor-on-fedora-42-and-44-chroots)
+   - [Resolving the Rust 1.98 toolchain floor on Fedora chroots](#31-resolving-the-rust-198-toolchain-floor-on-fedora-chroots)
    - [Public SRPM OAuth build-input boundary](#32-public-srpm-oauth-build-input-boundary)
    - [Reviewing the 15 notice-less out-of-build-tree crates and prebuilt blobs](#33-reviewing-the-15-notice-less-out-of-build-tree-crates-and-prebuilt-blobs)
    - [Optional offline vendor tarball pruning](#34-optional-offline-vendor-tarball-pruning)
@@ -59,7 +66,7 @@ also close).
   must retain `N-1` packages across a release cutover so in-flight updates and
   tested rollbacks remain downloadable.
 - **No prereleases on regular channels:** Canary snapshots (`0.x.y~dev...`)
-  must never be staged into the production `noble` suite or production COPR
+  must never be staged into either production APT suite or the production COPR
   project.
 - **Interaction with built-in updates (`cirrove update`):** The desktop window's
   **Check for updates** action ([user-guide.md](user-guide.md#installing))
@@ -78,12 +85,12 @@ also close).
 
 ---
 
-## 2. Signed APT channel for Ubuntu 24.04
+## 2. Signed APT channel for Ubuntu 24.04 and 26.04 LTS
 
-Ubuntu 24.04 LTS builds `cirrove` (daemon, CLI, user systemd unit) and
-`cirrove-desktop` (GTK4 window, StatusNotifierItem tray, desktop entries, icons,
-AppStream metainfo, Nautilus extension) from
-[packaging/debian/control](../packaging/debian/control). Ubuntu 24.04 omits
+For both suites, CI uses Ubuntu 24.04 LTS to build `cirrove` (daemon, CLI,
+user systemd unit) and `cirrove-desktop` (GTK4 window, StatusNotifierItem
+tray, desktop entries, icons, AppStream metainfo, Nautilus extension) from
+[packaging/debian/control](../packaging/debian/control). Both suites omit
 `cirrove-dolphin` because Ubuntu 24.04 provides no KF6 KIO development packages.
 [scripts/stage-apt.sh](../scripts/stage-apt.sh) enforces that both `amd64`
 packages carry identical epoch-free versions and that `cirrove-desktop` declares
@@ -102,7 +109,8 @@ Use a two-tier Ed25519 OpenPGP hierarchy:
    LUKS-encrypted offline USB drives alongside a pre-generated revocation
    certificate stored on separate physical media.
 2. **Operational Archive Signing Subkey (`[S]`, `ed25519`, 365-day validity):**
-   Signs `dists/noble/InRelease` and `dists/noble/Release.gpg`. Exported via
+   Signs `InRelease` and `Release.gpg` under both `dists/noble` and
+   `dists/resolute`. Exported via
    `--export-secret-subkeys` so the operational keyring contains only a `sec#`
    primary stub (no master secret material), and held either on a dedicated
    hardware token (YubiKey OpenPGP slot) or in a GitHub Actions Environment
@@ -185,7 +193,11 @@ to its source SHA via Sigstore ([release-procedure.md](release-procedure.md#the-
 Keep verified local copies of every still-supported previous snapshot directory
 (for example `$APT_STATE/snapshots/0.5.0-1`) so `--previous` retains both older
 `.deb` payloads in `pool/main/c/cirrove/` and their compressed/plain `Packages`
-files under `dists/noble/main/binary-amd64/by-hash/SHA256/`. The new index
+files under each suite's `main/binary-amd64/by-hash/SHA256/`. For the
+0.9.1 to 0.9.2 transition, supply the existing `noble`-only snapshot.
+Staging creates `resolute` from the same package pool. Subsequent snapshots
+retain the previous indexes for each suite separately. A missing `noble`
+or partial `resolute` tree is an error. The new index
 advertises the newest pair from each named snapshot alongside every explicitly
 supplied pair. Supply only the immediately preceding snapshot for N and N-1.
 Older packages referenced by that snapshot remain downloadable during the
@@ -200,8 +212,8 @@ SIGNER_GNUPGHOME="/srv/cirrove-signer-gnupg"
 SUBKEY_FPR="<40-HEX-CHAR-SIGNING-SUBKEY-FINGERPRINT>"
 KEYRING_PUB="$APT_STATE/keys/cirrove-archive-keyring.gpg"
 
-VER="0.6.0-1"
-PREV_VER="0.5.1-1"
+VER="0.9.2-1"
+PREV_VER="0.9.1-1"
 INCOMING="$APT_STATE/incoming/$VER"
 CORE_DEB="$INCOMING/cirrove_${VER}_amd64.deb"
 DESKTOP_DEB="$INCOMING/cirrove-desktop_${VER}_amd64.deb"
@@ -226,22 +238,23 @@ done
 
 # 3. Sign InRelease (primary) and Release.gpg (detached fallback) with the
 #    exact signing subkey (trailing `!` forces GnuPG to use only that subkey).
-DIST="$NEW_SNAP/dists/noble"
-gpg --homedir "$SIGNER_GNUPGHOME" --no-options --batch \
-  --digest-algo SHA512 --local-user "${SUBKEY_FPR}!" \
-  --clearsign --output "$DIST/InRelease" "$DIST/Release"
+for suite in noble resolute; do
+  DIST="$NEW_SNAP/dists/$suite"
+  gpg --homedir "$SIGNER_GNUPGHOME" --no-options --batch \
+    --digest-algo SHA512 --local-user "${SUBKEY_FPR}!" \
+    --clearsign --output "$DIST/InRelease" "$DIST/Release"
 
-gpg --homedir "$SIGNER_GNUPGHOME" --no-options --batch \
-  --digest-algo SHA512 --local-user "${SUBKEY_FPR}!" \
-  --armor --detach-sign --output "$DIST/Release.gpg" "$DIST/Release"
+  gpg --homedir "$SIGNER_GNUPGHOME" --no-options --batch \
+    --digest-algo SHA512 --local-user "${SUBKEY_FPR}!" \
+    --armor --detach-sign --output "$DIST/Release.gpg" "$DIST/Release"
+
+  gpgv --keyring "$KEYRING_PUB" "$DIST/InRelease"
+  gpgv --keyring "$KEYRING_PUB" "$DIST/Release.gpg" "$DIST/Release"
+  grep -Fx 'Acquire-By-Hash: yes' "$DIST/Release" >/dev/null
+done
 
 # 4. Copy the public keyring to the repository root for HTTPS retrieval.
 install -m 0644 "$KEYRING_PUB" "$NEW_SNAP/cirrove-archive-keyring.gpg"
-
-# 5. Offline signature +Valid-Until + by-hash sanity check before upload.
-gpgv --keyring "$KEYRING_PUB" "$DIST/InRelease"
-gpgv --keyring "$KEYRING_PUB" "$DIST/Release.gpg" "$DIST/Release"
-grep -Fx 'Acquire-By-Hash: yes' "$DIST/Release" >/dev/null
 ```
 
 #### Step 2: Atomic static HTTPS publication (Cloudflare R2 or GitHub Pages)
@@ -267,24 +280,25 @@ rclone copy "$NEW_SNAP/pool" "$BUCKET/pool" \
   --header-upload "Cache-Control: public, max-age=31536000, immutable" \
   --checksum --transfers 4
 
-rclone copy "$NEW_SNAP/dists/noble/main/binary-amd64/by-hash" \
-  "$BUCKET/dists/noble/main/binary-amd64/by-hash" \
-  --header-upload "Cache-Control: public, max-age=31536000, immutable" \
-  --checksum --transfers 4
+for suite in noble resolute; do
+  hashes="dists/$suite/main/binary-amd64/by-hash"
+  rclone copy "$NEW_SNAP/$hashes" "$BUCKET/$hashes" \
+    --header-upload "Cache-Control: public, max-age=31536000, immutable" \
+    --checksum --transfers 4
+done
 
 # Phase 2: Non-hashed index fallbacks and public keyring.
-for rel in \
-  "cirrove-archive-keyring.gpg" \
-  "dists/noble/main/binary-amd64/Packages" \
-  "dists/noble/main/binary-amd64/Packages.gz"; do
+for rel in cirrove-archive-keyring.gpg dists/{noble,resolute}/main/binary-amd64/Packages{,.gz}; do
   rclone copyto "$NEW_SNAP/$rel" "$BUCKET/$rel" \
     --header-upload "Cache-Control: public, max-age=300, must-revalidate"
 done
 
-# Phase 3: Publish Release, Release.gpg and InRelease LAST (commits the cutover).
+# Phase 3: Publish release metadata last for both suites.
 for meta in Release Release.gpg InRelease; do
-  rclone copyto "$NEW_SNAP/dists/noble/$meta" "$BUCKET/dists/noble/$meta" \
-    --header-upload "Cache-Control: public, max-age=60, must-revalidate"
+  for suite in noble resolute; do
+    rclone copyto "$NEW_SNAP/dists/$suite/$meta" "$BUCKET/dists/$suite/$meta" \
+      --header-upload "Cache-Control: public, max-age=60, must-revalidate"
+  done
 done
 ```
 
@@ -344,12 +358,13 @@ SIGNER_GNUPGHOME=${SIGNER_GNUPGHOME:?set SIGNER_GNUPGHOME}
 SUBKEY_FPR=${SUBKEY_FPR:?set SUBKEY_FPR}
 KEYRING_PUB=${KEYRING_PUB:?set KEYRING_PUB}
 
-DIST="$SNAP_DIR/dists/noble"
+refresh_suite() (
+DIST="$SNAP_DIR/dists/$1"
 WORK=$(mktemp -d)
 trap 'rm -f "$WORK/expected.txt" "$WORK/Release" "$WORK/Release.gpg" "$WORK/InRelease" && rmdir "$WORK"' EXIT
 
 # 1. Authenticate current metadata and verify every listed index file hash & size.
-gpgv --keyring "$KEYRING_PUB" "$DIST/InRelease"
+gpgv --keyring "$KEYRING_PUB" --output - "$DIST/InRelease" | cmp - "$DIST/Release"
 awk '
   /^SHA256:$/ { in_sha=1; next }
   in_sha && /^ / { print $1, $2, $3; next }
@@ -388,26 +403,33 @@ gpgv --keyring "$KEYRING_PUB" "$WORK/Release.gpg" "$WORK/Release"
 install -m 0644 "$WORK/Release" "$DIST/Release"
 install -m 0644 "$WORK/Release.gpg" "$DIST/Release.gpg"
 install -m 0644 "$WORK/InRelease" "$DIST/InRelease"
+)
+
+for suite in noble resolute; do
+  refresh_suite "$suite"
+done
 ```
 
 - **Independent daily expiry monitor:** Run an unprivileged daily cron or GitHub
   Actions check (`15 8 * * *` UTC) that fetches
-  `https://apt.cirrove.org/dists/noble/InRelease` over HTTPS, runs `gpgv`, and
+  each suite's `InRelease` over HTTPS, runs `gpgv`, and
   fails loudly if remaining validity falls below **72 hours** (`259200` seconds):
 
 ```bash
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/InRelease" && rmdir "$tmp"' EXIT
-curl -fsSL https://apt.cirrove.org/dists/noble/InRelease -o "$tmp/InRelease"
-gpgv --keyring /path/to/cirrove-archive-keyring.gpg "$tmp/InRelease"
-expires=$(date -d "$(sed -n 's/^Valid-Until: //p' "$tmp/InRelease")" +%s)
-remaining=$(( expires - $(date +%s) ))
-echo "APT InRelease remaining validity: ${remaining}s"
-(( remaining >= 259200 )) || { echo "ALERT: InRelease expires in <72h!" >&2; exit 1; }
+for suite in noble resolute; do
+  curl -fsSL "https://dandiccf.github.io/cirrove-apt/dists/$suite/InRelease" -o "$tmp/InRelease"
+  gpgv --keyring /path/to/cirrove-archive-keyring.gpg "$tmp/InRelease"
+  expires=$(date -d "$(sed -n 's/^Valid-Until: //p' "$tmp/InRelease")" +%s)
+  remaining=$(( expires - $(date +%s) ))
+  echo "APT $suite InRelease remaining validity: ${remaining}s"
+  (( remaining >= 259200 )) || { echo "ALERT: InRelease expires in <72h!" >&2; exit 1; }
+done
 ```
 
-### 2.4 Ubuntu 24.04 client configuration with `Signed-By`
+### 2.4 Ubuntu LTS client configuration with `Signed-By`
 
 Scope trust strictly to the Cirrove repository with `Signed-By` pointing at
 `/usr/share/keyrings/cirrove-archive-keyring.gpg` (`0644`, `root:root`). Never
@@ -437,11 +459,16 @@ sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" \
   /usr/share/keyrings/cirrove-archive-keyring.gpg
 rm -rf "$tmp_dir"
 
-# 2. Write the Ubuntu 24.04 (noble) DEB822 source stanza.
-sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<'EOF'
+# 2. Select the Ubuntu base suite and write the DEB822 source stanza.
+suite=$(. /etc/os-release && case "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" in
+  resolute) echo resolute ;;
+  noble) echo noble ;;
+  *) if [ "$ID" = ubuntu ] && dpkg --compare-versions "$VERSION_ID" ge 26.04; then echo resolute; else echo noble; fi ;;
+esac)
+sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<EOF
 Types: deb
 URIs: https://dandiccf.github.io/cirrove-apt
-Suites: noble
+Suites: $suite
 Components: main
 Architectures: amd64
 Signed-By: /usr/share/keyrings/cirrove-archive-keyring.gpg
@@ -476,7 +503,7 @@ The three-phase key transition validated in
   `cirrove-archive-keyring.gpg`, re-sign `InRelease` from verified CI-attested
   `.deb` artifacts, and publish a security advisory on GitHub Releases and
   `SECURITY.md` with the new fingerprint verification command from
-  [Section 2.4](#24-ubuntu-2404-client-configuration-with-signed-by).
+  [Section 2.4](#24-ubuntu-lts-client-configuration-with-signed-by).
   Because APT does not fetch keyserver CRLs, clients must replace
   `/usr/share/keyrings/cirrove-archive-keyring.gpg` explicitly to distrust a
   compromised key before its natural expiry.
@@ -507,7 +534,7 @@ GTK 4.14+, libadwaita 1.5+, Nautilus extension, tray autostart, icons, metainfo,
 compiled `.mo` locales) and `cirrove-dolphin` (exact `Requires: cirrove-desktop =
 %{version}-%{release}`, KF6 KIO and KI18n plugins).
 
-### 3.1 Resolving the Rust 1.98 toolchain floor on Fedora 42 and 44 chroots
+### 3.1 Resolving the Rust 1.98 toolchain floor on Fedora chroots
 
 Cirrove's workspace declares `edition = "2024"` and `rust-version = "1.98"`
 ([Cargo.toml](../Cargo.toml)), pinned to `1.98.1`
@@ -542,7 +569,7 @@ resolution.
 
 1. **Probe native Fedora chroot versions first:**
    ```bash
-   for rel in 42 44 rawhide; do
+   for rel in 43 44 45; do
      echo "=== Fedora $rel ==="
      dnf --releasever="$rel" --forcearch=x86_64 repoquery \
        --qf '%{name}-%{version}-%{release}.%{arch}' rust cargo 2>/dev/null || true
@@ -552,33 +579,10 @@ resolution.
    `rust >= 1.98` and `cargo >= 1.98` builds the unmodified `--offline-srpm`
    out of the box.
 
-2. **Option A (Recommended while Fedora 42 / 44 official updates lag `1.98`) —
-   External toolchain COPR repository attached to the chroot:**
-   Provide `rust >= 1.98` and `cargo >= 1.98` as signed RPMs in a dedicated
-   companion COPR project (for example `<owner>/cirrove-rust-toolchain`, built
-   from Fedora `rust.spec` at `1.98.1`, or an audited Fedora `@rust` SIG COPR
-   repository) and attach it to the `cirrove` COPR chroot's buildroot
-   repositories:
-   ```bash
-   copr-cli edit-chroot <owner>/cirrove/fedora-42-x86_64 \
-     --repos "copr://@<owner>/cirrove-rust-toolchain"
-   copr-cli edit-chroot <owner>/cirrove/fedora-44-x86_64 \
-     --repos "copr://@<owner>/cirrove-rust-toolchain"
-   ```
-   **Why this is cleanest:** Mock installs `rust` and `cargo` as ordinary build
-   dependencies before disabling network access for `%prep`/`%build`;
-   [packaging/rpm/cirrove.spec](../packaging/rpm/cirrove.spec) and
-   [scripts/build-rpm-package.sh](../scripts/build-rpm-package.sh) need **zero
-   modifications**; and end users installing `cirrove` binary RPMs do **not**
-   need the toolchain COPR enabled (`rust` is a `BuildRequires` only, never a
-   runtime `Requires`).
-
-3. **Option B (Chroot floor gating):**
-   If Fedora 44 (or 45) ships `rust >= 1.98` in official `updates` while Fedora
-   42 remains below `1.98` near EOL, enable only the supported chroots that
-   natively satisfy `rust >= 1.98` in COPR, and serve Fedora 42 users through
-   the CI-attested GitHub Release `.fc42.x86_64.rpm` assets until Fedora 42
-   leaves Cirrove's supported matrix.
+2. **If a new chroot lacks the required compiler**, defer enabling it or
+   provide signed Rust and Cargo RPMs through a reviewed buildroot repository.
+   Mock installs these build dependencies before disabling network access.
+   End users do not need the toolchain repository.
 
 ### 3.2 Public SRPM OAuth build-input boundary
 
@@ -710,6 +714,7 @@ OWNER="<copr-username>"
 copr-cli create cirrove \
   --chroot fedora-43-x86_64 \
   --chroot fedora-44-x86_64 \
+  --chroot fedora-45-x86_64 \
   --enable-net off \
   --appstream on \
   --description "Cirrove mounts cloud drives (OneDrive, Google Drive, Dropbox, Nextcloud and experimental iCloud Drive) as ordinary Linux folders with on-demand reads and a durable local edit journal." \
@@ -717,7 +722,7 @@ copr-cli create cirrove \
   --homepage "https://github.com/Dandiccf/cirrove" \
   --contact "https://github.com/Dandiccf/cirrove/issues"
 
-# Note: Fedora 43 and Fedora 44 already ship rust/cargo >= 1.98 natively.
+# Check the toolchain in each chroot before submission (Section 3.1).
 # Attach an external Rust >= 1.98 toolchain repo only if adding an older chroot
 # whose base Fedora updates have not yet reached rust/cargo 1.98 (Section 3.1):
 # copr-cli edit-chroot "${OWNER}/cirrove/<chroot>" \
@@ -784,7 +789,7 @@ rpm -qpR "cirrove-${TAG#v}-1.fc"*.x86_64.rpm \
 
 ### 3.6 Fedora SELinux-Enforcing COPR acceptance checklist
 
-Execute on a clean Fedora Workstation VM (`scripts/vm/run.sh fedora`, plus a KDE
+Execute on a clean Fedora 44 Workstation VM (`scripts/vm/run.sh fedora`, plus a KDE
 Plasma / Dolphin package check for `cirrove-dolphin`), mirroring
 [scripts/vm/check.sh](../scripts/vm/check.sh) and
 [distribution.md](distribution.md#real-desktops-in-virtual-machines):
@@ -812,7 +817,7 @@ and [3.6](#36-fedora-selinux-enforcing-copr-acceptance-checklist):
    and SRPM SHA-256 digests, VM OS versions, `aa-enabled` / `getenforce` outputs,
    upgrade/pending-work/rollback results, and any negative controls).
 2. Update [docs/distribution.md](distribution.md), [README.md](../README.md) and
-   [docs/user-guide.md](user-guide.md#installing) with the live Ubuntu 24.04 APT
+   [docs/user-guide.md](user-guide.md#installing) with the Ubuntu 24.04 and 26.04 LTS APT
    and Fedora COPR installation commands.
 3. Tick `Provide a signed APT update channel.` and `Provide a Fedora COPR update
    channel.` in [docs/product-milestones.md](product-milestones.md#6-installable-onedrive-10)
