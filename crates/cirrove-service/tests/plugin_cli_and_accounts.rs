@@ -1216,30 +1216,17 @@ with open('daemon.lock', 'r+') as lock:
         let path = state.clone();
         let (send, receive) = std::sync::mpsc::channel();
         *vault.after_save.lock().expect("vault") = Some(Box::new(move || {
-            // The save is synchronous. Watch from another thread and serve the
-            // retry on the test runtime before waiting for connect to return.
-            let runtime = tokio::runtime::Handle::current();
-            let (started, ready) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _enter = runtime.enter();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                started.send(()).expect("start watcher");
-                while std::time::Instant::now() < deadline {
-                    if fs::read_dir(&path).expect("state").flatten().any(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with(".accounts-")
-                    }) {
-                        incompatible_daemon(&path, None).expect("start daemon while staging");
-                        send.send(!path.join("accounts.json").exists())
-                            .expect("publication status");
-                        return;
-                    }
-                    std::thread::yield_now();
-                }
+            cirrove_service::accounts::before_settings_publish_for_test(move || {
+                let staged = fs::read_dir(&path).expect("state").flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".accounts-")
+                });
+                incompatible_daemon(&path, None).expect("start daemon while staging");
+                send.send(staged && !path.join("accounts.json").exists())
+                    .expect("publication status");
             });
-            ready.recv().expect("watcher ready");
         }));
         let result = connected(tmp.path(), &state, &vault).await;
         assert!(

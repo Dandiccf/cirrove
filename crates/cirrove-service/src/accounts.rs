@@ -119,7 +119,14 @@ impl Default for Settings {
 
 #[cfg(feature = "test-support")]
 thread_local! {
+    static BEFORE_SETTINGS_PUBLISH: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_VERIFIED_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run once on this thread after staging settings and before `publish` acquires any offline lock.
+#[cfg(feature = "test-support")]
+pub fn before_settings_publish_for_test(hook: impl FnOnce() + 'static) {
+    BEFORE_SETTINGS_PUBLISH.set(Some(Box::new(hook)));
 }
 
 /// Run once on this thread after checking the daemon and just before publication.
@@ -349,6 +356,10 @@ impl Settings {
             anyhow::ensure!(bytes.len() <= 1024 * 1024, "account settings exceed limit");
             file.write_all(&bytes)?;
             file.sync_all()?;
+            #[cfg(feature = "test-support")]
+            if let Some(hook) = BEFORE_SETTINGS_PUBLISH.take() {
+                hook();
+            }
             if !publish(&tmp, &state.join("accounts.json"))? {
                 return Ok(false);
             }
