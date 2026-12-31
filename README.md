@@ -21,7 +21,7 @@ transfers in one place.
 
 ## Cloud services
 
-Cirrove 0.9.1 includes five built-in services. Connections start read-only
+Cirrove 0.9.2 includes five built-in services. Connections start read-only
 unless you opt in to changes. The [compatibility matrix](docs/compatibility.md)
 separates bounded live trials from synthetic tests. OneDrive folder moves,
 writes to Dropbox shares and Nextcloud group folders, and native sharing links
@@ -37,12 +37,14 @@ have fixture coverage only.
 
 ## External Provider Plugins & Coding-Agent Specification
 
-**Coming in 0.9.2** — Connect and manage external drives in the
+Cirrove 0.9.2 lets you connect and manage external drives in the
 [GTK4 window](docs/desktop.md#external-provider-plugins). In **Connect a drive**,
 choose a bundled plugin or use **Install plugin folder…** for a reviewed
-third-party bundle. For plugins that declare `fields` authentication, you can
-rotate credentials and switch between read-only and **Allow changes** where
-supported. The [plugin CLI](docs/plugin-authoring.md#verify-install-and-connect)
+third-party bundle. Cirrove builds the form from the plugin’s `fields`
+declaration. If the plugin offers several collections, choose one to mount.
+On a saved drive, use **Sign in again** to update credentials and **Access**
+to switch between read-only and **Allow changes** where supported.
+All 652 desktop messages are available in German. The [plugin CLI](docs/plugin-authoring.md#verify-install-and-connect)
 also supports installation and connection. Verification stays on the CLI.
 Plugin `oauth2_pkce` sign-in remains unavailable.
 
@@ -52,8 +54,8 @@ and check conditional writes on each server. Deletion may be irreversible.
 
 | Bundled plugin | What you can connect |
 | --- | --- |
-| [S3-compatible storage](crates/cirrove-s3) (`ext.cirrove.s3`, included in 0.9.1) | A bucket and optional prefix on AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage or MinIO. |
-| [WebDAV storage](docs/webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | An RFC 4918 HTTPS collection or subfolder. Stream and pin files with byte ranges and strong ETags. Renames and moves change item IDs, so the plugin refuses them. It also refuses folder deletion because RFC 4918 collection `DELETE` is recursive. |
+| [S3-compatible storage](crates/cirrove-s3) (`ext.cirrove.s3`) | A bucket and optional prefix on AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage or MinIO. |
+| [WebDAV storage](docs/webdav.md) (`ext.cirrove.webdav`) | An RFC 4918 HTTPS collection or subfolder. Stream and pin files with byte ranges and strong ETags. Renames and moves change item IDs, so the plugin refuses them. It also refuses folder deletion because RFC 4918 collection `DELETE` is recursive. |
 
 A v1 provider runs in its own process and supplies metadata and file
 ranges. Cirrove handles FUSE, the local index, cache, offline pins and
@@ -64,8 +66,7 @@ environment variables and supports a Bubblewrap
 A plugin sees the credentials and data you supply. Check that `bwrap` works
 first. The CLI and daemon grant the plugin your filesystem access if the
 namespace probe fails. Verification runs the executable before reporting
-isolation. With the published 0.9.1 packages, use the CLI to install and
-connect plugins. GTK4 shows their status.
+isolation.
 
 **One provider, seven file managers.** A mounted
 `ext.<vendor>.<name>` provider automatically inherits the installed
@@ -93,7 +94,7 @@ checks the origin again before opening a page.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1).
+The commands below use the x86_64 packages from [Cirrove 0.9.2](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -107,15 +108,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.9.1-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.2-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.2-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
 to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.1-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.2-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04
@@ -154,8 +155,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.9.1-1_amd64.deb \
-  ./cirrove-desktop_0.9.1-1_amd64.deb
+sudo apt install ./cirrove_0.9.2-1_amd64.deb \
+  ./cirrove-desktop_0.9.2-1_amd64.deb
 ```
 
 ### Fedora
@@ -176,11 +177,11 @@ for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 The GitHub Release RPMs are built on Fedora 42:
 
 ```bash
-sudo dnf install ./cirrove-0.9.1-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.9.1-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.9.2-1.fc42.x86_64.rpm \
+  ./cirrove-desktop-0.9.2-1.fc42.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.1-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.2-1.fc42.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -226,12 +227,12 @@ For a source or developer installation, see the
 
 ### File manager plugins
 
-**Cirrove 0.9.1 adds Nemo, Thunar and Yazi.** All seven integrations
+All seven file manager integrations
 support **Keep Offline**, **Stop Keeping Offline**, **Open in Browser** and
 **Manage Sharing…** where the provider, account and selection allow them.
 A folder badge marks a pin. Check individual files before going offline.
 
-The three new integrations have synthetic test coverage. Live file-manager
+Nemo, Thunar and Yazi have synthetic test coverage. Live file-manager
 sessions and cloud accounts still need validation.
 
 | File manager | Availability and details | Sharing | Installation |

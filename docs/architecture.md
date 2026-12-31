@@ -61,7 +61,7 @@ header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
    executable. The host checks the SHA-256 pin while staging the executable
    for each launch, including a restart. Core Linux packages supply the
    root-owned bundles under `/usr/lib/cirrove/plugins/` for `ext.cirrove.s3`
-   and, from 0.9.2, `ext.cirrove.webdav`.
+   and `ext.cirrove.webdav`.
    A digest alone cannot establish publisher trust.
 2. **Isolation.** The host calls `env_clear()`, supplies a minimal environment
    and allocates private disk-backed scratch space. `RequireBubblewrap`
@@ -84,7 +84,8 @@ header (1 MiB) and raw payload (16 MiB) on stdin and stdout.
 
 The [0.9.2 GTK4 setup](desktop.md#external-provider-plugins) uses the same
 plugin registry and connection service as the CLI. The window renders
-`fields` from trusted manifests. Credential rotation and enabling **Allow
+`fields` from trusted manifests and offers a choice when the plugin returns
+multiple collections. Credential rotation and enabling **Allow
 changes** recheck the account subject, tenant, collection and root before
 replacing the saved grant. Changing the endpoint requires a new drive.
 Conformance verification stays on the CLI. Plugin `oauth2_pkce` is reserved.

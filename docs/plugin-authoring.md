@@ -574,11 +574,11 @@ can misuse its credentials even inside a filesystem sandbox.
 
 ## Verify, install and connect
 
-Cirrove 0.9.1 uses the CLI for installation and connection. In 0.9.2 the
-[GTK4 window](desktop.md#external-provider-plugins) also renders `fields`
+In Cirrove 0.9.2, the [GTK4 window](desktop.md#external-provider-plugins) renders `fields`
 forms for bundled and reviewed third-party plugins. Under **Connect a drive**,
 use **Install plugin folder…** or `cirrove plugin install` for a user bundle.
 Supply clear labels, mark every secret and keep defaults free of credentials.
+If you return multiple collections, GTK4 asks the user to select one.
 Users can rotate credentials on a saved drive and switch between read-only
 and **Allow changes** where supported. `cirrove plugin verify` remains CLI-only.
 `oauth2_pkce` is reserved and cannot sign in through either interface.
@@ -668,7 +668,7 @@ cirrove plugin verify /usr/lib/cirrove/plugins/ext.cirrove.s3 \
 ## Study the WebDAV plugin
 
 The second official bundle, [WebDAV storage](webdav.md)
-(`ext.cirrove.webdav`, coming in 0.9.2), demonstrates a configured HTTPS
+(`ext.cirrove.webdav`, bundled in 0.9.2), demonstrates a configured HTTPS
 origin and separate public and secret [fields](../crates/cirrove-webdav/manifest.json).
 Its [loopback tests](../crates/cirrove-webdav/tests/plugin.rs) exercise
 collection confinement, exact ranges, strong ETags and lost upload replies.

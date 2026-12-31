@@ -103,8 +103,8 @@ scenarios in order on one thread; CI runs it under Xvfb.
 
 ## External provider plugins
 
-The 0.9.1 window shows connected plugin accounts. Coming in 0.9.2, GTK4
-builds the setup form from each plugin's `fields` declaration.
+In Cirrove 0.9.2, GTK4 builds setup and sign-in forms from each plugin's
+`fields` declaration. All 652 desktop messages are translated into German.
 
 1. Select **Connect a drive**. The official **S3-compatible storage**
    (`ext.cirrove.s3`) and [**WebDAV storage**](webdav.md)

@@ -32,7 +32,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1">v0.9.1</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2">v0.9.2</a>
         </div>
         <nav aria-label="Primary navigation">
           <a href="index.html">Overview</a>
@@ -48,7 +48,7 @@
     <main>
       <section class="hero" aria-labelledby="plugin-heading">
         <div class="hero-copy">
-          <p class="eyebrow">External Provider Plugin Platform · v1 · Cirrove 0.9.1</p>
+          <p class="eyebrow">External Provider Plugin Platform · v1 · Cirrove 0.9.2</p>
           <h1 id="plugin-heading">Your storage API.<br><span>A Linux folder.</span></h1>
           <p class="lede">
             Write a small program that lists items and reads file ranges.
@@ -153,7 +153,7 @@
             and sharing status when there is no display.</p>
         </div>
         <div class="boundary-list">
-          <p><strong>GTK4 setup is coming in 0.9.2.</strong> Declare <code>fields</code> authentication and Cirrove builds the form for you. Users can connect a drive, rotate credentials and switch between read-only and <strong>Allow changes</strong> when the plugin supports writes.</p>
+          <p><strong>GTK4 setup in 0.9.2.</strong> Declare <code>fields</code> authentication and Cirrove builds the form for you. Users can choose a collection, update credentials with <strong>Sign in again</strong> and switch between read-only and <strong>Allow changes</strong> when the plugin supports writes.</p>
           <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All seven integrations can then request a supported item’s page.</p>
           <p><strong>Manage Sharing…</strong> With <code>browser_url</code>, answer <code>item_sharing</code> with a browser page. For native links, set <code>"native_sharing": true</code> and implement sharing inquiry, preparation and dispatch. The existing GTK4 and Qt6 dialogs handle confirmation for eligible writable accounts.</p>
           <p><strong>Two origin checks.</strong> The host validates returned URLs against approved HTTPS origins. The desktop client checks the origin again before opening a browser page.</p>
@@ -227,7 +227,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
           <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Explore cirrove-s3 on GitHub ↗</a>
         </div>
         <div class="boundary-list">
-          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora 0.9.1 packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
+          <p><strong>Bundled with the core package.</strong> Arch, Ubuntu and Fedora 0.9.2 packages install <code>cirrove-provider-s3</code> and <code>manifest.json</code> together in <code>/usr/lib/cirrove/plugins/ext.cirrove.s3/</code>. Sandbox support requires Bubblewrap and working Linux namespaces.</p>
           <p><strong>One provider ID.</strong> The reference plugin <code>ext.cirrove.s3</code> targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage and MinIO.</p>
           <p><strong>Synthetic coverage only.</strong> Test identity, pagination and conditional commits on each service. Start read-only. S3 deletes may be irreversible, and a copy followed by deletion changes object identity. Keep mounted moves disabled.</p>
         </div>
@@ -235,7 +235,7 @@ MAX_PAYLOAD_BYTES  = 16_777_216</code></pre>
 
       <section class="section split" id="webdav" aria-labelledby="webdav-heading">
         <div>
-          <p class="eyebrow">Official plugin · Coming in 0.9.2</p>
+          <p class="eyebrow">Official plugin · Bundled with Cirrove</p>
           <h2 id="webdav-heading">WebDAV storage</h2>
           <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/webdav.md">Connect a WebDAV server ↗</a>
         </div>
@@ -278,8 +278,7 @@ Start read-only. Use synthetic loopback tests. Report the failing and passing ca
             with an empty mount directory. Enter the token again when prompted.
           </p>
           <p>
-            The 0.9.1 packages use the CLI for setup. In 0.9.2, open
-            <strong>Connect a drive</strong> in GTK4 to choose S3 or WebDAV.
+            In GTK4, open <strong>Connect a drive</strong> to choose S3 or WebDAV.
             For a reviewed third-party bundle, use <strong>Install plugin folder…</strong>
             or <code>cirrove plugin install</code> first. Verification stays
             on the CLI. Plugin <code>oauth2_pkce</code> sign-in remains unavailable.

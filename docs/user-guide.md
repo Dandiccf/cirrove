@@ -18,7 +18,7 @@ and what has been checked against a real account, and what has not, in
 **On Arch**, `cirrove` contains the service and command line.
 `cirrove-desktop` adds the settings window, tray and file manager extensions.
 The optional `cirrove-dolphin` package supplies the KF6 plugins. The
-[0.9.1 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1) provides
+[0.9.2 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2) provides
 installation and verification commands for each package family.
 
 To update an existing packaged installation, close applications using the
@@ -212,15 +212,16 @@ on received shares and group folders.
 
 ### External drives
 
-With 0.9.1, use the [plugin CLI](plugin-authoring.md#verify-install-and-connect)
-to connect **S3-compatible storage** (`ext.cirrove.s3`) or a reviewed plugin.
-Coming in 0.9.2, the core package adds [WebDAV storage](webdav.md)
-(`ext.cirrove.webdav`) for an HTTPS collection or subfolder.
+Cirrove 0.9.2 bundles **S3-compatible storage** (`ext.cirrove.s3`) and
+[WebDAV storage](webdav.md) (`ext.cirrove.webdav`) in the core package.
+Connect a bucket or an HTTPS collection using the
+[plugin CLI](plugin-authoring.md#verify-install-and-connect) or GTK4.
 
-In the [0.9.2 GTK4 window](desktop.md#external-provider-plugins), choose
+In the [GTK4 window](desktop.md#external-provider-plugins), choose
 **Connect a drive** and select either bundled plugin. For a reviewed
 third-party plugin, use **Install plugin folder…** or `cirrove plugin install`
 first. Enter the requested fields, leave **Allow changes** off and connect.
+If the plugin offers several collections, select the one you want to mount.
 For plugins using `fields` authentication, you can sign in again to rotate
 credentials and switch a supported drive between read-only and writable.
 Plugin OAuth sign-in is unavailable.
@@ -240,7 +241,7 @@ is the first published snapshot with the native iCloud adapter. It is also in
 this does not guarantee arbitrary-document fidelity or general reliability.
 New iCloud accounts start read-only. For a fresh isolated read-only trial,
 verify and install the core package using the
-[0.9.1 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1).
+[0.9.2 release instructions](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2).
 Use an isolated test system. Create new private directories for state,
 socket and mount with mode `0700`. Substitute their absolute paths below. The absolute binary paths select the packaged version.
 To test a source build without installing it, follow
@@ -1012,7 +1013,7 @@ offered only for an unmounted drive, and asks differently when it detects
 changes that never reached the cloud, because removing the connection is the
 one way to lose them. In 0.4.0 and 0.5.0 that check omits `failed` saves,
 unapplied folder changes, dirty working files and rows past the oldest 1,000
-upload records (0.9.1 counts all of them); because `cirrove recent`
+upload records (0.9.2 counts all of them); because `cirrove recent`
 does not report an unmounted drive's journal, always follow steps 1–2 of
 [Removing Cirrove](#removing-cirrove) (inspecting **Recover local changes** ->
 **Save a local copy…** or the offline `recovery-saves` and `recovery-working`
@@ -1204,7 +1205,7 @@ In the terminal, include `--check` for the preview.
 cirrove keep-both --label work --check
 ```
 
-Use version 0.9.1 of both the command and the service for OneDrive Personal.
+Use version 0.9.2 of both the command and the service for OneDrive Personal.
 The Personal preview checks the destination folder without SharePoint
 rights masks and has synthetic coverage only. Versions 0.4.0 and 0.5.0 reject the option.
 If the command rejects `--check` or asks you to update the service,
@@ -1353,7 +1354,7 @@ account and pending uploads again. Older builds may show only
 In 0.4.0 and 0.5.0 an empty successful query prints `-- No entries --`,
 while a missing or failing reader prints
 `(nothing, or journalctl is not available)`, and `diagnose` waits without
-a five-second timeout if the journal reader stalls. Cirrove 0.9.1
+a five-second timeout if the journal reader stalls. Cirrove 0.9.2
 enforces a five-second timeout and 1 MiB cap and distinguishes the following
 outcomes.
 
@@ -1477,7 +1478,7 @@ desktop keyring.
    `cirrove forget work --discard-unsent` in 0.4.0 or 0.5.0 only after you have
    confirmed the replacement copy in the cloud and verified every page of
    `recovery-saves` and `recovery-working` above (plus `pending_mutations` while
-   mounted). Cirrove 0.9.1 blocks `forget` on `failed` saves, saves beyond
+   mounted). Cirrove 0.9.2 blocks `forget` on `failed` saves, saves beyond
    row 1,000, unapplied folder mutations and dirty working files, and excludes
    `"resolved"` originals automatically.
 3. Cirrove removes the settings entry and moves the account directory
@@ -1517,8 +1518,8 @@ writable connection this can delete them in the cloud.
 
 ## Supported versions
 
-The current regular release is [0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1).
-Its predecessor [0.9.0](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.0)
+The current regular release is [0.9.2](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2).
+Its predecessor [0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1)
 is also supported during this release cycle. Canary prereleases are opt-in
 testing snapshots. Their exact provider scope and verified assets are listed on
 [Releases](https://github.com/Dandiccf/cirrove/releases). Historical Canary 1
@@ -1528,7 +1529,7 @@ The supported-release policy is the latest regular release and the one before
 it for one release cycle. Canary releases do not change that policy.
 The [distribution policy](distribution.md#supported-versions) covers x86_64
 on Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), current Fedora and current Arch.
-The 0.9.1, 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were built on
-Fedora 42.
+The 0.9.2, 0.9.1, 0.9.0, 0.8.0, 0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs were
+built on Fedora 42.
 See the [installation trials](distribution.md#real-desktops-in-virtual-machines)
 and [compatibility matrix](compatibility.md) for the versions and workflows tested.
