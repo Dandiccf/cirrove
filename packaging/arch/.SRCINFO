@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
-	pkgver = 0.9.2
+	pkgver = 1.0.0dev
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64

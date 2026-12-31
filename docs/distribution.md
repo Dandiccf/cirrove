@@ -1,17 +1,13 @@
 # Distribution and installation plan
 
-[Cirrove 0.9.1](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.1) adds
-[Nemo](nemo.md), [Xfce Thunar](thunar.md) and [Yazi](yazi.md), bringing the
-total to [seven file manager integrations](desktop.md#seven-file-manager-integrations).
-The desktop package installs the Nemo and Thunar extensions. The core package
-includes the Yazi plugin and its opt-in installer. The three new integrations
-have synthetic test coverage. Live sessions and cloud accounts still need
-separate validation.
+[Cirrove 0.9.2](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2) adds
+[GTK4 plugin setup and account management](desktop.md#external-provider-plugins)
+and bundles [WebDAV storage](webdav.md) alongside S3. Both workflows have
+synthetic coverage only.
 
-The core package includes the [v1 provider plugin platform](plugin-authoring.md)
-and the S3-compatible reference plugin, `ext.cirrove.s3`. The 0.9.2 recipes
-add [WebDAV storage](webdav.md) to the same headless package on all three
-distributions. Each directory under `/usr/lib/cirrove/plugins/` contains a
+The Arch, Ubuntu and Fedora core packages include the
+[v1 provider plugin platform](plugin-authoring.md) and both plugins without
+desktop dependencies. Each directory under `/usr/lib/cirrove/plugins/` contains a
 root-owned executable (0755) and `manifest.json` (0644).
 
 | Directory | Executable |
@@ -23,9 +19,16 @@ Install `cirrove-desktop` alongside the matching core package for the
 [0.9.2 GTK4 setup and account controls](desktop.md#external-provider-plugins).
 Both bundles and reviewed third-party `fields` plugins support graphical
 connection, credential rotation and access changes where available. CLI
-installation, connection and verification remain available without GTK4.
+installation and connection remain available without GTK4. Verification
+requires the CLI.
 Check Bubblewrap and Linux namespace support on the target machine.
 Both official plugins need [endpoint-specific trials](compatibility.md#development-coverage).
+
+Cirrove supports [seven file manager integrations](desktop.md#seven-file-manager-integrations).
+The desktop package installs the [Nemo](nemo.md) and [Xfce Thunar](thunar.md)
+extensions. The core package includes the [Yazi](yazi.md) plugin and its
+opt-in installer. These three integrations have synthetic test coverage.
+Live sessions and cloud accounts still need separate validation.
 
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
@@ -360,7 +363,7 @@ headless host should be able to install the daemon without a desktop library:
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 and (from 0.9.2) WebDAV bundles under `/usr/lib/cirrove/plugins/`, optional Yazi plugin, licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
+| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 and WebDAV bundles under `/usr/lib/cirrove/plugins/`, optional Yazi plugin, licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
 | `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, desktop and `/etc/xdg/autostart` entries, hicolor icons, translations, AppStream metainfo, Files extension under `/usr/share/nautilus-python/extensions/`, Nemo and Thunar extensions, optional Omarchy bar panel, licence | `cirrove`, `gtk4` and `libadwaita`. Optional extras include GNOME AppIndicator, `nautilus-python`, `nemo-python`, `thunarx-python` and Python 3 for the panel installer. |
 | `cirrove-dolphin` | KF6 context-menu and overlay-icon plugins under Qt's plugin directory, licence | `cirrove-desktop` for the shared icons and translations, plus Qt 6, KIO and KI18n; optional unless Dolphin integration is wanted |
 
@@ -596,13 +599,13 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.9.1 is the current regular release. Cirrove supports the previous release,
-0.9.0, for one release cycle. The x86_64 targets are Ubuntu 24.04 (GTK 4.14,
+0.9.2 is the current regular release. Cirrove supports the previous release,
+0.9.1, for one release cycle. The x86_64 targets are Ubuntu 24.04 (GTK 4.14,
 libadwaita 1.5), current Fedora and current Arch. See the
 [user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.9.1, 0.9.0, 0.8.0, 0.7.0,
-0.6.0, 0.5.1 and 0.5.0 RPMs. The
+Fedora 42 identifies the build environment for the 0.9.2, 0.9.1, 0.9.0, 0.8.0,
+0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

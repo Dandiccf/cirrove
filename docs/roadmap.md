@@ -78,7 +78,7 @@ platform are outside the OneDrive count.
 | Dropbox | Outside the 1.0 count. Home drive checked live. Mounted shares have fixture coverage only. | Real mounted shares, Business namespaces, production app review |
 | Nextcloud | Outside the 1.0 count. One server version checked live. | More server versions and account policies |
 | iCloud Drive | Experimental, separate 6/6 bounded scope on an undocumented transport | Natural session expiry, broader document fidelity |
-| External plugins | S3 and v1 shipped in 0.9.0. GTK4 setup and WebDAV are coming in 0.9.2, outside the 1.0 count. | Endpoint-specific trials and distribution sandbox checks |
+| External plugins | S3 and v1 shipped in 0.9.0. GTK4 setup and WebDAV shipped in 0.9.2, outside the 1.0 count. | Endpoint-specific trials and distribution sandbox checks |
 
 The [provider comparison](compatibility.md#provider-maturity-at-a-glance) lists
 what is implemented, what only fixtures cover and what is refused.
@@ -373,7 +373,7 @@ Checked items passed within the stated scope. Unchecked items are plans or
 missing evidence, and nothing here promises them for 1.0.
 
 The following sections include earlier trial results alongside additions in 0.9.0
-and work for 0.9.2. The
+and 0.9.2. The
 [synthetic coverage table](compatibility.md#development-coverage)
 identifies which checks use kernel FUSE and which use an adapter or subprocess
 alone. They do not change the historical acceptance totals.
@@ -391,11 +391,11 @@ alone. They do not change the historical acceptance totals.
 - [x] Add the [generic RFC 4918 WebDAV plugin](webdav.md)
       (`ext.cirrove.webdav`) to those recipes for 0.9.2. Exercise it with
       loopback HTTPS and Bubblewrap.
-- [ ] Deliver [GTK4 plugin setup and management](desktop.md#external-provider-plugins)
-      in 0.9.2. Check installation, connection, credential rotation and
-      switching between read-only and **Allow changes** for both bundles
-      and reviewed third-party `fields` plugins. Keep verification on the CLI
-      and plugin `oauth2_pkce` sign-in out of this release.
+- [x] Deliver [GTK4 plugin setup and management](desktop.md#external-provider-plugins)
+      in 0.9.2. The window supports installation, collection selection,
+      credential rotation and switching between read-only and **Allow changes**
+      for supported `fields` plugins. Coverage is synthetic. Verification stays
+      on the CLI and plugin `oauth2_pkce` sign-in remains unavailable.
 - [ ] Qualify individual WebDAV endpoints for exact ranges, strong ETags,
       failed preconditions and collection changes during folder deletion.
 - [ ] Check sandbox availability, trust renewal on upgrade and removal on

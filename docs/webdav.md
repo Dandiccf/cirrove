@@ -1,9 +1,9 @@
 # Connect WebDAV storage
 
-Arriving in Cirrove 0.9.2, **WebDAV storage** (`ext.cirrove.webdav`) mounts
-one generic RFC 4918 collection over HTTPS. The Arch, Ubuntu and Fedora
-`cirrove` core package will include the plugin alongside S3. The 0.9.1
-downloads include S3 only. Start with a read-only account and a small folder.
+Cirrove 0.9.2 includes **WebDAV storage** (`ext.cirrove.webdav`) alongside
+S3 in the Arch, Ubuntu and Fedora `cirrove` core packages. The plugin
+(`cirrove-provider-webdav`) mounts one RFC 4918 collection or subfolder
+over HTTPS. Start with a read-only account and a small folder.
 
 ## Choose a server
 

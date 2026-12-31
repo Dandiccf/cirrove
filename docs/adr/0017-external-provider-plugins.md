@@ -58,9 +58,9 @@ Treat every response as untrusted. Require six independent controls.
 
 ## Current integration and planned controls
 
-Installation and connection are **CLI-only** in Cirrove 0.9.1.
-The GTK4 status window shows connected plugin accounts. Enrollment forms
-and interactive publisher trust dialogs are planned.
+Cirrove 0.9.2 supports installation and connection through GTK4 and the CLI.
+GTK4 renders `fields` forms and manages credentials and access. Verification
+remains CLI-only. Interactive publisher trust dialogs remain planned.
 
 Usable v1 plugins MUST declare `auth.kind = "fields"`. For synthetic or
 public fixtures with no credentials, use `{"kind":"fields","fields":[]}`.
