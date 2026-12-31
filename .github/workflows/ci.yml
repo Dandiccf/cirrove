@@ -543,7 +543,7 @@ jobs:
   # the distribution ships. Installed, run, validated, removed.
   rpm-package:
     runs-on: ubuntu-24.04
-    container: fedora:42
+    container: fedora:45
     timeout-minutes: 40
     # Attestations, not a signature: the release procedure's option A. CI signs
     # each package as it builds it, through Sigstore and this workflow's own
@@ -557,7 +557,7 @@ jobs:
       attestations: write
     steps:
       - name: Packaging tools, and the desktop libraries the desktop packages build against
-        run: dnf install -y git python3 rpm-build gcc cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
+        run: dnf install -y git python3 rpm-build gcc gcc-c++ systemd-rpm-macros gettext cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
       - name: Install pinned toolchain
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.1
@@ -769,6 +769,92 @@ jobs:
             echo "these survived removal:" >&2; echo "$left" >&2; exit 1
           fi
           echo "nothing package-owned survived"
+
+  # Exercise the same Ubuntu 24.04-built artifacts on the newer LTS.
+  ubuntu-26-04-package-install:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    needs: deb-package
+    timeout-minutes: 40
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Prepare the clean container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb-packages
+          path: pkgs
+      - name: Install core without desktop libraries
+        run: |
+          check_headless() {
+            if dpkg -l | grep -E 'libgtk-4|libadwaita|libqt6|libkf6'; then
+              echo "unexpected desktop library" >&2
+              exit 1
+            fi
+          }
+          check_headless
+          apt-get install -y --no-install-recommends ./pkgs/cirrove_*.deb
+          check_headless
+          for provider in s3 webdav; do
+            plugin=/usr/lib/cirrove/plugins/ext.cirrove.$provider
+            test "$(stat -c '%u:%g:%a' "$plugin/cirrove-provider-$provider")" = 0:0:755
+            test "$(stat -c '%u:%g:%a' "$plugin/manifest.json")" = 0:0:644
+            "$plugin/cirrove-provider-$provider" --manifest | cmp - "$plugin/manifest.json"
+          done
+          for binary in /usr/bin/cirroved /usr/bin/cirrove \
+              /usr/lib/cirrove/plugins/ext.cirrove.s3/cirrove-provider-s3 \
+              /usr/lib/cirrove/plugins/ext.cirrove.webdav/cirrove-provider-webdav; do
+            test -x "$binary"
+            links=$(ldd "$binary")
+            if echo "$links" | grep -E 'libgtk-4|libadwaita|libQt6|libKF6|not found'; then
+              echo "$binary has a desktop or unresolved dependency" >&2
+              exit 1
+            fi
+          done
+          cirrove --help >/dev/null
+          cirroved --help >/dev/null
+          cirrove --version
+          grep -q '^ExecStart=/usr/bin/cirroved ' /usr/lib/systemd/user/cirroved.service
+          dpkg-query -W fuse3
+          command -v fusermount3
+          apt-get install -y --no-install-recommends python3
+          scripts/check-packaged-file-managers.sh core
+      - name: Install desktop with its recommended integrations
+        run: |
+          apt-get install -y ./pkgs/cirrove-desktop_*.deb
+          ldd /usr/bin/cirrove-desktop | grep 'libgtk-4'
+          recommends=$(dpkg-query -W -f='${Recommends}' cirrove-desktop)
+          for p in python3-nautilus gnome-shell-extension-appindicator; do
+            echo "$recommends" | grep -wF "$p"
+            # Resolute's gnome-shell-ubuntu-extensions provides AppIndicator.
+            dpkg-query -W -f='${Status} ${Package} ${Provides}\n' | \
+              grep -E "^install ok installed (.* )?$p([, ]|$)"
+          done
+          for p in nemo nemo-python python3-nemo thunar thunarx-python; do
+            if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed'; then
+              echo "the desktop package unexpectedly pulled in $p" >&2
+              exit 1
+            fi
+          done
+          scripts/check-packaged-file-managers.sh desktop
+          apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate /usr/share/applications/io.github.Dandiccf.Cirrove.desktop
+          desktop-file-validate /etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.Dandiccf.Cirrove.metainfo.xml
+      - name: Purge both packages and check for leftover files
+        run: |
+          apt-get purge -y cirrove-desktop cirrove
+          scripts/check-packaged-file-managers.sh removed
+          left=$(find /usr /etc -iname '*cirrove*')
+          if [ -n "$left" ]; then
+            echo "these survived removal:" >&2; echo "$left" >&2; exit 1
+          fi
 
   # Milestone 6: the dependency review, run on every push rather than
   # remembered. cargo audit fails on any advisory that .cargo/audit.toml does

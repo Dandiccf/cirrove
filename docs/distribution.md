@@ -30,8 +30,9 @@ extensions. The core package includes the [Yazi](yazi.md) plugin and its
 opt-in installer. These three integrations have synthetic test coverage.
 Live sessions and cloud accounts still need separate validation.
 
-The release page provides verified Linux x86_64 packages for Arch, Ubuntu
-24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
+The 0.9.2 release page provides Linux x86_64 packages built on Arch,
+Ubuntu 24.04 and Fedora 42. For current APT and COPR targets, see
+[Installing](user-guide.md#installing).
 
 ## Canary 3 published snapshot
 
@@ -78,10 +79,11 @@ GitHub's regular release. Updates are distributed as GitHub release packages.
 ## Distribution scope
 
 Cirrove is a Linux application, not an Omarchy-specific service. The current
-development machine uses Arch and CI uses Ubuntu 24.04. Building on Ubuntu is not
-evidence that installation, login startup, keyring access or upgrades work there.
-The earlier distribution roadmap listed only Arch/AUR; that was too narrow for
-the intended Linux audience.
+development machine uses Arch. CI builds the shared Debian packages on
+Ubuntu 24.04 and checks core installation, desktop integration and purge
+in both `ubuntu:24.04` and `ubuntu:26.04`. The `rpm-package` job builds,
+installs and removes RPMs in `fedora:45`. These containers have no desktop
+login session.
 
 Distribution coverage and desktop coverage are separate release gates. Follow the
 [cross-desktop checks](product-milestones.md#5-polished-desktop-experience) for
@@ -89,14 +91,15 @@ GNOME/Plasma, Wayland/X11, portals, tray and file-manager integration, and the
 [platform constraints](product-milestones.md#platform-integration-constraints)
 for the native host-service delivery model.
 
-## Initial release targets
+## Release targets
 
-Packages ship on GitHub Releases alongside a live signed Ubuntu 24.04 APT
-repository (`https://dandiccf.github.io/cirrove-apt`, master fingerprint
-`D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`) and a live offline-built Fedora
-COPR repository (`dandiccf/cirrove`, signing fingerprint
-`92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2` for `fedora-43-x86_64` and
-`fedora-44-x86_64`); see the
+The signed APT repository at `https://dandiccf.github.io/cirrove-apt` targets
+Ubuntu 24.04 LTS (`noble`) and 26.04 LTS (`resolute`). The archive master
+key fingerprint is `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`. Fedora COPR
+(`dandiccf/cirrove`, signing fingerprint
+`92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2`) builds offline for
+`fedora-44-x86_64` and `fedora-45-x86_64`, with `fedora-43-x86_64` active
+during the transition. See the
 [live channel validation record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)
 and [publication runbook](apt-and-copr-publication-plan.md). See
 [supported versions](#supported-versions) for current platform coverage.
@@ -104,8 +107,8 @@ and [publication runbook](apt-and-copr-publication-plan.md). See
 | Target | Native package and update route | Validation status |
 | --- | --- | --- |
 | Arch / Omarchy | PKGBUILD, pacman package and AUR recipe | Clean build, install, login, upgrade and removal verified |
-| Ubuntu LTS / Debian stable | `.deb`, Debian packaging source and signed APT update channel (`https://dandiccf.github.io/cirrove-apt`) | Ubuntu 24.04 LTS Desktop VM AppArmor, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and purge verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
-| Fedora | `.rpm`, spec/source RPM and COPR build/update channel (`dandiccf/cirrove`) | Fedora 44 Workstation SELinux-Enforcing VM install, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and removal verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
+| Ubuntu 24.04 and 26.04 LTS | `.deb`, Debian packaging source and signed APT update channel (`https://dandiccf.github.io/cirrove-apt`) | Ubuntu 24.04 LTS Desktop VM AppArmor, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and purge verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
+| Fedora 44 and 45 | `.rpm`, spec/source RPM and COPR build/update channel (`dandiccf/cirrove`) | Fedora 44 Workstation SELinux-Enforcing VM install, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and removal verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
 
 Start with x86_64 across those families. Additional architectures and distributions
 require their own build and runtime evidence; do not label an untested generic
@@ -255,15 +258,15 @@ Omit the flag for a full inventory even when the policy fails. See the
 
 ## Local APT channel test
 
-The development tree stages successive Ubuntu 24.04 amd64 snapshots for both
-local verification and the live signed HTTPS repository at
+The development tree stages Ubuntu 24.04 and 26.04 LTS amd64 snapshots for
+local verification and the signed HTTPS repository at
 `https://dandiccf.github.io/cirrove-apt` ([live validation record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)).
 [stage-apt.sh](../scripts/stage-apt.sh)
 requires matching core and desktop packages, including the desktop's exact
-dependency on the core version. It writes the package pool, SHA-256 indexes
-and an unsigned Release file in a new directory. Snapshots carry a seven-day
-`Valid-Until` header and are re-signed every 72 hours by scheduled automation
-with daily expiry monitoring ([apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md#23-seven-day-valid-until-metadata-refresh-automation)).
+dependency on the core version. One shared pool feeds identical package
+indexes under `dists/noble` and `dists/resolute`. Each suite has its own
+by-hash directory and unsigned Release with a seven-day `Valid-Until`.
+Sign both suites, refresh every 72 hours and monitor expiry daily ([apt-and-copr-publication-plan.md](apt-and-copr-publication-plan.md#23-seven-day-valid-until-metadata-refresh-automation)).
 
 To retain downloads for clients that already have a previous index, supply
 each trusted, still-supported snapshot explicitly. Use a new directory for
@@ -275,7 +278,11 @@ scripts/stage-apt.sh --previous "$old" "$new" "$core_deb" "$desktop_deb"
 
 Repeat `--previous` for every earlier version that must remain available.
 The script checks each older package against its index and each index
-against its Release file. It does not authenticate the input snapshots.
+against its suite's Release file. A previous snapshot must include `noble`.
+When `resolute` is absent, staging creates it with just the current indexes.
+When present, its plain and compressed indexes must agree with `noble`
+after decompression. Staging retains each suite's previous indexes by hash.
+It does not authenticate the input snapshots.
 The new Packages index advertises each supplied pair and the newest pair
 from each named snapshot. To start from verified packages alone, pass
 additional core/desktop pairs after the first. Each pair must have a unique
@@ -297,7 +304,7 @@ work=$(mktemp -d)
 scripts/test-apt-channel.sh all "$work" target/deb/cirrove_*.deb target/deb/cirrove-desktop_*.deb
 ```
 
-The current test simulates an upgrade and a pinned downgrade between two
+For each suite the test simulates an upgrade and a pinned downgrade between two
 empty package pairs using one signed index. After the switch it verifies
 the supplied candidates and downloads, models that pair as installed, then
 resolves and downloads the retained pair from the new index.
@@ -482,7 +489,7 @@ by the check in the user's place), Files loads the extension, the tray comes
 back after a reboot from the packaged autostart entry, `dnf remove` leaves
 the state directory and nothing else. Not seen: an icon in the top bar,
 for want of an account. Fedora 44 is what "current Fedora" meant on the day;
-CI's container is 42, and the packages built there installed on 44 without
+CI's container was 42, and the packages built there installed on 44 without
 complaint.
 
 **What the Arch machine itself lacked, 2026-09-15:** applications. It was
@@ -600,12 +607,13 @@ trials and the split into individual checks.
 ## Supported versions
 
 0.9.2 is the current regular release. Cirrove supports the previous release,
-0.9.1, for one release cycle. The x86_64 targets are Ubuntu 24.04 (GTK 4.14,
-libadwaita 1.5), current Fedora and current Arch. See the
+0.9.1, for one release cycle. The x86_64 targets are Ubuntu 24.04 and
+26.04 LTS, Fedora 44 and 45, and current Arch. The desktop minimum remains
+GTK 4.14 and libadwaita 1.5. See the
 [user guide](user-guide.md#supported-versions).
 
-Fedora 42 identifies the build environment for the 0.9.2, 0.9.1, 0.9.0, 0.8.0,
-0.7.0, 0.6.0, 0.5.1 and 0.5.0 RPMs. The
+GitHub Release RPMs from 0.5.0 through 0.9.2 were built on Fedora 42.
+Subsequent CI builds use Fedora 45. The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

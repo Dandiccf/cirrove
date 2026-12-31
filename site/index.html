@@ -148,7 +148,7 @@
         </div>
         <div class="trust-stat">
           <strong>Native Linux Packages</strong>
-          <span>Arch / Omarchy, signed Ubuntu 24.04 APT &amp; offline Fedora COPR.</span>
+          <span>Arch / Omarchy, signed Ubuntu 24.04 &amp; 26.04 LTS APT &amp; offline Fedora 44 &amp; 45 COPR.</span>
         </div>
       </section>
 
@@ -509,7 +509,7 @@
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="section-intro">
           <p class="eyebrow">Install Cirrove 0.9.2</p>
-          <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; Fedora</h2>
+          <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; 26.04 LTS &amp; Fedora</h2>
           <p>
             Every official GitHub Release binary carries a cryptographic GitHub
             OIDC Sigstore provenance attestation. Signed APT and offline-built
@@ -519,14 +519,14 @@
 
         <div class="install-box">
           <div class="install-tabs" role="tablist" aria-label="Linux distribution installation instructions">
-            <button class="install-tab" role="tab" id="tab-ubuntu" aria-controls="panel-ubuntu" aria-selected="true" tabindex="0" type="button">Ubuntu 24.04 (Signed APT)</button>
-            <button class="install-tab" role="tab" id="tab-fedora" aria-controls="panel-fedora" aria-selected="false" tabindex="-1" type="button">Fedora 43 &amp; 44 (COPR)</button>
+            <button class="install-tab" role="tab" id="tab-ubuntu" aria-controls="panel-ubuntu" aria-selected="true" tabindex="0" type="button">Ubuntu 24.04 &amp; 26.04 LTS (APT)</button>
+            <button class="install-tab" role="tab" id="tab-fedora" aria-controls="panel-fedora" aria-selected="false" tabindex="-1" type="button">Fedora 44 &amp; 45 (COPR)</button>
             <button class="install-tab" role="tab" id="tab-arch" aria-controls="panel-arch" aria-selected="false" tabindex="-1" type="button">Omarchy &amp; Arch Linux</button>
             <button class="install-tab" role="tab" id="tab-verify" aria-controls="panel-verify" aria-selected="false" tabindex="-1" type="button">Verify &amp; Self-Update</button>
           </div>
 
           <div class="install-panel" id="panel-ubuntu" role="tabpanel" aria-labelledby="tab-ubuntu">
-            <h3>Ubuntu 24.04 LTS — Signed APT Repository</h3>
+            <h3>Ubuntu 24.04 &amp; 26.04 LTS — Signed APT Repository</h3>
             <p>
               Verify the Ed25519 archive master key fingerprint
               (<code>D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE</code>), configure
@@ -544,10 +544,15 @@ test "$actual_fpr" = "$EXPECTED_FPR" || { echo "Keyring mismatch: $actual_fpr" &
 sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" /usr/share/keyrings/cirrove-archive-keyring.gpg
 rm -rf "$tmp_dir"
 
-sudo tee /etc/apt/sources.list.d/cirrove.sources &gt;/dev/null &lt;&lt;'EOF'
+suite=$(. /etc/os-release &amp;&amp; case "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" in
+  resolute) echo resolute ;;
+  noble) echo noble ;;
+  *) if [ "$ID" = ubuntu ] &amp;&amp; dpkg --compare-versions "$VERSION_ID" ge 26.04; then echo resolute; else echo noble; fi ;;
+esac)
+sudo tee /etc/apt/sources.list.d/cirrove.sources &gt;/dev/null &lt;&lt;EOF
 Types: deb
 URIs: https://dandiccf.github.io/cirrove-apt
-Suites: noble
+Suites: $suite
 Components: main
 Architectures: amd64
 Signed-By: /usr/share/keyrings/cirrove-archive-keyring.gpg
@@ -558,11 +563,12 @@ sudo apt update &amp;&amp; sudo apt install cirrove cirrove-desktop</code></pre>
           </div>
 
           <div class="install-panel" id="panel-fedora" role="tabpanel" aria-labelledby="tab-fedora" hidden>
-            <h3>Fedora 43 &amp; 44 (x86_64) — Offline-Built COPR Repository</h3>
+            <h3>Fedora 44 &amp; 45 (x86_64) — Offline-Built COPR Repository</h3>
             <p>
-              Built completely offline (<code>--enable-net off</code>) from
-              audited vendor sources with zero prebuilt binaries. Add
-              <code>cirrove-dolphin</code> if you use KDE Dolphin:
+              <code>dandiccf/cirrove</code> builds native packages offline
+              (<code>--enable-net off</code>) for Fedora 44 and 45, and for
+              Fedora 43 during the transition. Add <code>cirrove-dolphin</code>
+              if you use KDE Dolphin.
             </p>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>

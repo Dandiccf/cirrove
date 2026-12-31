@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the unsigned input for a single Ubuntu 24.04 amd64 snapshot.
+# Build the unsigned input for an Ubuntu 24.04 and 26.04 amd64 snapshot.
 # Never sign, install, replace an existing tree or contact a remote service.
 set -euo pipefail
 export LC_ALL=C
@@ -83,9 +83,10 @@ for version in "${!advertised[@]}"; do
 done
 cd "$root"
 index=main/binary-amd64
-dist=dists/noble
-hashdir=$dist/$index/by-hash/SHA256
-mkdir -p "$hashdir"
+suites=(noble resolute)
+for suite in "${suites[@]}"; do
+    mkdir -p "dists/$suite/$index/by-hash/SHA256"
+done
 retain() {
     local source=$1 dest=$2
     [[ -f $source && ! -L $source ]]
@@ -96,14 +97,29 @@ retain() {
     fi
 }
 for snapshot in "${previous[@]}"; do
-    for file in "$index/Packages" "$index/Packages.gz"; do
-        digest=$(sha256sum "$snapshot/$dist/$file")
-        digest=${digest%% *}
-        awk -v file="$file" -v hash="$digest" '$1==hash && $3==file {found++} END {exit found!=1}' \
-            "$snapshot/$dist/Release" || { echo "previous index does not match Release" >&2; exit 1; }
-        retain "$snapshot/$dist/$file" "$hashdir/$digest"
+    old_index=$snapshot/dists/noble/$index/Packages
+    for suite in "${suites[@]}"; do
+        dist=dists/$suite
+        # Older snapshots predate resolute. A partial suite is never valid.
+        if [[ $suite != noble && ! -e $snapshot/$dist && ! -L $snapshot/$dist ]]; then
+            continue
+        fi
+        [[ -f $snapshot/$dist/Release ]] || { echo "missing previous Release for $suite" >&2; exit 1; }
+        for file in "$index/Packages" "$index/Packages.gz"; do
+            digest=$(sha256sum "$snapshot/$dist/$file")
+            digest=${digest%% *}
+            awk -v file="$file" -v hash="$digest" '$1==hash && $3==file {found++} END {exit found!=1}' \
+                "$snapshot/$dist/Release" || { echo "previous index does not match Release" >&2; exit 1; }
+            retain "$snapshot/$dist/$file" "$dist/$index/by-hash/SHA256/$digest"
+        done
+        # All suites publish the same Packages from one pool. Validate the
+        # shared versions and package digests once, after checking both forms.
+        if ! cmp -s "$old_index" "$snapshot/$dist/$index/Packages"; then
+            echo "previous suites disagree on Packages" >&2
+            exit 1
+        fi
+        gzip -dc "$snapshot/$dist/$index/Packages.gz" | cmp - "$old_index"
     done
-    old_index=$snapshot/$dist/$index/Packages
     # Advertise the newest pair from each named snapshot. Keep the rest
     # downloadable for clients that already fetched its signed index.
     old_versions=$(awk '/^Version: / {print $2}' "$old_index" | sort -u)
@@ -139,25 +155,30 @@ dpkg-scanpackages --multiversion --hash sha256 pool /dev/null |
             for (i in list) keep["Version: " list[i]]=1
         }
         { for (i=1; i<=NF; i++) if ($i in keep) { print $0 "\n"; break } }
-    ' > "$dist/$index/Packages"
-cd "$dist"
-[[ $(grep -c '^Package: ' "$index/Packages") == $((2 * ${#advertised[@]})) ]]
-gzip -n -9 -c "$index/Packages" > "$index/Packages.gz"
-{
-    echo 'Origin: Cirrove'
-    echo 'Label: Cirrove'
-    echo 'Suite: noble'
-    echo 'Codename: noble'
-    echo 'Components: main'
-    echo 'Architectures: amd64'
-    now=$(date +%s)
-    printf 'Date: %s\n' "$(date -Ru -d "@$now")"
-    printf 'Valid-Until: %s\n' "$(date -Ru -d "@$((now + 7 * 86400))")"
-    echo 'Acquire-By-Hash: yes'
-    echo 'SHA256:'
-    for file in "$index/Packages" "$index/Packages.gz"; do
-        digest=$(sha256sum "$file")
-        retain "$file" "$index/by-hash/SHA256/${digest%% *}"
-        printf ' %s %s %s\n' "${digest%% *}" "$(stat -c %s "$file")" "$file"
-    done
-} > Release
+    ' > "dists/noble/$index/Packages"
+[[ $(grep -c '^Package: ' "dists/noble/$index/Packages") == $((2 * ${#advertised[@]})) ]]
+gzip -n -9 -c "dists/noble/$index/Packages" > "dists/noble/$index/Packages.gz"
+now=$(date +%s)
+for suite in "${suites[@]}"; do
+    dist=dists/$suite
+    if [[ $suite != noble ]]; then
+        cp "dists/noble/$index/Packages"{,.gz} "$dist/$index/"
+    fi
+    {
+        echo 'Origin: Cirrove'
+        echo 'Label: Cirrove'
+        echo "Suite: $suite"
+        echo "Codename: $suite"
+        echo 'Components: main'
+        echo 'Architectures: amd64'
+        printf 'Date: %s\n' "$(date -Ru -d "@$now")"
+        printf 'Valid-Until: %s\n' "$(date -Ru -d "@$((now + 7 * 86400))")"
+        echo 'Acquire-By-Hash: yes'
+        echo 'SHA256:'
+        for file in "$index/Packages" "$index/Packages.gz"; do
+            digest=$(sha256sum "$dist/$file")
+            retain "$dist/$file" "$dist/$index/by-hash/SHA256/${digest%% *}"
+            printf ' %s %s %s\n' "${digest%% *}" "$(stat -c %s "$dist/$file")" "$file"
+        done
+    } > "$dist/Release"
+done

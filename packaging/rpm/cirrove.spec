@@ -24,11 +24,11 @@ Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.gz
 BuildRequires:  cargo >= 1.98
 BuildRequires:  rust >= 1.98
-BuildRequires:  gcc-c++
-BuildRequires:  systemd-rpm-macros
 %endif
 
 BuildRequires:  gcc
+BuildRequires:  gcc-c++
+BuildRequires:  systemd-rpm-macros
 BuildRequires:  cmake
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gtk4-devel >= 4.14

@@ -119,10 +119,12 @@ to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 For KDE Dolphin, add `./cirrove-dolphin-0.9.2-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
-### Ubuntu 24.04
+### Ubuntu 24.04 and 26.04 LTS
 
-Install and receive updates from the signed APT repository (`noble`, `amd64`),
-verifying the archive master key fingerprint before trusting it:
+The signed APT repository uses `noble` for Ubuntu 24.04 and `resolute` for
+Ubuntu 26.04. Both suites share the same `amd64` packages. These commands
+verify the archive master key fingerprint and select the Ubuntu base suite,
+including on derivatives such as Linux Mint.
 
 ```bash
 EXPECTED_FPR="D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE"
@@ -139,10 +141,15 @@ test "$actual_fpr" = "$EXPECTED_FPR" || { echo "Keyring fingerprint mismatch: go
 sudo install -o root -g root -m 0644 "$tmp_dir/keyring.gpg" /usr/share/keyrings/cirrove-archive-keyring.gpg
 rm -rf "$tmp_dir"
 
-sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<'EOF'
+suite=$(. /etc/os-release && case "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" in
+  resolute) echo resolute ;;
+  noble) echo noble ;;
+  *) if [ "$ID" = ubuntu ] && dpkg --compare-versions "$VERSION_ID" ge 26.04; then echo resolute; else echo noble; fi ;;
+esac)
+sudo tee /etc/apt/sources.list.d/cirrove.sources >/dev/null <<EOF
 Types: deb
 URIs: https://dandiccf.github.io/cirrove-apt
-Suites: noble
+Suites: $suite
 Components: main
 Architectures: amd64
 Signed-By: /usr/share/keyrings/cirrove-archive-keyring.gpg
@@ -161,8 +168,9 @@ sudo apt install ./cirrove_0.9.2-1_amd64.deb \
 
 ### Fedora
 
-On Fedora 43 and Fedora 44 (`x86_64`), enable the offline-built
-[Fedora COPR repository](https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/)
+The [Fedora COPR repository](https://copr.fedorainfracloud.org/coprs/dandiccf/cirrove/)
+builds native `x86_64` packages offline for Fedora 44 and 45, plus Fedora 43
+during the transition. Enable `dandiccf/cirrove`
 (COPR signing key fingerprint `92E2FAA906BDE3EDEA800BD7D97F3B384DE2E8C2`):
 
 ```bash
@@ -174,7 +182,8 @@ Add `cirrove-dolphin` if you want KDE Dolphin integration. Public COPR SRPMs
 omit bundled Google OAuth secrets, so choose **Use another Google OAuth app**
 for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 
-The GitHub Release RPMs are built on Fedora 42:
+The 0.9.2 GitHub Release RPMs were built on Fedora 42. CI uses Fedora 45
+for subsequent releases. Use these filenames for the 0.9.2 download.
 
 ```bash
 sudo dnf install ./cirrove-0.9.2-1.fc42.x86_64.rpm \

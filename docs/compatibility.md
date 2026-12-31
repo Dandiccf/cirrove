@@ -965,6 +965,16 @@ filesystem gives in the same situation.
 
 ## Desktops and distributions
 
+The signed APT repository targets Ubuntu 24.04 LTS (`noble`) and 26.04 LTS
+(`resolute`). CI checks the same core and desktop packages in `ubuntu:24.04`
+and `ubuntu:26.04`. Offline COPR builds target Fedora 44 and 45 with Fedora
+43 retained during the transition (`fedora-43-x86_64`, `fedora-44-x86_64`,
+`fedora-45-x86_64`). The `rpm-package` job uses `fedora:45`. GitHub Release
+RPMs from 0.5.0 through 0.9.2 were built on Fedora 42.
+
+Desktop reboot evidence below covers Ubuntu 24.04 and Fedora 44.
+Ubuntu 26.04 and Fedora 45 have no recorded desktop VM trial here.
+
 | | Status |
 | --- | --- |
 | Arch, Hyprland (Omarchy), Quickshell tray, Nautilus 50 | real -- the development machine |
@@ -973,7 +983,7 @@ filesystem gives in the same situation.
 | X11 session, either desktop | real -- Ubuntu 24.04 VM, 2026-09-14, with the account signed in: GNOME on Xorg and Plasma on X11, the window rendering, the tray registered and the drive mounted in both. This is where the X11 application identity defect was found: the window's WM_CLASS was the binary name, so no shell could match it to its desktop entry | benchmarks/session-matrix.json |
 | KDE Plasma 5.27 session on Ubuntu (Wayland and X11) | real -- Plasma 5.27 added alongside GNOME on the Ubuntu VM, 2026-09-14, both session types with a real account: native Wayland without falling back, the tray on KDE's own watcher, and the portal reporting a dark preference where GNOME reports none | benchmarks/session-matrix.json |
 | Ubuntu 24.04 packages installed on a clean system | real -- CI runner and an Ubuntu 24.04.4 Desktop VM through a reboot and purge |
-| Fedora packages installed on a clean system | real -- CI container (42), and a Fedora 44 Workstation VM reinstalled 2026-09-14 with nothing Cirrove needs pre-installed: the two rpms alone pulled in nautilus-python and the GNOME appindicator extension, SELinux stayed enforcing with no denial, the tray and Files came back after a reboot from the packaged autostart, and removal left no file named cirrove under /usr or /etc. A sign-in the same morning closed the rest: the drive mounts under SELinux enforcing with zero AVC denials of any kind, a 67 KB file reads end to end through FUSE, the tray goes Active and the shell draws it, Files shows the mount and the branded badge, and all of it survives a reboot with nothing started by hand. See [the record](benchmarks/fresh-fedora-installation.json) |
+| Fedora packages installed on a clean system | real -- the then-current Fedora 42 CI container and a Fedora 44 Workstation VM reinstalled 2026-09-14 with nothing Cirrove needs pre-installed: the two rpms alone pulled in nautilus-python and the GNOME appindicator extension, SELinux stayed enforcing with no denial, the tray and Files came back after a reboot from the packaged autostart, and removal left no file named cirrove under /usr or /etc. A sign-in the same morning closed the rest: the drive mounts under SELinux enforcing with zero AVC denials of any kind, a 67 KB file reads end to end through FUSE, the tray goes Active and the shell draws it, Files shows the mount and the branded badge, and all of it survives a reboot with nothing started by hand. See [the record](benchmarks/fresh-fedora-installation.json) |
 | Debian stable | not claimed: older than the desktop floor |
 | Uninstall with a live account | real -- Fedora 44 VM, 2026-09-14, packages removed with the drive mounted and 2.6 GB of state: nothing packaged survived under /usr or /etc, the state directory and the keyring grant were left alone, and stopping the service unmounted cleanly with no stale handle. The removal does leave the daemon running from a deleted binary still serving the mount until the session ends. `cirrove local-data` now reports what is kept and `--discard-removed` reclaims what an earlier removal set aside | benchmarks/clean-uninstall.json |
 | Arch packages installed on a clean system | real -- an Arch 2026.09.01 VM installed unattended on 2026-09-14, packages from CI: every file where it belongs including the German catalogue, service and tray back after a reboot from the packaged autostart alone, the window German from the package, and pacman -Rns leaving nothing named cirrove behind. Note that Arch does not install the optional Files and tray integration: unlike Fedora's and Debian's Recommends, optdepends are the user's to add. The follow-up on 2026-09-15 verified Microsoft sign-in, indexing and remount on reboot. Automatic login left the keyring locked. Reads succeeded after unlocking it. | [Initial installation](benchmarks/arch-clean-install.json) and [M6 fresh installation evidence](acceptance-ledger.json) |
