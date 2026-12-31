@@ -1098,6 +1098,43 @@ subprocess.run(["socat", "-", "UNIX-CONNECT:/run/omarchy-shell-test.sock"], proc
                         with self.assertRaisesRegex(ValueError, "descheduled"):
                             companion.capture_tray(self.shell, expected)
 
+    def test_pre_save_vm_scheduling_pause_does_not_reject_subsequent_clean_save(self):
+        self.fake_tray()
+        with mock.patch.object(sys, "path", [str(PLUGIN_DIR), *sys.path]), \
+                mock.patch.object(sys, "dont_write_bytecode", True):
+            import companion
+
+        expected = ["other", "cirrove"]
+        self.write_tray(["other"])
+        staged = self.shell.with_suffix(".json.saving")
+        staged.unlink(missing_ok=True)
+        clock = mock.Mock(return_value=0)
+        ticks = {"n": 0}
+
+        def vm_tick(_):
+            ticks["n"] += 1
+            if ticks["n"] == 1:
+                # VM preempts worker for 25 ms during child startup before any save exists.
+                clock.return_value += 25_000_000
+            else:
+                # Subsequent 1 ms tick completes the child's atomic save cleanly.
+                clock.return_value += 1_000_000
+                if not staged.exists():
+                    doc = json.loads(self.shell.read_text())
+                    doc["bar"]["layout"]["right"][0]["hidden"] = expected
+                    staged.write_text(json.dumps(doc))
+                    staged.replace(self.shell)
+
+        with mock.patch.object(subprocess, "Popen") as launch, \
+                mock.patch.object(time, "monotonic_ns", clock), \
+                mock.patch.object(time, "process_time_ns", return_value=0), \
+                mock.patch.object(time, "sleep", side_effect=vm_tick):
+            proc = launch.return_value.__enter__.return_value
+            proc.poll.side_effect = [None, None, 0]
+            proc.returncode = 0
+            proc.pid = -1
+            self.assertEqual(companion.capture_tray(self.shell, expected), {"committed": True, "pinned": []})
+
     def test_pinned_save_rejects_later_identical_replacement(self):
         self.fake_tray()
         staged = self.shell.with_suffix(".json.saving")
