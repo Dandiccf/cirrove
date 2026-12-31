@@ -5,6 +5,47 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-31
+
+- **Connect external drives in the [GTK4 window](desktop.md#external-provider-plugins).**
+  In **Connect a drive**, choose a bundled plugin or use **Install plugin
+  folder…** to register a reviewed folder in place. Keep the folder there.
+  Cirrove builds the credential form from the plugin’s `fields` declaration.
+  If the plugin offers several collections, choose the one to mount.
+  On a saved drive, use **Sign in again** to update credentials and **Access**
+  to switch between read-only and **Allow changes** where supported.
+  All 652 messages are translated into German. Plugin verification stays on
+  the [command line](plugin-authoring.md#verify-install-and-connect).
+  Plugin OAuth sign-in (`oauth2_pkce`) remains unavailable in both GTK4 and
+  the CLI.
+- **Mount [WebDAV storage](webdav.md) over HTTPS.** The core `cirrove`
+  package now includes the pure-Rust `ext.cirrove.webdav` plugin alongside
+  S3. Browse a collection or subfolder, open files on demand and keep them
+  offline. Reads require byte ranges and strong ETags. The plugin runs
+  under Bubblewrap when available. If the namespace check fails, it runs
+  with your filesystem access.
+  - Start read-only. With **Allow changes**, you can create files and
+    folders. Replacing or deleting a file requires a matching strong ETag.
+    If an upload succeeds without returning a strong ETag, Cirrove reads
+    the file back and checks its size and SHA-256. File deletion may be
+    irreversible.
+  - Generic RFC 4918 WebDAV deletes folders recursively, so Cirrove refuses
+    even empty-folder deletion (`empty_folder_remove: false`). Renaming or
+    moving an item would change its ID, so the plugin disables both actions
+    (`file_relocate: false`, `folder_rename: false`, `folder_move: false`).
+    Editors that save by renaming a temporary file may need a local copy.
+  - The new setup and WebDAV workflows have synthetic test coverage only.
+    Check your server’s range support and rejection of stale writes on a
+    test collection before enabling changes on your files.
+- **Existing file manager integrations work automatically.** Mounted
+  plugins inherit the installed integrations for GNOME Files, KDE Dolphin,
+  Nemo, Xfce Thunar, Folio, Strata and Yazi. Available actions depend on
+  the plugin and your access.
+- **Account changes and startup.** Cirrove rechecks that the same compatible
+  daemon still owns the service when saving a new plugin connection or
+  updated credentials. At startup it checks that the saved credentials are
+  still current before mounting the drive.
+
 ## 0.9.1 — 2026-12-30
 
 - **Nemo, Xfce Thunar & Yazi.** Cirrove now integrates with seven file

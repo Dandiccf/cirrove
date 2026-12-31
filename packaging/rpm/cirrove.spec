@@ -14,7 +14,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        1.0.0~dev
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -177,6 +177,11 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Thu Dec 31 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.2-1
+- Add external plugin setup, folder registration, collection selection, credential updates and access controls to cirrove-desktop with all 652 messages translated into German.
+- Bundle the pure-Rust HTTPS WebDAV plugin (ext.cirrove.webdav) with optional Bubblewrap isolation, conditional file changes using strong ETags and SHA-256 read-back verification when needed.
+- Recheck daemon ownership during plugin enrollment and credential rotation and retain the account lease through startup.
+
 * Wed Dec 30 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.1-1
 - Ship Nemo and Xfce Thunar extensions in cirrove-desktop with optional Python loaders and a separate GTK 4 sharing dialog.
 - Include the opt-in Yazi plugin in cirrove with terminal status and sharing options over headless SSH.

@@ -54,6 +54,12 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.2" date="2026-12-31" type="stable">
+      <description>
+        <p>Set up external drives in the Cirrove window. Install a reviewed plugin folder, fill in the credential form defined by the plugin and choose a collection. On a saved drive, update credentials or switch between read-only and read-write access where supported. German translations are complete.</p>
+        <p>The core package now includes a pure-Rust HTTPS WebDAV plugin (ext.cirrove.webdav). Browse a collection or subfolder and keep files offline. Start read-only and check your server before enabling changes.</p>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-12-30" type="stable">
       <description>
         <p>Check offline availability in Nemo and Xfce Thunar from the Cirrove tab in Properties, and open Manage Sharing… in a separate window. Nemo also shows badges and a status column. The optional Yazi plugin shows availability and sharing options in the terminal, including over SSH without a display.</p>
