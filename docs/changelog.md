@@ -5,6 +5,34 @@ are in the [ledger](acceptance-ledger.json); the engineering is in git.
 
 ## Unreleased
 
+## 0.9.3 — 2026-12-31
+
+- **Omarchy Marketplace bar panel & [Folio 4.6](folio.md) packaging.**
+  `cirrove-desktop` now packages the Folio 4.6 file-manager plugin under
+  `/usr/share/folio/plugins/cirrove` alongside the upgraded Omarchy Quickshell
+  bar panel (`io.github.dandiccf.cirrove`), which is also available directly
+  from the standalone [Omarchy plugin repository](https://github.com/Dandiccf/omarchy-cirrove).
+  - Folio 4.6 gains mounted drive entries in the sidebar, live cloud and
+    offline status badges, **Keep Offline** / **Stop Keeping Offline**,
+    **Open in Browser**, **Manage Sharing…** and translations in English,
+    German, Spanish, French, Japanese, Brazilian Portuguese and Simplified
+    Chinese. Omarchy 4.0–4.5 continues to use the GNOME Files (`nautilus-python`)
+    extension.
+  - The Omarchy bar panel adds full keyboard navigation, active upload and
+    change counts, seven language catalogs matching Omarchy and Folio, and
+    explicit opt-in controls for user-level Folio synchronization and hiding
+    the duplicate tray icon. Hiding and restoring the tray tracks exact
+    ownership receipts across asynchronous `FileView` saves so pre-existing
+    user-hidden tray items remain untouched, and
+    `/usr/lib/cirrove/cirrove-omarchy-panel` migrates earlier `cirrove.tray`
+    placements while preserving section, position and update-check settings.
+- **Ubuntu 26.04 LTS & Fedora 45 distribution targets.** The signed APT
+  staging pipeline now publishes both `noble` (Ubuntu 24.04 LTS) and
+  `resolute` (Ubuntu 26.04 LTS) suites from a shared package pool while
+  retaining independent `by-hash` indexes for clean upgrades. CI builds RPM
+  packages on Fedora 45 and verifies `.deb` installation on both Ubuntu 24.04
+  and Ubuntu 26.04 LTS, alongside Fedora COPR builds for Fedora 43, 44 and 45.
+
 ## 0.9.2 — 2026-12-31
 
 - **Connect external drives in the [GTK4 window](desktop.md#external-provider-plugins).**

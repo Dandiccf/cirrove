@@ -1,6 +1,6 @@
 pkgbase = cirrove
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes
-	pkgver = 1.0.0dev
+	pkgver = 0.9.3
 	pkgrel = 1
 	url = https://github.com/Dandiccf/cirrove
 	arch = x86_64
@@ -35,6 +35,7 @@ pkgname = cirrove-desktop
 	depends = gtk4
 	depends = libadwaita
 	optdepends = gnome-shell-extension-appindicator: show the tray icon on GNOME
+	optdepends = folio: native Omarchy 4.6 file manager sidebar, badges and actions
 	optdepends = nautilus-python: badges and Keep offline in Files
 	optdepends = nemo-python: badges, properties and actions in Nemo
 	optdepends = thunarx-python: properties and actions in Thunar

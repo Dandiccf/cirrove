@@ -14,7 +14,7 @@
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
-Version:        1.0.0~dev
+Version:        0.9.3
 Release:        1%{?dist}
 Summary:        Cloud drive filesystem that keeps the cloud where it is
 License:        Apache-2.0
@@ -180,6 +180,11 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{_libdir}/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
 
 %changelog
+* Thu Dec 31 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.3-1
+- Upgrade the Omarchy bar widget to io.github.dandiccf.cirrove with opt-in Folio user-plugin sync, reversible duplicate-tray hiding, pending-journal migration from cirrove.tray and seven language catalogs.
+- Ship the Folio 4.6 plugin in cirrove-desktop under /usr/share/folio/plugins/cirrove with drive sidebar places, status badges, offline actions, sharing links and seven language catalogs.
+- Add dual-suite signed APT staging for Ubuntu 24.04 (noble) and Ubuntu 26.04 LTS (resolute) and target Fedora 45 and Ubuntu 26.04 in CI.
+
 * Thu Dec 31 2026 Christian Dandachi <dandiccf@users.noreply.github.com> - 0.9.2-1
 - Add external plugin setup, folder registration, collection selection, credential updates and access controls to cirrove-desktop with all 652 messages translated into German.
 - Bundle the pure-Rust HTTPS WebDAV plugin (ext.cirrove.webdav) with optional Bubblewrap isolation, conditional file changes using strong ETags and SHA-256 read-back verification when needed.
