@@ -10,12 +10,16 @@ from pathlib import Path
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "packaging/folio"
-PROVIDER = ROOT / "packaging/strata/cirrove-provider.py"
+HERE = Path(__file__).resolve().parent
+# The standalone shell plugin carries this same module beside its Folio payload.
+BUNDLED = (HERE / "folio").is_dir()
+PLUGIN = HERE / "folio" if BUNDLED else HERE.parent / "packaging/folio"
+PROVIDER = PLUGIN / "cirrove_provider.py" if BUNDLED else PLUGIN.parent / "strata/cirrove-provider.py"
 MARKER = ".cirrove-install.json"
-ASSETS = {"cirrove-folio.py": PLUGIN / "cirrove-folio.py",
-          "cirrove_provider.py": PROVIDER, "i18n/de.json": PLUGIN / "de.json"}
+ASSETS = {"cirrove-folio.py": PLUGIN / "cirrove-folio.py", "cirrove_provider.py": PROVIDER,
+          "cirrove.svg": PLUGIN / "cirrove.svg",
+          **{"i18n/" + p.name: p for p in sorted((PLUGIN / "i18n").glob("*.json"))}}
+LEGACY = {"manifest.json", "cirrove-folio.py", "cirrove_provider.py", "i18n/de.json"}
 
 
 class InstallError(ValueError):
@@ -23,35 +27,32 @@ class InstallError(ValueError):
 
 
 def manifest(mounts, address, browser_mounts, sharing_mounts):
-    # Folio v1 evaluates action scope in the manifest, not in the poll output.
-    # Each activation also validates the selected path with the running daemon.
-    command = ["/usr/bin/python3", "-B", "./cirrove-folio.py", "--socket", address]
+    command = ["/usr/bin/python3", "-B", "./cirrove-folio.py"]
+    if address:
+        command.extend(["--socket", address])
+
     def inside(paths):
-        return sorted({path.rstrip("/") + "/" for path in paths})
+        cloud = str(Path.home() / "Cloud") + "/"
+        custom = {path.rstrip("/") + "/" for path in paths}
+        return ["~/Cloud/", *sorted(path for path in custom if not path.startswith(cloud))]
 
     under = inside(mounts)
-    # The poll withholds these actions while the daemon cannot look up pages or
-    # sharing options, so an updated daemon needs no new installation.
-    browser = [
-        {"id": "open-in-browser", "label": "Open in Browser",
-         "command": [*command, "open-in-browser"],
-         "under": inside(browser_mounts), "single": True},
-    ] if browser_mounts else []
-    sharing = [
-        {"id": "manage-sharing", "label": "Manage Sharing…",
-         "command": [*command, "manage-sharing"],
-         "under": inside(sharing_mounts), "single": True},
-    ] if sharing_mounts else []
+    browser_under = inside(browser_mounts)
+    sharing_under = inside(sharing_mounts)
+
+    def action(verb, label, scope):
+        return {"id": verb, "label": label, "single": True, "under": scope, "command": [*command, verb]}
+
+    sharing = action("manage-sharing", "Manage Sharing…", sharing_under)
     return {"folio": 1,
-            "poll": {"command": [*command, "poll"]},
+            "poll": {"command": [*command, "poll"], "every": 10},
+            "section": {"title": "Cirrove", "rows": "all"},
             "details": {"command": [*command, "details"], "under": under},
             "actions": [
-                {"id": "pin", "label": "Keep Offline", "command": [*command, "pin"],
-                 "under": under, "single": True},
-                {"id": "unpin", "label": "Stop Keeping Offline", "command": [*command, "unpin"],
-                 "under": under, "single": True},
-                *browser,
-                *sharing,
+                action("pin", "Keep Offline", under),
+                action("unpin", "Stop Keeping Offline", under),
+                action("open-in-browser", "Open in Browser", browser_under),
+                sharing, dict(sharing, id="share-cirrove", menu="share"),
             ]}
 
 
@@ -69,21 +70,22 @@ def verify(target):
     entries = {path.name for path in target.iterdir()}
     if not entries:
         return False
-    if entries != {MARKER, "manifest.json", "cirrove-folio.py", "cirrove_provider.py", "i18n"}:
-        raise InstallError("The Folio plugin directory contains unexpected files. Installation stopped.")
-    locale_dir = target / "i18n"
-    if not trusted(locale_dir) or not locale_dir.is_dir() or {p.name for p in locale_dir.iterdir()} != {"de.json"}:
-        raise InstallError("The Folio plugin directory contains unexpected translations. Installation stopped.")
     if not trusted(marker) or not marker.is_file():
         raise InstallError("The Folio plugin installation marker is untrusted.")
     recorded = json.loads(marker.read_text())
-    if not isinstance(recorded, dict) or set(recorded) != {*ASSETS, "manifest.json"}:
+    if not isinstance(recorded, dict) or set(recorded) not in (LEGACY, {*ASSETS, "manifest.json"}):
         raise InstallError("The Folio plugin installation marker is invalid.")
+    if entries != {MARKER, *(name.split("/")[0] for name in recorded)}:
+        raise InstallError("The Folio plugin directory contains unexpected files. Installation stopped.")
+    locale_dir = target / "i18n"
+    locales = {name.split("/")[1] for name in recorded if name.startswith("i18n/")}
+    if not trusted(locale_dir) or not locale_dir.is_dir() or {p.name for p in locale_dir.iterdir()} != locales:
+        raise InstallError("The Folio plugin directory contains unexpected translations. Installation stopped.")
     for name, checksum in recorded.items():
         path = target / name
         if not trusted(path) or not path.is_file() or digest(path.read_bytes()) != checksum:
             raise InstallError("The Folio plugin has local edits. Installation stopped.")
-    return True
+    return recorded
 
 
 def detected_mounts(address):
@@ -95,7 +97,8 @@ def detected_mounts(address):
     folio_spec = importlib.util.spec_from_file_location("cirrove_folio", PLUGIN / "cirrove-folio.py")
     folio = importlib.util.module_from_spec(folio_spec)
     folio_spec.loader.exec_module(folio)
-    accounts = folio.mounted_accounts(provider.Provider(address))
+    accounts, _ = provider.Provider(address or folio.socket_address()).mounts()
+    accounts = folio.mounted_accounts(accounts)
     return ([account["mount_path"] for account in accounts],
             [account["mount_path"] for account in accounts
              if provider.browser_identity(account)],
@@ -103,19 +106,18 @@ def detected_mounts(address):
 
 
 def install(data_home, address, remove=False):
-    if not data_home.is_absolute() or not os.path.isabs(address):
+    if not data_home.is_absolute() or (address is not None and not os.path.isabs(address)):
         raise InstallError("The data directory and Cirrove socket must be absolute paths.")
     target = data_home / "folio/plugins/cirrove"
     if remove and not target.exists() and not target.is_symlink():
         return
-    contents = {}
+    # Finish socket I/O before checking the local files we're about to replace.
+    scopes = None
     if not remove:
-        mounts, browser_mounts, sharing_mounts = detected_mounts(address)
-        if not mounts:
-            raise InstallError("No mounted accounts found on a daemon with cached file status.")
-        contents = {name: source.read_bytes() for name, source in ASSETS.items()}
-        contents["manifest.json"] = (json.dumps(manifest(mounts, address, browser_mounts, sharing_mounts), indent=2) + "\n").encode()
-        contents[MARKER] = (json.dumps({name: digest(data) for name, data in contents.items()}) + "\n").encode()
+        try:
+            scopes = detected_mounts(address)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
     for directory in (data_home, data_home / "folio", target.parent, target):
         if directory.exists() or directory.is_symlink():
             if not trusted(directory) or not directory.is_dir():
@@ -125,24 +127,35 @@ def install(data_home, address, remove=False):
     managed = verify(target)
     if remove:
         if managed:
-            for name in (*ASSETS, "manifest.json", MARKER):
+            for name in (*managed, MARKER):
                 (target / name).unlink()
             (target / "i18n").rmdir()
             target.rmdir()
         return
+    if scopes is None and managed:
+        # Keep custom scopes intact while the daemon is unreachable.
+        return
+    mounts, browser, sharing = scopes or ([], [], [])
+    contents = {name: source.read_bytes() for name, source in ASSETS.items()}
+    document = manifest(mounts, address, browser, sharing)
+    contents["manifest.json"] = (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+    checksums = {name: digest(data) for name, data in contents.items()}
+    if managed == checksums:
+        return
+    contents[MARKER] = (json.dumps(checksums) + "\n").encode()
     (target / "i18n").mkdir(mode=0o700, exist_ok=True)
     for name, data in contents.items():
         path = target / name
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".install-", delete=False) as stream:
             stream.write(data)
+            os.fchmod(stream.fileno(), 0o700 if name == "cirrove-folio.py" else 0o600)
         os.replace(stream.name, path)
 
 
 def main():
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-home", type=Path, default=Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
-    parser.add_argument("--socket", default=os.path.join(runtime, "cirrove/control.sock"))
+    parser.add_argument("--socket")
     parser.add_argument("--remove", action="store_true")
     args = parser.parse_args()
     try:

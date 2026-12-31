@@ -48,6 +48,7 @@ override_dh_auto_install:
 	install -Dm644 packaging/nautilus/cirrove.py -t $(DESKTOP)/usr/share/nautilus-python/extensions/
 	install -Dm644 packaging/nemo/cirrove.py -t $(DESKTOP)/usr/share/nemo-python/extensions/
 	install -Dm644 packaging/thunar/cirrove.py -t $(DESKTOP)/usr/share/thunarx-python/extensions/
+	bash packaging/omarchy/stage-panel.sh "$(DESKTOP)" io.github.dandiccf.cirrove
 # Translations. The window binds its catalogue relative to its own binary, so
 # /usr/bin/cirrove-desktop finds /usr/share/locale without being told.
 	for po in po/*.po; do \

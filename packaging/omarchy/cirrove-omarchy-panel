@@ -16,7 +16,8 @@ import tempfile
 import time
 
 SNI_ID = "cirrove"
-PLUGIN = "cirrove.tray"
+PLUGIN = "io.github.dandiccf.cirrove"
+LEGACY = "cirrove.tray"
 
 
 def run(*args: str) -> str:
@@ -127,8 +128,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    manifest_path = destination / "manifest.json"
+    legacy_enabled = False
+    if (destination.parent / LEGACY / "manifest.json").is_file():
+        plugins = json.loads(run("omarchy", "plugin", "list", "--json"))
+        legacy_enabled = any(p.get("id") == LEGACY and p.get("enabled") is True for p in plugins)
+    if args.action == "sync-if-enabled" and legacy_enabled and not manifest_path.exists():
+        args.action = "enable"
+
     if args.action == "sync-if-enabled":
-        manifest_path = destination / "manifest.json"
         if not manifest_path.is_file():
             return 0
         payload = resolve_payload(args.payload)
@@ -141,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError):
             current_manifest = {}
         current_entry = current_manifest.get("entryPoints", {}).get("barWidget")
+        # Only the package helper owns versioned entry points. A Marketplace
+        # checkout with the same ID must be updated by its own plugin manager.
+        if not isinstance(current_entry, str) or not current_entry.startswith("versions/"):
+            return 0
         if current_entry != expected_entry:
             run("omarchy", "plugin", "validate", str(payload))
             write_versioned_plugin(payload, destination)
@@ -171,7 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     prior = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
 
     if args.action == "disable":
-        run("omarchy", "plugin", "disable", PLUGIN)
+        if legacy_enabled:
+            run("omarchy", "plugin", "disable", LEGACY)
+        if manifest_path.is_file():
+            run("omarchy", "plugin", "disable", PLUGIN)
         if prior.get("hid_cirrove") and SNI_ID in hidden:
             run(
                 "omarchy",
@@ -203,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
     if destination.exists():
         shutil.copytree(destination, backup / PLUGIN)
 
+    if manifest_path.is_file() and not json.loads(manifest_path.read_text()).get(
+            "entryPoints", {}).get("barWidget", "").startswith("versions/"):
+        raise RuntimeError("An independent Cirrove plugin is installed. Enable it from Omarchy.")
     revision = write_versioned_plugin(payload, destination)
 
     run("omarchy-shell", "shell", "rescanPlugins")
@@ -236,14 +254,16 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("The native Cirrove panel did not load; keeping the standard tray.")
 
         hid_cirrove = bool(prior.get("hid_cirrove", SNI_ID not in hidden))
-        if SNI_ID not in hidden:
+        # The newly loaded companion may already have hidden the duplicate.
+        current = hidden_items()
+        if SNI_ID not in current:
             run(
                 "omarchy",
                 "bar",
                 "set",
                 "omarchy.tray",
                 "hidden",
-                json.dumps([*hidden, SNI_ID]),
+                json.dumps([*current, SNI_ID]),
                 "--json",
             )
         receipt.write_text(
@@ -259,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         os.chmod(receipt, 0o600)
+        # Keep the old widget running until the replacement has answered IPC.
+        if legacy_enabled:
+            run("omarchy", "plugin", "disable", LEGACY)
     except Exception:
         run("omarchy", "plugin", "disable", PLUGIN)
         if SNI_ID not in hidden or prior.get("hid_cirrove"):

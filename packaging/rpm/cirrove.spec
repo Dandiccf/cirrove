@@ -124,6 +124,7 @@ install -Dm644 packaging/metainfo/%{app_id}.metainfo.xml -t %{buildroot}%{_metai
 install -Dm644 packaging/nautilus/cirrove.py -t %{buildroot}%{_datadir}/nautilus-python/extensions/
 install -Dm644 packaging/nemo/cirrove.py -t %{buildroot}%{_datadir}/nemo-python/extensions/
 install -Dm644 packaging/thunar/cirrove.py -t %{buildroot}%{_datadir}/thunarx-python/extensions/
+bash packaging/omarchy/stage-panel.sh "%{buildroot}" io.github.dandiccf.cirrove
 # Translations. The window binds its catalogue relative to its own binary, so
 # /usr/bin/cirrove-desktop finds /usr/share/locale without being told.
 for po in po/*.po; do
@@ -154,6 +155,8 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %{webdav_plugin}/manifest.json
 
 %files desktop
+/usr/lib/cirrove/cirrove-omarchy-panel
+%{_datadir}/cirrove/omarchy
 %license LICENSE
 %{_bindir}/cirrove-desktop
 %{_bindir}/cirrove-tray

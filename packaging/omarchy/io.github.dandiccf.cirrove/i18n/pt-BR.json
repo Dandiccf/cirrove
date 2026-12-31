@@ -1,0 +1,86 @@
+{
+  "tooltip.ready": {
+    "one": "Cirrove · %1 unidade pronta",
+    "other": "Cirrove · %1 unidades prontas",
+    "many": "Cirrove · %1 unidades prontas"
+  },
+  "tooltip.working": "Cirrove · Sincronizando unidades…",
+  "tooltip.attention": "Cirrove · Requer atenção",
+  "tooltip.idle": "Cirrove · Nenhuma unidade ativa",
+  "tooltip.offline": "Cirrove · Serviço parado",
+  "tooltip.updateAvailable": "Cirrove %1 disponível",
+  "panel.drivesSection": "Unidades na nuvem",
+  "panel.checkUpdates": "Verificar atualizações",
+  "panel.checkingUpdates": "Verificando atualizações…",
+  "panel.upToDate": "O Cirrove está atualizado",
+  "panel.updateCheckFailed": "Não foi possível verificar atualizações",
+  "panel.updateTitle": "Cirrove %1 disponível",
+  "panel.updateInstallHint": "Baixar e instalar pacotes verificados",
+  "panel.updateReleaseHint": "Nova versão disponível no GitHub",
+  "panel.installUpdate": "Instalar atualização…",
+  "panel.openRelease": "Abrir página da versão",
+  "panel.settings": "Abrir Cirrove",
+  "panel.refresh": "Atualizar status",
+  "panel.restartBanner": "Uma versão mais recente do Cirrove está instalada.",
+  "panel.serviceStopped": "O serviço do Cirrove está parado.",
+  "panel.empty": "Nenhuma unidade conectada ainda.",
+  "panel.connectDrive": "Conectar unidade…",
+  "summary.allReady": {
+    "one": "%1 unidade pronta",
+    "other": "Todas as %1 unidades prontas",
+    "many": "Todas as %1 unidades prontas"
+  },
+  "summary.attention": {
+    "one": "%1 unidade requer atenção",
+    "other": "%1 unidades requerem atenção",
+    "many": "%1 unidades requerem atenção"
+  },
+  "summary.working": {
+    "one": "Sincronizando %1 unidade…",
+    "other": "Sincronizando %1 unidades…",
+    "many": "Sincronizando %1 unidades…"
+  },
+  "summary.partial": "%1 de %2 unidades montadas",
+  "state.ready": "Pronta",
+  "state.updating": "Atualizando ou off-line",
+  "state.signIn": "Login necessário",
+  "state.linkedWarning": "Acesso limitado à raiz compartilhada",
+  "state.unmounted": "Desmontada",
+  "state.attention": "Requer atenção",
+  "drive.items": {
+    "one": "%1 item indexado",
+    "other": "%1 itens indexados",
+    "many": "%1 itens indexados"
+  },
+  "drive.failedUploads": {
+    "one": "%1 salvamento recusado ou em conflito",
+    "other": "%1 salvamentos recusados ou em conflito",
+    "many": "%1 salvamentos recusados ou em conflito"
+  },
+  "drive.stuckChanges": {
+    "one": "%1 alteração não aplicada",
+    "other": "%1 alterações não aplicadas",
+    "many": "%1 alterações não aplicadas"
+  },
+  "drive.pendingTransfers": {
+    "one": "%1 transferência em andamento",
+    "other": "%1 transferências em andamento",
+    "many": "%1 transferências em andamento"
+  },
+  "drive.openFolder": "Abrir pasta",
+  "drive.mount": "Montar",
+  "drive.unmount": "Desmontar",
+  "drive.review": "Revisar no Cirrove",
+  "panel.welcome": "Unidades no gerenciador de arquivos",
+  "panel.get": "Obter Cirrove…",
+  "panel.onboarding": "Instale o Cirrove e o Cirrove Desktop para navegar na nuvem como em pastas locais e manter arquivos off-line.",
+  "panel.managers": "Gerenciadores de arquivos",
+  "panel.files": "Arquivos (Nautilus)",
+  "panel.active": "Ativo",
+  "panel.custom": "Personalizado",
+  "panel.open": "Abrir",
+  "panel.enable": "Ativar",
+  "panel.integrationFailed": "Confira as configurações do gerenciador",
+  "panel.reloadFolio": "Pressione F5 no Folio",
+  "panel.configureYazi": "Configure os atalhos no Yazi"
+}

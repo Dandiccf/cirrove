@@ -1,0 +1,70 @@
+{
+  "tooltip.ready": {
+    "other": "Cirrove · %1 台のドライブが準備完了"
+  },
+  "tooltip.working": "Cirrove · ドライブを同期中…",
+  "tooltip.attention": "Cirrove · 要確認",
+  "tooltip.idle": "Cirrove · アクティブなドライブなし",
+  "tooltip.offline": "Cirrove · サービス停止中",
+  "tooltip.updateAvailable": "Cirrove %1 が利用可能です",
+  "panel.drivesSection": "クラウドドライブ",
+  "panel.checkUpdates": "更新を確認",
+  "panel.checkingUpdates": "更新を確認中…",
+  "panel.upToDate": "Cirrove は最新です",
+  "panel.updateCheckFailed": "更新を確認できませんでした",
+  "panel.updateTitle": "Cirrove %1 が利用可能です",
+  "panel.updateInstallHint": "検証済みパッケージをダウンロードしてインストール",
+  "panel.updateReleaseHint": "GitHub に新しいバージョンがあります",
+  "panel.installUpdate": "更新をインストール…",
+  "panel.openRelease": "リリースページを開く",
+  "panel.settings": "Cirrove を開く",
+  "panel.refresh": "状態を更新",
+  "panel.restartBanner": "新しいバージョンの Cirrove がインストールされています。",
+  "panel.serviceStopped": "Cirrove のバックグラウンドサービスは停止中です。",
+  "panel.empty": "まだドライブが接続されていません。",
+  "panel.connectDrive": "ドライブを接続…",
+  "summary.allReady": {
+    "other": "全 %1 台のドライブが準備完了"
+  },
+  "summary.attention": {
+    "other": "%1 台のドライブを確認してください"
+  },
+  "summary.working": {
+    "other": "%1 台のドライブを同期中…"
+  },
+  "summary.partial": "%2 台中 %1 台をマウント済み",
+  "state.ready": "準備完了",
+  "state.updating": "更新中またはオフライン",
+  "state.signIn": "ログインが必要です",
+  "state.linkedWarning": "共有ルートの制限あり",
+  "state.unmounted": "未マウント",
+  "state.attention": "要確認",
+  "drive.items": {
+    "other": "%1 件をインデックス登録済み"
+  },
+  "drive.failedUploads": {
+    "other": "保存の拒否または競合が %1 件"
+  },
+  "drive.stuckChanges": {
+    "other": "未適用の変更が %1 件"
+  },
+  "drive.pendingTransfers": {
+    "other": "%1 件を転送中"
+  },
+  "drive.openFolder": "フォルダーを開く",
+  "drive.mount": "マウント",
+  "drive.unmount": "マウント解除",
+  "drive.review": "Cirrove で確認",
+  "panel.welcome": "ファイルマネージャーでクラウドを利用",
+  "panel.get": "Cirrove を入手…",
+  "panel.onboarding": "Cirrove と Cirrove Desktop を導入すると、クラウドをローカルフォルダーのように開き、ファイルをオフラインで利用できます。",
+  "panel.managers": "ファイルマネージャー",
+  "panel.files": "ファイル (Nautilus)",
+  "panel.active": "有効",
+  "panel.custom": "カスタム",
+  "panel.open": "開く",
+  "panel.enable": "有効にする",
+  "panel.integrationFailed": "ファイルマネージャーの設定を確認",
+  "panel.reloadFolio": "Folio で F5 を押してください",
+  "panel.configureYazi": "Yazi のキーを設定してください"
+}

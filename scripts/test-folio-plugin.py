@@ -85,6 +85,48 @@ class FolioCommands(SyntheticSocket):
             spec.loader.exec_module(self.folio)
         self.client = module.Provider(str(self.address))
 
+    def test_poll_status_priority_and_stable_invalidation(self):
+        def poll():
+            self.client.invalidate()
+            return self.folio.run(self.client, "poll")
+        drive = dict(ACCOUNT, state="ready", provider="ext.cirrove.s3")
+        other = dict(ACCOUNT, account_id="second", label="Work", mount_path="/work",
+                     provider="ext.cirrove.webdav", mounted=False)
+        self.server.accounts = [drive, other]
+        initial = poll()
+        self.assertEqual(initial["places"][0], dict(path=drive["mount_path"], icon="cirrove.svg"))
+        self.assertEqual(initial["items"][0]["subtitle"], "S3 Storage")
+        self.assertEqual(initial["items"][1]["subtitle"], ["%1 · Sign-in required", "WebDAV"])
+        self.server.accounts.reverse()
+        self.assertEqual(initial, poll())
+        drive["kept_generation"] = 4
+        self.assertNotEqual(initial["state"], poll()["state"])
+        drive["jobs"] = [{"state": "running"}]
+        syncing = poll()
+        self.assertEqual(syncing["places"][0]["tone"], "warning")
+        self.assertEqual(syncing["items"][0]["subtitle"], ["%1 · Syncing", "S3 Storage"])
+        drive["unconfirmed_changes"] = 1
+        self.assertNotEqual(syncing["state"], poll()["state"])
+        for field in ("stuck_changes", "failed_uploads", "save_refusal"):
+            drive[field] = 1
+            self.assertEqual(poll()["places"][0]["status"], "needs review")
+            del drive[field]
+        self.server.accounts = [other]
+        self.assertEqual(poll()["actions"], [])
+        self.server.accounts = []
+        self.assertEqual(poll(), {"actions": []})
+
+    def test_sync_progress_and_invalid_mount_do_not_leak_into_sidebar(self):
+        job = {"state": "running", "bytes_done": 10, "name": "private"}
+        self.server.accounts = [dict(ACCOUNT, state="ready", jobs=[job]),
+                                dict(ACCOUNT, account_id="other", mounted=False, mount_path="/a/../b")]
+        first = self.folio.run(self.client, "poll")
+        self.assertNotIn("private", json.dumps(first))
+        self.assertEqual(len(first["items"]), 1)
+        job["bytes_done"] += 10
+        self.client.invalidate()
+        self.assertNotEqual(first["state"], self.folio.run(self.client, "poll")["state"])
+
     def test_long_path_batches_fit_the_socket_and_preserve_decoration_order(self):
         names = [f'{i:03}-' + ('ä雪"\\' * 30 if i % 2 else 'a' * 210) for i in range(200)]
         paths = [ACCOUNT["mount_path"] + "/" + name for name in names]
@@ -154,7 +196,7 @@ class FolioCommands(SyntheticSocket):
 
     def test_recovery_keeps_details_but_not_actions(self):
         self.server.accounts = [{**ACCOUNT, "recovery_only": True}]
-        self.assertEqual(self.folio.run(self.client, "poll"), {"actions": []})
+        self.assertEqual(self.folio.run(self.client, "poll")["actions"], [])
         self.assertTrue(self.folio.run(self.client, "details", ACCOUNT["mount_path"] + "/child"))
 
     def test_browser_action_needs_the_capability_and_a_supported_mount(self):
@@ -267,13 +309,22 @@ class FolioPlugin(SyntheticSocket):
     def action(self, action, path):
         return self.hook(next(item["command"] for item in self.manifest["actions"] if item["id"] == action), path)
 
-    def test_actions_and_details_use_the_local_index_without_adding_places(self):
+    def test_sidebar_and_details_use_only_the_local_index(self):
         poll = self.hook(self.manifest["poll"]["command"])
-        self.assertEqual(poll, {"actions": ["pin", "unpin"]})
-        self.assertNotIn("section", self.manifest)
+        self.assertEqual(poll["actions"], ["pin", "unpin"])
+        item, = poll["items"]
+        self.assertEqual(item, dict(id="fixture", name="Test drive", icon="cirrove.svg",
+                                    subtitle=["%1 · Sign-in required", "OneDrive"],
+                                    details=[["Provider", "OneDrive"], ["Status", "Anmeldung erforderlich"],
+                                             ["Folder", ACCOUNT["mount_path"]]],
+                                    open={"path": ACCOUNT["mount_path"]}))
+        self.assertEqual(poll["places"], [dict(path=ACCOUNT["mount_path"], icon="cirrove.svg",
+                                               status="sign in", tone="error")])
+        self.assertEqual(self.manifest["section"], {"title": "Cirrove", "rows": "all"})
+        self.assertEqual(self.manifest["poll"]["every"], 10)
         self.assertNotIn("view", self.manifest)
         details = self.manifest["details"]
-        self.assertEqual(details["under"], [ACCOUNT["mount_path"] + "/"])
+        self.assertEqual(details["under"], ["~/Cloud/", ACCOUNT["mount_path"] + "/"])
         self.assertEqual(self.hook(details["command"], ACCOUNT["mount_path"] + "/File with spaces"),
                          [["Cirrove availability", "Über einen Ordner für offline vorgemerkt · Download 50%"]])
         self.assertEqual(self.server.requests[-1], ("paths-cached-selected", {"selection": IDENTITY, "paths": ["File with spaces"]}))
@@ -287,7 +338,7 @@ class FolioPlugin(SyntheticSocket):
 
     def test_pin_scope_and_inherited_pin(self):
         path = ACCOUNT["mount_path"] + "/child"
-        self.assertTrue(all(action["single"] and action["under"] == [ACCOUNT["mount_path"] + "/"]
+        self.assertTrue(all(action["single"] and action["under"] == ["~/Cloud/", ACCOUNT["mount_path"] + "/"]
                             for action in self.manifest["actions"]))
         self.assertIn("error", self.action("unpin", path))
         self.assertIn("error", self.action("pin", ACCOUNT["mount_path"] + "-elsewhere/file"))
@@ -313,7 +364,7 @@ class FolioPlugin(SyntheticSocket):
         entry, = [item for item in self.manifest["actions"] if item["id"] == "open-in-browser"]
         self.assertEqual((entry["label"], entry["single"]), ("Open in Browser", True))
         # Folio translates labels and replies through the plugin's own table.
-        german = json.loads((ROOT / "packaging/folio/de.json").read_text())
+        german = json.loads((ROOT / "packaging/folio/i18n/de.json").read_text())
         self.assertEqual(german["Open in Browser"], "Im Browser öffnen")
         with patch.dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}"):
             self.assertEqual(self.action("open-in-browser", ACCOUNT["mount_path"] + "/a b"), {"notice": "Opened in the browser."})
@@ -328,19 +379,23 @@ class FolioPlugin(SyntheticSocket):
                                           "mount_path": "/fixtures/photos"}]
         self.install()
         scopes = {item["id"]: item["under"] for item in json.loads((self.plugin / "manifest.json").read_text())["actions"]}
-        self.assertCountEqual(scopes["open-in-browser"], [ACCOUNT["mount_path"] + "/", "/fixtures/photos/"])
-        self.assertEqual(scopes["manage-sharing"], [ACCOUNT["mount_path"] + "/"])
-        self.assertEqual(len(scopes["pin"]), 2)
+        self.assertCountEqual(scopes["open-in-browser"], ["~/Cloud/", ACCOUNT["mount_path"] + "/", "/fixtures/photos/"])
+        self.assertEqual(scopes["manage-sharing"], ["~/Cloud/", ACCOUNT["mount_path"] + "/"])
+        self.assertEqual(len(scopes["pin"]), 3)
         self.server.accounts = self.server.accounts[1:]
         self.install()
-        self.assertNotIn("manage-sharing", [item["id"] for item in
-                                             json.loads((self.plugin / "manifest.json").read_text())["actions"]])
+        actions = json.loads((self.plugin / "manifest.json").read_text())["actions"]
+        self.assertEqual(next(a for a in actions if a["id"] == "manage-sharing")["under"], ["~/Cloud/"])
 
     def test_installed_manage_sharing_action_is_translated_and_scoped(self):
         self.server.capabilities["item-sharing"] = 1
         entry, = [item for item in self.manifest["actions"] if item["id"] == "manage-sharing"]
         self.assertEqual((entry["label"], entry["single"]), ("Manage Sharing…", True))
-        german = json.loads((ROOT / "packaging/folio/de.json").read_text())
+        share, = [a for a in self.manifest["actions"] if a["id"] == "share-cirrove"]
+        self.assertEqual(share, dict(entry, id="share-cirrove", menu="share"))
+        self.assertEqual(self.hook(self.manifest["poll"]["command"])["actions"][-2:],
+                         ["manage-sharing", "share-cirrove"])
+        german = json.loads((ROOT / "packaging/folio/i18n/de.json").read_text())
         self.assertEqual(german["Manage Sharing…"], "Freigabe verwalten…")
         for msg in ("Opened sharing options in Cirrove.", "Opened sharing in the browser.",
                     "Cirrove could not open sharing for this item.",
@@ -349,11 +404,77 @@ class FolioPlugin(SyntheticSocket):
                     "Cirrove could not confirm whether the sharing link was created; check the item's sharing settings in the browser before trying again."):
             self.assertTrue(german.get(msg), msg)
 
+    def test_catalogs_static_manifest_and_default_scope(self):
+        self.server.accounts = [dict(ACCOUNT, mount_path=str(Path.home() / "Cloud/Work"))]
+        self.install()
+        manifest = json.loads((self.plugin / "manifest.json").read_text())
+        static = json.loads((ROOT / "packaging/folio/manifest.json").read_text())
+        for hook in [manifest["poll"], manifest["details"], *manifest["actions"]]:
+            hook["command"].remove("--socket")
+            hook["command"].remove(str(self.address))
+            self.assertEqual(hook.get("under", ["~/Cloud/"]), ["~/Cloud/"])
+        self.assertEqual(manifest, static)
+        self.assertIn('viewBox="0 0 24 24"', (self.plugin / "cirrove.svg").read_text())
+        catalogs = {p.stem: json.loads(p.read_text()) for p in (self.plugin / "i18n").glob("*.json")}
+        self.assertEqual(set(catalogs), {"en", "de", "es", "fr", "pt-BR", "ja", "zh-CN"})
+        for code, catalog in catalogs.items():
+            self.assertEqual(set(catalog), set(catalogs["en"]))
+            for key, text in catalog.items():
+                self.assertTrue(text)
+                self.assertEqual(key.count("%1"), text.count("%1"), (code, key))
+            for key in ["Status", "sign in", "%1 · Syncing", "Kept offline",
+                        *[entry["label"] for entry in manifest["actions"]]]:
+                self.assertIn(key, catalog)
+        self.server.accounts = []
+        self.install()
+        self.assertEqual(self.hook(self.manifest["poll"]["command"]), {"actions": []})
+
+    def test_runtime_socket_and_companion_refresh(self):
+        # The static and companion manifests resolve the session socket at invocation.
+        runtime = self.directory / "runtime"
+        (runtime / "cirrove").mkdir(parents=True)
+        address = runtime / "cirrove/control.sock"
+        address.symlink_to(self.address)
+        binaries = self.directory / "bin"
+        binaries.mkdir()
+        env = dict(HOME=str(self.directory), XDG_DATA_HOME=str(self.directory),
+                   XDG_RUNTIME_DIR=str(runtime), PATH=str(binaries))
+        for tool in ("cirrove", "folio"):
+            (binaries / tool).symlink_to("/usr/bin/true")
+        helper = ROOT / "packaging/omarchy/io.github.dandiccf.cirrove/companion.py"
+        self.server.accounts = [dict(ACCOUNT, mount_path="/custom/Work")]
+        subprocess.run([sys.executable, helper, "probe", "--auto-folio"], env=env, check=True,
+                       capture_output=True, timeout=5)
+        manifest = json.loads((self.plugin / "manifest.json").read_text())
+        self.assertEqual(manifest["details"]["under"], ["~/Cloud/", "/custom/Work/"])
+        command = manifest["poll"]["command"]
+        self.assertNotIn("--socket", command)
+        def poll():
+            return json.loads(subprocess.check_output(command, cwd=self.plugin, env=env, timeout=5))
+        self.assertEqual(poll()["items"][0]["open"]["path"], "/custom/Work")
+        address.unlink()
+        self.assertEqual(poll(), {"actions": []})
+
+    def test_unknown_files_and_linked_catalogs_are_preserved(self):
+        extra = self.plugin / "i18n/local.json"
+        extra.write_text("{}")
+        self.assertNotEqual(self.install(check=False).returncode, 0)
+        self.assertNotEqual(self.install("--remove", check=False).returncode, 0)
+        self.assertEqual(extra.read_text(), "{}")
+        extra.unlink()
+        catalog = self.plugin / "i18n/de.json"
+        saved = self.directory / "original"
+        catalog.rename(saved)
+        catalog.symlink_to(saved)
+        self.assertNotEqual(self.install(check=False).returncode, 0)
+        self.assertNotEqual(self.install("--remove", check=False).returncode, 0)
+        self.assertTrue(catalog.is_symlink())
+
     def test_update_and_remove_preserve_user_edits(self):
         self.server.accounts = [{**ACCOUNT, "mount_path": "/fixtures/renamed"}]
         self.install()
         config = self.plugin / "manifest.json"
-        self.assertEqual(json.loads(config.read_text())["details"]["under"], ["/fixtures/renamed/"])
+        self.assertEqual(json.loads(config.read_text())["details"]["under"], ["~/Cloud/", "/fixtures/renamed/"])
         previous = config.read_bytes()
         config.write_bytes(previous + b"\n")
         self.assertNotEqual(self.install(check=False).returncode, 0)

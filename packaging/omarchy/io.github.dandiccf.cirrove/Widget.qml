@@ -11,14 +11,38 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "cirrove.tray"
-  ipcTarget: "cirrove.tray"
+  moduleName: "io.github.dandiccf.cirrove"
+  ipcTarget: "io.github.dandiccf.cirrove"
   manageIpc: false
 
   // Optional overrides for `omarchy agent look plugin --set ...` visual previews.
   property var previewData: null
   property string previewHealth: ""
   property var previewUpdate: null
+  property var previewCompanion: null
+  property var companionState: null
+  // The look harness sets moduleName at creation, then applies --set overrides.
+  readonly property bool previewing: moduleName === "preview" || previewCompanion !== null
+    || hasPreviewData || hasPreviewUpdate || previewHealth !== ""
+  readonly property var effectiveCompanion: previewCompanion || (previewing
+    ? ({ cirroveInstalled: true, desktopInstalled: true }) : (companionState || ({})))
+  readonly property bool onboarding: effectiveCompanion.cirroveInstalled === false
+  readonly property bool autoSyncFolio: setting("autoSyncFolio", true) !== false
+  readonly property bool hideDuplicateTray: setting("hideDuplicateTray", true) !== false
+  readonly property var managers: {
+    var c = effectiveCompanion
+    var rows = []
+    if (onboarding) return rows
+    if (c.folioInstalled) rows.push({ name: "Folio", status: c.folioPluginState,
+      action: c.folioPluginState === "available" ? "folio-enable" : "open" })
+    if (c.nautilusInstalled && c.nautilusExtensionActive)
+      rows.push({ name: strings.t("panel.files"), status: "active", action: "" })
+    if (c.strataActive) rows.push({ name: "Strata", status: "active", action: "" })
+    if (c.yaziInstalled && (c.yaziPluginState === "active" || c.yaziPluginState === "available"))
+      rows.push({ name: "Yazi", status: c.yaziPluginState,
+        action: c.yaziPluginState === "available" ? "yazi-enable" : "" })
+    return rows
+  }
 
   property var daemonStatus: Model.parseStatus("")
   property var updateInfo: Model.parseUpdateInfo("")
@@ -56,6 +80,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property var sniItem: {
+    if (previewing) return null
     var items = SystemTray.items.values
     for (var i = 0; i < items.length; i++) {
       if (items[i] && items[i].id === "cirrove") return items[i]
@@ -70,6 +95,7 @@ Panel {
   readonly property var effectiveStatus: hasPreviewData ? Model.parseStatus(previewData) : daemonStatus
   readonly property var effectiveUpdate: hasPreviewUpdate ? Model.parseUpdateInfo(previewUpdate) : updateInfo
   readonly property string effectiveHealth: {
+    if (onboarding) return "idle"
     if (previewHealth !== "") return previewHealth
     if (effectiveStatus.daemonReachable) return effectiveStatus.health
     if (sniItem) {
@@ -90,14 +116,15 @@ Panel {
     : (stripActive ? foreground : dim)
   readonly property real panelIconOpacity: effectiveHealth === "attention" || stripActive ? 1.0 : 0.5
 
-  readonly property bool showUpdateSection: effectiveUpdate.updateAvailable
-  readonly property bool showRestartSection: effectiveStatus.restartRequired
-  readonly property bool showEmptySection: !effectiveStatus.daemonReachable || effectiveStatus.totalCount === 0
-  readonly property bool showDrivesSection: effectiveStatus.accounts.length > 0
+  readonly property bool showUpdateSection: !onboarding && effectiveUpdate.updateAvailable
+  readonly property bool showRestartSection: !onboarding && effectiveStatus.restartRequired
+  readonly property bool showEmptySection: onboarding || !effectiveStatus.daemonReachable || effectiveStatus.totalCount === 0
+  readonly property bool showDrivesSection: !onboarding && effectiveStatus.accounts.length > 0
 
   readonly property string barTooltip: {
     var text = ""
-    if (effectiveHealth === "offline") text = strings.t("tooltip.offline")
+    if (onboarding) text = strings.t("panel.get")
+    else if (effectiveHealth === "offline") text = strings.t("tooltip.offline")
     else if (effectiveHealth === "attention") text = strings.t("tooltip.attention")
     else if (effectiveHealth === "working") text = strings.t("tooltip.working")
     else if (effectiveHealth === "ready") {
@@ -113,9 +140,13 @@ Panel {
   }
 
   readonly property string summaryLine: {
+    if (onboarding) return strings.t("panel.welcome")
     if (updateCheckFeedback === "checking") return strings.t("panel.checkingUpdates")
     if (updateCheckFeedback === "up_to_date") return strings.t("panel.upToDate")
     if (updateCheckFeedback === "failed") return strings.t("panel.updateCheckFailed")
+    if (updateCheckFeedback === "integrationFailed") return strings.t("panel.integrationFailed")
+    if (updateCheckFeedback === "folio-enable") return strings.t("panel.reloadFolio")
+    if (updateCheckFeedback === "yazi-enable") return strings.t("panel.configureYazi")
     var st = effectiveStatus
     if (!st.daemonReachable) return strings.t("panel.serviceStopped")
     if (st.totalCount === 0) return strings.t("panel.empty")
@@ -149,16 +180,18 @@ Panel {
   }
 
   function availableSections() {
-    var list = ["header"]
+    var list = onboarding ? [] : ["header"]
     if (showUpdateSection) list.push("update")
     if (showRestartSection) list.push("restart")
     if (showEmptySection) list.push("empty")
     if (showDrivesSection) list.push("drives")
+    for (var i = 0; i < managers.length; ++i)
+      if (managers[i].action) list.push("manager" + i)
     return list
   }
 
   function ensureCursor() {
-    headerActionIndex = Math.max(0, Math.min(2, headerActionIndex))
+    headerActionIndex = Math.max(0, Math.min(3, headerActionIndex))
     var count = effectiveStatus.accounts.length
     driveIndex = count > 0 ? Math.max(0, Math.min(count - 1, driveIndex)) : 0
     var sections = availableSections()
@@ -171,7 +204,7 @@ Panel {
     cursorActive = true
     ensureCursor()
     if (dx !== 0 && focusSection === "header") {
-      headerActionIndex = Math.max(0, Math.min(2, headerActionIndex + (dx > 0 ? 1 : -1)))
+      headerActionIndex = Math.max(0, Math.min(3, headerActionIndex + (dx > 0 ? 1 : -1)))
       return
     }
     if (dy === 0) return
@@ -199,7 +232,7 @@ Panel {
   function setHeaderCursor(idx) {
     cursorActive = true
     focusSection = "header"
-    headerActionIndex = Math.max(0, Math.min(2, idx))
+    headerActionIndex = Math.max(0, Math.min(3, idx))
     if (panelFlick) panelFlick.contentY = 0
   }
 
@@ -237,16 +270,15 @@ Panel {
   function activateCursor() {
     ensureCursor()
     if (focusSection === "header") {
-      if (headerActionIndex === 0) requestUpdateCheck(true)
-      else if (headerActionIndex === 1) requestStatus()
+      if (headerActionIndex === 1) requestUpdateCheck(true)
+      else if (headerActionIndex === 2) refresh()
       else launchDesktop()
     } else if (focusSection === "update") {
       activateUpdate()
-    } else if (focusSection === "restart") {
-      restartDaemon()
-    } else if (focusSection === "empty") {
-      if (!effectiveStatus.daemonReachable) restartDaemon()
-      else launchDesktop()
+    } else if (focusSection === "restart" || focusSection === "empty") {
+      launchDesktop()
+    } else if (focusSection.startsWith("manager")) {
+      activateManager(managers[Number(focusSection.slice(7))].action)
     } else if (focusSection === "drives") {
       activateDrive(selectedDrive())
     }
@@ -273,11 +305,38 @@ Panel {
       panelFlick.contentY = 0
     } else if (focusSection === "drives" && driveColumn && driveIndex >= 0 && driveIndex < driveColumn.children.length) {
       scrollItemIntoView(driveColumn.children[driveIndex])
+    } else if (focusSection.startsWith("manager") && panel.loadedContent) {
+      scrollItemIntoView(panel.loadedContent.managerRows.itemAt(Number(focusSection.slice(7))))
     }
   }
 
+  function runCompanion(action) {
+    if (previewing || companionProcess.running || !bar) return
+    var path = decodeURIComponent(String(Qt.resolvedUrl("companion.py")).replace(/^file:\/\//, ""))
+    var argv = ["python3", path, action]
+    if (action === "probe") {
+      if (autoSyncFolio) argv.push("--auto-folio")
+      if (hideDuplicateTray) argv.push("--hide-tray")
+    }
+    companionProcess.command = argv
+    companionProcess.running = true
+  }
+
+  function refresh() {
+    runCompanion("probe")
+    requestStatus()
+  }
+
+  function activateManager(action) {
+    if (previewing || !action) return
+    if (action === "open") {
+      close()
+      Quickshell.execDetached(["folio"])
+    } else runCompanion(action)
+  }
+
   function requestStatus() {
-    if (hasPreviewData) return
+    if (previewing || !companionState || onboarding) return
     if (statusProcess.running) {
       refreshQueued = true
       return
@@ -289,7 +348,7 @@ Panel {
   }
 
   function requestUpdateCheck(manual) {
-    if (hasPreviewUpdate || updateCheckProcess.running) return
+    if (previewing || !companionState || onboarding || updateCheckProcess.running) return
     manualUpdateCheck = manual === true
     legacyUpdateFallback = false
     if (manualUpdateCheck) {
@@ -317,6 +376,7 @@ Panel {
   }
 
   function openReleasePage() {
+    if (previewing) return
     var url = String(effectiveUpdate.releaseUrl || "")
     var tag = String(effectiveUpdate.tag || "")
     if (!Model.isStrictReleaseTag(tag) || url !== "https://github.com/Dandiccf/cirrove/releases/tag/" + tag) return
@@ -325,6 +385,7 @@ Panel {
   }
 
   function launchPackageUpdate() {
+    if (previewing) return
     var tag = String(effectiveUpdate.tag || "")
     if (!Model.isStrictReleaseTag(tag)) return
     if (!effectiveUpdate.canInstall) {
@@ -361,34 +422,31 @@ Panel {
   }
 
   function launchDesktop() {
+    if (previewing) return
     close()
-    Quickshell.execDetached(["cirrove-desktop"])
+    if (onboarding || effectiveCompanion.desktopInstalled === false)
+      Quickshell.execDetached(["xdg-open", "https://cirrove.org/#install"])
+    else Quickshell.execDetached(["cirrove-desktop"])
   }
 
   function openDriveFolder(mountPath) {
     var clean = String(mountPath || "")
-    if (clean.indexOf("/") !== 0) return
+    if (previewing || clean.indexOf("/") !== 0) return
     close()
     Quickshell.execDetached(["xdg-open", clean])
   }
 
   function toggleDriveMount(account) {
-    if (!account || !account.label || controlProcess.running) return
+    if (previewing || !account || !account.label || controlProcess.running) return
     var verb = account.enabled ? "disable" : "enable"
-    controlProcess.command = ["cirrove", verb, String(account.label)]
-    controlProcess.running = true
-  }
-
-  function restartDaemon() {
-    if (controlProcess.running) return
-    controlProcess.command = ["systemctl", "--user", "restart", "cirroved.service"]
+    controlProcess.command = ["cirrove", verb, "--", String(account.label)]
     controlProcess.running = true
   }
 
   function stateLabel(acct) {
     if (!acct) return ""
-    if (!acct.enabled || !acct.mounted) return strings.t("state.unmounted")
     if (acct.driveState === "sign_in_required") return strings.t("state.signIn")
+    if (!acct.enabled || !acct.mounted) return strings.t("state.unmounted")
     if (acct.driveState === "linked_updates_unavailable") return strings.t("state.linkedWarning")
     if (acct.driveState === "updating_or_offline" || acct.driveState === "starting") return strings.t("state.updating")
     if (acct.health === "attention") return strings.t("state.attention")
@@ -450,8 +508,14 @@ Panel {
   }
 
   Component.onCompleted: {
-    requestStatus()
-    if (autoCheckUpdates && !hasPreviewUpdate) startupUpdateDelay.restart()
+    Qt.callLater(function() { root.runCompanion("probe") })
+    if (autoCheckUpdates && !previewing) startupUpdateDelay.restart()
+  }
+  // Exercise the lazy panel delegates too when rendering a fixture off the bar.
+  onPreviewCompanionChanged: if (previewCompanion) Qt.callLater(function() { panel.ensureContent() })
+  onAutoSyncFolioChanged: Qt.callLater(function() { root.runCompanion("probe") })
+  onHideDuplicateTrayChanged: if (companionState) {
+    runCompanion(hideDuplicateTray ? "probe" : "restore-tray")
   }
   onSniItemChanged: requestStatus()
   onSniTooltipDescChanged: requestStatus()
@@ -462,7 +526,7 @@ Panel {
   onOpenedChanged: if (opened) {
     cursorActive = false
     if (panelFlick) panelFlick.contentY = 0
-    requestStatus()
+    refresh()
     maybeAutoCheckUpdates()
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
@@ -478,7 +542,7 @@ Panel {
     id: activeTransferTimer
     interval: 2500
     repeat: true
-    running: root.opened && !root.hasPreviewData && root.effectiveHealth === "working"
+    running: root.opened && !root.previewing && root.effectiveHealth === "working"
     onTriggered: root.requestStatus()
   }
 
@@ -493,7 +557,7 @@ Panel {
     id: periodicUpdateTimer
     interval: root.updateCheckIntervalMs
     repeat: true
-    running: root.autoCheckUpdates && !root.hasPreviewUpdate
+    running: root.autoCheckUpdates && !root.previewing
     onTriggered: root.maybeAutoCheckUpdates()
   }
 
@@ -509,6 +573,26 @@ Panel {
     interval: 600
     repeat: false
     onTriggered: root.requestStatus()
+  }
+
+  Process {
+    id: companionProcess
+    stdout: StdioCollector { id: companionOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      var raw = companionOut.text
+      if (root.previewing || !raw || raw.length >= 16384) return
+      try {
+        var result = JSON.parse(raw)
+        if (typeof result.cirroveInstalled !== "boolean") return
+        var first = !root.companionState || root.onboarding
+        root.companionState = result
+        if (first && result.cirroveInstalled) root.requestStatus()
+        if (result.failed || companionProcess.command[2] !== "probe") {
+          root.updateCheckFeedback = result.failed ? "integrationFailed" : companionProcess.command[2]
+          updateFeedbackTimer.restart()
+        }
+      } catch (e) { return }
+    }
   }
 
   Process {
@@ -588,7 +672,7 @@ Panel {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function refresh(): string { root.requestStatus(); return "ok" }
+    function refresh(): string { root.refresh(); return "ok" }
     function checkUpdates(): string { root.requestUpdateCheck(true); return "ok" }
     function clearUpdate(): string { root.clearUpdateState(); return "ok" }
     function probe(): string {
@@ -643,7 +727,7 @@ Panel {
       }
     }
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton) root.requestStatus()
+      if (mouseButton === Qt.RightButton) root.refresh()
       else if (mouseButton === Qt.MiddleButton) root.launchDesktop()
       else root.toggle()
     }
@@ -663,6 +747,7 @@ Panel {
       id: keyCatcher
       property alias panelFlick: panelFlick
       property alias driveColumn: driveColumn
+      property alias managerRows: managerRows
       implicitHeight: column.implicitHeight
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
@@ -677,7 +762,7 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (t === "r" || t === "R") root.requestStatus()
+        if (t === "r" || t === "R") root.refresh()
         else if (t === "u" || t === "U") {
           if (root.showUpdateSection) root.activateUpdate()
           else root.requestUpdateCheck(true)
@@ -715,31 +800,30 @@ Panel {
             implicitHeight: hero.implicitHeight
             readonly property bool checkUpdatesHasCursor: root.cursorActive
               && root.focusSection === "header"
-              && root.headerActionIndex === 0
+              && root.headerActionIndex === 1
             readonly property bool refreshHasCursor: root.cursorActive
               && root.focusSection === "header"
-              && root.headerActionIndex === 1
+              && root.headerActionIndex === 2
             readonly property bool settingsHasCursor: root.cursorActive
               && root.focusSection === "header"
-              && root.headerActionIndex === 2
+              && root.headerActionIndex === 3
             readonly property bool checkUpdatesBusy: updateCheckProcess.running
             readonly property bool refreshBusy: statusProcess.running
             readonly property string checkUpdatesTip: Model.tooltipSafe(strings.t("panel.checkUpdates"), 80)
             readonly property string refreshTip: Model.tooltipSafe(strings.t("panel.refresh"), 80)
             readonly property string settingsTip: Model.tooltipSafe(strings.t("panel.settings"), 80)
             readonly property string versionLabel: Model.clampText(root.effectiveStatus.version, 32)
-            readonly property color dimColor: root.dim
-            readonly property color accentColor: root.accent
             readonly property bool hasUpdate: root.showUpdateSection
             function focusHeader(idx) { root.setHeaderCursor(idx) }
             function triggerCheckUpdates() { root.requestUpdateCheck(true) }
-            function triggerRefresh() { root.requestStatus() }
+            function triggerRefresh() { root.refresh() }
             function triggerSettings() { root.launchDesktop() }
 
             PanelHero {
               id: hero
               width: parent.width
               title: "Cirrove"
+              detail: Model.tooltipSafe(header.versionLabel, 14)
               meta: Model.tooltipSafe(root.summaryLine, 160)
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -754,24 +838,17 @@ Panel {
                 Row {
                   spacing: Style.spacing.xs
 
-                  BorderSurface {
-                    id: versionPill
-                    visible: header.versionLabel !== ""
-                    implicitWidth: versionText.implicitWidth + Style.space(10)
-                    implicitHeight: checkBtn.implicitHeight
+                  visible: !root.onboarding
+                  PanelActionButton {
                     anchors.verticalCenter: parent.verticalCenter
-                    color: "transparent"
-                    borderSpec: Border.controlSpec("normal", hero.foreground, header.accentColor)
-                    radius: Style.cornerRadius
-
-                    PlainText {
-                      id: versionText
-                      anchors.centerIn: parent
-                      text: header.versionLabel
-                      color: header.dimColor
-                      font.pixelSize: Style.font.bodySmall
-                      font.bold: true
-                    }
+                    iconText: "󰐕"
+                    bordered: true
+                    foreground: hero.foreground
+                    fontFamily: hero.fontFamily
+                    hasCursor: root.cursorActive && root.focusSection === "header" && root.headerActionIndex === 0
+                    tooltipText: Model.tooltipSafe(strings.t("panel.connectDrive"), 80)
+                    onHovered: function(on) { if (on) header.focusHeader(0) }
+                    onClicked: root.launchDesktop()
                   }
 
                   PanelActionButton {
@@ -779,12 +856,12 @@ Panel {
                     anchors.verticalCenter: parent.verticalCenter
                     iconText: "󰚰"
                     bordered: true
-                    foreground: header.hasUpdate ? header.accentColor : hero.foreground
+                    foreground: header.hasUpdate ? root.accent : hero.foreground
                     fontFamily: hero.fontFamily
                     enabled: !header.checkUpdatesBusy
                     hasCursor: header.checkUpdatesHasCursor
                     tooltipText: header.checkUpdatesTip
-                    onHovered: function(on) { if (on) header.focusHeader(0) }
+                    onHovered: function(on) { if (on) header.focusHeader(1) }
                     onClicked: header.triggerCheckUpdates()
                   }
 
@@ -797,7 +874,7 @@ Panel {
                     enabled: !header.refreshBusy
                     hasCursor: header.refreshHasCursor
                     tooltipText: header.refreshTip
-                    onHovered: function(on) { if (on) header.focusHeader(1) }
+                    onHovered: function(on) { if (on) header.focusHeader(2) }
                     onClicked: header.triggerRefresh()
                   }
 
@@ -809,7 +886,7 @@ Panel {
                     fontFamily: hero.fontFamily
                     hasCursor: header.settingsHasCursor
                     tooltipText: header.settingsTip
-                    onHovered: function(on) { if (on) header.focusHeader(2) }
+                    onHovered: function(on) { if (on) header.focusHeader(3) }
                     onClicked: header.triggerSettings()
                   }
                 }
@@ -871,6 +948,7 @@ Panel {
               }
 
               PanelActionButton {
+                visible: root.effectiveUpdate.canInstall
                 iconText: "󰏌"
                 bordered: true
                 foreground: root.foreground
@@ -913,7 +991,7 @@ Panel {
               enabled: !controlProcess.running
               cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
               onEntered: root.setSectionCursor("restart")
-              onClicked: root.restartDaemon()
+              onClicked: root.launchDesktop()
             }
 
             RowLayout {
@@ -934,18 +1012,18 @@ Panel {
               }
 
               Button {
-                text: Model.tooltipSafe(strings.t("panel.restartNow"), 60)
+                text: Model.tooltipSafe(strings.t("panel.settings"), 60)
                 bordered: true
                 foreground: root.urgent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 enabled: !controlProcess.running
-                onClicked: root.restartDaemon()
+                onClicked: root.launchDesktop()
               }
             }
           }
 
-          // Stopped daemon or zero connected drives card.
+          // Onboarding, stopped service or no connected drives.
           CursorSurface {
             id: emptyCard
             visible: root.showEmptySection
@@ -961,10 +1039,7 @@ Panel {
               enabled: root.effectiveStatus.daemonReachable || !controlProcess.running
               cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
               onEntered: root.setSectionCursor("empty")
-              onClicked: {
-                if (!root.effectiveStatus.daemonReachable) root.restartDaemon()
-                else root.launchDesktop()
-              }
+              onClicked: root.launchDesktop()
             }
 
             RowLayout {
@@ -978,7 +1053,7 @@ Panel {
 
               PlainText {
                 Layout.fillWidth: true
-                text: !root.effectiveStatus.daemonReachable
+                text: root.onboarding ? strings.t("panel.onboarding") : !root.effectiveStatus.daemonReachable
                   ? strings.t("panel.serviceStopped")
                   : strings.t("panel.empty")
                 color: root.dim
@@ -988,7 +1063,8 @@ Panel {
 
               Button {
                 text: Model.tooltipSafe(
-                  strings.t(!root.effectiveStatus.daemonReachable ? "panel.startService" : "panel.connectDrive"),
+                  strings.t(root.onboarding ? "panel.get"
+                    : !root.effectiveStatus.daemonReachable ? "panel.settings" : "panel.connectDrive"),
                   60
                 )
                 bordered: true
@@ -996,10 +1072,7 @@ Panel {
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 enabled: root.effectiveStatus.daemonReachable || !controlProcess.running
-                onClicked: {
-                  if (!root.effectiveStatus.daemonReachable) root.restartDaemon()
-                  else root.launchDesktop()
-                }
+                onClicked: root.launchDesktop()
               }
             }
           }
@@ -1034,6 +1107,69 @@ Panel {
                   width: driveColumn.width
                   drive: modelData
                   rowIndex: index
+                }
+              }
+            }
+          }
+
+          PanelSeparator {
+            visible: root.managers.length > 0
+            foreground: root.foreground
+          }
+
+          Column {
+            visible: root.managers.length > 0
+            width: parent.width
+            spacing: Style.space(4)
+
+            PanelSectionHeader {
+              text: Model.tooltipSafe(strings.t("panel.managers"), 80)
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              id: managerRows
+              model: root.managers
+              delegate: RowLayout {
+                id: manager
+                required property var modelData
+                required property int index
+                width: parent.width
+                spacing: Style.space(8)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: manager.modelData.name
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+                BorderSurface {
+                  visible: manager.modelData.status !== "available"
+                  implicitWidth: statusLabel.implicitWidth + Style.space(12)
+                  implicitHeight: statusLabel.implicitHeight + Style.space(5)
+                  radius: height / 2
+                  color: "transparent"
+                  borderSpec: Border.controlSpec("normal", root.dim, root.accent)
+                  PlainText {
+                    id: statusLabel
+                    anchors.centerIn: parent
+                    text: strings.t(manager.modelData.status === "custom" ? "panel.custom" : "panel.active")
+                    color: root.foreground
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+                Button {
+                  visible: manager.modelData.action !== ""
+                  enabled: !companionProcess.running
+                  text: Model.tooltipSafe(strings.t(manager.modelData.action === "open" ? "panel.open" : "panel.enable"), 40)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.focusSection === "manager" + manager.index
+                  onHovered: function(on) { if (on) root.setSectionCursor("manager" + manager.index) }
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.activateManager(manager.modelData.action)
                 }
               }
             }

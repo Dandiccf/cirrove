@@ -33,7 +33,14 @@ function providerTitle(providerId) {
   if (id === "icloud") return "iCloud Drive"
   if (id === "dropbox") return "Dropbox"
   if (id === "nextcloud") return "Nextcloud"
-  return clampText(providerId || "Cloud", 40)
+  if (id === "ext.cirrove.s3") return "S3 Storage"
+  if (id === "ext.cirrove.webdav") return "WebDAV"
+  var external = /^ext\.[a-z0-9-]{1,32}\.([a-z0-9-]{1,32})$/.exec(id)
+  if (external) {
+    var name = external[1].replace(/-+/g, " ").trim()
+    return clampText(name.replace(/\b[a-z]/g, function(c) { return c.toUpperCase() }) || "Cloud", 40)
+  }
+  return tooltipSafe(providerId || "Cloud", 40)
 }
 
 function isList(value) {

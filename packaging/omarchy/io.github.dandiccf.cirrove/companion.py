@@ -1,0 +1,113 @@
+#!/usr/bin/python3
+"""Read desktop integration state and apply explicitly requested user-level changes."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+import folio_manager as folio
+
+HOME = Path.home()
+DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+SYSTEM = Path("/usr/share")
+FOLIO = Path("folio/plugins/cirrove")
+YAZI = Path(os.environ.get("YAZI_CONFIG_HOME") or CONFIG / "yazi") / "plugins/cirrove.yazi"
+ERRORS = (OSError, ValueError, TypeError, subprocess.SubprocessError)
+
+
+def tray(hide=False, restore=False):
+    if not shutil.which("omarchy"):
+        return False
+    result = subprocess.run(["omarchy", "bar", "get", "omarchy.tray", "hidden"],
+                            capture_output=True, timeout=3)
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        items = []
+    else:
+        result.check_returncode()
+        items = json.loads(result.stdout)
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise ValueError("Invalid tray settings")
+    updated = items
+    if hide and "cirrove" not in items:
+        updated = [*items, "cirrove"]
+    elif restore:
+        updated = [item for item in items if item != "cirrove"]
+    if updated != items:
+        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+    return "cirrove" in updated
+
+
+def folio_state(installed):
+    target = DATA / FOLIO
+    if target.is_symlink():
+        return "custom"
+    if target.exists():
+        try:
+            if not folio.trusted(target):
+                return "custom"
+            if folio.verify(target):
+                return "active"
+        except ERRORS:
+            return "custom"
+    if not installed:
+        return "absent"
+    return "active" if (SYSTEM / FOLIO / "manifest.json").is_file() else "available"
+
+
+def probe(args):
+    has_cli = bool(shutil.which("cirrove"))
+    has_folio = bool(shutil.which("folio"))
+    has_files = bool(shutil.which("nautilus"))
+    has_yazi = bool(shutil.which("yazi"))
+    helper = next((p for p in (HOME / ".local/lib/cirrove/cirrove-yazi-plugin",
+                               Path("/usr/lib/cirrove/cirrove-yazi-plugin"))
+                   if p.is_file() and os.access(p, os.X_OK)), None)
+    failed = False
+    try:
+        if args.command == "folio-disable":
+            folio.install(DATA, None, remove=True)
+        elif args.command == "folio-enable" or (args.auto_folio and has_cli and has_folio):
+            folio.install(DATA, None)
+        elif args.command.startswith("yazi-"):
+            if not helper:
+                raise ValueError("Missing Yazi helper")
+            subprocess.run([helper, args.command.split("-")[1]], check=True, timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except ERRORS:
+        failed = True
+    try:
+        hidden = tray(args.hide_tray, args.command == "restore-tray")
+    except ERRORS:
+        hidden = False
+        failed |= args.command == "restore-tray"
+    yazi = "absent"
+    if has_yazi:
+        if all((YAZI / name).is_file() for name in ("main.lua", "helper.py")):
+            yazi = "active"
+        elif helper:
+            yazi = "available"
+    return dict(cirroveInstalled=has_cli, desktopInstalled=bool(shutil.which("cirrove-desktop")),
+                folioInstalled=has_folio, folioPluginState=folio_state(has_folio),
+                nautilusInstalled=has_files, nautilusExtensionActive=has_files and any(
+                    (base / "nautilus-python/extensions/cirrove.py").is_file() for base in (DATA, SYSTEM)),
+                strataActive=(CONFIG / "strata/providers/cirrove/provider.json").is_file(),
+                yaziInstalled=has_yazi, yaziPluginState=yazi, trayHidden=hidden,
+                failed=failed)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("probe", "folio-enable", "folio-disable",
+                                            "yazi-enable", "yazi-disable", "restore-tray"))
+    parser.add_argument("--auto-folio", action="store_true")
+    parser.add_argument("--hide-tray", action="store_true")
+    args = parser.parse_args()
+    state = probe(args)
+    print(json.dumps(state))
+    sys.exit(int(state["failed"] and args.command != "probe"))

@@ -250,7 +250,7 @@ sessions and cloud accounts still need validation.
 | [KDE Dolphin](docs/desktop.md) | Fetching and kept emblems | Qt6 dialog | Two native KF6 C++ plugins in `cirrove-dolphin` on Arch and Fedora |
 | [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
 | [Xfce Thunar](docs/thunar.md) | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
-| [Folio (Omarchy)](docs/folio.md) | Cloud sidebar, cached-only details in Columns view and German translations | GTK4 or browser | Run `scripts/install-folio.py` and press F5 after adding or moving a mount. Actions take one item. |
+| [Folio (Omarchy)](docs/folio.md) | Cirrove sidebar, place badges and cached-only details in Columns view | GTK4 or browser | Included in the Arch desktop build in this tree. Use the widget or `scripts/install-folio.py` for custom paths. |
 | [Strata](docs/strata.md) | Custom provider icons, fetching and kept badges, Show availability | GTK4 or browser | Run `scripts/install-strata.py` with a provider-enabled build. Stock 0.20.1 lacks that API. |
 | [Yazi (terminal)](docs/yazi.md) | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
 
@@ -268,8 +268,9 @@ URL or sharing options in the terminal.
 
 Open **Cloud** in Folio’s sidebar to see drives mounted under `~/Cloud`
 automatically. The optional [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel)
-uses live Omarchy theme colors and follows the desktop language (English or
-German). The top bar shows each drive’s readiness and a combined count of
+uses live Omarchy theme colors. The panel and Folio integration in this tree
+support English, German, Spanish, French, Brazilian Portuguese, Japanese and
+Simplified Chinese. The top bar shows each drive’s readiness and a combined count of
 pending changes and active offline jobs. Open Cirrove to review conflicts
 and recover failed saves.
 

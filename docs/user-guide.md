@@ -340,10 +340,10 @@ browser access and sharing for eligible items. Choose the one you use.
 - **[Xfce Thunar](thunar.md)** shows actions inside Cirrove mounts. Press
   Alt+Enter for the GTK3 Properties tab. The `thunarx-3` interface lacks
   dynamic file-icon emblems.
-- **[Folio](folio.md)** on Omarchy lists drives under **Cloud** in the sidebar.
-  The plugin adds German translations, single-item actions and cached-only
-  file details in Columns view. Rerun `scripts/install-folio.py` and press
-  F5 after adding or moving a mount.
+- **[Folio](folio.md)** on Omarchy shows a Cirrove sidebar, status badges,
+  single-item actions and cached-only file details in Columns view.
+  Refresh custom paths outside `~/Cloud/` with the widget or
+  `scripts/install-folio.py` and press F5.
 - **[Strata](strata.md)** adds custom provider icons, availability badges
   and **Show availability** with a provider-enabled build.
 - **[Yazi](yazi.md)** on Omarchy, Hyprland or SSH shows a non-blocking

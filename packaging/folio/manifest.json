@@ -1,0 +1,100 @@
+{
+  "folio": 1,
+  "poll": {
+    "command": [
+      "/usr/bin/python3",
+      "-B",
+      "./cirrove-folio.py",
+      "poll"
+    ],
+    "every": 10
+  },
+  "section": {
+    "title": "Cirrove",
+    "rows": "all"
+  },
+  "details": {
+    "command": [
+      "/usr/bin/python3",
+      "-B",
+      "./cirrove-folio.py",
+      "details"
+    ],
+    "under": [
+      "~/Cloud/"
+    ]
+  },
+  "actions": [
+    {
+      "id": "pin",
+      "label": "Keep Offline",
+      "single": true,
+      "under": [
+        "~/Cloud/"
+      ],
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "./cirrove-folio.py",
+        "pin"
+      ]
+    },
+    {
+      "id": "unpin",
+      "label": "Stop Keeping Offline",
+      "single": true,
+      "under": [
+        "~/Cloud/"
+      ],
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "./cirrove-folio.py",
+        "unpin"
+      ]
+    },
+    {
+      "id": "open-in-browser",
+      "label": "Open in Browser",
+      "single": true,
+      "under": [
+        "~/Cloud/"
+      ],
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "./cirrove-folio.py",
+        "open-in-browser"
+      ]
+    },
+    {
+      "id": "manage-sharing",
+      "label": "Manage Sharing…",
+      "single": true,
+      "under": [
+        "~/Cloud/"
+      ],
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "./cirrove-folio.py",
+        "manage-sharing"
+      ]
+    },
+    {
+      "id": "share-cirrove",
+      "label": "Manage Sharing…",
+      "single": true,
+      "under": [
+        "~/Cloud/"
+      ],
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "./cirrove-folio.py",
+        "manage-sharing"
+      ],
+      "menu": "share"
+    }
+  ]
+}
