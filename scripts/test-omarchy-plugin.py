@@ -1152,7 +1152,7 @@ elif args[1] == "setBarWidget":
     if os.getenv("WRITE") == "apply":
         rows[1]["hidden"] = json.loads(args[4])
 else:
-    assert args[1] in ("rescanPlugins", "reloadPlugins")
+    assert args[1] in ("reloadConfig", "rescanPlugins", "reloadPlugins")
 path.write_text(json.dumps(doc))
 print("ok")
 """)
@@ -1174,6 +1174,134 @@ print("ok")
                     self.assertEqual(layout()[1]["hidden"], ["private", "another"] if restored else original)
                     self.assertEqual(json.loads(receipt.read_text())["hid_cirrove"], not restored)
                     self.assertEqual(result.returncode == 0, restored, result.stderr)
+
+    def check_legacy_migration(self, installer, action, state, fault=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            shell = home / ".config/omarchy/shell.json"
+            defaults = home / "defaults/config/omarchy/shell.json"
+            defaults.parent.mkdir(parents=True)
+            prefs = dict(checkUpdates=False, updateCheckHours=17)
+            old = dict(id="cirrove.tray", **prefs)
+            rows = ["clock", old, "volume"]
+            layout = {"centerEnd": rows, "right": []}
+            if fault == "duplicate legacy":
+                layout["right"].append("cirrove.tray")
+            if fault == "duplicate plugin":
+                layout["right"].extend([PLUGIN_DIR.name, {"id": PLUGIN_DIR.name}])
+            doc = {"version": 1, "bar": {"layout": layout}}
+            original = json.dumps(doc).encode()
+            defaults.write_bytes(original)
+            replacement = dict(id=PLUGIN_DIR.name, **prefs)
+            if state == "populated":
+                # A user layout takes precedence and may already contain the new widget.
+                layout["right"].append(dict(id=PLUGIN_DIR.name, checkUpdates=True, autoSyncFolio=True))
+                replacement["autoSyncFolio"] = True
+            if state != "absent":
+                shell.parent.mkdir(parents=True)
+                if fault == "after disable":
+                    shell.symlink_to(home / "dotfiles.json")
+                shell.write_bytes(json.dumps(doc).encode() if state == "populated" else b"")
+            before = shell.read_bytes() if shell.exists() else None
+
+            # The running shell mutates its in-memory layout. Only reloadConfig
+            # imports an externally written shell.json before the next mutation.
+            (home / "memory").write_text(json.dumps(doc))
+            cli = home / "omarchy"
+            cli.write_text("""#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+home = Path.home()
+user = home / ".config/omarchy/shell.json"
+defaults = home / "defaults/config/omarchy/shell.json"
+memory = home / "memory"
+doc = json.loads(memory.read_text())
+layout = doc["bar"]["layout"]
+args = sys.argv[1:]
+fault = os.environ["FAULT"]
+with (home / "calls").open("a") as log:
+    print(*args[:2], file=log)
+if args[:2] == ["plugin", "validate"]:
+    sys.exit(0)
+if args == ["shell", "reloadConfig"]:
+    source = user if user.is_file() and user.stat().st_size else defaults
+    memory.write_bytes(source.read_bytes())
+elif args[:2] == ["shell", "putBarWidget"]:
+    layout["right"].append(dict(id=args[2], checkUpdates=True, updateCheckHours=6))
+    memory.write_text(json.dumps(doc))
+    user.write_bytes(memory.read_bytes())
+elif args[-1] == "probe":
+    (home / "at-probe").write_text(json.dumps(layout))
+    if fault == "before disable":
+        layout["centerEnd"][2]["checkUpdates"] = True
+        user.write_text(json.dumps(doc))
+    print('{}' if fault == "probe" else '{"health":"ready"}')
+    sys.exit(0)
+elif args[:2] == ["plugin", "disable"]:
+    assert args[2] == "cirrove.tray"
+    layout["centerEnd"].pop(1)
+    if fault == "after disable":
+        layout["centerEnd"][1]["updateCheckHours"] = 6
+    memory.write_text(json.dumps(doc))
+    user.write_bytes(memory.read_bytes())
+else:
+    assert args[1] in ("rescanPlugins", "reloadPlugins")
+print("ok")
+""")
+            cli.chmod(0o700)
+            (home / "omarchy-shell").symlink_to(cli)
+            env = dict(HOME=tmp, PATH=tmp, OMARCHY_PATH=str(home / "defaults"), FAULT=fault)
+            result = subprocess.run([sys.executable, installer, action], env=env,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(defaults.read_bytes(), original)
+            calls = (home / "calls").read_text().splitlines()
+            if fault:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(shell.read_bytes() if shell.exists() else None, before)
+                self.assertEqual(json.loads((home / "memory").read_text()), doc)
+                self.assertEqual("plugin disable" in calls, fault == "after disable")
+                if fault == "after disable":
+                    self.assertTrue(shell.is_symlink())
+                if fault.startswith("duplicate"):
+                    self.assertIn(b"Ambiguous Cirrove widget layout", result.stderr)
+                    self.assertEqual(calls, ["plugin validate"])
+                    return
+                if fault != "probe":
+                    self.assertIn(b"Could not confirm Cirrove update preferences", result.stderr)
+                self.assertEqual(calls[-1], "shell reloadConfig")
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                migrated = json.loads(shell.read_text())
+                self.assertEqual(migrated, {
+                    "version": 1, "bar": {"layout": {
+                        "centerEnd": ["clock", replacement, "volume"], "right": []}}})
+                self.assertIs(migrated["bar"]["layout"]["centerEnd"][1]["checkUpdates"], False)
+                self.assertEqual(calls[-1], "plugin disable")
+            self.assertEqual(calls[1:4], ["shell reloadConfig", "shell rescanPlugins", "shell reloadPlugins"])
+            self.assertEqual(calls[4], f"{PLUGIN_DIR.name} probe")
+            self.assertEqual(json.loads((home / "at-probe").read_text()),
+                             {"centerEnd": ["clock", old, replacement, "volume"], "right": []})
+
+    def test_legacy_migration_uses_effective_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["bash", OMARCHY_DIR / "stage-panel.sh", tmp, PLUGIN_DIR.name],
+                           cwd=ROOT, check=True)
+            for installer in (INSTALLER, Path(tmp) / "usr/lib/cirrove/cirrove-omarchy-panel"):
+                for action in ("enable", "sync-if-enabled"):
+                    for state in ("populated", "absent", "empty"):
+                        with self.subTest(installer=installer, action=action, state=state):
+                            self.check_legacy_migration(installer, action, state)
+
+    def test_legacy_migration_rolls_back_on_failed_probe_or_changed_preferences(self):
+        for state, fault in (("absent", "probe"), ("empty", "probe"),
+                             ("absent", "before disable"), ("populated", "after disable")):
+            with self.subTest(state=state, fault=fault):
+                self.check_legacy_migration(INSTALLER, "sync-if-enabled", state, fault)
+
+    def test_legacy_migration_refuses_duplicates_in_defaults(self):
+        for fault in ("duplicate legacy", "duplicate plugin"):
+            with self.subTest(fault=fault):
+                self.check_legacy_migration(INSTALLER, "enable", "absent", fault)
 
     def test_migration_preserves_settings_and_placement_even_after_failed_probe(self):
         for interrupt in (False, True):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import hashlib
 import json
@@ -50,42 +51,86 @@ def hidden_items(shell_config: Path, *, require_tray=False) -> list[str]:
     return tray_items(require_tray=require_tray)
 
 
+def default_shell_config():
+    return Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy") / "config/omarchy/shell.json"
+
+
+@contextmanager
+def shell_update(shell_config):
+    """Keep both migration and rollback atomic for the shell's file watcher."""
+    shell_config = shell_config.resolve()
+    if shell_config == default_shell_config().resolve():
+        raise ValueError("User shell settings point to the Omarchy defaults")
+    shell_config.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=shell_config.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        yield temporary
+        os.replace(temporary, shell_config)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def stage_replacement(shell_config):
     """Load both widgets side by side until the replacement answers IPC.
 
     Set the network preference before discovery. Setting it after putBarWidget
     would briefly run a default-enabled update check for opted-out users.
     """
-    if not has_shell_settings(shell_config):
-        return False
-    original = shell_config.read_bytes()
+    user_present = has_shell_settings(shell_config)
+    source = shell_config
+    if not user_present:
+        source = default_shell_config()
+        if not has_shell_settings(source):
+            raise ValueError("Missing default shell settings")
+    original = source.read_bytes()
     config, layout, _ = parse_shell(original.decode("utf-8"))
-    sections = layout.values()
-    legacy = next(((rows, entry) for rows in sections for entry in rows
-                   if widget_id(entry) == LEGACY), None)
-    if legacy is None:
-        return False
-    target, old = legacy
+    legacy = [(section, rows, entry) for section, rows in layout.items()
+              for entry in rows if widget_id(entry) == LEGACY]
+    if not legacy:
+        return None
+    existing = [(rows, entry) for rows in layout.values() for entry in rows if widget_id(entry) == PLUGIN]
+    if len(legacy) > 1 or len(existing) > 1:
+        raise ValueError("Ambiguous Cirrove widget layout")
+
+    section, target, old = legacy[0]
     replacement = {"id": PLUGIN}
-    for rows in sections:
-        for entry in rows[:]:
-            if widget_id(entry) == PLUGIN:
-                if isinstance(entry, dict):
-                    replacement.update(entry)
-                rows.remove(entry)
+    if existing:
+        rows, entry = existing[0]
+        if isinstance(entry, dict):
+            replacement.update(entry)
+        rows.remove(entry)
+    keys = ("checkUpdates", "updateCheckHours")
     if isinstance(old, dict):
-        for key in ("checkUpdates", "updateCheckHours"):
-            if key in old:
-                replacement[key] = old[key]
+        replacement.update({key: old[key] for key in keys if key in old})
     target.insert(target.index(old) + 1, replacement)
-    with tempfile.NamedTemporaryFile(mode="w", dir=shell_config.parent, delete=False) as stream:
-        json.dump(config, stream, indent=2, ensure_ascii=False)
-        stream.write("\n")
-    if shell_config.read_bytes() != original:
-        Path(stream.name).unlink()
-        raise RuntimeError("The bar layout changed during migration. Please retry.")
-    os.replace(stream.name, shell_config)
-    return True
+
+    with shell_update(shell_config) as temporary:
+        temporary.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if source.read_bytes() != original or (not user_present and has_shell_settings(shell_config)):
+            raise RuntimeError("The bar layout changed during migration. Please retry.")
+    return section, {key: replacement[key] for key in keys if key in replacement}
+
+
+def reload_config():
+    subprocess.run(["omarchy-shell", "shell", "reloadConfig"], text=True, capture_output=True, check=False)
+
+
+def verify_replacement(expected_section, expected_prefs, *, legacy_enabled):
+    layout, _ = effective_bar()
+    entries = [(section, entry) for section, rows in layout.items()
+               for entry in rows if widget_id(entry) == PLUGIN]
+    if len(entries) != 1 or entries[0][0] != expected_section:
+        raise RuntimeError("Could not confirm Cirrove widget placement.")
+    entry = entries[0][1]
+    if not isinstance(entry, dict) or any(
+            key not in entry or type(entry[key]) is not type(value) or entry[key] != value
+            for key, value in expected_prefs.items()):
+        raise RuntimeError("Could not confirm Cirrove update preferences.")
+    legacy_count = sum(widget_id(item) == LEGACY for rows in layout.values() for item in rows)
+    if legacy_count != int(legacy_enabled):
+        raise RuntimeError("Could not confirm legacy Cirrove widget state.")
 
 
 def place_widget(layout):
@@ -252,7 +297,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     os.chmod(backup, 0o700)
-    if shell_config.is_file():
+    user_present = has_shell_settings(shell_config)
+    had_empty_file = not user_present and shell_config.exists()
+    if user_present or had_empty_file:
         shutil.copy2(shell_config, backup / "shell.json")
     if destination.exists():
         shutil.copytree(destination, backup / PLUGIN)
@@ -262,16 +309,19 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("An independent Cirrove plugin is installed. Enable it from Omarchy.")
     revision = write_versioned_plugin(payload, destination)
 
-    staged = legacy_enabled and stage_replacement(shell_config.resolve())
-    run("omarchy-shell", "shell", "rescanPlugins")
-    if staged or PLUGIN in placed:
-        # The layout already contains the replacement with its settings.
-        # A second placement can create a duplicate with default settings.
-        run("omarchy-shell", "shell", "reloadPlugins")
-    else:
-        place_widget(layout)
-
+    staged = stage_replacement(shell_config) if legacy_enabled else None
+    placed_new = False
     try:
+        if staged is not None:
+            reload_config()
+        run("omarchy-shell", "shell", "rescanPlugins")
+        if staged is not None or PLUGIN in placed:
+            # A second placement can create a duplicate with default settings.
+            run("omarchy-shell", "shell", "reloadPlugins")
+        else:
+            place_widget(layout)
+            placed_new = True
+
         for _ in range(30):
             try:
                 probe = json.loads(run("omarchy-shell", PLUGIN, "probe"))
@@ -282,6 +332,14 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(0.1)
         else:
             raise RuntimeError("The native Cirrove panel did not load; keeping the standard tray.")
+
+        # Confirm both the live probe and the saved settings before retiring the old widget.
+        if staged is not None:
+            verify_replacement(*staged, legacy_enabled=True)
+        if legacy_enabled:
+            run("omarchy", "plugin", "disable", LEGACY)
+        if staged is not None:
+            verify_replacement(*staged, legacy_enabled=False)
 
         receipt.write_text(
             json.dumps(
@@ -296,11 +354,15 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         os.chmod(receipt, 0o600)
-        # Keep the old widget running until the replacement has answered IPC.
-        if legacy_enabled:
-            run("omarchy", "plugin", "disable", LEGACY)
     except Exception:
-        if PLUGIN not in placed:
+        if staged is not None:
+            if user_present or had_empty_file:
+                with shell_update(shell_config) as temporary:
+                    shutil.copy2(backup / "shell.json", temporary)
+            else:
+                shell_config.unlink(missing_ok=True)
+            reload_config()
+        elif placed_new:
             run("omarchy", "plugin", "disable", PLUGIN)
         raise
 
