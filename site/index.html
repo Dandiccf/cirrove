@@ -686,14 +686,15 @@ cirrove update</code></pre>
             </p>
           </article>
           <article class="desktop-card">
-            <h3>Folio on Omarchy</h3>
+            <h3>Folio on Omarchy 4.6</h3>
             <p>
-              Open <strong>Cloud</strong> in the sidebar to browse mounted
-              drives under <code>~/Cloud</code>. The optional
-              <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/folio.md">Folio plugin</a>
-              adds German translations, offline and sharing actions, and a
-              Columns detail row. Its cached-only lookup distinguishes
-              temporary copies from offline pins without downloading the file.
+              The <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/folio.md">Folio plugin</a>
+              adds a Cirrove sidebar section, place status badges and
+              <strong>Share → Manage Sharing…</strong> for supported drives.
+              Columns view shows cached availability without fetching the file.
+              The Marketplace widget offers the plugin under Integrations.
+              The upcoming Arch desktop package includes it. The 0.9.2 archives
+              only need Folio’s own Cloud location to browse <code>~/Cloud</code>.
             </p>
           </article>
           <article class="desktop-card">
@@ -754,7 +755,7 @@ cirrove update</code></pre>
               </tr>
               <tr>
                 <th scope="row">Folio</th>
-                <td>Columns view (F5 to refresh)</td>
+                <td>Sidebar place badges and Columns details (F5 to refresh)</td>
                 <td>One item</td><td>Yes</td><td>GTK4 or browser</td><td>CLI only</td>
               </tr>
               <tr>
@@ -781,19 +782,29 @@ cirrove update</code></pre>
             <p class="eyebrow">Native Quickshell bar panel</p>
             <h2 id="omarchy-heading">Deep Omarchy Desktop Integration</h2>
             <p>
-              The top bar shows each drive’s readiness and a combined count of
-              pending changes and active offline jobs. Open Cirrove from a
-              conflict or failed-save notice to review recovery options. The
-              QML widget follows live Omarchy theme colors and the desktop
-              language (English or German).
+              One native Rust service mounts all seven cloud and storage backends
+              on demand without full-disk mirroring or <code>rclone</code>.
+              Use Folio on Omarchy 4.6+, Files on 4.0–4.5, Strata or Yazi.
+              The Linux keyring protects credentials, and <strong>Keep Both</strong>
+              can recover eligible OneDrive edits as dated conflict copies.
             </p>
             <p>
-              Drives under <code>~/Cloud</code> appear automatically in Folio’s
-              <strong>Cloud</strong> location. Add the Folio or Strata integration
-              to pin files, open them in a browser and manage sharing.
+              Track transfers and review failed saves from the bar.
+              The Marketplace panel and upcoming desktop
+              packages follow your theme and support seven languages
+              (<code>en</code>, <code>de</code>, <code>es</code>, <code>fr</code>,
+              <code>pt-BR</code>, <code>ja</code>, <code>zh-CN</code>).
+              Files on Omarchy 4.0–4.5 uses <code>nautilus-python</code>.
             </p>
             <p>
-              Enable the panel with <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>.
+              Choose one panel. The 0.9.2 Arch archives ship the earlier
+              English and German widget without the Folio plugin. To enable
+              the packaged widget, run <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>.
+              For the standalone Marketplace version, run this once published.
+            </p>
+            <pre><code>omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable</code></pre>
+            <p>
+              Automatic Folio sync and hiding the duplicate tray icon are opt-in.
               One click on <strong>Install update…</strong> starts
               <code>cirrove update</code> in a terminal for confirmation.
               It uses <code>pacman -U</code>, preserving configured pre- and

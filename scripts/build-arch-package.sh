@@ -95,15 +95,13 @@ expect "$desktop" \
   "usr/share/metainfo/$id.metainfo.xml" \
   usr/share/nemo-python/extensions/cirrove.py \
   usr/share/thunarx-python/extensions/cirrove.py \
-  usr/share/nautilus-python/extensions/cirrove.py \
   usr/lib/cirrove/cirrove-omarchy-panel \
-  usr/share/cirrove/omarchy/cirrove.tray/manifest.json \
-  usr/share/cirrove/omarchy/cirrove.tray/Widget.qml \
-  usr/share/cirrove/omarchy/cirrove.tray/CirroveIcon.qml \
-  usr/share/cirrove/omarchy/cirrove.tray/Model.js \
-  usr/share/cirrove/omarchy/cirrove.tray/cirrove-symbolic.svg \
-  usr/share/cirrove/omarchy/cirrove.tray/i18n/en.json \
-  usr/share/cirrove/omarchy/cirrove.tray/i18n/de.json \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/{manifest.json,Widget.qml,CirroveIcon.qml,Model.js,cirrove-symbolic.svg,companion.py,folio_manager.py,README.md,LICENSE} \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/folio/{cirrove-folio.py,cirrove_provider.py,cirrove.svg} \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/{i18n,folio/i18n}/{en,de,es,fr,pt-BR,ja,zh-CN}.json \
+  usr/share/nautilus-python/extensions/cirrove.py \
+  usr/share/folio/plugins/cirrove/{manifest.json,cirrove-folio.py,cirrove_provider.py,cirrove.svg} \
+  usr/share/folio/plugins/cirrove/i18n/{en,de,es,fr,pt-BR,ja,zh-CN}.json \
   usr/share/licenses/cirrove-desktop/LICENSE
 expect "$dolphin" \
   usr/lib/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so \

@@ -132,8 +132,8 @@ class Protocol(unittest.TestCase):
         self.assertFalse(any(v.startswith("unpin") for v, _ in self.daemon.requests))
     def test_selection_does_not_change_while_waiting_for_path_state(self):
         original = provider.exchange
-        def during(address, verb, body=None):
-            result = original(address, verb, body)
+        def during(address, verb, body=None, **options):
+            result = original(address, verb, body, **options)
             if verb == "paths-cached-selected":
                 self.daemon.accounts[0]["drive_id"] = "replacement"
             return result
@@ -178,8 +178,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.ask("query")["decorations"],[])
     def test_generation_change_during_reply_rejects_old_badge(self):
         original = provider.exchange
-        def during(address, verb, body=None):
-            result = original(address,verb,body)
+        def during(address, verb, body=None, **options):
+            result = original(address, verb, body, **options)
             if verb == "paths-cached-selected": self.client.invalidate()
             return result
         with patch.object(provider,"exchange",during):

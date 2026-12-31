@@ -21,9 +21,7 @@
   "panel.settings": "Cirrove öffnen",
   "panel.refresh": "Status aktualisieren",
   "panel.restartBanner": "Eine neuere Fassung von Cirrove ist installiert.",
-  "panel.restartNow": "Dienst neu starten",
   "panel.serviceStopped": "Der Cirrove-Hintergrunddienst läuft derzeit nicht.",
-  "panel.startService": "Dienst starten",
   "panel.empty": "Noch keine Cloud-Laufwerke verbunden.",
   "panel.connectDrive": "Laufwerk verbinden…",
   "summary.allReady": {
@@ -31,8 +29,8 @@
     "other": "Alle %1 Laufwerke bereit"
   },
   "summary.attention": {
-    "one": "%1 Laufwerk erfordert Aufmerksamkeit",
-    "other": "%1 Laufwerke erfordern Aufmerksamkeit"
+    "one": "%1 Laufwerk prüfen",
+    "other": "%1 Laufwerke prüfen"
   },
   "summary.working": {
     "one": "%1 Laufwerk synchronisiert…",
@@ -64,5 +62,24 @@
   "drive.openFolder": "Ordner öffnen",
   "drive.mount": "Einbinden",
   "drive.unmount": "Trennen",
-  "drive.review": "In Cirrove prüfen"
+  "drive.review": "In Cirrove prüfen",
+  "panel.welcome": "Cloud-Laufwerke im Dateimanager",
+  "panel.get": "Cirrove beziehen…",
+  "panel.onboarding": "Installiere Cirrove und Cirrove Desktop, um Cloud-Laufwerke wie lokale Ordner zu öffnen und Dateien offline zu nutzen.",
+  "panel.managers": "Integrationen",
+  "panel.files": "Dateien (Nautilus)",
+  "panel.active": "Aktiv",
+  "panel.custom": "Angepasst",
+  "panel.open": "Öffnen",
+  "panel.enable": "Aktivieren",
+  "panel.integrationFailed": "Dateimanager-Einstellungen prüfen",
+  "panel.reloadFolio": "In Folio F5 drücken",
+  "panel.configureYazi": "Tasten in Yazi einrichten",
+  "panel.tray": "Doppeltes Tray-Symbol",
+  "panel.packaged": "Paket",
+  "panel.sync": "Abgleichen",
+  "panel.disable": "Deaktivieren",
+  "panel.hide": "Ausblenden",
+  "panel.restore": "Einblenden",
+  "state.syncing": "Synchronisierung"
 }

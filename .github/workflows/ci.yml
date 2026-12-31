@@ -311,7 +311,9 @@ jobs:
       - name: Folio plugin commands use Cirrove's local control socket
         run: python3 scripts/test-folio-plugin.py
       - name: Native Omarchy bar widget follows shell design tokens and UI safety rules
-        run: python3 scripts/test-omarchy-plugin.py
+        run: |
+          python3 scripts/sync-omarchy-assets.py --check
+          python3 scripts/test-omarchy-plugin.py
       - name: Nothing is reachable only through one file manager
         run: python3 scripts/test-file-manager-docs.py
       - name: Plugin guides, manifest schema and published coding-agent specification
@@ -450,8 +452,9 @@ jobs:
           appstreamcli validate --no-net /usr/share/metainfo/io.github.Dandiccf.Cirrove.metainfo.xml
           test -f /usr/share/icons/hicolor/scalable/apps/io.github.Dandiccf.Cirrove-attention.svg
           scripts/check-packaged-file-managers.sh desktop
+          test -x /usr/share/folio/plugins/cirrove/cirrove-folio.py
           test -x /usr/lib/cirrove/cirrove-omarchy-panel
-          test -f /usr/share/cirrove/omarchy/cirrove.tray/manifest.json
+          test -f /usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/manifest.json
           test -f /usr/lib/qt6/plugins/kf6/kfileitemaction/cirrovefileitemaction.so
           test -f /usr/lib/qt6/plugins/kf6/overlayicon/cirroveoverlayicon.so
           pacman -Rns --noconfirm cirrove-dolphin cirrove-desktop cirrove

@@ -53,6 +53,14 @@ if [[ $data_home != "$HOME/.local/share" ]]; then
 fi
 
 for share in "${data_homes[@]}"; do
+  folio="$share/folio/plugins/cirrove"
+  if [[ -e $folio || -L $folio ]]; then
+    if [[ ! -f $folio/.cirrove-install.json ]] ||
+       ! /usr/bin/python3 "$repo/scripts/install-folio.py" --remove --data-home "$share"; then
+      echo "Kept $folio. This user copy can shadow /usr/share/folio/plugins/cirrove." >&2
+      echo "Back up your changes and move it aside to use the packaged plugin. Press F5 in Folio." >&2
+    fi
+  fi
   if [[ -f $share/nautilus-python/extensions/cirrove.py ]]; then
     reload_files=true
   fi

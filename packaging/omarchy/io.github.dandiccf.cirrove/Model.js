@@ -33,7 +33,14 @@ function providerTitle(providerId) {
   if (id === "icloud") return "iCloud Drive"
   if (id === "dropbox") return "Dropbox"
   if (id === "nextcloud") return "Nextcloud"
-  return clampText(providerId || "Cloud", 40)
+  if (id === "ext.cirrove.s3") return "S3 Storage"
+  if (id === "ext.cirrove.webdav") return "WebDAV"
+  var external = /^ext\.[a-z0-9-]{1,32}\.([a-z0-9-]{1,32})$/.exec(id)
+  if (external) {
+    var name = external[1].replace(/-+/g, " ").trim()
+    return clampText(name.replace(/\b[a-z]/g, function(c) { return c.toUpperCase() }) || "Cloud", 40)
+  }
+  return tooltipSafe(providerId || "Cloud", 40)
 }
 
 function isList(value) {
@@ -46,6 +53,9 @@ function classifyAccount(acct) {
   var st = String(acct.state || "")
   var stuck = nonNegInt(acct.stuck_changes)
   var failed = nonNegInt(acct.failed_uploads)
+  // activity.verifying mirrors unconfirmed_changes. Only the pending queues are additional.
+  var activity = acct.activity || {}
+  var pending = nonNegInt(activity.pending_uploads) + nonNegInt(activity.pending_mutations)
   var unconfirmed = nonNegInt(acct.unconfirmed_changes)
   var refusal = acct.save_refusal !== undefined && acct.save_refusal !== null && String(acct.save_refusal) !== ""
   var jobs = isList(acct.jobs) ? acct.jobs : []
@@ -58,7 +68,7 @@ function classifyAccount(acct) {
   var health = "idle"
   if (failed > 0 || stuck > 0 || refusal || st === "sign_in_required" || st === "error" || st === "conflict") {
     health = "attention"
-  } else if (enabled && (!mounted || st === "updating_or_offline" || st === "starting" || unconfirmed > 0 || activeJobs > 0)) {
+  } else if (enabled && (!mounted || st === "updating_or_offline" || st === "starting" || pending > 0 || unconfirmed > 0 || activeJobs > 0)) {
     health = "working"
   } else if (mounted && st === "ready") {
     health = "ready"
@@ -68,7 +78,7 @@ function classifyAccount(acct) {
   if (mountPath.indexOf("/") !== 0) mountPath = ""
 
   return {
-    id: clampText(acct.account_id || acct.label || "", 128),
+    id: clampText(acct.account_id || "", 128),
     label: clampText(acct.label || acct.drive || providerTitle(acct.provider), 120),
     provider: clampText(acct.provider || "", 32).toLowerCase(),
     providerName: providerTitle(acct.provider),
@@ -81,6 +91,7 @@ function classifyAccount(acct) {
     indexedItems: nonNegInt(acct.indexed_items),
     stuckChanges: stuck,
     failedUploads: failed,
+    pendingChanges: pending,
     unconfirmedChanges: unconfirmed,
     activeJobs: activeJobs,
     recoveryOnly: acct.recovery_only === true,

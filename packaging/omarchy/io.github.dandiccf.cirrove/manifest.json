@@ -1,11 +1,12 @@
 {
   "schemaVersion": 1,
-  "id": "cirrove.tray",
+  "id": "io.github.dandiccf.cirrove",
   "name": "Cirrove",
-  "version": "1.1.0",
-  "author": "Cirrove",
+  "version": "0.9.2",
+  "author": "Christian Dandachi",
   "license": "Apache-2.0",
-  "description": "Native Cirrove cloud drives panel and release updater for Omarchy",
+  "description": "Native cloud drives in the Omarchy bar — browse OneDrive, Google Drive, Dropbox, Nextcloud, iCloud Drive, S3 and WebDAV on demand without full-disk sync or rclone, with Folio 4.6 sidebar and badges, Files and Yazi integration, conflict copies and Linux keyring security.",
+  "aliases": ["onedrive", "gdrive", "dropbox", "nextcloud", "icloud", "s3", "webdav", "folio"],
   "kinds": [
     "bar-widget"
   ],
@@ -20,7 +21,9 @@
     "defaultSection": "right",
     "defaults": {
       "checkUpdates": true,
-      "updateCheckHours": 6
+      "updateCheckHours": 6,
+      "autoSyncFolio": false,
+      "hideDuplicateTray": false
     },
     "schema": [
       {
@@ -38,6 +41,18 @@
         "max": 24,
         "step": 1,
         "defaultValue": 6
+      },
+      {
+        "key": "autoSyncFolio",
+        "type": "boolean",
+        "label": "Keep Folio 4.6 sidebar and actions synchronized",
+        "defaultValue": false
+      },
+      {
+        "key": "hideDuplicateTray",
+        "type": "boolean",
+        "label": "Hide duplicate system tray icon while bar widget is active",
+        "defaultValue": false
       }
     ]
   }

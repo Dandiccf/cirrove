@@ -4,6 +4,7 @@ set -euo pipefail
 
 installer=/usr/lib/cirrove/cirrove-yazi-plugin
 source_dir=/usr/share/cirrove/yazi/cirrove.yazi
+folio=/usr/share/folio/plugins/cirrove
 extensions=(/usr/share/{nautilus,nemo,thunarx}-python/extensions/cirrove.py)
 
 expect_mode() {
@@ -24,16 +25,25 @@ expect_absent() {
 
 case "$1" in
   removed)
-    expect_absent "$installer" "$source_dir/main.lua" "$source_dir/helper.py" "${extensions[@]}"
+    expect_absent "$folio" "$installer" "$source_dir/main.lua" "$source_dir/helper.py" "${extensions[@]}"
     for extension in "${extensions[@]}"; do
       expect_absent "${extension%/*}"/__pycache__/cirrove.*.pyc
     done
     exit 0
     ;;
   core)
-    expect_absent "${extensions[@]}"
+    expect_absent "$folio" "${extensions[@]}"
     ;;
   desktop)
+    if command -v pacman >/dev/null; then
+      expect_mode "$folio/cirrove-folio.py" 755
+      for file in "$folio"/{manifest.json,cirrove_provider.py,cirrove.svg} \
+                  "$folio"/i18n/{en,de,es,fr,pt-BR,ja,zh-CN}.json "$folio"/i18n/*.json; do
+        expect_mode "$file" 644
+      done
+    else
+      expect_absent /usr/share/folio
+    fi
     for extension in "${extensions[@]}"; do
       expect_mode "$extension" 644
     done

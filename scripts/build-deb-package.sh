@@ -78,6 +78,10 @@ expect "$desktop" \
   "usr/share/metainfo/$id.metainfo.xml" \
   usr/share/nemo-python/extensions/cirrove.py \
   usr/share/thunarx-python/extensions/cirrove.py \
+  usr/lib/cirrove/cirrove-omarchy-panel \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/{manifest.json,Widget.qml,CirroveIcon.qml,Model.js,cirrove-symbolic.svg,companion.py,folio_manager.py,README.md,LICENSE} \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/folio/{cirrove-folio.py,cirrove_provider.py,cirrove.svg} \
+  usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/{i18n,folio/i18n}/{en,de,es,fr,pt-BR,ja,zh-CN}.json \
   usr/share/nautilus-python/extensions/cirrove.py
 # The daemon package must not pull a desktop library in through the back door.
 if dpkg-deb -f "$core" Depends | grep -E 'libgtk-4|libadwaita'; then

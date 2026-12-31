@@ -1,0 +1,77 @@
+{
+  "tooltip.ready": {
+    "other": "Cirrove · %1 个云盘已就绪"
+  },
+  "tooltip.working": "Cirrove · 正在同步云盘…",
+  "tooltip.attention": "Cirrove · 需要处理",
+  "tooltip.idle": "Cirrove · 没有活动云盘",
+  "tooltip.offline": "Cirrove · 服务未运行",
+  "tooltip.updateAvailable": "Cirrove %1 已发布",
+  "panel.drivesSection": "云盘",
+  "panel.checkUpdates": "检查更新",
+  "panel.checkingUpdates": "正在检查更新…",
+  "panel.upToDate": "Cirrove 已是最新版本",
+  "panel.updateCheckFailed": "无法检查更新",
+  "panel.updateTitle": "Cirrove %1 已发布",
+  "panel.updateInstallHint": "下载并安装已验证的软件包",
+  "panel.updateReleaseHint": "GitHub 上有新版本",
+  "panel.installUpdate": "安装更新…",
+  "panel.openRelease": "打开发行页面",
+  "panel.settings": "打开 Cirrove",
+  "panel.refresh": "刷新状态",
+  "panel.restartBanner": "已安装较新版本的 Cirrove。",
+  "panel.serviceStopped": "Cirrove 后台服务未运行。",
+  "panel.empty": "尚未连接云盘。",
+  "panel.connectDrive": "连接云盘…",
+  "summary.allReady": {
+    "other": "全部 %1 个云盘已就绪"
+  },
+  "summary.attention": {
+    "other": "%1 个云盘需要处理"
+  },
+  "summary.working": {
+    "other": "正在同步 %1 个云盘…"
+  },
+  "summary.partial": "已挂载 %1/%2 个云盘",
+  "state.ready": "就绪",
+  "state.updating": "更新中或离线",
+  "state.signIn": "需要登录",
+  "state.linkedWarning": "共享根目录受限",
+  "state.unmounted": "未挂载",
+  "state.attention": "需要检查",
+  "drive.items": {
+    "other": "已索引 %1 个项目"
+  },
+  "drive.failedUploads": {
+    "other": "%1 次保存被拒绝或发生冲突"
+  },
+  "drive.stuckChanges": {
+    "other": "%1 项更改未应用"
+  },
+  "drive.pendingTransfers": {
+    "other": "正在传输 %1 项"
+  },
+  "drive.openFolder": "打开文件夹",
+  "drive.mount": "挂载",
+  "drive.unmount": "卸载",
+  "drive.review": "在 Cirrove 中查看",
+  "panel.welcome": "在文件管理器中使用云盘",
+  "panel.get": "获取 Cirrove…",
+  "panel.onboarding": "安装 Cirrove 和 Cirrove Desktop，像浏览本地文件夹一样浏览云盘，并离线保留文件。",
+  "panel.managers": "桌面集成",
+  "panel.files": "文件 (Nautilus)",
+  "panel.active": "已启用",
+  "panel.custom": "已自定义",
+  "panel.open": "打开",
+  "panel.enable": "启用",
+  "panel.integrationFailed": "请检查文件管理器设置",
+  "panel.reloadFolio": "请在 Folio 中按 F5",
+  "panel.configureYazi": "请在 Yazi 中配置快捷键",
+  "panel.tray": "重复的托盘图标",
+  "panel.packaged": "系统软件包",
+  "panel.sync": "同步",
+  "panel.disable": "禁用",
+  "panel.hide": "隐藏",
+  "panel.restore": "恢复",
+  "state.syncing": "正在同步"
+}

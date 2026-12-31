@@ -382,8 +382,10 @@ The optional integrations use these package paths.
 - `cirrove-desktop` installs the [Nemo](nemo.md) and
   [Thunar](thunar.md) extensions at `/usr/share/nemo-python/extensions/cirrove.py`
   and `/usr/share/thunarx-python/extensions/cirrove.py`, respectively.
+- The Arch desktop package installs [Folio](folio.md) at
+  `/usr/share/folio/plugins/cirrove/`.
 - `cirrove-desktop` ships the [Omarchy bar panel](desktop.md#native-omarchy-bar-panel)
-  under `/usr/share/cirrove/omarchy/cirrove.tray/`. Enable it as your user with
+  under `/usr/share/cirrove/omarchy/io.github.dandiccf.cirrove/`. Enable it as your user with
   `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
 The PKGBUILD is written for a tagged release and downloads the tarball by

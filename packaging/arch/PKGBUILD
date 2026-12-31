@@ -125,6 +125,7 @@ package_cirrove-desktop() {
   depends=(cirrove gtk4 libadwaita)
   optdepends=(
     'gnome-shell-extension-appindicator: show the tray icon on GNOME'
+    'folio: native Omarchy 4.6 file manager sidebar, badges and actions'
     'nautilus-python: badges and Keep offline in Files'
     'nemo-python: badges, properties and actions in Nemo'
     'thunarx-python: properties and actions in Thunar'
@@ -152,11 +153,12 @@ package_cirrove-desktop() {
   # Optional native Omarchy Quickshell bar widget, enabled per user with
   # `/usr/lib/cirrove/cirrove-omarchy-panel enable` so non-Omarchy desktops keep
   # the standard StatusNotifierItem tray untouched.
-  install -Dm755 packaging/omarchy/cirrove-omarchy-panel -t "$pkgdir/usr/lib/cirrove/"
-  install -Dm644 packaging/omarchy/cirrove.tray/{manifest.json,Widget.qml,CirroveIcon.qml,Model.js,cirrove-symbolic.svg} \
-    -t "$pkgdir/usr/share/cirrove/omarchy/cirrove.tray/"
-  install -Dm644 packaging/omarchy/cirrove.tray/i18n/*.json \
-    -t "$pkgdir/usr/share/cirrove/omarchy/cirrove.tray/i18n/"
+  bash packaging/omarchy/stage-panel.sh "$pkgdir" io.github.dandiccf.cirrove
+  local folio="$pkgdir/usr/share/folio/plugins/cirrove"
+  install -Dm755 packaging/folio/cirrove-folio.py -t "$folio/"
+  install -Dm644 packaging/folio/{manifest.json,cirrove.svg} -t "$folio/"
+  install -Dm644 packaging/strata/cirrove-provider.py "$folio/cirrove_provider.py"
+  install -Dm644 packaging/folio/i18n/*.json -t "$folio/i18n/"
   # Translations. The window binds its catalogue relative to its own binary, so
   # /usr/bin/cirrove-desktop finds /usr/share/locale without being told.
   for po in po/*.po; do

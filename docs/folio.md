@@ -1,13 +1,19 @@
 # Cirrove in Folio on Omarchy 4.6
 
-Folio can browse Cirrove's FUSE mounts as directories under `~/Cloud`, including
-from an application's Open dialog. The optional Cirrove plugin for Folio 0.8.7
-adds **Keep Offline** and **Stop Keeping Offline** for individual selections
-inside a mount and an availability row in Columns view. Use Folio's existing
-Cloud location to open the drives. A folder pin includes descendants. Folio's v1 plugin interface
-provides a details row for availability. File badges would require a Folio API
-extension.
+Open **Cirrove** in the sidebar to browse connected drives. Every ten
+seconds the plugin asks the local daemon for account status. A quiet ring
+marks healthy places. **syncing** marks active work. **sign in** and
+**needs review** point to drives that need attention in Cirrove. A configured
+drive may need sign-in before its folder is available.
 
+In Columns view, **Cirrove availability** distinguishes on-demand files,
+temporary copies, pending downloads and offline pins using only the local
+index. A change to sync status, transfer counts or the offline generation
+invalidates cached details at the next poll. These badges apply to sidebar
+places. Folio v1 has no per-file icon overlay.
+
+Use **Keep Offline** or **Stop Keeping Offline** on one selection. A folder
+pin covers its descendants. Remove inherited pins at the original folder.
 Folio provides the path when an action is activated.
 Cirrove binds the request to the account and mount reported at that time.
 It cannot compare that selection with the account at menu opening.
@@ -38,38 +44,57 @@ inspect restrictions, open the provider's sharing page, or confirm creating a
 sharing link. When `cirrove-desktop` is unavailable, the plugin queries
 `item-sharing`, verifies that the returned address belongs to the provider,
 configured Nextcloud server or approved plugin origin, and opens that
-page in the browser without changing permissions. Rerun `scripts/install-folio.py` and press **F5**
-in Folio after upgrading from an earlier plugin manifest so `manage-sharing` is
-registered.
+page in the browser without changing permissions. **Share → Manage Sharing…**
+runs the same command as the main entry. Folio filters actions across the
+whole plugin. On mixed accounts an entry can appear on an unsupported drive.
+Activation checks the current drive again. Recovery-only mounts never accept
+actions. An unavailable daemon offers none.
 
 ## Install the plugin
 
-Use the running Cirrove daemon and Python 3. From the Cirrove checkout, with at
-least one Cirrove drive mounted, run:
+The 0.9.2 archives omit the Folio plugin. In the [Marketplace panel](desktop.md#native-omarchy-bar-panel),
+choose **Integrations → Folio → Enable** to add it. On Omarchy 4.0–4.5,
+Files uses the `nautilus-python` extension instead.
+
+The upcoming Arch desktop package includes the v1 plugin under
+`/usr/share/folio/plugins/cirrove/`. It resolves the socket from
+`XDG_RUNTIME_DIR` at launch. Drives under `~/Cloud/` need no manifest
+refresh. The sidebar lists other mounts too. For actions and details on
+custom paths, enable **Keep Folio 4.6 sidebar and actions synchronized**
+in the Omarchy widget or run the following command from a checkout while
+those drives are mounted.
 
 ```sh
-/usr/bin/python3 scripts/install-folio.py
+python3 scripts/install-folio.py
 ```
 
-Press **F5** in Folio to load the plugin. The installer copies it to
-`$XDG_DATA_HOME/folio/plugins/cirrove` (`~/.local/share/folio/plugins/cirrove`
-by default). It only changes these plugin files. Rerun the installer and reload
-Folio after adding a connection or changing its mount path. The manifest limits
-the menu entries to the recorded mount paths. The plugin checks the current
-daemon before offering the actions.
-Both offline entries can be present for one selection. Cirrove validates each
-request and only removes a direct pin. For inherited availability, use the
-folder where the pin was set. Press **F5** to refresh a cached detail row.
+Press **F5** after the manifest changes. Automatic synchronization is off
+by default. When enabled, the widget checks paths on startup, when opened
+and on refresh. Otherwise choose **Sync** for a managed copy or rerun the installer
+after adding or moving a custom mount. The installer and widget share the
+same user copy at `$XDG_DATA_HOME/folio/plugins/cirrove` (normally
+`~/.local/share/folio/plugins/cirrove`). Folio gives this copy precedence
+over a system copy with the same ID. Both installers check SHA-256 receipts
+in `.cirrove-install.json` and preserve local edits and unexpected files.
+
+To return to the system copy, choose **Disable** for the managed copy in
+the panel. Alternatively, switch off automatic synchronization and run
 
 ```sh
-/usr/bin/python3 scripts/install-folio.py --remove
+python3 scripts/install-folio.py --remove
 ```
 
-The installer preserves user edits and unknown files in the plugin directory.
-For isolated tests, pass `--data-home` and `--socket` with absolute paths. The
-companion daemon needs `paths-cached-selected: 1`. An older or unreachable daemon produces
-no availability rows or active actions. Browsing and previews in Folio still
-follow its normal behavior, including reading file content when requested.
+The plugin needs Python 3 and a daemon with `paths-cached-selected: 1`.
+Browsing or previewing files in Folio can still request content. The plugin
+follows Folio’s language for labels, messages and details in English, German,
+Spanish, French, Brazilian Portuguese, Japanese and Simplified Chinese.
+
+For a synthetic check, run `python3 scripts/test-folio-plugin.py`. The
+installer accepts absolute `--data-home` and `--socket` paths for isolated
+fixtures. After changing shared files, run `python3 scripts/sync-omarchy-assets.py`
+to refresh the packaged manifest and standalone widget assets.
+The new sidebar, place indicators and Share entry have synthetic coverage.
+The following historical checks cover the older plugin.
 
 ## Mount visibility and provider health
 

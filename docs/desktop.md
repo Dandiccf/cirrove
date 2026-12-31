@@ -417,10 +417,10 @@ adds fetching and kept emblems and a Cirrove column. Thunar limits its menus
 to eligible Cirrove mounts. Its `thunarx-3` API has no dynamic file-icon
 emblems, so use Alt+Enter to check availability.
 
-**[Folio on Omarchy](folio.md) and [Strata](strata.md).** Folio's **Cloud**
-sidebar opens drives under `~/Cloud`. The plugin includes German translations,
-single-item actions and a cached-only availability row in Columns view.
-After adding or moving a mount, rerun `scripts/install-folio.py` and press F5.
+**[Folio on Omarchy](folio.md) and [Strata](strata.md).** Folio’s **Cirrove**
+section shows drive status, with single-item actions and cached availability
+in Columns view. The default `~/Cloud/` scope works across drive changes.
+Refresh custom paths with the widget or `scripts/install-folio.py` and press F5.
 A provider-enabled Strata build supports custom icons, fetching and kept
 badges and **Show availability**.
 
@@ -710,23 +710,38 @@ preview does not replace a working file manager or install global custom actions
 
 ## Native Omarchy bar panel
 
-On Arch/Omarchy desktops, `cirrove-desktop` ships an opt-in Quickshell bar
-widget (`cirrove.tray`) built on Omarchy's `Panel`, `PanelHero`,
-`PanelKeyCatcher` and `CursorSurface` components and following live
-`bar.foreground`, `barForeground`, `bar.urgent` and `Commons.Color.popups`
-tokens:
+Choose one widget. The 0.9.2 Arch archives include the English and German
+`cirrove.tray` panel. The upcoming desktop package and standalone Marketplace
+widget use `io.github.dandiccf.cirrove` and support `en`, `de`, `es`, `fr`,
+`pt-BR`, `ja` and `zh-CN`. Both follow Omarchy’s theme.
+
+To enable and inspect the packaged panel, run
 
 ```sh
 /usr/lib/cirrove/cirrove-omarchy-panel enable
 /usr/lib/cirrove/cirrove-omarchy-panel status
 ```
 
-Enabling the widget places `cirrove.tray` in the Omarchy bar and adds `cirrove`
-to `omarchy.tray` `hidden` so the generic `StatusNotifierItem` icon is not shown
-twice while `cirrove-tray` continues serving privacy-filtered recent activity.
-Run `/usr/lib/cirrove/cirrove-omarchy-panel disable` to remove the native panel
-and restore the standard system-tray icon.
+The new helper preserves the legacy widget’s placement, update interval
+and update-check preference. It disables the old widget only after the new
+one answers. A failed migration can be retried with `enable`. To remove
+the packaged panel, run `/usr/lib/cirrove/cirrove-omarchy-panel disable`.
 
+For the Marketplace route, use this command once the repository is published.
+
+```sh
+omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable
+```
+
+Use **+** to connect a drive. **Integrations** detects [Folio](folio.md)
+on Omarchy 4.6, Files with `nautilus-python` on Omarchy 4.0–4.5, Strata and
+Yazi. **Enable** adds the Folio sidebar, place badges, Share submenu and
+Columns details. **Packaged** identifies the system plugin. **Hide** hides
+the duplicate tray icon. Automatic Folio sync and tray hiding default to off.
+Before removing the panel, use **Disable** for a managed Folio copy and
+**Restore** for an icon hidden by the widget. See the [standalone widget
+guide](../packaging/omarchy/io.github.dandiccf.cirrove/README.md) for
+manual removal and update settings.
 
 ## Explicit native replacement jobs
 
