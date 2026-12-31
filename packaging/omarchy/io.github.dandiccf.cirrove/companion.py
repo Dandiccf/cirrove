@@ -234,6 +234,104 @@ def saved_tray(path):
         return inode(os.fstat(stream.fileno())), parse_shell(stream.read(), require_tray=True)[2]
 
 
+def process_ancestors():
+    ancestors = {1}
+    pid = os.getpid()
+    while pid > 0 and pid not in ancestors:
+        ancestors.add(pid)
+        try:
+            # The parenthesized process name can itself contain spaces and ')'.
+            fields = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
+            pid = int(fields[1])
+        except (OSError, IndexError, ValueError):
+            break
+    return ancestors
+
+
+def external_tray_writer(own_pgid, ancestors):
+    """Recognize concurrent tray setters without searching arbitrary command text."""
+    uid = os.getuid()
+    with os.scandir("/proc") as processes:
+        for entry in processes:
+            if not entry.name.isdecimal() or int(entry.name) in ancestors:
+                continue
+            try:
+                if entry.stat().st_uid != uid or os.getpgid(int(entry.name)) == own_pgid:
+                    continue
+                with open(entry.path + "/cmdline", "rb") as stream:
+                    argv = stream.read(4096).split(b"\0", 6)
+            except OSError:
+                continue  # Exited or inaccessible.
+            # Linux prepends the interpreter for Omarchy's shell scripts.
+            if len(argv) > 1 and os.path.basename(argv[1]) in (b"omarchy", b"omarchy-bar", b"omarchy-shell"):
+                argv = argv[1:]
+            if (argv[1:5] == [b"bar", b"set", b"omarchy.tray", b"hidden"]
+                    or argv[1:4] == [b"set", b"omarchy.tray", b"hidden"]
+                    or argv[1:5] == [b"shell", b"setBarWidget", b"omarchy.tray", b"hidden"]):
+                return True
+    return False
+
+
+def write_tray(path, updated):
+    """Return only saves still in flight that were observed at the IPC handoff."""
+    ancestors = process_ancestors()
+    before = {key for key, _ in shell_saves(path, snapshot=True)}
+    ambiguous = external_tray_writer(None, ancestors)
+    with subprocess.Popen(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
+                          start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        own_pgid = proc.pid
+        deadline = time.monotonic() + 3
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                proc.kill()
+                raise subprocess.TimeoutExpired(proc.args, 3)
+            if not ambiguous:
+                ambiguous = external_tray_writer(own_pgid, ancestors)
+            time.sleep(0.002)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+
+    def committed(pinned=None):
+        try:
+            if has_shell_settings(path):
+                saved, current = saved_tray(path)
+                return current == updated and (saved not in before if pinned is None else saved in pinned)
+        except (OSError, ValueError):
+            pass
+        return False
+
+    # An acknowledgement alone may mean the request was ignored. Once this
+    # handoff closes, a later identical user edit cannot establish ownership.
+    handoff_deadline = time.monotonic() + 0.040
+    while time.monotonic() < handoff_deadline:
+        if ambiguous or external_tray_writer(own_pgid, ancestors):
+            raise ValueError("Concurrent tray modification; preserving user ownership")
+        if committed():
+            return []
+        pinned = {key for key, file in shell_saves(path)
+                  if key not in before and (file is None or matching_save(file, key, updated))}
+        if pinned:
+            break
+        time.sleep(0.002)
+    else:
+        raise ValueError("Tray settings did not persist")
+
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if committed(pinned):
+            return []
+        time.sleep(0.02)
+
+    # Scan first, then check for a rename that raced the scan.
+    live = [key for key, _ in shell_saves(path) if key in pinned]
+    if committed(pinned):
+        return []
+    if not live:
+        raise ValueError("Tray settings did not persist")
+    return live
+
+
 def tray(hide=False, restore=False):
     if not shutil.which("omarchy"):
         if hide or restore:
@@ -275,33 +373,17 @@ def tray(hide=False, restore=False):
     if updated != items:
         # Establish that we can persist ownership before sending any IPC.
         record_tray(owned)
-        before = {key for key, _ in shell_saves(path, snapshot=True)}
-
-        def verify():
-            if tray_items(require_tray=True) != updated:
-                raise ValueError("Tray settings did not persist")
-
         try:
-            subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-            wait_until(verify, timeout=1.5)
-        except ERRORS:
-            matches = [key for key, file in shell_saves(path)
-                       if key not in before and (file is None or matching_save(file, key, updated))]
-            # The rename may have completed between the last poll and our scan.
-            try:
-                saved, current = saved_tray(path) if has_shell_settings(path) else (None, None)
-            except (OSError, ValueError):
-                saved, current = None, None
-            if saved not in before and current == updated:
-                record_tray(hide)
-                return "cirrove" in updated, hide, True
-            intent = None
-            if matches:
-                intent = {"op": "hide" if hide else "restore", "expected": updated,
-                          "inodes": matches, "started_at": time.time()}
-            record_tray(owned, intent)
+            live = write_tray(path, updated)
+        except ValueError:
+            # An ignored or ambiguous request cannot change ownership or
+            # leave a receipt for a later independent save.
+            record_tray(owned)
             raise
+        if live:
+            record_tray(owned, {"op": "hide" if hide else "restore", "expected": updated,
+                                "inodes": live, "started_at": time.time()})
+            raise ValueError("Tray settings are still being saved")
         owned = hide
         record_tray(owned)
     elif hide and not RECEIPT.exists():

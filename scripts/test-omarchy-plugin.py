@@ -595,7 +595,9 @@ assert sys.argv[1:5] == ["shell", "setBarWidget", "omarchy.tray", "hidden"]
 path = Path.home() / ".config/omarchy/shell.json"
 doc = json.loads(path.read_text())
 doc["bar"]["layout"]["right"][1]["hidden"] = json.loads(sys.argv[5])
-path.write_text(json.dumps(doc))
+temporary = path.with_suffix(".json.saving")
+temporary.write_text(json.dumps(doc))
+temporary.replace(path)
 print("ok")
 """)
         ipc.chmod(0o700)
@@ -684,13 +686,14 @@ if not os.getenv("IGNORE_WRITE"):
     widget[args[3]] = json.loads(args[4])
     if os.getenv("ASYNC"):
         queue_write(user, doc)
-    elif os.getenv("LOST_REPLY"):
+    elif os.getenv("STAGE_ONLY"):
+        user.with_suffix(".json.saving").write_text(json.dumps(doc))
+    else:
         temporary = user.with_suffix(".json.saving")
         temporary.write_text(json.dumps(doc))
         temporary.replace(user)
-        sys.exit(1)
-    else:
-        user.write_text(json.dumps(doc))
+        if os.getenv("LOST_REPLY"):
+            sys.exit(1)
 print("ok")
 """)
         cli.chmod(0o700)
@@ -874,12 +877,56 @@ print("ok")
         self.invoke("restore-tray")
         self.assertEqual(self.hidden(), hidden)
 
-    def test_atomic_save_completed_before_lost_reply(self):
+    def test_overlapping_tray_setter_blocks_claim_but_command_text_does_not(self):
+        self.fake_tray()
+        setter = self.root / "omarchy"
+        setter.write_text("#!/usr/bin/python3\nimport sys\nprint('ready', flush=True)\nsys.stdin.read()\n")
+        setter.chmod(0o700)
+        for args in (["bar", "set"], ["set"], ["shell", "setBarWidget"]):
+            with self.subTest(args=args), subprocess.Popen(
+                    [setter, *args, "omarchy.tray", "hidden", "[]", "--json"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
+                self.assertEqual(writer.stdout.readline(), b"ready\n")
+                self.write_tray(["other"])
+                self.invoke("hide-tray", success=False)
+                self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": False})
+        self.write_tray(["other"])
+        script = "import sys; print('omarchy bar set omarchy.tray hidden', flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            self.assertTrue(other.stdout.readline())
+            self.assertTrue(self.invoke("hide-tray")["trayOwned"])
+
+    def test_pinned_save_rejects_later_identical_replacement(self):
+        self.fake_tray()
+        staged = self.shell.with_suffix(".json.saving")
+        with subprocess.Popen([sys.executable, PLUGIN_DIR / "companion.py", "hide-tray"],
+                              env=dict(self.env, STAGE_ONLY="1"), stdout=subprocess.PIPE) as proc:
+            deadline = time.monotonic() + 5
+            while not staged.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(staged.exists())
+            time.sleep(0.4)  # After handoff, during the pinned wait.
+            replacement = self.shell.with_suffix(".json.user")
+            replacement.write_bytes(staged.read_bytes())
+            replacement.replace(self.shell)
+            proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 1)
+        info = staged.stat()
+        intent = json.loads(self.receipt.read_text())["pending_tray"]
+        self.assertEqual(intent["inodes"], [[info.st_dev, info.st_ino]])
+        staged.unlink()
+        self.assertFalse(self.invoke("probe")["trayOwned"])
+        self.invoke("restore-tray")
+        self.assertEqual(self.hidden(), ["other", "cirrove"])
+
+    def test_failed_cli_cannot_claim_an_atomic_save(self):
         self.fake_tray()
         self.env["LOST_REPLY"] = "1"
-        for action, owned in (("hide-tray", True), ("restore-tray", False)):
-            self.assertEqual(self.invoke(action)["trayOwned"], owned)
-            self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": owned})
+        self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+        self.assertFalse(self.invoke("probe")["trayOwned"])
+        self.assertEqual(json.loads(self.receipt.read_text()), {"added_tray_hidden": False})
+        self.invoke("restore-tray")
+        self.assertEqual(self.hidden(), ["other", "cirrove"])
 
     def test_superseded_tray_save_cannot_claim_identical_settings(self):
         self.fake_tray()
@@ -1703,6 +1750,11 @@ esac
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             harness = self.prepare_shell(home, source)
+            if case in ("ignored", "delayed"):
+                # Omarchy starts FileView.setText in the IPC handler. Delay only
+                # QSaveFile::commit, keeping the migration fixture's timer separate.
+                qml = harness / "shell.qml"
+                qml.write_text(qml.read_text().replace("flush.start()", "file.setText(flush.pending)"))
             lib = home / "delay.so"
             flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "Qt6Core"], text=True)
             subprocess.run(["g++", "-shared", "-fPIC", ROOT / "scripts/omarchy-delay-save.cpp",
@@ -1751,48 +1803,74 @@ exec quickshell ipc -n -p "$HOME/shell" call "$@"
             self.assertNotIn("ERROR", log.read_text())
             self.assertEqual(defaults.read_text(), original)
 
-    def await_event(self, predicate, log):
+    def await_event(self, predicate, log, interval=0.02):
         deadline = time.monotonic() + 8
         while not predicate():
             if time.monotonic() > deadline:
                 self.fail(log.read_text())
-            time.sleep(0.02)
+            time.sleep(interval)
+
+    def tray_command(self, env, action, code=0):
+        result = subprocess.run([sys.executable, PLUGIN_DIR / "companion.py", action], env=env,
+                                text=True, capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_offscreen_ignored_tray_write_does_not_claim_user_save(self):
+        for lag in (0.4, 0):
+            for delay, first in ((0, "different"), (0, "other"), (2500, "other")):
+                with self.subTest(lag=lag, delay=delay, first=first), self.delayed_shell("ignored", delay) as fixture:
+                    home, shell, env = fixture
+                    log = home / "log"
+                    receipt = home / ".local/state/cirrove-omarchy-companion/state.json"
+                    expected = [first, "cirrove"]
+
+                    def hidden():
+                        return json.loads(shell.read_text())["bar"]["layout"]["right"][0]["hidden"]
+
+                    with subprocess.Popen([sys.executable, PLUGIN_DIR / "companion.py", "hide-tray"],
+                                          env=env, stdout=subprocess.PIPE) as proc:
+                        self.await_event(lambda: "ignored tray write" in log.read_text(), log, interval=0.001)
+                        if lag:
+                            time.sleep(lag)
+                        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(expected),
+                                        "--json"], env=env, capture_output=True, check=True, timeout=5)
+                        proc.communicate(timeout=6)
+                    interim = json.loads(receipt.read_text())
+                    self.await_event(lambda: hidden() == expected, log)
+                    probe = self.tray_command(env, "probe")
+                    self.assertIs(probe["trayHidden"], True)
+                    self.assertIs(probe["trayOwned"], False)
+                    self.assertEqual(interim, {"added_tray_hidden": False})
+                    self.assertEqual(json.loads(receipt.read_text()), {"added_tray_hidden": False})
+                    self.assertEqual(proc.returncode, 1)
+                    self.tray_command(env, "restore-tray")
+                    self.assertEqual(hidden(), expected)
 
     def test_offscreen_tray_save_provenance(self):
-        for case, delay in (("ignored", 0), ("delayed", 2500)):
-            with self.subTest(case=case), self.delayed_shell(case, delay) as (home, shell, env):
+        for delay, direct in ((0, False), (1450, False), (2100, False), (2500, False), (2500, True)):
+            with self.subTest(delay=delay, direct=direct), self.delayed_shell("delayed", delay) as (home, shell, env):
                 receipt = home / ".local/state/cirrove-omarchy-companion/state.json"
-                def invoke(command, code=0):
-                    result = subprocess.run([sys.executable, PLUGIN_DIR / "companion.py", command], env=env, text=True,
-                                            capture_output=True, timeout=8)
-                    self.assertEqual(result.returncode, code, result.stderr)
-                    return json.loads(result.stdout)
 
                 def hidden():
                     return json.loads(shell.read_text())["bar"]["layout"]["right"][0]["hidden"]
 
                 for action, expected in (("hide-tray", ["other", "cirrove"]), ("restore-tray", ["other"])):
-                    invoke(action, 1)
+                    hide = action == "hide-tray"
+                    self.tray_command(env, action, int(delay > 1500))
                     interim = json.loads(receipt.read_text())
-                    if case == "ignored":
-                        self.assertIn("ignored tray write", (home / "log").read_text())
-                        subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(expected),
-                                        "--json"], env=env, capture_output=True, check=True, timeout=5)
-                    else:
-                        self.assertEqual(invoke("probe")["trayOwned"], action == "restore-tray")
+                    if delay > 1500 and not direct:
+                        self.assertEqual(self.tray_command(env, "probe")["trayOwned"], not hide)
                     self.await_event(lambda: hidden() == expected, home / "log")
-                    probe = invoke("probe")
-                    owned = case == "delayed" and action == "hide-tray"
-                    self.assertEqual(probe["trayHidden"], action == "hide-tray")
-                    self.assertEqual(probe["trayOwned"], owned)
-                    self.assertEqual(json.loads(receipt.read_text()), {"added_tray_hidden": owned})
-                    if case == "ignored":
-                        self.assertEqual(interim, {"added_tray_hidden": False})
-                        invoke("restore-tray")
-                        self.assertEqual(hidden(), expected)
-                        break
-                    info = shell.stat()
-                    self.assertEqual(interim["pending_tray"]["inodes"], [[info.st_dev, info.st_ino]])
+                    if delay > 1500:
+                        info = shell.stat()
+                        self.assertEqual(interim["pending_tray"]["inodes"], [[info.st_dev, info.st_ino]])
+                    if direct and hide:
+                        continue  # restore-tray must reconcile the completed hide without a probe.
+                    probe = self.tray_command(env, "probe")
+                    self.assertEqual(probe["trayHidden"], hide)
+                    self.assertEqual(probe["trayOwned"], hide)
+                    self.assertEqual(json.loads(receipt.read_text()), {"added_tray_hidden": hide})
 
     def test_offscreen_edit_during_retirement(self):
         for action in ("enable", "sync-if-enabled"):
