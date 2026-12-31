@@ -1175,7 +1175,49 @@ print("ok")
                     self.assertEqual(json.loads(receipt.read_text())["hid_cirrove"], not restored)
                     self.assertEqual(result.returncode == 0, restored, result.stderr)
 
-    def check_legacy_migration(self, installer, action, state, fault=""):
+    def check_registry(self, home, doc):
+        # Exercise the actual shell scanner when an Omarchy checkout is available.
+        source = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy") / "shell"
+        registry = source / "services/PluginRegistry.qml"
+        if not (registry.is_file() and shutil.which("quickshell") and shutil.which("dbus-run-session")):
+            return
+
+        # A known manifest proves the scan read this synthetic home's plugin directory.
+        legacy = home / ".config/omarchy/plugins/cirrove.tray"
+        legacy.mkdir(parents=True)
+        manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text())
+        manifest["id"] = legacy.name
+        (legacy / "manifest.json").write_text(json.dumps(manifest))
+        harness = home / "scan"
+        harness.mkdir()
+        shutil.copy2(registry, harness)
+        shutil.copytree(source / "Commons", harness / "Commons")
+        (harness / "shell.qml").write_text("""import Quickshell
+ShellRoot {
+    PluginRegistry {
+        shellConfigProvider: () => JSON.parse(Quickshell.env("FIXTURE"))
+        onScanFinished: {
+            const id = Quickshell.env("PLUGIN")
+            const registered = !!installedPlugins[id]
+            console.log("legacy", !!installedPlugins["cirrove.tray"] && isEnabled("cirrove.tray"),
+                        "registered", registered, "enabled", registered && isEnabled(id))
+            Qt.quit()
+        }
+    }
+}
+""")
+        runtime = home / "runtime"
+        runtime.mkdir(mode=0o700)
+        env = dict(HOME=str(home), PATH="/usr/bin", LANG="C.UTF-8", XDG_RUNTIME_DIR=str(runtime),
+                   TMPDIR=str(home), QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                   PLUGIN=PLUGIN_DIR.name, FIXTURE=json.dumps(doc))
+        result = subprocess.run(["dbus-run-session", "--", "quickshell", "-p", harness, "--no-color"],
+                                env=env, text=True, capture_output=True, timeout=10)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("legacy true registered false enabled false", output)
+
+    def check_legacy_migration(self, installer, action, state, fault="", existing=False):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             shell = home / ".config/omarchy/shell.json"
@@ -1189,11 +1231,13 @@ print("ok")
                 layout["right"].append("cirrove.tray")
             if fault == "duplicate plugin":
                 layout["right"].extend([PLUGIN_DIR.name, {"id": PLUGIN_DIR.name}])
+            if fault and not fault.startswith("duplicate"):
+                layout["right"].append(PLUGIN_DIR.name)  # Stale placement with default-on updates.
             doc = {"version": 1, "bar": {"layout": layout}}
             original = json.dumps(doc).encode()
             defaults.write_bytes(original)
             replacement = dict(id=PLUGIN_DIR.name, **prefs)
-            if state == "populated":
+            if state == "populated" and not fault:
                 # A user layout takes precedence and may already contain the new widget.
                 layout["right"].append(dict(id=PLUGIN_DIR.name, checkUpdates=True, autoSyncFolio=True))
                 replacement["autoSyncFolio"] = True
@@ -1204,6 +1248,21 @@ print("ok")
                 shell.write_bytes(json.dumps(doc).encode() if state == "populated" else b"")
             before = shell.read_bytes() if shell.exists() else None
 
+            destination = shell.parent / "plugins" / PLUGIN_DIR.name
+            if existing:
+                entry = "versions/previous/Widget.qml"
+                (destination / entry).parent.mkdir(parents=True)
+                (destination / entry).write_text("// previous version")
+                manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text())
+                manifest["entryPoints"]["barWidget"] = entry
+                (destination / "manifest.json").write_text(json.dumps(manifest))
+
+            def installed_files():
+                if not destination.exists():
+                    return None
+                return {p.relative_to(destination): p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+            previous = installed_files()
             # The running shell mutates its in-memory layout. Only reloadConfig
             # imports an externally written shell.json before the next mutation.
             (home / "memory").write_text(json.dumps(doc))
@@ -1222,6 +1281,10 @@ fault = os.environ["FAULT"]
 with (home / "calls").open("a") as log:
     print(*args[:2], file=log)
 if args[:2] == ["plugin", "validate"]:
+    if fault == "duplicate during validation":
+        layout["right"].extend(["io.github.dandiccf.cirrove"] * 2)
+        memory.write_text(json.dumps(doc))
+        user.write_bytes(memory.read_bytes())
     sys.exit(0)
 if args == ["shell", "reloadConfig"]:
     source = user if user.is_file() and user.stat().st_size else defaults
@@ -1254,21 +1317,38 @@ print("ok")
             result = subprocess.run([sys.executable, installer, action], env=env,
                                     capture_output=True, timeout=10)
             self.assertEqual(defaults.read_bytes(), original)
-            calls = (home / "calls").read_text().splitlines()
+            log = home / "calls"
+            calls = log.read_text().splitlines() if log.exists() else []
             if fault:
+                if fault == "duplicate during validation":
+                    layout["right"].extend([PLUGIN_DIR.name] * 2)
+                    before = json.dumps(doc).encode()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(shell.read_bytes() if shell.exists() else None, before)
                 self.assertEqual(json.loads((home / "memory").read_text()), doc)
                 self.assertEqual("plugin disable" in calls, fault == "after disable")
                 if fault == "after disable":
                     self.assertTrue(shell.is_symlink())
+                if not existing:
+                    self.check_registry(home, doc)
+                self.assertEqual(destination.exists(), existing)
+                if existing:
+                    self.assertEqual(set(installed_files()), set(previous))
+                    self.assertEqual(installed_files(), previous)
                 if fault.startswith("duplicate"):
                     self.assertIn(b"Ambiguous Cirrove widget layout", result.stderr)
-                    self.assertEqual(calls, ["plugin validate"])
+                    self.assertEqual(calls, ["plugin validate"] if fault == "duplicate during validation" else [])
                     return
-                if fault != "probe":
+                if fault == "probe":
+                    self.assertIn(b"The native Cirrove panel did not load", result.stderr)
+                else:
                     self.assertIn(b"Could not confirm Cirrove update preferences", result.stderr)
-                self.assertEqual(calls[-1], "shell reloadConfig")
+                rollback = ["shell reloadConfig", "shell rescanPlugins"]
+                if existing:
+                    rollback.append("shell reloadPlugins")
+                self.assertEqual(calls[-len(rollback):], rollback)
+                state_dir = home / ".local/state/cirrove-omarchy-panel"
+                self.assertEqual(len(list(state_dir.glob("*/failed-plugin/manifest.json"))), 1)
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 migrated = json.loads(shell.read_text())
@@ -1292,16 +1372,38 @@ print("ok")
                         with self.subTest(installer=installer, action=action, state=state):
                             self.check_legacy_migration(installer, action, state)
 
-    def test_legacy_migration_rolls_back_on_failed_probe_or_changed_preferences(self):
-        for state, fault in (("absent", "probe"), ("empty", "probe"),
-                             ("absent", "before disable"), ("populated", "after disable")):
-            with self.subTest(state=state, fault=fault):
-                self.check_legacy_migration(INSTALLER, "sync-if-enabled", state, fault)
+    def test_legacy_migration_rejects_ambiguity_and_rolls_back_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["bash", OMARCHY_DIR / "stage-panel.sh", tmp, PLUGIN_DIR.name],
+                           cwd=ROOT, check=True)
+            packaged = Path(tmp) / "usr/lib/cirrove/cirrove-omarchy-panel"
+            cases = [("absent", "probe"), ("empty", "before disable"), ("populated", "after disable"),
+                     ("populated", "duplicate during validation")]
+            for state in ("populated", "absent"):
+                cases.extend([(state, "duplicate legacy"), (state, "duplicate plugin")])
+            for installer, action in ((INSTALLER, "sync-if-enabled"), (packaged, "enable")):
+                for state, fault in cases:
+                    for existing in (False, True):
+                        with self.subTest(action=action, state=state, fault=fault, existing=existing):
+                            self.check_legacy_migration(installer, action, state, fault, existing)
 
-    def test_legacy_migration_refuses_duplicates_in_defaults(self):
-        for fault in ("duplicate legacy", "duplicate plugin"):
-            with self.subTest(fault=fault):
-                self.check_legacy_migration(INSTALLER, "enable", "absent", fault)
+    def test_refuses_symlinked_destination(self):
+        for action in ("enable", "sync-if-enabled"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                destination = home / ".config/omarchy/plugins" / PLUGIN_DIR.name
+                destination.parent.mkdir(parents=True)
+                target = home / "elsewhere"
+                target.mkdir()
+                destination.symlink_to(target)
+                shell = home / ".config/omarchy/shell.json"
+                shell.write_text(json.dumps({"version": 1, "bar": {"layout": {"left": ["cirrove.tray"]}}}))
+                result = subprocess.run([sys.executable, INSTALLER, action], env=dict(HOME=tmp, PATH=tmp),
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"symlink", result.stderr)
+                self.assertTrue(destination.is_symlink())
+                self.assertEqual(list(target.iterdir()), [])
 
     def test_migration_preserves_settings_and_placement_even_after_failed_probe(self):
         for interrupt in (False, True):
@@ -1362,7 +1464,7 @@ config.write_text(json.dumps(doc))
                 if interrupt:
                     self.assertNotEqual(install("enable", FAIL_PROBE="1").returncode, 0)
                     self.assertEqual(layout()["left"], before)
-                    self.assertTrue((legacy.parent / PLUGIN_DIR.name / "manifest.json").exists())
+                    self.assertFalse((legacy.parent / PLUGIN_DIR.name).exists())
                 result = install("sync-if-enabled")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 replacement = dict(id=PLUGIN_DIR.name, **settings)

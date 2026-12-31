@@ -88,11 +88,11 @@ def stage_replacement(shell_config):
     config, layout, _ = parse_shell(original.decode("utf-8"))
     legacy = [(section, rows, entry) for section, rows in layout.items()
               for entry in rows if widget_id(entry) == LEGACY]
-    if not legacy:
-        return None
     existing = [(rows, entry) for rows in layout.values() for entry in rows if widget_id(entry) == PLUGIN]
     if len(legacy) > 1 or len(existing) > 1:
         raise ValueError("Ambiguous Cirrove widget layout")
+    if not legacy:
+        return None
 
     section, target, old = legacy[0]
     replacement = {"id": PLUGIN}
@@ -213,6 +213,11 @@ def main(argv: list[str] | None = None) -> int:
     layout, _ = effective_bar()
     placed = [widget_id(entry) for rows in layout.values() for entry in rows]
     legacy_enabled = LEGACY in placed
+    if args.action in ("enable", "sync-if-enabled"):
+        if placed.count(PLUGIN) > 1 or (legacy_enabled and placed.count(LEGACY) > 1):
+            raise ValueError("Ambiguous Cirrove widget layout")
+        if destination.is_symlink():
+            raise RuntimeError("Refusing to install Cirrove into a symlinked plugin directory.")
     if not legacy_enabled and (destination.parent / LEGACY / "manifest.json").is_file():
         plugins = json.loads(run("omarchy", "plugin", "list", "--json"))
         legacy_enabled = any(p.get("id") == LEGACY and p.get("enabled") is True for p in plugins)
@@ -301,17 +306,21 @@ def main(argv: list[str] | None = None) -> int:
     had_empty_file = not user_present and shell_config.exists()
     if user_present or had_empty_file:
         shutil.copy2(shell_config, backup / "shell.json")
-    if destination.exists():
+    had_destination = destination.exists()
+    if had_destination:
         shutil.copytree(destination, backup / PLUGIN)
 
     if manifest_path.is_file() and not json.loads(manifest_path.read_text()).get(
             "entryPoints", {}).get("barWidget", "").startswith("versions/"):
         raise RuntimeError("An independent Cirrove plugin is installed. Enable it from Omarchy.")
-    revision = write_versioned_plugin(payload, destination)
-
-    staged = stage_replacement(shell_config) if legacy_enabled else None
+    published_destination = False
+    staged = None
     placed_new = False
     try:
+        # The file watcher can discover the manifest before any explicit rescan.
+        staged = stage_replacement(shell_config) if legacy_enabled else None
+        revision = write_versioned_plugin(payload, destination)
+        published_destination = True
         if staged is not None:
             reload_config()
         run("omarchy-shell", "shell", "rescanPlugins")
@@ -355,15 +364,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         os.chmod(receipt, 0o600)
     except Exception:
+        # Withdraw the new manifest before restoring any stale layout references.
+        if published_destination:
+            shutil.move(str(destination), str(backup / "failed-plugin"))
+            if had_destination:
+                shutil.copytree(backup / PLUGIN, destination)
         if staged is not None:
             if user_present or had_empty_file:
                 with shell_update(shell_config) as temporary:
                     shutil.copy2(backup / "shell.json", temporary)
             else:
                 shell_config.unlink(missing_ok=True)
-            reload_config()
         elif placed_new:
-            run("omarchy", "plugin", "disable", PLUGIN)
+            subprocess.run(["omarchy", "plugin", "disable", PLUGIN], text=True, capture_output=True, check=False)
+        if staged is not None or published_destination:
+            reload_config()
+            subprocess.run(["omarchy-shell", "shell", "rescanPlugins"], text=True, capture_output=True, check=False)
+            if had_destination:
+                subprocess.run(["omarchy-shell", "shell", "reloadPlugins"], text=True, capture_output=True, check=False)
         raise
 
     print("Native Cirrove panel enabled in the Omarchy bar.")
