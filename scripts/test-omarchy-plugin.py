@@ -119,10 +119,10 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
             with self.subTest(path=path):
                 body = (ROOT / path).read_text()
                 for word in ("omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable",
-                             "/usr/lib/cirrove/cirrove-omarchy-panel enable", "0.9.2",
+                             "/usr/lib/cirrove/cirrove-omarchy-panel enable", "0.9.3",
                              "pt-BR", "zh-CN", "nautilus-python", "Share", "Columns"):
                     self.assertTrue(word in body, f"{path} lacks {word}")
-        self.assertIn("0.9.2", (ROOT / "docs/folio.md").read_text())
+        self.assertIn("0.9.3", (ROOT / "docs/folio.md").read_text())
 
     def test_staged_marketplace_tree_is_self_contained_text(self):
         with tempfile.TemporaryDirectory(prefix="stage-panel-") as tmp:

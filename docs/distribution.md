@@ -1,8 +1,11 @@
 # Distribution and installation plan
 
-[Cirrove 0.9.2](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2) adds
-[GTK4 plugin setup and account management](desktop.md#external-provider-plugins)
-and bundles [WebDAV storage](webdav.md) alongside S3. Both workflows have
+[Cirrove 0.9.3](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3) packages
+the [Folio 4.6 plugin](folio.md), upgrades the
+[Omarchy bar panel](desktop.md#native-omarchy-bar-panel) to `io.github.dandiccf.cirrove`,
+and builds dual-suite Ubuntu 24.04/26.04 APT and Fedora 45 packages on top of
+the 0.9.2 [GTK4 plugin setup](desktop.md#external-provider-plugins)
+and bundled [WebDAV storage](webdav.md). Plugin setup and WebDAV workflows have
 synthetic coverage only.
 
 The Arch, Ubuntu and Fedora core packages include the
@@ -30,8 +33,8 @@ extensions. The core package includes the [Yazi](yazi.md) plugin and its
 opt-in installer. These three integrations have synthetic test coverage.
 Live sessions and cloud accounts still need separate validation.
 
-The 0.9.2 release page provides Linux x86_64 packages built on Arch,
-Ubuntu 24.04 and Fedora 42. For current APT and COPR targets, see
+The 0.9.3 release page provides Linux x86_64 packages built on Arch,
+Ubuntu 24.04 (validated on Ubuntu 24.04 and 26.04 LTS) and Fedora 45. For current APT and COPR targets, see
 [Installing](user-guide.md#installing).
 
 ## Canary 3 published snapshot
@@ -608,14 +611,14 @@ trials and the split into individual checks.
 
 ## Supported versions
 
-0.9.2 is the current regular release. Cirrove supports the previous release,
-0.9.1, for one release cycle. The x86_64 targets are Ubuntu 24.04 and
+0.9.3 is the current regular release. Cirrove supports the previous release,
+0.9.2, for one release cycle. The x86_64 targets are Ubuntu 24.04 and
 26.04 LTS, Fedora 44 and 45, and current Arch. The desktop minimum remains
 GTK 4.14 and libadwaita 1.5. See the
 [user guide](user-guide.md#supported-versions).
 
-GitHub Release RPMs from 0.5.0 through 0.9.2 were built on Fedora 42.
-Subsequent CI builds use Fedora 45. The
+Starting with 0.9.3, GitHub Release RPMs are built on Fedora 45 (RPMs from
+0.5.0 through 0.9.2 were built on Fedora 42). The
 [desktop trials](#real-desktops-in-virtual-machines) record the actual
 systems tested. For example, the September 2026 Fedora 44 installation
 trial used earlier RPMs built on Fedora 42. That trial predates 0.5.0.

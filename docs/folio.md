@@ -52,12 +52,13 @@ actions. An unavailable daemon offers none.
 
 ## Install the plugin
 
-The 0.9.2 archives omit the Folio plugin. In the [Marketplace panel](desktop.md#native-omarchy-bar-panel),
-choose **Integrations → Folio → Enable** to add it. On Omarchy 4.0–4.5,
+Starting with Cirrove 0.9.3, `cirrove-desktop` includes the v1 Folio plugin under
+`/usr/share/folio/plugins/cirrove/` (earlier 0.9.2 archives omitted it). In the
+[Marketplace panel](desktop.md#native-omarchy-bar-panel), you can also choose
+**Integrations → Folio → Enable** for a user-level copy. On Omarchy 4.0–4.5,
 Files uses the `nautilus-python` extension instead.
 
-The upcoming Arch desktop package includes the v1 plugin under
-`/usr/share/folio/plugins/cirrove/`. It resolves the socket from
+The packaged plugin resolves the socket from
 `XDG_RUNTIME_DIR` at launch. Drives under `~/Cloud/` need no manifest
 refresh. The sidebar lists other mounts too. For actions and details on
 custom paths, enable **Keep Folio 4.6 sidebar and actions synchronized**
