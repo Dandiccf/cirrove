@@ -21,6 +21,8 @@ STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "cirro
 RECEIPT = STATE / "state.json"
 FOLIO = Path("folio/plugins/cirrove")
 YAZI = Path(os.environ.get("YAZI_CONFIG_HOME") or CONFIG / "yazi") / "plugins/cirrove.yazi"
+PLUGIN = "io.github.dandiccf.cirrove"
+LEGACY = "cirrove.tray"
 BAR_SECTIONS = ("left", "centerBegin", "center", "centerEnd", "right", "tray")
 ERRORS = (OSError, ValueError, TypeError, subprocess.SubprocessError)
 
@@ -57,81 +59,111 @@ def has_shell_settings(path):
     return info.st_size > 0
 
 
-def shell_config_path(*, allow_xdg_only=False):
-    # The shell and omarchy-shell-config always use HOME, even with XDG set.
-    home = HOME / ".config/omarchy/shell.json"
-    xdg = CONFIG / "omarchy/shell.json"
-    if xdg != home and (xdg.exists() or xdg.is_symlink()):
-        if allow_xdg_only and not has_shell_settings(home):
-            return xdg
-        raise ValueError("Ambiguous shell settings")
-    return home
+def shell_config_path():
+    # Both shell.qml and PluginRegistry.qml use HOME regardless of XDG_CONFIG_HOME.
+    if CONFIG != HOME / ".config":
+        other = CONFIG / "omarchy"
+        paths = (other / "shell.json", other / "plugins" / PLUGIN, other / "plugins" / LEGACY)
+        if any(path.exists() or path.is_symlink() for path in paths):
+            raise ValueError("Ambiguous shell settings")
+    return HOME / ".config/omarchy/shell.json"
 
 
-def bar_sections(document):
-    if not isinstance(document, dict) or not isinstance(document.get("bar", {}), dict):
+def widget_id(entry):
+    name = entry.get("id") if isinstance(entry, dict) else entry
+    if type(name) is not str or not name:
+        raise ValueError("Invalid bar widget entry")
+    return name
+
+
+def invalid_constant(value):
+    # Python otherwise accepts NaN and Infinity, which JSON.parse rejects.
+    raise ValueError("Invalid shell settings")
+
+
+def parse_shell(text, *, require_tray=False):
+    document = json.loads(text, parse_constant=invalid_constant)
+    if (not isinstance(document, dict) or type(document.get("version")) is not int
+            or document["version"] != 1 or not isinstance(document.get("bar", {}), dict)):
         raise ValueError("Invalid shell settings")
     layout = document.get("bar", {}).get("layout", {})
     if not isinstance(layout, dict) or any(
             key not in BAR_SECTIONS or not isinstance(rows, list) for key, rows in layout.items()):
         raise ValueError("Invalid bar layout")
-    return [layout[key] for key in BAR_SECTIONS if key in layout]
-
-
-def layout_hidden(path):
-    document = json.loads(path.read_text(encoding="utf-8"))
-    trays = [entry for rows in bar_sections(document) for entry in rows
-             if entry == "omarchy.tray" or (isinstance(entry, dict) and entry.get("id") == "omarchy.tray")]
+    # Keep references to the original rows for the packaged helper's migration.
+    sections = {key: layout[key] for key in BAR_SECTIONS if key in layout}
+    trays = [entry for rows in sections.values() for entry in rows if widget_id(entry) == "omarchy.tray"]
     if len(trays) > 1:
         raise ValueError("Ambiguous tray layout")
     if not trays:
-        return []
+        if require_tray:
+            raise ValueError("Missing tray widget")
+        return document, sections, []
     if not isinstance(trays[0], dict):
         raise ValueError("Tray widget entry must be an object")
-    return trays[0].get("hidden", [])
-
-
-def tray_hidden(path):
-    # A shorthand widget before the tray makes bar get fail just like an unset key.
-    if has_shell_settings(path):
-        return layout_hidden(path)
-    result = subprocess.run(["omarchy", "bar", "get", "omarchy.tray", "hidden"],
-                            capture_output=True, timeout=3)
-    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
-        base = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy")
-        return layout_hidden(base / "config/omarchy/shell.json")
-    result.check_returncode()
-    return json.loads(result.stdout)
-
-
-def tray_items(shell_config=None):
-    items = tray_hidden(shell_config if shell_config is not None else shell_config_path())
-    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+    hidden = trays[0].get("hidden", [])
+    if not isinstance(hidden, list) or not all(type(item) is str for item in hidden):
         raise ValueError("Invalid tray settings")
-    return items
+    return document, sections, hidden
+
+
+def effective_bar(*, require_tray=False):
+    path = shell_config_path()
+    if not has_shell_settings(path):
+        base = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy")
+        path = base / "config/omarchy/shell.json"
+        if not has_shell_settings(path):
+            raise ValueError("Missing default shell settings")
+    _, sections, hidden = parse_shell(path.read_text(encoding="utf-8"), require_tray=require_tray)
+    return sections, hidden
+
+
+def tray_items(*, require_tray=False):
+    return effective_bar(require_tray=require_tray)[1]
+
+
+def stop_auto(command):
+    key = {"folio-disable": "autoSyncFolio", "restore-tray": "hideDuplicateTray"}[command]
+
+    def settings():
+        sections, _ = effective_bar(require_tray=command == "restore-tray")
+        entries = [entry for rows in sections.values() for entry in rows if widget_id(entry) == PLUGIN]
+        if len(entries) != 1 or not isinstance(entries[0], dict):
+            raise ValueError("Missing or ambiguous Cirrove widget")
+        return entries[0]
+
+    settings()
+    subprocess.run(["omarchy", "bar", "set", PLUGIN, key, "false", "--json"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+    if settings().get(key) is not False:
+        raise ValueError("Widget settings did not persist")
 
 
 def tray(hide=False, restore=False):
     if not shutil.which("omarchy"):
+        if hide or restore:
+            raise ValueError("Missing Omarchy CLI")
         return False, False, False
-    items = tray_items()
     owned = tray_owned()
-    if owned and "cirrove" not in items:
-        # The user restored the icon elsewhere. Relinquish ownership.
-        record_tray(False)
-        owned = False
+    # Only a confirmed tray can establish that the user restored the icon.
+    items = tray_items(require_tray=bool(hide or restore or owned))
     updated = items.copy()
     if hide and "cirrove" not in items:
-        # Fail before changing the tray if the receipt cannot be written.
-        record_tray(False)
+        if not owned:
+            record_tray(False)  # Check that the receipt is writable before hiding.
         updated.append("cirrove")
     elif restore and owned:
-        updated.remove("cirrove")
+        updated = [item for item in items if item != "cirrove"]
     if updated != items:
         subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        if tray_items(require_tray=True) != updated:
+            raise ValueError("Tray settings did not persist")
         owned = hide
         record_tray(owned)
+    elif owned and "cirrove" not in items:
+        record_tray(False)
+        owned = False
     elif hide and not RECEIPT.exists():
         record_tray(False)
     return "cirrove" in updated, owned, True
@@ -163,11 +195,7 @@ def probe(args):
     try:
         # A manual opt-out must survive the next automatic refresh.
         if args.stop_auto:
-            # Even changing the automatic setting writes to the same layout.
-            tray_items()
-            key = {"folio-disable": "autoSyncFolio", "restore-tray": "hideDuplicateTray"}[args.command]
-            subprocess.run(["omarchy", "bar", "set", "io.github.dandiccf.cirrove", key, "false", "--json"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+            stop_auto(args.command)
         if args.command == "folio-disable":
             folio.install(DATA, None, remove=True)
         elif args.command == "folio-enable" or (args.auto_folio and has_cli and has_folio):
@@ -180,8 +208,12 @@ def probe(args):
     except ERRORS:
         failed = True
     try:
-        hidden, owned, available = tray(args.hide_tray or args.command == "hide-tray",
-                                        args.command == "restore-tray" and not failed)
+        if failed and args.stop_auto:
+            # Do not relinquish ownership after a failed opt-out.
+            hidden = owned = available = False
+        else:
+            hidden, owned, available = tray(args.hide_tray or args.command == "hide-tray",
+                                            args.command == "restore-tray")
     except ERRORS:
         hidden = owned = available = False
         failed |= args.command in ("hide-tray", "restore-tray")

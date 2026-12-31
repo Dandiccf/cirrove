@@ -41,17 +41,13 @@ def resolve_payload(explicit: Path | None = None) -> Path:
 # from the installed user copy, which may be an independent Marketplace checkout.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(resolve_payload()))
-from companion import bar_sections, has_shell_settings, shell_config_path, tray_items
+from companion import effective_bar, has_shell_settings, parse_shell, shell_config_path, tray_items, widget_id
 
 
-def hidden_items(shell_config: Path) -> list[str]:
-    if shell_config != shell_config_path(allow_xdg_only=True):
+def hidden_items(shell_config: Path, *, require_tray=False) -> list[str]:
+    if shell_config != shell_config_path():
         raise ValueError("Shell settings changed during restoration")
-    return tray_items(shell_config)
-
-
-def widget_id(entry):
-    return entry.get("id") if isinstance(entry, dict) else entry
+    return tray_items(require_tray=require_tray)
 
 
 def stage_replacement(shell_config):
@@ -63,8 +59,8 @@ def stage_replacement(shell_config):
     if not has_shell_settings(shell_config):
         return False
     original = shell_config.read_bytes()
-    config = json.loads(original)
-    sections = bar_sections(config)
+    config, layout, _ = parse_shell(original.decode("utf-8"))
+    sections = layout.values()
     legacy = next(((rows, entry) for rows in sections for entry in rows
                    if widget_id(entry) == LEGACY), None)
     if legacy is None:
@@ -92,27 +88,9 @@ def stage_replacement(shell_config):
     return True
 
 
-def preferred_anchor(shell_config: Path) -> dict[str, str]:
-    """Place beside lumi.tray when present in `right`, otherwise right after omarchy.tray."""
-    if shell_config.is_file():
-        try:
-            doc = json.loads(shell_config.read_text(encoding="utf-8"))
-            right = doc.get("bar", {}).get("layout", {}).get("right", [])
-            ids = [
-                (x.get("id") if isinstance(x, dict) else x)
-                for x in (right if isinstance(right, list) else [])
-            ]
-            if "lumi.tray" in ids:
-                return {"after": "lumi.tray"}
-            if "omarchy.tray" in ids:
-                return {"after": "omarchy.tray"}
-        except (OSError, ValueError):
-            pass
-    return {"after": "omarchy.tray"}
-
-
-def place_widget(shell_config):
-    anchor = preferred_anchor(shell_config)
+def place_widget(layout):
+    ids = [widget_id(entry) for entry in layout.get("right", [])]
+    anchor = {"after": "lumi.tray" if "lumi.tray" in ids else "omarchy.tray"}
     for _ in range(30):
         enabled = run(
             "omarchy-shell",
@@ -159,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--payload", type=Path, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    shell_config = shell_config_path()
     # Keep panel backup/receipt state outside ~/.local/state/cirrove so
     # install-preflight.py's daemon state directory inspection remains untouched.
     state = (
@@ -169,9 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(state, 0o700)
     receipt = state / "installation.json"
-    destination = config / "omarchy/plugins" / PLUGIN
+    destination = Path.home() / ".config/omarchy/plugins" / PLUGIN
 
-    shell_config = shell_config_path(allow_xdg_only=True)
     if args.action == "status":
         hidden = hidden_items(shell_config)
         installed = (destination / "manifest.json").is_file()
@@ -188,8 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     manifest_path = destination / "manifest.json"
-    layout = json.loads(shell_config.read_bytes()) if has_shell_settings(shell_config) else {}
-    placed = [widget_id(entry) for rows in bar_sections(layout) for entry in rows]
+    layout, _ = effective_bar()
+    placed = [widget_id(entry) for rows in layout.values() for entry in rows]
     legacy_enabled = LEGACY in placed
     if not legacy_enabled and (destination.parent / LEGACY / "manifest.json").is_file():
         plugins = json.loads(run("omarchy", "plugin", "list", "--json"))
@@ -247,17 +224,17 @@ def main(argv: list[str] | None = None) -> int:
     prior = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
 
     if args.action == "disable":
-        hidden = hidden_items(shell_config)
+        hidden = hidden_items(shell_config, require_tray=bool(prior.get("hid_cirrove")))
         if legacy_enabled:
             run("omarchy", "plugin", "disable", LEGACY)
         if manifest_path.is_file():
             run("omarchy", "plugin", "disable", PLUGIN)
         if prior.get("hid_cirrove"):
+            restored = [item for item in hidden if item != SNI_ID]
             if SNI_ID in hidden:
-                restored = [item for item in hidden if item != SNI_ID]
                 run("omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(restored), "--json")
-                if hidden_items(shell_config) != restored:
-                    raise RuntimeError("Could not confirm tray restoration. Please retry.")
+            if hidden_items(shell_config, require_tray=True) != restored:
+                raise RuntimeError("Could not confirm tray restoration. Please retry.")
             prior["hid_cirrove"] = False
             receipt.write_text(json.dumps(prior, indent=2) + "\n")
         print("Cirrove Omarchy panel disabled.")
@@ -292,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         # A second placement can create a duplicate with default settings.
         run("omarchy-shell", "shell", "reloadPlugins")
     else:
-        place_widget(shell_config)
+        place_widget(layout)
 
     try:
         for _ in range(30):

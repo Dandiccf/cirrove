@@ -112,7 +112,7 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
             helper = Path(tmp) / "usr/lib/cirrove/cirrove-omarchy-panel"
             shell = Path(tmp) / ".config/omarchy/shell.json"
             shell.parent.mkdir(parents=True)
-            shell.write_text('{"bar":{"layout":{"tray":["clock",{"id":"omarchy.tray","hidden":["cirrove"]}]}}}')
+            shell.write_text('{"version": 1, "bar":{"layout":{"tray":["clock",{"id":"omarchy.tray","hidden":["cirrove"]}]}}}')
             status = subprocess.check_output([helper, "status"], cwd=tmp, env=dict(HOME=tmp, PATH="/usr/bin"))
             self.assertTrue(json.loads(status)["sni_hidden_in_generic_tray"])
 
@@ -553,7 +553,7 @@ sys.addaudithook(observe)
 
     def check_shell_config(self, real):
         # The real CLI reads the fixture and delegates writes to shell IPC.
-        # Substitute only that IPC endpoint. The stub also models a silent get failure.
+        # Substitute only that IPC endpoint.
         self.env.update(XDG_CONFIG_HOME=str(self.root / ".config"),
                         OMARCHY_PATH=str(self.root / "defaults"), OMARCHY_PACKAGED_BIN_DIR="/usr/bin")
         shell = self.root / ".config/omarchy/shell.json"
@@ -585,14 +585,14 @@ exec omarchy-shell shell setBarWidget "$3" "$4" "$5"
         receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
         defaults = Path(self.env["OMARCHY_PATH"]) / "config/omarchy/shell.json"
         defaults.parent.mkdir(parents=True)
-        defaults.write_text(json.dumps({"bar": {"layout": {"left": [
+        defaults.write_text(json.dumps({"version": 1, "bar": {"layout": {"left": [
             "omarchy.clock", {"id": "omarchy.tray", "hidden": ["cirrove"]}]}}}))
         self.assertTrue(self.invoke("probe")["trayHidden"])
         defaults.write_text("{")
         self.assertFalse(self.invoke("probe")["trayAvailable"])
-        for bad in ("{", "[]", '{"bar":null}', '{"bar":{"layout":[]}}',
-                    '{"bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":[]}],"left":{}}}}',
-                    '{"bar":{"layout":{"right":["clock",{"id":"omarchy.tray","hidden":[1]}]}}}'):
+        for bad in ("{", "[]", '{"version": 1, "bar":null}', '{"version": 1, "bar":{"layout":[]}}',
+                    '{"version": 1, "bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":[]}],"left":{}}}}',
+                    '{"version": 1, "bar":{"layout":{"right":["clock",{"id":"omarchy.tray","hidden":[1]}]}}}'):
             with self.subTest(bad=bad):
                 shell.write_text(bad)
                 self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
@@ -602,7 +602,7 @@ exec omarchy-shell shell setBarWidget "$3" "$4" "$5"
         for original in (["private", "cirrove", "another"], ["private", "another"]):
             with self.subTest(original=original):
                 rows = ["omarchy.clock", {"id": "omarchy.tray", "hidden": original}]
-                shell.write_text(json.dumps({"bar": {"layout": {"right": rows}}}))
+                shell.write_text(json.dumps({"version": 1, "bar": {"layout": {"right": rows}}}))
                 def hidden():
                     return json.loads(shell.read_text())["bar"]["layout"]["right"][1]["hidden"]
                 owns = "cirrove" not in original
@@ -621,53 +621,224 @@ exec omarchy-shell shell setBarWidget "$3" "$4" "$5"
     def test_mixed_and_malformed_shell_with_real_cli(self):
         self.check_shell_config(True)
 
-    def fake_tray(self):
-        hidden = self.root / "hidden"
-        hidden.write_text('["other"]')
+    def fake_tray(self, hidden=None):
+        self.shell = self.root / ".config/omarchy/shell.json"
+        self.shell.parent.mkdir(parents=True)
+        self.defaults = self.root / "defaults/config/omarchy/shell.json"
+        self.defaults.parent.mkdir(parents=True)
+        self.env["OMARCHY_PATH"] = str(self.root / "defaults")
+        self.sets = self.root / "sets"
+        self.receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
+        self.panel_receipt = self.root / ".local/state/cirrove-omarchy-panel/installation.json"
+        self.write_tray(["other"] if hidden is None else hidden)
         cli = self.bin / "omarchy"
-        cli.write_text(f"""#!/usr/bin/python3
-import pathlib,sys
-hidden = pathlib.Path({str(hidden)!r})
-assert sys.argv[3:5] == ['omarchy.tray','hidden']
-if sys.argv[2] == 'get': print(hidden.read_text())
-else: hidden.write_text(sys.argv[5])
+        cli.write_text("""#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+home = Path.home()
+user = home / ".config/omarchy/shell.json"
+defaults = Path(os.environ["OMARCHY_PATH"]) / "config/omarchy/shell.json"
+source = user if user.is_file() and user.stat().st_size else defaults
+doc = json.loads(source.read_text())
+layout = doc["bar"]["layout"]
+args = sys.argv[1:]
+if args[:2] == ["bar", "get"]:
+    # A successful single-value lookup masks duplicate widgets in defaults.
+    print(json.dumps(layout["right"][0].get("hidden", [])))
+    sys.exit(0)
+with (home / "sets").open("a") as log:
+    print(*args, file=log)
+assert args[:2] == ["bar", "set"]
+if not os.getenv("IGNORE_WRITE"):
+    widget = next(entry for rows in layout.values() for entry in rows
+                  if isinstance(entry, dict) and entry.get("id") == args[2])
+    widget[args[3]] = json.loads(args[4])
+    user.write_text(json.dumps(doc))
+print("ok")
 """)
         cli.chmod(0o700)
-        return hidden
+
+    def write_tray(self, hidden, *extra):
+        rows = [{"id": "omarchy.tray", "hidden": hidden}, *extra]
+        self.shell.write_text(json.dumps({"version": 1, "bar": {"layout": {"right": rows}}}))
+
+    def hidden(self):
+        return json.loads(self.shell.read_text())["bar"]["layout"]["right"][0]["hidden"]
+
+    def assert_panel_refuses_restore(self):
+        self.panel_receipt.parent.mkdir(parents=True, exist_ok=True)
+        self.panel_receipt.write_text('{"hid_cirrove":true}')
+        result = subprocess.run([sys.executable, INSTALLER, "disable"], env=self.env,
+                                capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(json.loads(self.panel_receipt.read_text())["hid_cirrove"])
+        self.assertFalse(self.sets.exists())
+
+    def test_duplicate_defaults_cannot_be_hidden_by_successful_cli_lookup(self):
+        self.fake_tray()
+        self.shell.unlink()
+        layout = {"right": [{"id": "omarchy.tray", "hidden": ["other"]}],
+                  "left": [{"id": "omarchy.tray", "hidden": ["private", "cirrove"]}]}
+        original = json.dumps({"version": 1, "bar": {"layout": layout}})
+        self.defaults.write_text(original)
+        self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+        self.assertFalse(self.shell.exists())
+        self.assertFalse(self.sets.exists())
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual(self.defaults.read_text(), original)
+        self.assert_panel_refuses_restore()
+
+    def test_default_tray_write_creates_user_override_and_preserves_defaults(self):
+        self.fake_tray(["private", "another"])
+        self.shell.replace(self.defaults)
+        original = self.defaults.read_bytes()
+        self.assertTrue(self.invoke("hide-tray")["trayOwned"])
+        self.assertEqual(self.hidden(), ["private", "another", "cirrove"])
+        self.assertFalse(self.invoke("restore-tray")["trayOwned"])
+        self.assertEqual(self.hidden(), ["private", "another"])
+        self.assertEqual(self.defaults.read_bytes(), original)
+
+    def test_unusable_files_never_trigger_tray_writes(self):
+        self.fake_tray()
+        original = self.shell.read_bytes()
+        for path in (self.defaults, self.shell):
+            with self.subTest(path=path):
+                self.shell.unlink(missing_ok=True)
+                self.sets.unlink(missing_ok=True)
+                self.receipt.unlink(missing_ok=True)
+                if path == self.defaults:
+                    path.touch()
+                    self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                    path.unlink()
+                else:
+                    self.defaults.write_bytes(original)
+                path.symlink_to(self.root / "missing")
+                self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                path.unlink()
+                os.mkfifo(path)
+                self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                path.unlink()
+                for bad in (b"\xff", original.replace(b'"version": 1', b'"version": true'),
+                            original.replace(b'"version": 1', b'"version": 1, "extra": NaN')):
+                    path.write_bytes(bad)
+                    self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                self.assertFalse(self.sets.exists())
+                self.assertFalse(self.receipt.exists())
+
+    def test_invalid_widget_ids_and_versions_rejected_before_ipc(self):
+        self.fake_tray()
+        valid = json.loads(self.shell.read_text())
+        for entry in ({"id": ["omarchy.tray"]}, {"id": 123}, {}, {"id": ""}, "", None, 1, []):
+            with self.subTest(entry=entry):
+                # Even malformed entries in a different section invalidate the layout.
+                layout = {**valid["bar"]["layout"], "tray": [entry]}
+                self.shell.write_text(json.dumps({"version": 1, "bar": {"layout": layout}}))
+                self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                self.assertFalse(self.sets.exists())
+                self.assertFalse(self.receipt.exists())
+        for version in ({}, {"version": 2}, {"version": True}, {"version": 1.0}):
+            with self.subTest(version=version):
+                self.shell.write_text(json.dumps({**version, "bar": valid["bar"]}))
+                self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                self.assertFalse(self.sets.exists())
+                self.assertFalse(self.receipt.exists())
+
+    def test_xdg_only_settings_or_plugin_cannot_override_active_defaults(self):
+        self.fake_tray(["private", "cirrove", "another"])
+        original = self.shell.read_bytes()
+        self.defaults.write_bytes(original)
+        xdg = self.root / "omarchy/shell.json"
+        xdg.parent.mkdir()
+        for hidden in (["unrelated", "cirrove"], ["unrelated"]):
+            with self.subTest(hidden=hidden):
+                self.sets.unlink(missing_ok=True)
+                self.write_tray(hidden)
+                self.shell.replace(xdg)
+                self.assert_panel_refuses_restore()
+                self.assertFalse(self.shell.exists())
+                self.assertEqual(self.defaults.read_bytes(), original)
+        xdg.unlink()
+        for plugin in (PLUGIN_DIR.name, "cirrove.tray"):
+            with self.subTest(plugin=plugin):
+                copy = xdg.parent / "plugins" / plugin
+                copy.mkdir(parents=True)
+                try:
+                    self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                    self.assert_panel_refuses_restore()
+                finally:
+                    copy.rmdir()
+
+    def test_acknowledged_but_ignored_tray_write_keeps_ownership(self):
+        self.fake_tray()
+        self.env["IGNORE_WRITE"] = "1"
+        for action, owned in (("hide-tray", False), ("restore-tray", True), ("hide-tray", True)):
+            with self.subTest(action=action, owned=owned):
+                self.write_tray(["private", "cirrove"] if action == "restore-tray" else ["private"])
+                if owned:
+                    self.receipt.parent.mkdir(parents=True, exist_ok=True)
+                    self.receipt.write_text('{"added_tray_hidden":true}')
+                self.sets.unlink(missing_ok=True)
+                before = self.shell.read_bytes()
+                self.assertTrue(self.invoke(action, success=False)["failed"])
+                self.assertTrue(self.sets.exists())
+                self.assertEqual(self.shell.read_bytes(), before)
+                self.assertEqual(self.receipt.exists() and
+                                 json.loads(self.receipt.read_text())["added_tray_hidden"], owned)
+
+    def test_trayless_layout_preserves_both_receipts(self):
+        self.fake_tray()
+        rows = ["clock", {"id": PLUGIN_DIR.name, "hideDuplicateTray": True}]
+        self.shell.write_text(json.dumps({"version": 1, "bar": {"layout": {"right": rows}}}))
+        self.assertFalse(self.invoke("probe")["trayHidden"])
+        for args in (("probe",), ("restore-tray",), ("restore-tray", "--stop-auto"), ("hide-tray",)):
+            with self.subTest(args=args):
+                self.receipt.parent.mkdir(parents=True, exist_ok=True)
+                self.receipt.write_text('{"added_tray_hidden":true}')
+                self.invoke(*args, success=args == ("probe",))
+                self.assertTrue(json.loads(self.receipt.read_text())["added_tray_hidden"])
+                self.assertFalse(self.sets.exists())
+        self.assert_panel_refuses_restore()
+
+    def test_stop_auto_requires_persisted_opt_out(self):
+        self.fake_tray()
+        for action, key in (("restore-tray", "hideDuplicateTray"), ("folio-disable", "autoSyncFolio")):
+            with self.subTest(action=action):
+                self.write_tray(["cirrove"], {"id": PLUGIN_DIR.name, key: True})
+                self.env["IGNORE_WRITE"] = "1"
+                self.assertTrue(self.invoke(action, "--stop-auto", success=False)["failed"])
+                self.assertIn(key, self.sets.read_text())
+                del self.env["IGNORE_WRITE"]
+                self.assertFalse(self.invoke(action, "--stop-auto")["failed"])
+                rows = json.loads(self.shell.read_text())["bar"]["layout"]["right"]
+                self.assertIs(rows[1][key], False)
 
     def test_restore_with_auto_hide_does_not_set_anything_on_invalid_layout(self):
         shell = self.root / ".config/omarchy/shell.json"
         shell.parent.mkdir(parents=True)
-        shell.write_text('{"bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":false}]}}}')
+        shell.write_text('{"version": 1, "bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":false}]}}}')
         cli = self.bin / "omarchy"
         cli.write_text('#!/bin/sh\n[ "$2" = set ] && echo "$4" >> "$HOME/sets"\n')
         cli.chmod(0o700)
         self.invoke("restore-tray", "--stop-auto", success=False)
         self.assertFalse((self.root / "sets").exists())
 
-    def test_user_shell_precedence_and_cli_without_user_config(self):
-        hidden = self.fake_tray()
-        hidden.write_text('["cirrove"]')
-        home = self.root / ".config/omarchy/shell.json"
-        home.parent.mkdir(parents=True)
-        home.touch()
+    def test_user_shell_precedence_and_empty_file_fallback(self):
+        self.fake_tray(["cirrove"])
+        self.shell.replace(self.defaults)
+        self.shell.touch()
         self.assertTrue(self.invoke("probe")["trayHidden"])
-        home.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
+        self.shell.write_text('{"version":1,"bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
         self.assertFalse(self.invoke("probe")["trayHidden"])
-        home.unlink()
-        home.mkdir()
+        self.shell.unlink()
+        self.shell.mkdir()
         self.assertFalse(self.invoke("hide-tray", success=False)["trayAvailable"])
-        self.assertEqual(hidden.read_text(), '["cirrove"]')
+        self.assertFalse(self.sets.exists())
 
     def test_ambiguous_or_unwritable_tray_never_changes_settings_or_ownership(self):
-        hidden = self.fake_tray()
-        home = self.root / ".config/omarchy/shell.json"
-        home.parent.mkdir(parents=True)
+        self.fake_tray()
+        home = self.shell
         xdg = self.root / "omarchy/shell.json"
         xdg.parent.mkdir()
-        receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
-        panel_receipt = self.root / ".local/state/cirrove-omarchy-panel/installation.json"
-        panel_receipt.parent.mkdir(parents=True)
         tray = {"id": "omarchy.tray", "hidden": ["private"]}
         for case, layout in {
             "split": {"right": [tray]},
@@ -679,79 +850,72 @@ else: hidden.write_text(sys.argv[5])
             "unknown section": {"other": [tray]},
             "null hidden": {"center": [{"id": "omarchy.tray", "hidden": None}]},
         }.items():
-            hidden.write_text('["other"]')
-            receipt.unlink(missing_ok=True)
-            original = json.dumps({"bar": {"layout": layout}})
+            original = json.dumps({"version": 1, "bar": {"layout": layout}})
             home.write_text(original)
             if case == "split":
-                xdg.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
+                xdg.write_text('{"version": 1, "bar":{"layout":{"left":[{"id":"omarchy.tray"}]}}}')
             elif case == "broken split link":
                 xdg.symlink_to(self.root / "missing")
             with self.subTest(case=case, tool="companion"):
                 self.assertFalse(self.invoke("hide-tray", success=False)["trayAvailable"])
-                self.assertFalse(receipt.exists())
-                self.assertEqual(hidden.read_text(), '["other"]')
+                self.assertFalse(self.receipt.exists())
+                self.assertFalse(self.sets.exists())
                 self.assertEqual(home.read_text(), original)
             with self.subTest(case=case, tool="panel"):
-                panel_receipt.write_text('{"hid_cirrove":true}')
-                result = subprocess.run([sys.executable, INSTALLER, "disable"], env=self.env,
-                                        capture_output=True, timeout=10)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue(json.loads(panel_receipt.read_text())["hid_cirrove"])
+                self.assert_panel_refuses_restore()
             xdg.unlink(missing_ok=True)
 
     def test_default_probe_and_restore_preserve_existing_tray_choice(self):
-        hidden = self.fake_tray()
-        original = '["other", "cirrove"]'
-        hidden.write_text(original)
+        original = ["other", "cirrove"]
+        self.fake_tray(original)
         self.invoke("probe")
         self.assertFalse(self.target.exists())
-        self.assertEqual(hidden.read_text(), original)
+        self.assertEqual(self.hidden(), original)
         self.invoke("probe", "--hide-tray")
         self.invoke("restore-tray")
-        self.assertEqual(hidden.read_text(), original)
+        self.assertEqual(self.hidden(), original)
 
     def test_hide_requires_a_writable_receipt_and_drops_stale_ownership(self):
-        hidden = self.fake_tray()
+        self.fake_tray()
         state = self.root / "xdg"
         self.env["XDG_STATE_HOME"] = str(state)
         state.touch()
         self.invoke("hide-tray", success=False)
-        self.assertEqual(hidden.read_text(), '["other"]')
+        self.assertEqual(self.hidden(), ["other"])
         state.unlink()
         self.invoke("hide-tray")
-        hidden.write_text('["other"]')  # The user restored the icon outside Cirrove.
+        self.write_tray(["other"])  # The user restored the icon outside Cirrove.
         self.assertFalse(self.invoke("probe")["trayOwned"])
-        hidden.write_text('["cirrove"]')  # They later hid it themselves.
+        self.write_tray(["cirrove"])  # They later hid it themselves.
         self.invoke("restore-tray")
-        self.assertEqual(hidden.read_text(), '["cirrove"]')
+        self.assertEqual(self.hidden(), ["cirrove"])
 
     def test_explicit_hide_owns_only_its_entry(self):
-        hidden = self.fake_tray()
+        self.fake_tray()
         self.invoke("probe")
         self.assertFalse(self.target.exists())
-        self.assertEqual(hidden.read_text(), '["other"]')
+        self.assertEqual(self.hidden(), ["other"])
         self.assertTrue(self.invoke("hide-tray")["trayOwned"])
-        receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
+        receipt = self.receipt
         self.assertEqual(receipt.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
         self.assertTrue(json.loads(receipt.read_text())["added_tray_hidden"])
-        hidden.write_text('["other", "cirrove", "new"]')
+        self.write_tray(["other", "cirrove", "new"])
         self.invoke("restore-tray")
-        self.assertEqual(json.loads(hidden.read_text()), ["other", "new"])
+        self.assertEqual(self.hidden(), ["other", "new"])
         self.assertFalse(json.loads(receipt.read_text())["added_tray_hidden"])
 
     def test_tray_and_yazi_are_explicit_and_preserve_other_entries(self):
-        hidden = self.fake_tray()
+        self.fake_tray()
         helper = self.root / ".local/lib/cirrove/cirrove-yazi-plugin"
         helper.parent.mkdir(parents=True)
         helper.write_text('#!/bin/sh\necho "$1" > "$HOME/action"\n')
         helper.chmod(0o700)
         for _ in range(2):
             self.assertTrue(self.invoke("probe", "--hide-tray")["trayHidden"])
-        self.assertEqual(json.loads(hidden.read_text()), ["other", "cirrove"])
+        self.assertEqual(self.hidden(), ["other", "cirrove"])
         self.invoke("restore-tray")
-        self.assertEqual(json.loads(hidden.read_text()), ["other"])
+        self.assertEqual(self.hidden(), ["other"])
         self.assertEqual(self.invoke("probe")["yaziPluginState"], "available")
         for action in ("enable", "disable"):
             self.invoke("yazi-" + action)
@@ -782,7 +946,7 @@ class OmarchyPanelInstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="cirrove-omarchy-inst-") as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
-            cfg_dir = root / "config"
+            cfg_dir = root / ".config"
             state_dir = root / "state"
             bin_dir.mkdir(mode=0o700)
             (cfg_dir / "omarchy").mkdir(parents=True, mode=0o700)
@@ -880,7 +1044,7 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
                 **os.environ,
                 "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin')}",
                 "HOME": str(root),
-                "XDG_CONFIG_HOME": str(cfg_dir),
+                "XDG_CONFIG_HOME": str(root / "unused-xdg"),
                 "XDG_STATE_HOME": str(state_dir),
             }
 
@@ -967,7 +1131,7 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             receipt.write_text('{"hid_cirrove":true}')
             original = ["private", "cirrove", "another"]
             rows = ["clock", {"id": "omarchy.tray", "hidden": original}, {"id": "cirrove.tray"}]
-            shell.write_text(json.dumps({"bar": {"layout": {"right": rows}}}))
+            shell.write_text(json.dumps({"version": 1, "bar": {"layout": {"right": rows}}}))
             ipc = home / "omarchy-shell"
             ipc.write_text("""#!/usr/bin/python3
 import json, os, sys
@@ -1015,19 +1179,19 @@ print("ok")
         for interrupt in (False, True):
             with self.subTest(interrupt=interrupt), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
-                legacy = home / "omarchy/plugins/cirrove.tray"
+                legacy = home / ".config/omarchy/plugins/cirrove.tray"
                 legacy.mkdir(parents=True)
                 (legacy / "manifest.json").write_text("{}")
-                config = home / "omarchy/shell.json"
+                config = home / ".config/omarchy/shell.json"
                 settings = dict(checkUpdates=False, updateCheckHours=21)
                 before = ["clock", dict(id="cirrove.tray", **settings), "volume"]
-                config.write_text(json.dumps({"bar": {"layout": {"left": before, "right": []}}}))
+                config.write_text(json.dumps({"version": 1, "bar": {"layout": {"left": before, "right": []}}}))
                 cli = home / "omarchy-cli"
                 cli.write_text("""#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path
 base = Path(os.environ["HOME"])
-config = base / "omarchy/shell.json"
+config = base / ".config/omarchy/shell.json"
 doc = json.loads(config.read_text())
 rows = doc["bar"]["layout"]["left"]
 args = sys.argv[1:]
