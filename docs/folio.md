@@ -52,7 +52,11 @@ actions. An unavailable daemon offers none.
 
 ## Install the plugin
 
-The Arch desktop package in this tree includes the v1 plugin under
+The 0.9.2 archives omit the Folio plugin. In the [Marketplace panel](desktop.md#native-omarchy-bar-panel),
+choose **Integrations → Folio → Enable** to add it. On Omarchy 4.0–4.5,
+Files uses the `nautilus-python` extension instead.
+
+The upcoming Arch desktop package includes the v1 plugin under
 `/usr/share/folio/plugins/cirrove/`. It resolves the socket from
 `XDG_RUNTIME_DIR` at launch. Drives under `~/Cloud/` need no manifest
 refresh. The sidebar lists other mounts too. For actions and details on
@@ -64,15 +68,17 @@ those drives are mounted.
 python3 scripts/install-folio.py
 ```
 
-Press **F5** after the manifest changes. The widget checks paths on startup,
-when opened and on refresh. With synchronization off, rerun the installer
+Press **F5** after the manifest changes. Automatic synchronization is off
+by default. When enabled, the widget checks paths on startup, when opened
+and on refresh. Otherwise choose **Sync** for a managed copy or rerun the installer
 after adding or moving a custom mount. The installer and widget share the
 same user copy at `$XDG_DATA_HOME/folio/plugins/cirrove` (normally
 `~/.local/share/folio/plugins/cirrove`). Folio gives this copy precedence
 over a system copy with the same ID. Both installers check SHA-256 receipts
 in `.cirrove-install.json` and preserve local edits and unexpected files.
 
-To return to the system copy, switch off automatic synchronization, then run
+To return to the system copy, choose **Disable** for the managed copy in
+the panel. Alternatively, switch off automatic synchronization and run
 
 ```sh
 python3 scripts/install-folio.py --remove

@@ -24,12 +24,14 @@ Automatic checks ask the Cirrove CLI for the latest GitHub release over HTTPS
 every six hours by default. Change the interval or turn checks off in the
 widget settings. Installing an update requires confirmation in a terminal.
 
-## File managers
+## Integrations
 
 - **Folio** (`folio`, Omarchy 4.6+) shows a Cirrove sidebar, drive status,
   offline availability in Columns view and single-item actions, including
-  **Share → Manage Sharing…**. The widget refreshes the user plugin on startup
-  and panel refresh. Press F5 in Folio after changing custom mount paths.
+  **Share → Manage Sharing…**. Choose **Enable** for a user copy,
+  **Sync** after changing mount paths and **Disable** to remove it. Press F5
+  in Folio to reload. **Packaged** means a system copy is available. For
+  custom mount paths, opt into automatic synchronization in widget settings.
   Local edits or unexpected files stop replacement and removal.
 - **Files** (`nautilus` with `nautilus-python`, including Omarchy 4.0–4.5)
   uses the Cirrove desktop extension. The panel also detects the Strata provider.
@@ -39,11 +41,16 @@ widget settings. Installing an update requires confirmation in a terminal.
 
 Integration indicators report detected files. They cannot confirm a running
 file manager has reloaded them. The panel reads local Cirrove status and
-privacy-filtered tray activity. The duplicate tray icon is hidden by default.
+privacy-filtered tray activity. Automatic Folio sync and tray hiding are off
+by default. Choose **Hide** to hide the duplicate tray icon. **Restore**
+only undoes a change recorded by this widget in
+`$XDG_STATE_HOME/cirrove-omarchy-companion/state.json` (normally under
+`~/.local/state`). An icon you hid yourself stays hidden.
 
 ## Remove
 
-Turn off Folio synchronization and duplicate tray hiding in widget settings.
+Use **Disable** and **Restore** before removing the widget. For manual
+removal, first turn off both automatic settings.
 To remove the managed Folio copy, remove Yazi files or restore the tray entry
 explicitly, run the corresponding command from this plugin folder before removal.
 

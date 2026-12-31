@@ -66,7 +66,7 @@
   "panel.welcome": "Cloud drives in your file manager",
   "panel.get": "Get Cirrove…",
   "panel.onboarding": "Install Cirrove and Cirrove Desktop to browse cloud drives like local folders and keep files offline.",
-  "panel.managers": "File managers",
+  "panel.managers": "Integrations",
   "panel.files": "Files (Nautilus)",
   "panel.active": "Active",
   "panel.custom": "Customized",
@@ -74,5 +74,12 @@
   "panel.enable": "Enable",
   "panel.integrationFailed": "Check file manager settings",
   "panel.reloadFolio": "Press F5 in Folio",
-  "panel.configureYazi": "Configure keys in Yazi"
+  "panel.configureYazi": "Configure keys in Yazi",
+  "panel.tray": "Duplicate tray icon",
+  "panel.packaged": "Packaged",
+  "panel.sync": "Sync",
+  "panel.disable": "Disable",
+  "panel.hide": "Hide",
+  "panel.restore": "Restore",
+  "state.syncing": "Syncing"
 }

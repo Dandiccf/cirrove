@@ -96,6 +96,9 @@ install -Dm644 "$repo"/packaging/icons/symbolic/apps/*.svg -t "$icons/symbolic/a
 gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 
 # File manager extensions
+if command -v folio >/dev/null || [[ -e $data_home/folio/plugins/cirrove || -e $HOME/.local/share/folio/plugins/cirrove ]]; then
+  echo "To install or refresh the optional Folio plugin, run python3 $repo/scripts/install-folio.py and press F5 in Folio."
+fi
 install -Dm644 "$repo/packaging/nautilus/cirrove.py" -t "$data_home/nautilus-python/extensions/"
 install -Dm644 "$repo/packaging/nemo/cirrove.py" -t "$data_home/nemo-python/extensions/"
 install -Dm644 "$repo/packaging/thunar/cirrove.py" -t "$data_home/thunarx-python/extensions/"

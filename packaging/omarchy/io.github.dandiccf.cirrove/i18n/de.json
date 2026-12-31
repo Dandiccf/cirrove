@@ -66,7 +66,7 @@
   "panel.welcome": "Cloud-Laufwerke im Dateimanager",
   "panel.get": "Cirrove beziehen…",
   "panel.onboarding": "Installiere Cirrove und Cirrove Desktop, um Cloud-Laufwerke wie lokale Ordner zu öffnen und Dateien offline zu nutzen.",
-  "panel.managers": "Dateimanager",
+  "panel.managers": "Integrationen",
   "panel.files": "Dateien (Nautilus)",
   "panel.active": "Aktiv",
   "panel.custom": "Angepasst",
@@ -74,5 +74,12 @@
   "panel.enable": "Aktivieren",
   "panel.integrationFailed": "Dateimanager-Einstellungen prüfen",
   "panel.reloadFolio": "In Folio F5 drücken",
-  "panel.configureYazi": "Tasten in Yazi einrichten"
+  "panel.configureYazi": "Tasten in Yazi einrichten",
+  "panel.tray": "Doppeltes Tray-Symbol",
+  "panel.packaged": "Paket",
+  "panel.sync": "Abgleichen",
+  "panel.disable": "Deaktivieren",
+  "panel.hide": "Ausblenden",
+  "panel.restore": "Einblenden",
+  "state.syncing": "Synchronisierung"
 }

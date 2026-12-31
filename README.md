@@ -266,13 +266,28 @@ URL or sharing options in the terminal.
 
 ### Deep Omarchy Desktop Integration
 
-Open **Cloud** in Folio’s sidebar to see drives mounted under `~/Cloud`
-automatically. The optional [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel)
-uses live Omarchy theme colors. The panel and Folio integration in this tree
-support English, German, Spanish, French, Brazilian Portuguese, Japanese and
-Simplified Chinese. The top bar shows each drive’s readiness and a combined count of
-pending changes and active offline jobs. Open Cirrove to review conflicts
-and recover failed saves.
+The [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel) shows
+drive status, transfers and failed saves. Choose one installation route.
+The **0.9.2 Arch archives** include the earlier English and German panel
+(`cirrove.tray`). Enable the panel supplied by your desktop package with
+`/usr/lib/cirrove/cirrove-omarchy-panel enable`.
+
+For the standalone Marketplace widget, use the following command once
+the repository is published.
+
+```sh
+omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable
+```
+
+The Marketplace widget and upcoming Arch desktop package support English
+(`en`), German (`de`), Spanish (`es`), French (`fr`), Brazilian Portuguese
+(`pt-BR`), Japanese (`ja`) and Simplified Chinese (`zh-CN`). On Omarchy 4.6,
+choose **Integrations → Folio → Enable** if the plugin is missing. It adds
+a **Cirrove** sidebar section, place status badges, **Share → Manage Sharing…**
+and cached availability details in Columns view. The 0.9.2 archives omit
+this plugin. Folio’s own **Cloud** location still lists drives under
+`~/Cloud`. On Omarchy 4.0–4.5, Files uses the `nautilus-python` extension.
+Automatic Folio sync and hiding the duplicate tray icon are opt-in.
 
 One click on **Install update…** starts `cirrove update` in a terminal for
 confirmation. It uses `pacman -U`, so Omarchy’s configured pre- and

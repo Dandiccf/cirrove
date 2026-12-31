@@ -74,7 +74,7 @@
   "panel.welcome": "Unidades no gerenciador de arquivos",
   "panel.get": "Obter Cirrove…",
   "panel.onboarding": "Instale o Cirrove e o Cirrove Desktop para navegar na nuvem como em pastas locais e manter arquivos off-line.",
-  "panel.managers": "Gerenciadores de arquivos",
+  "panel.managers": "Integrações",
   "panel.files": "Arquivos (Nautilus)",
   "panel.active": "Ativo",
   "panel.custom": "Personalizado",
@@ -82,5 +82,12 @@
   "panel.enable": "Ativar",
   "panel.integrationFailed": "Confira as configurações do gerenciador",
   "panel.reloadFolio": "Pressione F5 no Folio",
-  "panel.configureYazi": "Configure os atalhos no Yazi"
+  "panel.configureYazi": "Configure os atalhos no Yazi",
+  "panel.tray": "Ícone duplicado na bandeja",
+  "panel.packaged": "Pacote",
+  "panel.sync": "Sincronizar",
+  "panel.disable": "Desativar",
+  "panel.hide": "Ocultar",
+  "panel.restore": "Restaurar",
+  "state.syncing": "Sincronizando"
 }

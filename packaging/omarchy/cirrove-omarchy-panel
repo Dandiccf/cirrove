@@ -53,6 +53,53 @@ def hidden_items() -> list[str]:
     return value
 
 
+def widget_id(entry):
+    return entry.get("id") if isinstance(entry, dict) else entry
+
+
+def bar_sections(config):
+    return [rows for rows in config.get("bar", {}).get("layout", {}).values()
+            if isinstance(rows, list)]
+
+
+def stage_replacement(shell_config):
+    """Load both widgets side by side until the replacement answers IPC.
+
+    Set the network preference before discovery. Setting it after putBarWidget
+    would briefly run a default-enabled update check for opted-out users.
+    """
+    if not shell_config.is_file():
+        return False
+    original = shell_config.read_bytes()
+    config = json.loads(original)
+    sections = bar_sections(config)
+    legacy = next(((rows, entry) for rows in sections for entry in rows
+                   if widget_id(entry) == LEGACY), None)
+    if legacy is None:
+        return False
+    target, old = legacy
+    replacement = {"id": PLUGIN}
+    for rows in sections:
+        for entry in rows[:]:
+            if widget_id(entry) == PLUGIN:
+                if isinstance(entry, dict):
+                    replacement.update(entry)
+                rows.remove(entry)
+    if isinstance(old, dict):
+        for key in ("checkUpdates", "updateCheckHours"):
+            if key in old:
+                replacement[key] = old[key]
+    target.insert(target.index(old) + 1, replacement)
+    with tempfile.NamedTemporaryFile(mode="w", dir=shell_config.parent, delete=False) as stream:
+        json.dump(config, stream, indent=2, ensure_ascii=False)
+        stream.write("\n")
+    if shell_config.read_bytes() != original:
+        Path(stream.name).unlink()
+        raise RuntimeError("The bar layout changed during migration. Please retry.")
+    os.replace(stream.name, shell_config)
+    return True
+
+
 def preferred_anchor(shell_config: Path) -> dict[str, str]:
     """Place beside lumi.tray when present in `right`, otherwise right after omarchy.tray."""
     if shell_config.is_file():
@@ -70,6 +117,25 @@ def preferred_anchor(shell_config: Path) -> dict[str, str]:
         except (OSError, ValueError):
             pass
     return {"after": "omarchy.tray"}
+
+
+def place_widget(shell_config):
+    anchor = preferred_anchor(shell_config)
+    for _ in range(30):
+        enabled = run(
+            "omarchy-shell",
+            "shell",
+            "putBarWidget",
+            PLUGIN,
+            json.dumps(anchor),
+        )
+        if enabled == "ok":
+            break
+        if enabled not in ("unknown", "not ready"):
+            raise RuntimeError(enabled)
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("Omarchy did not discover the Cirrove panel; keeping the standard tray.")
 
 
 def payload_revision(payload: Path) -> str:
@@ -129,11 +195,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     manifest_path = destination / "manifest.json"
-    legacy_enabled = False
-    if (destination.parent / LEGACY / "manifest.json").is_file():
+    shell_config = config / "omarchy/shell.json"
+    layout = json.loads(shell_config.read_bytes()) if shell_config.is_file() else {}
+    placed = [widget_id(entry) for rows in bar_sections(layout) for entry in rows]
+    legacy_enabled = LEGACY in placed
+    if not legacy_enabled and (destination.parent / LEGACY / "manifest.json").is_file():
         plugins = json.loads(run("omarchy", "plugin", "list", "--json"))
         legacy_enabled = any(p.get("id") == LEGACY and p.get("enabled") is True for p in plugins)
-    if args.action == "sync-if-enabled" and legacy_enabled and not manifest_path.exists():
+    if args.action == "sync-if-enabled" and legacy_enabled:
+        if manifest_path.is_file():
+            entry = json.loads(manifest_path.read_bytes()).get("entryPoints", {}).get("barWidget", "")
+            if not entry.startswith("versions/"):
+                return 0  # Never take ownership of an independent Marketplace checkout.
         args.action = "enable"
 
     if args.action == "sync-if-enabled":
@@ -179,10 +252,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    hidden = hidden_items()
     prior = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
 
     if args.action == "disable":
+        hidden = hidden_items()
         if legacy_enabled:
             run("omarchy", "plugin", "disable", LEGACY)
         if manifest_path.is_file():
@@ -197,7 +270,10 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps([x for x in hidden if x != SNI_ID]),
                 "--json",
             )
-        print("Cirrove Omarchy panel disabled; the standard system tray icon is available again.")
+        if prior.get("hid_cirrove"):
+            prior["hid_cirrove"] = False
+            receipt.write_text(json.dumps(prior, indent=2) + "\n")
+        print("Cirrove Omarchy panel disabled.")
         return 0
 
     payload = resolve_payload(args.payload)
@@ -212,7 +288,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     os.chmod(backup, 0o700)
-    shell_config = config / "omarchy/shell.json"
     if shell_config.is_file():
         shutil.copy2(shell_config, backup / "shell.json")
     if destination.exists():
@@ -223,23 +298,14 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("An independent Cirrove plugin is installed. Enable it from Omarchy.")
     revision = write_versioned_plugin(payload, destination)
 
+    staged = legacy_enabled and stage_replacement(shell_config.resolve())
     run("omarchy-shell", "shell", "rescanPlugins")
-    anchor = preferred_anchor(shell_config)
-    for _ in range(30):
-        enabled = run(
-            "omarchy-shell",
-            "shell",
-            "putBarWidget",
-            PLUGIN,
-            json.dumps(anchor),
-        )
-        if enabled == "ok":
-            break
-        if enabled not in ("unknown", "not ready"):
-            raise RuntimeError(enabled)
-        time.sleep(0.1)
+    if staged or PLUGIN in placed:
+        # The layout already contains the replacement with its settings.
+        # A second placement can create a duplicate with default settings.
+        run("omarchy-shell", "shell", "reloadPlugins")
     else:
-        raise RuntimeError("Omarchy did not discover the Cirrove panel; keeping the standard tray.")
+        place_widget(shell_config)
 
     try:
         for _ in range(30):
@@ -253,23 +319,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise RuntimeError("The native Cirrove panel did not load; keeping the standard tray.")
 
-        hid_cirrove = bool(prior.get("hid_cirrove", SNI_ID not in hidden))
-        # The newly loaded companion may already have hidden the duplicate.
-        current = hidden_items()
-        if SNI_ID not in current:
-            run(
-                "omarchy",
-                "bar",
-                "set",
-                "omarchy.tray",
-                "hidden",
-                json.dumps([*current, SNI_ID]),
-                "--json",
-            )
         receipt.write_text(
             json.dumps(
                 {
-                    "hid_cirrove": hid_cirrove,
+                    "hid_cirrove": bool(prior.get("hid_cirrove")),  # Older helper receipt
                     "backup": str(backup),
                     "payload_revision": revision,
                 },
@@ -283,19 +336,8 @@ def main(argv: list[str] | None = None) -> int:
         if legacy_enabled:
             run("omarchy", "plugin", "disable", LEGACY)
     except Exception:
-        run("omarchy", "plugin", "disable", PLUGIN)
-        if SNI_ID not in hidden or prior.get("hid_cirrove"):
-            current = hidden_items()
-            if SNI_ID in current:
-                run(
-                    "omarchy",
-                    "bar",
-                    "set",
-                    "omarchy.tray",
-                    "hidden",
-                    json.dumps([x for x in current if x != SNI_ID]),
-                    "--json",
-                )
+        if PLUGIN not in placed:
+            run("omarchy", "plugin", "disable", PLUGIN)
         raise
 
     print("Native Cirrove panel enabled in the Omarchy bar.")

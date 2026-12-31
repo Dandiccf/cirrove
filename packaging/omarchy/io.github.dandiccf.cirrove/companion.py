@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 import folio_manager as folio
@@ -15,14 +16,36 @@ HOME = Path.home()
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
 SYSTEM = Path("/usr/share")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "cirrove-omarchy-companion"
+RECEIPT = STATE / "state.json"
 FOLIO = Path("folio/plugins/cirrove")
 YAZI = Path(os.environ.get("YAZI_CONFIG_HOME") or CONFIG / "yazi") / "plugins/cirrove.yazi"
 ERRORS = (OSError, ValueError, TypeError, subprocess.SubprocessError)
 
 
+def tray_owned():
+    if not RECEIPT.exists():
+        return False
+    if not folio.trusted(STATE) or not folio.trusted(RECEIPT):
+        raise ValueError("Untrusted tray receipt")
+    state = json.loads(RECEIPT.read_text())
+    return isinstance(state, dict) and state.get("added_tray_hidden") is True
+
+
+def record_tray(owned):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not folio.trusted(STATE):
+        raise ValueError("Untrusted tray state directory")
+    STATE.chmod(0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as stream:
+        json.dump({"added_tray_hidden": owned}, stream)
+        os.fchmod(stream.fileno(), 0o600)
+    os.replace(stream.name, RECEIPT)
+
+
 def tray(hide=False, restore=False):
     if not shutil.which("omarchy"):
-        return False
+        return False, False, False
     result = subprocess.run(["omarchy", "bar", "get", "omarchy.tray", "hidden"],
                             capture_output=True, timeout=3)
     if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
@@ -32,15 +55,26 @@ def tray(hide=False, restore=False):
         items = json.loads(result.stdout)
     if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
         raise ValueError("Invalid tray settings")
-    updated = items
+    owned = tray_owned()
+    if owned and "cirrove" not in items:
+        # The user restored the icon elsewhere. Relinquish ownership.
+        record_tray(False)
+        owned = False
+    updated = items.copy()
     if hide and "cirrove" not in items:
-        updated = [*items, "cirrove"]
-    elif restore:
-        updated = [item for item in items if item != "cirrove"]
+        # Fail before changing the tray if the receipt cannot be written.
+        record_tray(False)
+        updated.append("cirrove")
+    elif restore and owned:
+        updated.remove("cirrove")
     if updated != items:
         subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-    return "cirrove" in updated
+        owned = hide
+        record_tray(owned)
+    elif hide and not RECEIPT.exists():
+        record_tray(False)
+    return "cirrove" in updated, owned, True
 
 
 def folio_state(installed):
@@ -57,7 +91,7 @@ def folio_state(installed):
             return "custom"
     if not installed:
         return "absent"
-    return "active" if (SYSTEM / FOLIO / "manifest.json").is_file() else "available"
+    return "packaged" if (SYSTEM / FOLIO / "manifest.json").is_file() else "available"
 
 
 def probe(args):
@@ -70,6 +104,11 @@ def probe(args):
                    if p.is_file() and os.access(p, os.X_OK)), None)
     failed = False
     try:
+        # A manual opt-out must survive the next automatic refresh.
+        if args.stop_auto:
+            key = {"folio-disable": "autoSyncFolio", "restore-tray": "hideDuplicateTray"}[args.command]
+            subprocess.run(["omarchy", "bar", "set", "io.github.dandiccf.cirrove", key, "false", "--json"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
         if args.command == "folio-disable":
             folio.install(DATA, None, remove=True)
         elif args.command == "folio-enable" or (args.auto_folio and has_cli and has_folio):
@@ -82,10 +121,11 @@ def probe(args):
     except ERRORS:
         failed = True
     try:
-        hidden = tray(args.hide_tray, args.command == "restore-tray")
+        hidden, owned, available = tray(args.hide_tray or args.command == "hide-tray",
+                                        args.command == "restore-tray" and not failed)
     except ERRORS:
-        hidden = False
-        failed |= args.command == "restore-tray"
+        hidden = owned = available = False
+        failed |= args.command in ("hide-tray", "restore-tray")
     yazi = "absent"
     if has_yazi:
         if all((YAZI / name).is_file() for name in ("main.lua", "helper.py")):
@@ -98,16 +138,19 @@ def probe(args):
                     (base / "nautilus-python/extensions/cirrove.py").is_file() for base in (DATA, SYSTEM)),
                 strataActive=(CONFIG / "strata/providers/cirrove/provider.json").is_file(),
                 yaziInstalled=has_yazi, yaziPluginState=yazi, trayHidden=hidden,
-                failed=failed)
+                trayOwned=owned, trayAvailable=available, failed=failed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("probe", "folio-enable", "folio-disable",
-                                            "yazi-enable", "yazi-disable", "restore-tray"))
+                                            "yazi-enable", "yazi-disable", "hide-tray", "restore-tray"))
     parser.add_argument("--auto-folio", action="store_true")
     parser.add_argument("--hide-tray", action="store_true")
+    parser.add_argument("--stop-auto", action="store_true")
     args = parser.parse_args()
+    if args.stop_auto and args.command not in ("folio-disable", "restore-tray"):
+        parser.error("--stop-auto requires folio-disable or restore-tray")
     state = probe(args)
     print(json.dumps(state))
     sys.exit(int(state["failed"] and args.command != "probe"))

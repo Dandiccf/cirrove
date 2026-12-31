@@ -74,7 +74,7 @@
   "panel.welcome": "Disques en ligne dans vos fichiers",
   "panel.get": "Obtenir Cirrove…",
   "panel.onboarding": "Installez Cirrove et Cirrove Desktop pour parcourir vos disques comme des dossiers locaux et garder des fichiers hors connexion.",
-  "panel.managers": "Gestionnaires de fichiers",
+  "panel.managers": "Intégrations",
   "panel.files": "Fichiers (Nautilus)",
   "panel.active": "Actif",
   "panel.custom": "Personnalisé",
@@ -82,5 +82,12 @@
   "panel.enable": "Activer",
   "panel.integrationFailed": "Vérifiez les réglages du gestionnaire de fichiers",
   "panel.reloadFolio": "Appuyez sur F5 dans Folio",
-  "panel.configureYazi": "Configurez les touches dans Yazi"
+  "panel.configureYazi": "Configurez les touches dans Yazi",
+  "panel.tray": "Icône en double",
+  "panel.packaged": "Paquet",
+  "panel.sync": "Synchroniser",
+  "panel.disable": "Désactiver",
+  "panel.hide": "Masquer",
+  "panel.restore": "Rétablir",
+  "state.syncing": "Synchronisation"
 }

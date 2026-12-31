@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -45,7 +46,13 @@ class Handler(socketserver.StreamRequestHandler):
             reply = self.server.response
         else:
             raise AssertionError(f"Unexpected control verb: {verb}")
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
+        if delay := getattr(self.server, "delay", 0):
+            time.sleep(delay)
+        try:
+            self.wfile.write(json.dumps(reply).encode() + b"\n")
+        except BrokenPipeError:
+            if not delay:
+                raise
 
 
 class SyntheticSocket(unittest.TestCase):
@@ -84,6 +91,25 @@ class FolioCommands(SyntheticSocket):
             self.folio = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(self.folio)
         self.client = module.Provider(str(self.address))
+
+    def test_pending_journal_work_invalidates_places_and_details(self):
+        drive = dict(ACCOUNT, state="ready")
+        self.server.accounts = [drive]
+        def poll():
+            self.client.invalidate()
+            return self.folio.run(self.client, "poll")
+        original = poll()
+        for key in ("pending_uploads", "pending_mutations"):
+            with self.subTest(key=key):
+                drive["activity"] = {key: 1}
+                first = poll()
+                self.assertEqual(first["places"][0]["status"], "syncing")
+                self.assertEqual(first["places"][0]["tone"], "warning")
+                self.assertNotEqual(first["state"], original["state"])
+                drive["activity"][key] += 1
+                self.assertNotEqual(first["state"], poll()["state"])
+                drive["activity"] = None
+                self.assertEqual(original, poll())
 
     def test_poll_status_priority_and_stable_invalidation(self):
         def poll():
@@ -308,6 +334,14 @@ class FolioPlugin(SyntheticSocket):
 
     def action(self, action, path):
         return self.hook(next(item["command"] for item in self.manifest["actions"] if item["id"] == action), path)
+
+    def test_details_shares_one_deadline_across_daemon_replies(self):
+        self.server.delay = 0.75
+        start = time.monotonic()
+        result = self.hook(self.manifest["details"]["command"], ACCOUNT["mount_path"] + "/slow")
+        self.assertLess(time.monotonic() - start, 1.7)
+        self.assertEqual(result, [])
+        self.assertEqual([verb for verb, _ in self.server.requests], ["capabilities", "status"])
 
     def test_sidebar_and_details_use_only_the_local_index(self):
         poll = self.hook(self.manifest["poll"]["command"])

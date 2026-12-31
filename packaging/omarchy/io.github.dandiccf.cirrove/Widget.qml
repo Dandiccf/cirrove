@@ -27,21 +27,33 @@ Panel {
   readonly property var effectiveCompanion: previewCompanion || (previewing
     ? ({ cirroveInstalled: true, desktopInstalled: true }) : (companionState || ({})))
   readonly property bool onboarding: effectiveCompanion.cirroveInstalled === false
-  readonly property bool autoSyncFolio: setting("autoSyncFolio", true) !== false
-  readonly property bool hideDuplicateTray: setting("hideDuplicateTray", true) !== false
+  readonly property bool autoSyncFolio: setting("autoSyncFolio", false) === true
+  readonly property bool hideDuplicateTray: setting("hideDuplicateTray", false) === true
   readonly property var managers: {
     var c = effectiveCompanion
     var rows = []
     if (onboarding) return rows
-    if (c.folioInstalled) rows.push({ name: "Folio", status: c.folioPluginState,
-      action: c.folioPluginState === "available" ? "folio-enable" : "open" })
+    if (c.folioInstalled) {
+      var actions = c.folioPluginState === "available" ? ["folio-enable"]
+        : c.folioPluginState === "active" ? ["folio-sync", "open", "folio-disable"] : ["open"]
+      rows.push({ name: "Folio", status: c.folioPluginState, actions: actions })
+    }
     if (c.nautilusInstalled && c.nautilusExtensionActive)
-      rows.push({ name: strings.t("panel.files"), status: "active", action: "" })
-    if (c.strataActive) rows.push({ name: "Strata", status: "active", action: "" })
+      rows.push({ name: strings.t("panel.files"), status: "active", actions: [] })
+    if (c.strataActive) rows.push({ name: "Strata", status: "active", actions: [] })
     if (c.yaziInstalled && (c.yaziPluginState === "active" || c.yaziPluginState === "available"))
       rows.push({ name: "Yazi", status: c.yaziPluginState,
-        action: c.yaziPluginState === "available" ? "yazi-enable" : "" })
+        actions: c.yaziPluginState === "available" ? ["yazi-enable"] : [] })
+    if ((sniItem || c.trayAvailable) && (!c.trayHidden || c.trayOwned))
+      rows.push({ name: strings.t("panel.tray"), status: "available",
+        actions: [c.trayHidden ? "restore-tray" : "hide-tray"] })
     return rows
+  }
+
+  function actionLabel(action) {
+    var key = { "folio-sync": "sync", "folio-disable": "disable", "open": "open",
+                "hide-tray": "hide", "restore-tray": "restore" }[action] || "enable"
+    return strings.t("panel." + key)
   }
 
   property var daemonStatus: Model.parseStatus("")
@@ -185,8 +197,10 @@ Panel {
     if (showRestartSection) list.push("restart")
     if (showEmptySection) list.push("empty")
     if (showDrivesSection) list.push("drives")
+    // Key by action, so a shifted row cannot inherit another action’s Enter.
     for (var i = 0; i < managers.length; ++i)
-      if (managers[i].action) list.push("manager" + i)
+      for (var j = 0; j < managers[i].actions.length; ++j)
+        list.push("manager:" + managers[i].actions[j])
     return list
   }
 
@@ -196,7 +210,9 @@ Panel {
     driveIndex = count > 0 ? Math.max(0, Math.min(count - 1, driveIndex)) : 0
     var sections = availableSections()
     if (sections.indexOf(focusSection) === -1) {
-      focusSection = showUpdateSection ? "update" : (showDrivesSection ? "drives" : sections[sections.length - 1])
+      cursorActive = false
+      focusSection = onboarding ? "empty" : "header"
+      headerActionIndex = 0
     }
   }
 
@@ -269,6 +285,7 @@ Panel {
 
   function activateCursor() {
     ensureCursor()
+    if (!cursorActive) return
     if (focusSection === "header") {
       if (headerActionIndex === 1) requestUpdateCheck(true)
       else if (headerActionIndex === 2) refresh()
@@ -277,8 +294,8 @@ Panel {
       activateUpdate()
     } else if (focusSection === "restart" || focusSection === "empty") {
       launchDesktop()
-    } else if (focusSection.startsWith("manager")) {
-      activateManager(managers[Number(focusSection.slice(7))].action)
+    } else if (focusSection.startsWith("manager:")) {
+      activateManager(focusSection.slice(8))
     } else if (focusSection === "drives") {
       activateDrive(selectedDrive())
     }
@@ -305,8 +322,16 @@ Panel {
       panelFlick.contentY = 0
     } else if (focusSection === "drives" && driveColumn && driveIndex >= 0 && driveIndex < driveColumn.children.length) {
       scrollItemIntoView(driveColumn.children[driveIndex])
-    } else if (focusSection.startsWith("manager") && panel.loadedContent) {
-      scrollItemIntoView(panel.loadedContent.managerRows.itemAt(Number(focusSection.slice(7))))
+    } else if (panel.loadedContent) {
+      var content = panel.loadedContent
+      if (focusSection === "update") scrollItemIntoView(content.updateCard)
+      else if (focusSection === "restart") scrollItemIntoView(content.restartCard)
+      // Onboarding and the empty state share one card.
+      else if (focusSection === "empty") scrollItemIntoView(content.emptyCard)
+      else if (focusSection.startsWith("manager:")) {
+        var index = managers.findIndex(row => row.actions.indexOf(focusSection.slice(8)) !== -1)
+        if (index >= 0) scrollItemIntoView(content.managerRows.itemAt(index))
+      }
     }
   }
 
@@ -318,6 +343,8 @@ Panel {
       if (autoSyncFolio) argv.push("--auto-folio")
       if (hideDuplicateTray) argv.push("--hide-tray")
     }
+    if ((action === "folio-disable" && autoSyncFolio) || (action === "restore-tray" && hideDuplicateTray))
+      argv.push("--stop-auto")
     companionProcess.command = argv
     companionProcess.running = true
   }
@@ -332,7 +359,7 @@ Panel {
     if (action === "open") {
       close()
       Quickshell.execDetached(["folio"])
-    } else runCompanion(action)
+    } else runCompanion(action === "folio-sync" ? "folio-enable" : action)
   }
 
   function requestStatus() {
@@ -450,6 +477,7 @@ Panel {
     if (acct.driveState === "linked_updates_unavailable") return strings.t("state.linkedWarning")
     if (acct.driveState === "updating_or_offline" || acct.driveState === "starting") return strings.t("state.updating")
     if (acct.health === "attention") return strings.t("state.attention")
+    if (acct.health === "working") return strings.t("state.syncing")
     return strings.t("state.ready")
   }
 
@@ -472,7 +500,7 @@ Panel {
       parts.push(strings.tn("drive.stuckChanges", acct.stuckChanges)
         .arg(Commons.I18n.formatNumber(acct.stuckChanges)))
     }
-    var active = acct.unconfirmedChanges + acct.activeJobs
+    var active = acct.pendingChanges + acct.unconfirmedChanges + acct.activeJobs
     if (active > 0) {
       parts.push(strings.tn("drive.pendingTransfers", active)
         .arg(Commons.I18n.formatNumber(active)))
@@ -521,7 +549,12 @@ Panel {
   onSniTooltipDescChanged: requestStatus()
   onSniStatusValChanged: requestStatus()
   onEffectiveStatusChanged: ensureCursor()
-  onEffectiveUpdateChanged: ensureCursor()
+  onManagersChanged: ensureCursor()
+  onOnboardingChanged: ensureCursor()
+  onShowUpdateSectionChanged: ensureCursor()
+  onShowRestartSectionChanged: ensureCursor()
+  onShowEmptySectionChanged: ensureCursor()
+  onShowDrivesSectionChanged: ensureCursor()
 
   onOpenedChanged: if (opened) {
     cursorActive = false
@@ -748,12 +781,16 @@ Panel {
       property alias panelFlick: panelFlick
       property alias driveColumn: driveColumn
       property alias managerRows: managerRows
+      property alias updateCard: updateCard
+      property alias restartCard: restartCard
+      property alias emptyCard: emptyCard
       implicitHeight: column.implicitHeight
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) {
           root.cursorActive = true
           root.ensureCursor()
+          root.scrollCursorIntoView()
           return
         }
         root.moveCursor(dx, dy)
@@ -1154,22 +1191,26 @@ Panel {
                   PlainText {
                     id: statusLabel
                     anchors.centerIn: parent
-                    text: strings.t(manager.modelData.status === "custom" ? "panel.custom" : "panel.active")
+                    text: strings.t(manager.modelData.status === "custom" ? "panel.custom"
+                      : manager.modelData.status === "packaged" ? "panel.packaged" : "panel.active")
                     color: root.foreground
                     font.pixelSize: Style.font.caption
                   }
                 }
-                Button {
-                  visible: manager.modelData.action !== ""
-                  enabled: !companionProcess.running
-                  text: Model.tooltipSafe(strings.t(manager.modelData.action === "open" ? "panel.open" : "panel.enable"), 40)
-                  bordered: true
-                  hasCursor: root.cursorActive && root.focusSection === "manager" + manager.index
-                  onHovered: function(on) { if (on) root.setSectionCursor("manager" + manager.index) }
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  onClicked: root.activateManager(manager.modelData.action)
+                Repeater {
+                  model: manager.modelData.actions
+                  delegate: Button {
+                    required property string modelData
+                    enabled: !companionProcess.running
+                    text: Model.tooltipSafe(root.actionLabel(modelData), 40)
+                    bordered: true
+                    hasCursor: root.cursorActive && root.focusSection === "manager:" + modelData
+                    onHovered: function(on) { if (on) root.setSectionCursor("manager:" + modelData) }
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    onClicked: root.activateManager(modelData)
+                  }
                 }
               }
             }

@@ -53,6 +53,9 @@ function classifyAccount(acct) {
   var st = String(acct.state || "")
   var stuck = nonNegInt(acct.stuck_changes)
   var failed = nonNegInt(acct.failed_uploads)
+  // activity.verifying mirrors unconfirmed_changes. Only the pending queues are additional.
+  var activity = acct.activity || {}
+  var pending = nonNegInt(activity.pending_uploads) + nonNegInt(activity.pending_mutations)
   var unconfirmed = nonNegInt(acct.unconfirmed_changes)
   var refusal = acct.save_refusal !== undefined && acct.save_refusal !== null && String(acct.save_refusal) !== ""
   var jobs = isList(acct.jobs) ? acct.jobs : []
@@ -65,7 +68,7 @@ function classifyAccount(acct) {
   var health = "idle"
   if (failed > 0 || stuck > 0 || refusal || st === "sign_in_required" || st === "error" || st === "conflict") {
     health = "attention"
-  } else if (enabled && (!mounted || st === "updating_or_offline" || st === "starting" || unconfirmed > 0 || activeJobs > 0)) {
+  } else if (enabled && (!mounted || st === "updating_or_offline" || st === "starting" || pending > 0 || unconfirmed > 0 || activeJobs > 0)) {
     health = "working"
   } else if (mounted && st === "ready") {
     health = "ready"
@@ -88,6 +91,7 @@ function classifyAccount(acct) {
     indexedItems: nonNegInt(acct.indexed_items),
     stuckChanges: stuck,
     failedUploads: failed,
+    pendingChanges: pending,
     unconfirmedChanges: unconfirmed,
     activeJobs: activeJobs,
     recoveryOnly: acct.recovery_only === true,

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 from cirrove_provider import (Provider, browser_identity, describe, exchange, launch_browser,
@@ -87,7 +88,10 @@ def poll(provider, language):
                 if job.get("state") in ("running", "stopping")]
         transfers = account.get("active_transfers", 0) + len(jobs)
         progress = [sum(job.get(field, 0) for job in jobs) for field in ("files_done", "bytes_done")]
-        status, badge, tone = account_status(account, transfers)
+        # Journal activity excludes verification, already in unconfirmed_changes.
+        activity = account.get("activity") or {}
+        pending = [activity.get(key, 0) for key in ("pending_uploads", "pending_mutations")]
+        status, badge, tone = account_status(account, transfers or any(pending))
         item = {"id": account.get("account_id") or path, "icon": "cirrove.svg",
                 "name": account.get("label") or account.get("drive") or title,
                 "subtitle": ["%1 · " + status, title] if badge else title,
@@ -99,7 +103,7 @@ def poll(provider, language):
         level = [account.get(k) for k in ("account_id", "drive_id", "root_id", "mounted", "state",
                                           "kept_generation", "unconfirmed_changes", "failed_uploads",
                                           "stuck_changes", "indexed_items")]
-        rows.append((item, place, [*level, transfers, progress, status]))
+        rows.append((item, place, [*level, transfers, pending, progress, status]))
     if not rows:
         return {"actions": []}
     rows.sort(key=lambda row: (row[0]["name"].casefold(), row[0]["id"]))
@@ -171,7 +175,10 @@ def main():
     parser.add_argument("path", nargs="?")
     args = parser.parse_args()
     try:
-        result = run(Provider(args.socket), args.command, args.path, os.environ.get("FOLIO_LANGUAGE", "en"))
+        # Folio terminates details after two seconds, including process startup.
+        deadline = time.monotonic() + 1.4 if args.command == "details" else None
+        result = run(Provider(args.socket, deadline=deadline), args.command, args.path,
+                     os.environ.get("FOLIO_LANGUAGE", "en"))
     except CONTROL_ERRORS:
         result = {"poll": {"actions": []}, "details": []}.get(
             args.command, {"error": "Cirrove is unavailable. Check the Cirrove window."})

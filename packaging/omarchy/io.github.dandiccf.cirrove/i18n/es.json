@@ -66,7 +66,7 @@
   "panel.welcome": "Unidades en tu gestor de archivos",
   "panel.get": "Obtener Cirrove…",
   "panel.onboarding": "Instala Cirrove y Cirrove Desktop para explorar la nube como carpetas locales y guardar archivos sin conexión.",
-  "panel.managers": "Gestores de archivos",
+  "panel.managers": "Integraciones",
   "panel.files": "Archivos (Nautilus)",
   "panel.active": "Activo",
   "panel.custom": "Personalizado",
@@ -74,5 +74,12 @@
   "panel.enable": "Activar",
   "panel.integrationFailed": "Revisa los ajustes del gestor de archivos",
   "panel.reloadFolio": "Pulsa F5 en Folio",
-  "panel.configureYazi": "Configura las teclas en Yazi"
+  "panel.configureYazi": "Configura las teclas en Yazi",
+  "panel.tray": "Icono de bandeja duplicado",
+  "panel.packaged": "Paquete",
+  "panel.sync": "Sincronizar",
+  "panel.disable": "Desactivar",
+  "panel.hide": "Ocultar",
+  "panel.restore": "Restaurar",
+  "state.syncing": "Sincronizando"
 }

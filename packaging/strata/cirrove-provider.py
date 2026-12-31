@@ -28,21 +28,31 @@ def request_line(verb, body):
     return (line + "\n").encode("utf-8")
 
 
-def answer(address, verb, body=None, timeout=TIMEOUT):
+def answer(address, verb, body=None, timeout=TIMEOUT, *, deadline=None):
     line = request_line(verb, body)
-    deadline = time.monotonic() + timeout
+    end = time.monotonic() + timeout
+    if deadline is not None:
+        end = min(end, deadline)
+
+    def remaining():
+        seconds = end - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("control request timed out")
+        return seconds
+
     with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(timeout)
+        stream.settimeout(remaining())
         stream.connect(address)
+        stream.settimeout(remaining())
         stream.sendall(line)
         data = bytearray()
         while True:
-            stream.settimeout(max(0.001, deadline - time.monotonic()))
+            stream.settimeout(remaining())
             part = stream.recv(65536)
             if not part:
                 break
             data.extend(part)
-            if len(data) > FRAME or time.monotonic() >= deadline:
+            if len(data) > FRAME or time.monotonic() >= end:
                 raise ValueError("response limit")
     reply = json.loads(data)
     if not isinstance(reply, dict):
@@ -50,8 +60,8 @@ def answer(address, verb, body=None, timeout=TIMEOUT):
     return reply
 
 
-def exchange(address, verb, body=None):
-    reply = answer(address, verb, body)
+def exchange(address, verb, body=None, *, deadline=None):
+    reply = answer(address, verb, body, deadline=deadline)
     if reply.get("refusal"):
         raise ValueError("service refusal")
     return reply
@@ -201,7 +211,7 @@ def open_item_sharing_in_browser(address, account, relative, launch=launch_brows
     return None if launch(reply["url"]) else NOT_SHARED
 
 
-def cached_states(address, identity, paths):
+def cached_states(address, identity, paths, *, deadline=None):
     """Keep the verb, escaped selection, paths and newline below the daemon's 8 KiB limit."""
     verb = "paths-cached-selected"
 
@@ -221,7 +231,7 @@ def cached_states(address, identity, paths):
 
     states = []
     for batch in batches:
-        reply = exchange(address, verb, {"selection": identity, "paths": batch})
+        reply = exchange(address, verb, {"selection": identity, "paths": batch}, deadline=deadline)
         rows = reply.get("states")
         if (reply.get("refusal") or not isinstance(rows, list)
                 or any(not isinstance(row, dict) for row in rows)
@@ -350,7 +360,8 @@ def menu(entries, total, browser=False, sharing=False):
 
 
 class Provider:
-    def __init__(self, address, emit=None):
+    def __init__(self, address, emit=None, *, deadline=None):
+        self.deadline = deadline
         self.address = address
         self.emit = emit or (lambda _: None)
         self.launch = launch_browser
@@ -375,11 +386,11 @@ class Provider:
             generation = self.generation
             if not fresh and self.cached is not None and time.monotonic() - self.cached_at < 2:
                 return self.cached, generation
-        caps = exchange(self.address, "capabilities").get("capabilities", {})
+        caps = exchange(self.address, "capabilities", deadline=self.deadline).get("capabilities", {})
         # Never fall back to `paths`: it may fetch/export uncached content.
         if caps.get("paths-cached-selected") != 1:
             return [], generation
-        status = exchange(self.address, "status")
+        status = exchange(self.address, "status", deadline=self.deadline)
         if status.get("protocol_version") != 1:
             return [], generation
         accounts = status.get("accounts", [])
@@ -410,7 +421,7 @@ class Provider:
             if not identity:
                 continue
             try:
-                states = cached_states(self.address, identity, [e[2] for e in group])
+                states = cached_states(self.address, identity, [e[2] for e in group], deadline=self.deadline)
             except (OSError, ValueError):
                 # A refusal, timeout or malformed reply invalidates badges for this account.
                 continue

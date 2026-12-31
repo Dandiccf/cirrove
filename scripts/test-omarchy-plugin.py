@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,8 +31,11 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
         defaults = manifest["barWidget"]["defaults"]
         self.assertEqual(defaults["checkUpdates"], True)
         self.assertEqual(defaults["updateCheckHours"], 6)
-        self.assertIs(defaults["autoSyncFolio"], True)
-        self.assertIs(defaults["hideDuplicateTray"], True)
+        schema = {entry["key"]: entry for entry in manifest["barWidget"]["schema"]}
+        for key in ("autoSyncFolio", "hideDuplicateTray"):
+            self.assertIs(defaults[key], False)
+            self.assertIs(schema[key]["defaultValue"], False)
+            self.assertIn(f'setting("{key}", false) === true', (PLUGIN_DIR / "Widget.qml").read_text())
         schema_keys = {item["key"] for item in manifest["barWidget"]["schema"]}
         self.assertEqual(schema_keys, {"checkUpdates", "updateCheckHours", "autoSyncFolio", "hideDuplicateTray"})
         for rel in (
@@ -44,6 +48,38 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
         ):
             self.assertTrue((PLUGIN_DIR / rel).is_file(), f"missing {rel}")
 
+    def test_marketplace_previews(self):
+        size = 0
+        for ext in ("png", "gif"):
+            with self.subTest(ext=ext):
+                path = PLUGIN_DIR / ("preview." + ext)
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                data = path.read_bytes()
+                size += len(data)
+                self.assertGreater(len(data), 10000)
+                if ext == "png":
+                    self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+                    width, height = struct.unpack_from(">II", data, 16)
+                else:
+                    self.assertTrue(data.startswith(b"GIF89a"))
+                    width, height = struct.unpack_from("<HH", data, 6)
+                    frames = data.count(b"\x21\xf9\x04")
+                    self.assertTrue(3 <= frames <= 300)
+                    self.assertLessEqual(width * height * frames, 120_000_000)
+                self.assertTrue(1000 <= width <= 2560 and 640 <= height <= 1600)
+        self.assertLess(size, 1_500_000)
+
+    def test_marketplace_and_package_documentation(self):
+        for path in ("README.md", "site/index.html", "docs/desktop.md"):
+            with self.subTest(path=path):
+                body = (ROOT / path).read_text()
+                for word in ("omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable",
+                             "/usr/lib/cirrove/cirrove-omarchy-panel enable", "0.9.2",
+                             "pt-BR", "zh-CN", "nautilus-python", "Share", "Columns"):
+                    self.assertTrue(word in body, f"{path} lacks {word}")
+        self.assertIn("0.9.2", (ROOT / "docs/folio.md").read_text())
+
     def test_staged_marketplace_tree_is_self_contained_text(self):
         with tempfile.TemporaryDirectory(prefix="stage-panel-") as tmp:
             subprocess.run(["bash", OMARCHY_DIR / "stage-panel.sh", tmp, PLUGIN_DIR.name],
@@ -52,6 +88,9 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
             for source in PLUGIN_DIR.rglob("*"):
                 self.assertFalse(source.is_symlink())
                 if source.is_file():
+                    if source.relative_to(PLUGIN_DIR).as_posix() in ("preview.png", "preview.gif"):
+                        self.assertFalse((dest / source.name).exists())
+                        continue
                     self.assertNotRegex(source.name, r"(?:^|[-_])(install|installer|setup|uninstall)(?:[-_.]|$)")
                     self.assertNotIn(chr(0), source.read_text())
                     self.assertEqual((dest / source.relative_to(PLUGIN_DIR)).read_bytes(), source.read_bytes())
@@ -162,6 +201,13 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
             probe = """
 const assert = require("node:assert/strict");
 const M = require(process.argv[1]);
+for (const key of ["pending_uploads", "pending_mutations"]) {
+  const account = {state: "ready", mounted: true, activity: {[key]: 2}};
+  assert.equal(M.parseStatus({accounts:[account]}).health, "working");
+  assert.equal(M.classifyAccount({...account, failed_uploads: 1}).health, "attention");
+  const mixed = M.classifyAccount({...account, unconfirmed_changes: 1, activity: {[key]: 2, verifying: 1}});
+  assert.equal(mixed.pendingChanges + mixed.unconfirmedChanges, 3);
+}
 const hostile = '<img src="https://evil.invalid/t">Team & <Reports>';
 assert.equal(M.providerTitle("ext.cirrove.s3"), "S3 Storage");
 assert.equal(M.providerTitle("ext.cirrove.webdav"), "WebDAV");
@@ -238,6 +284,43 @@ assert.equal(legacyAvail.supportsNoClosePrompt, false);
 """
             subprocess.run(["node", "-e", probe, str(mod_file)], check=True, timeout=10)
 
+    @unittest.skipUnless(shutil.which("node"), "node is optional on minimal test hosts")
+    def test_disappearing_actions_disarm_cursor_and_scroll_all_cards(self):
+        widget = (PLUGIN_DIR / "Widget.qml").read_text()
+        # Run the widget's real JS functions with fake delegates and action targets.
+        functions = "\n".join(re.findall(
+            r"^  function (?:availableSections|ensureCursor|activateCursor|scrollCursorIntoView)\(.*?^  }",
+            widget, re.M | re.S))
+        subprocess.run(["node", "-e", functions + """
+const assert = require("node:assert/strict")
+let headerActionIndex = 0, driveIndex = 0, cursorActive = true, focusSection = "manager:folio-enable"
+let onboarding = false, showUpdateSection = false, showRestartSection = false, showEmptySection = false
+let showDrivesSection = true, managers = [], effectiveStatus = {accounts: [{}]}, calls = []
+let panelFlick = {}, driveColumn = {children: ["drive"]}, panel = {loadedContent: {
+  updateCard: "update", restartCard: "restart", emptyCard: "empty", managerRows: {itemAt: i => "manager" + i}
+}}
+function scrollItemIntoView(item) { calls.push(item) }
+function activateDrive() { calls.push("drive") }
+function selectedDrive() { return {} }
+function launchDesktop() { calls.push("desktop") }
+for (const section of ["manager:folio-enable", "update", "restart", "empty"]) {
+  cursorActive = true
+  focusSection = section
+  ensureCursor()
+  activateCursor()
+  assert.equal(cursorActive, false)
+  assert.deepEqual(calls, [])
+}
+managers = [{actions:["open"]}]
+for (const section of ["update", "restart", "empty", "drives", "manager:open"]) {
+  focusSection = section
+  scrollCursorIntoView()
+}
+assert.deepEqual(calls, ["update", "restart", "empty", "drive", "manager0"])
+"""], check=True, timeout=10)
+        for key in ("Managers", "Onboarding", "ShowUpdateSection", "ShowRestartSection", "ShowEmptySection"):
+            self.assertIn("on" + key + "Changed:", widget)
+
 
 class CompanionTests(unittest.TestCase):
     def setUp(self):
@@ -260,6 +343,20 @@ class CompanionTests(unittest.TestCase):
         self.assertLess(len(result.stdout), 16384)
         return json.loads(result.stdout)
 
+    def test_packaged_folio_is_distinct_from_a_user_copy(self):
+        # Substitute a private system data root, without adding a production override.
+        source = (PLUGIN_DIR / "companion.py").read_text()
+        system = self.root / "system"
+        manifest = system / "folio/plugins/cirrove/manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        script = self.root / "companion.py"
+        script.write_text(source.replace('Path("/usr/share")', f"Path({str(system)!r})"))
+        result = subprocess.check_output([sys.executable, script, "probe"],
+                                         env=dict(self.env, PYTHONPATH=str(PLUGIN_DIR)))
+        self.assertEqual(json.loads(result)["folioPluginState"], "packaged")
+        self.assertFalse(self.target.exists())
+
     def test_auto_folio_idempotent_and_preserves_edits(self):
         self.assertTrue(self.invoke("probe")["cirroveInstalled"])
         self.assertFalse(self.target.exists())
@@ -278,7 +375,7 @@ class CompanionTests(unittest.TestCase):
         self.invoke("folio-disable", success=False)
         self.assertEqual(svg.read_text(), "custom")
 
-    def test_tray_and_yazi_are_explicit_and_preserve_other_entries(self):
+    def fake_tray(self):
         hidden = self.root / "hidden"
         hidden.write_text('["other"]')
         cli = self.bin / "omarchy"
@@ -290,6 +387,51 @@ if sys.argv[2] == 'get': print(hidden.read_text())
 else: hidden.write_text(sys.argv[5])
 """)
         cli.chmod(0o700)
+        return hidden
+
+    def test_default_probe_and_restore_preserve_existing_tray_choice(self):
+        hidden = self.fake_tray()
+        original = '["other", "cirrove"]'
+        hidden.write_text(original)
+        self.invoke("probe")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(hidden.read_text(), original)
+        self.invoke("probe", "--hide-tray")
+        self.invoke("restore-tray")
+        self.assertEqual(hidden.read_text(), original)
+
+    def test_hide_requires_a_writable_receipt_and_drops_stale_ownership(self):
+        hidden = self.fake_tray()
+        state = self.root / "xdg"
+        self.env["XDG_STATE_HOME"] = str(state)
+        state.touch()
+        self.invoke("hide-tray", success=False)
+        self.assertEqual(hidden.read_text(), '["other"]')
+        state.unlink()
+        self.invoke("hide-tray")
+        hidden.write_text('["other"]')  # The user restored the icon outside Cirrove.
+        self.assertFalse(self.invoke("probe")["trayOwned"])
+        hidden.write_text('["cirrove"]')  # They later hid it themselves.
+        self.invoke("restore-tray")
+        self.assertEqual(hidden.read_text(), '["cirrove"]')
+
+    def test_explicit_hide_owns_only_its_entry(self):
+        hidden = self.fake_tray()
+        self.invoke("probe")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(hidden.read_text(), '["other"]')
+        self.assertTrue(self.invoke("hide-tray")["trayOwned"])
+        receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
+        self.assertEqual(receipt.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(json.loads(receipt.read_text())["added_tray_hidden"])
+        hidden.write_text('["other", "cirrove", "new"]')
+        self.invoke("restore-tray")
+        self.assertEqual(json.loads(hidden.read_text()), ["other", "new"])
+        self.assertFalse(json.loads(receipt.read_text())["added_tray_hidden"])
+
+    def test_tray_and_yazi_are_explicit_and_preserve_other_entries(self):
+        hidden = self.fake_tray()
         helper = self.root / ".local/lib/cirrove/cirrove-yazi-plugin"
         helper.parent.mkdir(parents=True)
         helper.write_text('#!/bin/sh\necho "$1" > "$HOME/action"\n')
@@ -451,7 +593,7 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
                 text=True,
             )
             st = json.loads(fake_state.read_text(encoding="utf-8"))
-            self.assertEqual(st["hidden"], ["io.github.Dandiccf.Lumi", "cirrove"])
+            self.assertEqual(st["hidden"], ["io.github.Dandiccf.Lumi"])
             self.assertEqual(st["disabled"], ["cirrove.tray"])
             self.assertTrue((legacy / "manifest.json").is_file())
             self.assertEqual(st["placed"], [["io.github.dandiccf.cirrove", {"after": "lumi.tray"}]])
@@ -501,6 +643,74 @@ raise SystemExit(f"unexpected fake omarchy-shell args: {{args}}")
             subprocess.run([sys.executable, INSTALLER, "sync-if-enabled", "--payload", PLUGIN_DIR],
                            env=env, check=True, capture_output=True)
             self.assertEqual(marketplace.read_bytes(), original)
+
+    def test_migration_preserves_settings_and_placement_even_after_failed_probe(self):
+        for interrupt in (False, True):
+            with self.subTest(interrupt=interrupt), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                legacy = home / "omarchy/plugins/cirrove.tray"
+                legacy.mkdir(parents=True)
+                (legacy / "manifest.json").write_text("{}")
+                config = home / "omarchy/shell.json"
+                settings = dict(checkUpdates=False, updateCheckHours=21)
+                before = ["clock", dict(id="cirrove.tray", **settings), "volume"]
+                config.write_text(json.dumps({"bar": {"layout": {"left": before, "right": []}}}))
+                cli = home / "omarchy-cli"
+                cli.write_text("""#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+base = Path(os.environ["HOME"])
+config = base / "omarchy/shell.json"
+doc = json.loads(config.read_text())
+rows = doc["bar"]["layout"]["left"]
+args = sys.argv[1:]
+def named(name):
+    return next((r for r in rows if isinstance(r, dict) and r["id"] == name), None)
+if args[:2] == ["plugin", "list"]:
+    print(json.dumps([{"id":"cirrove.tray", "enabled": bool(named("cirrove.tray"))}]))
+elif args[:2] == ["plugin", "disable"]:
+    if args[2] == "cirrove.tray":
+        assert (base / "ack").exists()
+    if named(args[2]):
+        rows.remove(named(args[2]))
+elif args[:2] == ["bar", "get"]:
+    print('["cirrove"]')
+elif args[:2] == ["shell", "putBarWidget"]:
+    rows.append({"id": args[2]})
+    print("ok")
+elif args[-1] == "probe":
+    assert named("cirrove.tray") or (base / "ack").exists()
+    if os.getenv("FAIL_PROBE"):
+        print("{}")
+    else:
+        (base / "ack").write_text(json.dumps(named(args[0])))
+        print('{"health":"ready"}')
+else:
+    print("ok")
+config.write_text(json.dumps(doc))
+""")
+                cli.chmod(0o700)
+                tools = home / "bin"
+                tools.mkdir()
+                for name in ("omarchy", "omarchy-shell"):
+                    (tools / name).symlink_to(cli)
+                env = dict(HOME=tmp, XDG_CONFIG_HOME=tmp, PATH=str(tools))
+                def install(action, **extra):
+                    return subprocess.run([sys.executable, INSTALLER, action, "--payload", PLUGIN_DIR],
+                                          env={**env, **extra}, capture_output=True, timeout=10)
+                def layout():
+                    return json.loads(config.read_text())["bar"]["layout"]
+                if interrupt:
+                    self.assertNotEqual(install("enable", FAIL_PROBE="1").returncode, 0)
+                    self.assertEqual(layout()["left"], before)
+                    self.assertTrue((legacy.parent / PLUGIN_DIR.name / "manifest.json").exists())
+                result = install("sync-if-enabled")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                replacement = dict(id=PLUGIN_DIR.name, **settings)
+                self.assertEqual(layout(), {"left": ["clock", replacement, "volume"], "right": []})
+                self.assertEqual(json.loads((home / "ack").read_text()), replacement)
+                self.assertEqual(install("enable").returncode, 0)
+                self.assertEqual(layout()["left"], ["clock", replacement, "volume"])
 
     def test_active_jobs_classification_in_model_js(self) -> None:
         if shutil.which("node") is None:

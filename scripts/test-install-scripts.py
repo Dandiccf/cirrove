@@ -123,6 +123,54 @@ class Inverses(unittest.TestCase):
             "packaged files: " + "; ".join(missing),
         )
 
+    def test_folio_overlay_switch_preserves_edits_in_both_data_homes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            data = home / "data"
+            for share in (data, home / ".local/share"):
+                subprocess.run([sys.executable, ROOT / "scripts/install-folio.py", "--data-home", share,
+                                "--socket", home / "offline.sock"], check=True, capture_output=True)
+            custom = data / "folio/plugins/cirrove/cirrove.svg"
+            custom.write_text("custom")
+            switch_data(home, data)
+            self.assertEqual(custom.read_text(), "custom")
+            self.assertFalse((home / ".local/share/folio/plugins/cirrove").exists())
+            self.assertIn("scripts/install-folio.py", INSTALL.read_text())
+
+    def test_folio_package_lifecycle(self):
+        script = (ROOT / "scripts/check-packaged-file-managers.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            folio = root / "usr/share/folio/plugins/cirrove"
+            folio.mkdir(parents=True)
+            # Check only the package assertions, with a synthetic root owner.
+            body = script.split('expect_mode "$installer"')[0].replace("/usr/", tmp + "/usr/")
+            body = body.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+            for loader in ("nautilus", "nemo", "thunarx"):
+                ext = root / f"usr/share/{loader}-python/extensions/cirrove.py"
+                ext.parent.mkdir(parents=True)
+                ext.touch()
+                ext.chmod(0o644)
+            def check(stage, arch=True):
+                setup = "pacman() { :; }" if arch else 'command() { return 1; }'
+                return subprocess.run(["bash", "-c", setup + "\n" + body, "_", stage],
+                                      capture_output=True).returncode
+            self.assertNotEqual(check("desktop"), 0)
+            for name in ("manifest.json", "cirrove_provider.py", "cirrove.svg", "cirrove-folio.py",
+                         *("i18n/" + p.name for p in (ROOT / "packaging/folio/i18n").glob("*.json"))):
+                file = folio / name
+                file.parent.mkdir(exist_ok=True)
+                file.touch()
+                file.chmod(0o755 if name.endswith("-folio.py") else 0o644)
+            self.assertEqual(check("desktop"), 0)
+            self.assertNotEqual(check("desktop", False), 0)
+            (folio / "i18n/de.json").chmod(0o755)
+            self.assertNotEqual(check("desktop"), 0)
+            for ext in root.glob("usr/share/*-python/extensions/cirrove.py"):
+                ext.unlink()
+            for stage in ("removed", "core"):
+                self.assertNotEqual(check(stage), 0)
+
     def test_file_manager_install_and_switch_in_a_private_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)

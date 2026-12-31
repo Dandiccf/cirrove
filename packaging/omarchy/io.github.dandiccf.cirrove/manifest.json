@@ -21,8 +21,8 @@
     "defaults": {
       "checkUpdates": true,
       "updateCheckHours": 6,
-      "autoSyncFolio": true,
-      "hideDuplicateTray": true
+      "autoSyncFolio": false,
+      "hideDuplicateTray": false
     },
     "schema": [
       {
@@ -45,13 +45,13 @@
         "key": "autoSyncFolio",
         "type": "boolean",
         "label": "Keep Folio 4.6 sidebar and actions synchronized",
-        "defaultValue": true
+        "defaultValue": false
       },
       {
         "key": "hideDuplicateTray",
         "type": "boolean",
         "label": "Hide duplicate system tray icon while bar widget is active",
-        "defaultValue": true
+        "defaultValue": false
       }
     ]
   }

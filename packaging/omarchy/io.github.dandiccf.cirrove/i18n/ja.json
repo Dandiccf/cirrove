@@ -58,7 +58,7 @@
   "panel.welcome": "ファイルマネージャーでクラウドを利用",
   "panel.get": "Cirrove を入手…",
   "panel.onboarding": "Cirrove と Cirrove Desktop を導入すると、クラウドをローカルフォルダーのように開き、ファイルをオフラインで利用できます。",
-  "panel.managers": "ファイルマネージャー",
+  "panel.managers": "連携",
   "panel.files": "ファイル (Nautilus)",
   "panel.active": "有効",
   "panel.custom": "カスタム",
@@ -66,5 +66,12 @@
   "panel.enable": "有効にする",
   "panel.integrationFailed": "ファイルマネージャーの設定を確認",
   "panel.reloadFolio": "Folio で F5 を押してください",
-  "panel.configureYazi": "Yazi のキーを設定してください"
+  "panel.configureYazi": "Yazi のキーを設定してください",
+  "panel.tray": "重複するトレイアイコン",
+  "panel.packaged": "パッケージ版",
+  "panel.sync": "同期",
+  "panel.disable": "無効化",
+  "panel.hide": "隠す",
+  "panel.restore": "再表示",
+  "state.syncing": "同期中"
 }

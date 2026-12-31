@@ -58,7 +58,7 @@
   "panel.welcome": "在文件管理器中使用云盘",
   "panel.get": "获取 Cirrove…",
   "panel.onboarding": "安装 Cirrove 和 Cirrove Desktop，像浏览本地文件夹一样浏览云盘，并离线保留文件。",
-  "panel.managers": "文件管理器",
+  "panel.managers": "桌面集成",
   "panel.files": "文件 (Nautilus)",
   "panel.active": "已启用",
   "panel.custom": "已自定义",
@@ -66,5 +66,12 @@
   "panel.enable": "启用",
   "panel.integrationFailed": "请检查文件管理器设置",
   "panel.reloadFolio": "请在 Folio 中按 F5",
-  "panel.configureYazi": "请在 Yazi 中配置快捷键"
+  "panel.configureYazi": "请在 Yazi 中配置快捷键",
+  "panel.tray": "重复的托盘图标",
+  "panel.packaged": "系统软件包",
+  "panel.sync": "同步",
+  "panel.disable": "禁用",
+  "panel.hide": "隐藏",
+  "panel.restore": "恢复",
+  "state.syncing": "正在同步"
 }
