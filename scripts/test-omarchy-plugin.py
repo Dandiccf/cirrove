@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from folio_test_socket import status_socket
@@ -20,6 +21,23 @@ ROOT = Path(__file__).resolve().parents[1]
 OMARCHY_DIR = ROOT / "packaging/omarchy"
 PLUGIN_DIR = OMARCHY_DIR / "io.github.dandiccf.cirrove"
 INSTALLER = OMARCHY_DIR / "cirrove-omarchy-panel"
+
+# The IPC client exits before FileView commits its atomic replacement. Inherit
+# no pipes from the client, or communicate() would wait for the writer too.
+ASYNC_WRITE = """
+def queue_write(path, doc):
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", '''
+import sys, time
+from pathlib import Path
+path = Path(sys.argv[1])
+time.sleep(0.125)
+pending = path.with_suffix(".pending")
+pending.write_text(sys.argv[2])
+pending.replace(path)
+''', str(path), json.dumps(doc)], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+"""
 
 
 class OmarchyPluginStaticChecks(unittest.TestCase):
@@ -633,6 +651,7 @@ exec omarchy-shell shell setBarWidget "$3" "$4" "$5"
         self.write_tray(["other"] if hidden is None else hidden)
         cli = self.bin / "omarchy"
         cli.write_text("""#!/usr/bin/python3
+""" + ASYNC_WRITE + """
 import json, os, sys
 from pathlib import Path
 home = Path.home()
@@ -653,7 +672,10 @@ if not os.getenv("IGNORE_WRITE"):
     widget = next(entry for rows in layout.values() for entry in rows
                   if isinstance(entry, dict) and entry.get("id") == args[2])
     widget[args[3]] = json.loads(args[4])
-    user.write_text(json.dumps(doc))
+    if os.getenv("ASYNC"):
+        queue_write(user, doc)
+    else:
+        user.write_text(json.dumps(doc))
 print("ok")
 """)
         cli.chmod(0o700)
@@ -768,6 +790,26 @@ print("ok")
                 finally:
                     copy.rmdir()
 
+    def test_async_tray_and_widget_settings(self):
+        self.fake_tray()
+        self.env["ASYNC"] = "1"
+        self.write_tray(["private"], {"id": PLUGIN_DIR.name, "hideDuplicateTray": True})
+        self.assertTrue(self.invoke("hide-tray")["trayOwned"])
+        self.assertFalse(self.invoke("restore-tray", "--stop-auto")["trayOwned"])
+        self.assertEqual(self.hidden(), ["private"])
+        self.assertIs(json.loads(self.shell.read_text())["bar"]["layout"]["right"][1]["hideDuplicateTray"], False)
+
+    def test_async_panel_tray_restoration(self):
+        self.fake_tray(["private", "cirrove"])
+        self.env["ASYNC"] = "1"
+        self.panel_receipt.parent.mkdir(parents=True)
+        self.panel_receipt.write_text('{"hid_cirrove":true}')
+        result = subprocess.run([sys.executable, INSTALLER, "disable"], env=self.env,
+                                capture_output=True, timeout=6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.hidden(), ["private"])
+        self.assertFalse(json.loads(self.panel_receipt.read_text())["hid_cirrove"])
+
     def test_acknowledged_but_ignored_tray_write_keeps_ownership(self):
         self.fake_tray()
         self.env["IGNORE_WRITE"] = "1"
@@ -808,6 +850,7 @@ print("ok")
                 self.assertTrue(self.invoke(action, "--stop-auto", success=False)["failed"])
                 self.assertIn(key, self.sets.read_text())
                 del self.env["IGNORE_WRITE"]
+                self.env["ASYNC"] = "1"
                 self.assertFalse(self.invoke(action, "--stop-auto")["failed"])
                 rows = json.loads(self.shell.read_text())["bar"]["layout"]["right"]
                 self.assertIs(rows[1][key], False)
@@ -1217,7 +1260,7 @@ ShellRoot {
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("legacy true registered false enabled false", output)
 
-    def check_legacy_migration(self, installer, action, state, fault="", existing=False):
+    def check_legacy_migration(self, installer, action, state, fault="", existing=False, delayed=False):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             shell = home / ".config/omarchy/shell.json"
@@ -1231,8 +1274,12 @@ ShellRoot {
                 layout["right"].append("cirrove.tray")
             if fault == "duplicate plugin":
                 layout["right"].extend([PLUGIN_DIR.name, {"id": PLUGIN_DIR.name}])
-            if fault and not fault.startswith("duplicate"):
-                layout["right"].append(PLUGIN_DIR.name)  # Stale placement with default-on updates.
+            if fault == "conflict":
+                layout["right"].append({"id": PLUGIN_DIR.name})
+            elif fault == "conflicting hours":
+                layout["right"].append(dict(id=PLUGIN_DIR.name, checkUpdates=False, updateCheckHours=6))
+            elif fault and not fault.startswith("duplicate"):
+                layout["right"].append(dict(id=PLUGIN_DIR.name, **prefs) if existing else PLUGIN_DIR.name)
             doc = {"version": 1, "bar": {"layout": layout}}
             original = json.dumps(doc).encode()
             defaults.write_bytes(original)
@@ -1268,6 +1315,7 @@ ShellRoot {
             (home / "memory").write_text(json.dumps(doc))
             cli = home / "omarchy"
             cli.write_text("""#!/usr/bin/python3
+""" + ASYNC_WRITE + """
 import json, os, sys
 from pathlib import Path
 home = Path.home()
@@ -1289,6 +1337,9 @@ if args[:2] == ["plugin", "validate"]:
 if args == ["shell", "reloadConfig"]:
     source = user if user.is_file() and user.stat().st_size else defaults
     memory.write_bytes(source.read_bytes())
+    late = home / "late-write"
+    if late.exists():
+        late.replace(user)
 elif args[:2] == ["shell", "putBarWidget"]:
     layout["right"].append(dict(id=args[2], checkUpdates=True, updateCheckHours=6))
     memory.write_text(json.dumps(doc))
@@ -1306,16 +1357,27 @@ elif args[:2] == ["plugin", "disable"]:
     if fault == "after disable":
         layout["centerEnd"][1]["updateCheckHours"] = 6
     memory.write_text(json.dumps(doc))
-    user.write_bytes(memory.read_bytes())
+    if fault == "late flush":
+        (home / "late-write").write_bytes(memory.read_bytes())
+        sys.exit(1)
+    if os.environ["DELAYED"]:
+        queue_write(user, doc)
+        if fault == "lost reply":
+            sys.exit(1)
+    else:
+        user.write_bytes(memory.read_bytes())
 else:
     assert args[1] in ("rescanPlugins", "reloadPlugins")
 print("ok")
 """)
             cli.chmod(0o700)
             (home / "omarchy-shell").symlink_to(cli)
-            env = dict(HOME=tmp, PATH=tmp, OMARCHY_PATH=str(home / "defaults"), FAULT=fault)
+            env = dict(HOME=tmp, PATH=tmp, OMARCHY_PATH=str(home / "defaults"), FAULT=fault,
+                       DELAYED="1" if delayed else "")
             result = subprocess.run([sys.executable, installer, action], env=env,
                                     capture_output=True, timeout=10)
+            if delayed and result.returncode:
+                time.sleep(0.25)  # Include a late write after an erroneous early return.
             self.assertEqual(defaults.read_bytes(), original)
             log = home / "calls"
             calls = log.read_text().splitlines() if log.exists() else []
@@ -1326,7 +1388,7 @@ print("ok")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(shell.read_bytes() if shell.exists() else None, before)
                 self.assertEqual(json.loads((home / "memory").read_text()), doc)
-                self.assertEqual("plugin disable" in calls, fault == "after disable")
+                self.assertEqual("plugin disable" in calls, fault in ("after disable", "lost reply", "late flush"))
                 if fault == "after disable":
                     self.assertTrue(shell.is_symlink())
                 if not existing:
@@ -1335,13 +1397,17 @@ print("ok")
                 if existing:
                     self.assertEqual(set(installed_files()), set(previous))
                     self.assertEqual(installed_files(), previous)
+                if fault.startswith("conflict"):
+                    self.assertIn(b"Conflicting legacy and replacement Cirrove widget settings", result.stderr)
+                    self.assertEqual(calls, [])
+                    return
                 if fault.startswith("duplicate"):
                     self.assertIn(b"Ambiguous Cirrove widget layout", result.stderr)
                     self.assertEqual(calls, ["plugin validate"] if fault == "duplicate during validation" else [])
                     return
                 if fault == "probe":
                     self.assertIn(b"The native Cirrove panel did not load", result.stderr)
-                else:
+                elif fault not in ("lost reply", "late flush"):
                     self.assertIn(b"Could not confirm Cirrove update preferences", result.stderr)
                 rollback = ["shell reloadConfig", "shell rescanPlugins"]
                 if existing:
@@ -1361,6 +1427,182 @@ print("ok")
             self.assertEqual(calls[4], f"{PLUGIN_DIR.name} probe")
             self.assertEqual(json.loads((home / "at-probe").read_text()),
                              {"centerEnd": ["clock", old, replacement, "volume"], "right": []})
+
+    def test_offscreen_fileview_migration(self):
+        source = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy") / "shell"
+        if not ((source / "services/PluginRegistry.qml").is_file()
+                and all(shutil.which(x) for x in ("quickshell", "dbus-run-session"))):
+            self.skipTest("Omarchy shell and Quickshell required")
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            subprocess.run(["bash", OMARCHY_DIR / "stage-panel.sh", stage, PLUGIN_DIR.name],
+                           cwd=ROOT, check=True)
+            packaged = stage / "usr/lib/cirrove/cirrove-omarchy-panel"
+            for installer, action in ((INSTALLER, "sync-if-enabled"), (packaged, "enable")):
+                for state, case in (("populated", "matching"), ("absent", "normal"), ("empty", "normal"),
+                                    ("populated", "conflict"), ("populated", "rollback"), ("populated", "stale")):
+                    with self.subTest(action=action, state=state, case=case), tempfile.TemporaryDirectory() as home:
+                        self.run_offscreen_migration(Path(home), source, installer, action, state, case)
+
+    def run_offscreen_migration(self, home, source, installer, action, state, case):
+        harness = home / "shell"
+        harness.mkdir()
+        shutil.copy2(ROOT / "scripts/omarchy-test-shell.qml", harness / "shell.qml")
+        shutil.copy2(source / "services/PluginRegistry.qml", harness)
+        shutil.copy2(source / "plugins/bar/BarModel.js", harness)
+        for directory in ("Commons", "Ui"):
+            shutil.copytree(source / directory, harness / directory)
+
+        # Qt offscreen has no layer-shell backend. Only replace the popup
+        # window. The actual widget, startup timer and IPC handler run as shipped.
+        (harness / "Ui/KeyboardPanel.qml").write_text("""import QtQuick
+Item {
+    property var anchorItem
+    property var owner
+    property var bar
+    property bool open
+    property var focusTarget
+    property int contentWidth
+    property int contentHeight
+    property Component content
+    property Item loadedContent: null
+    property real loadedContentHeight: 0
+    function fittedContentWidth(n) { return n }
+    function fittedContentHeight(n, limit) { return Math.min(n, limit) }
+}
+""")
+        shell = home / ".config/omarchy/shell.json"
+        legacy = shell.parent / "plugins/cirrove.tray"
+        legacy.mkdir(parents=True)
+        manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text())
+        (legacy / "manifest.json").write_text(json.dumps(dict(manifest, id=legacy.name)))
+        destination = legacy.parent / PLUGIN_DIR.name
+        installed = case in ("conflict", "matching", "rollback")
+        if installed:
+            shutil.copytree(PLUGIN_DIR, destination / "versions/previous")
+            manifest["entryPoints"]["barWidget"] = "versions/previous/Widget.qml"
+            (destination / "manifest.json").write_text(json.dumps(manifest))
+        replacement = dict(id=PLUGIN_DIR.name, checkUpdates=False, updateCheckHours=17)
+        right = [] if case == "normal" else [replacement if case in ("matching", "rollback") else PLUGIN_DIR.name]
+        layout = dict(centerEnd=["clock", dict(replacement, id=legacy.name), "volume"], right=right)
+        original = json.dumps(dict(version=1, bar=dict(layout=layout)))
+        defaults = home / "config/omarchy/shell.json"
+        defaults.parent.mkdir(parents=True)
+        defaults.write_text(original)
+        if state != "absent":
+            shell.write_text(original if state == "populated" else "")
+        if case == "conflict":
+            before = (shell.stat().st_ino, destination.stat().st_mtime_ns)
+
+        # Only the synthetic shell receives IPC. Exercise the loaded widget's
+        # actual probe, and lose the reply after queuing a write on rollback.
+        cli = home / "omarchy"
+        cli.write_text("""#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$1 $2" in
+    "plugin validate") exit 0 ;;
+    "plugin disable")
+        quickshell ipc -n -p "$HOME/shell" call shell disableLegacy || exit 1
+        case "$CASE" in rollback|stale) exit 1 ;; esac ;;
+    *) exec quickshell ipc -n -p "$HOME/shell" call -- "$@" ;;
+esac
+""")
+        cli.chmod(0o700)
+        (home / "omarchy-shell").symlink_to(cli)
+        mock = home / "cirrove"
+        mock.write_text('#!/bin/sh\necho "$*" >> "$HOME/mock"\necho "{}"\n')
+        mock.chmod(0o700)
+        env = dict(HOME=str(home), PATH=f"{home}:/usr/bin", LANG="C.UTF-8", XDG_RUNTIME_DIR=str(home),
+                   TMPDIR=str(home), QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                   PLUGIN=PLUGIN_DIR.name, FIXTURE=original, OMARCHY_PATH=str(home),
+                   INSTALLER=str(installer), ACTION=action, CASE=case)
+        result = subprocess.run(["dbus-run-session", "--", "quickshell", "-p", harness, "--no-color"],
+                                env=env, text=True, capture_output=True, timeout=22)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertNotIn("ERROR", output)
+        self.assertEqual(defaults.read_text(), original)
+        calls = (home / "mock").read_text().splitlines()
+        start = calls.index("start")
+        self.assertEqual(calls[:start].count("update --check-json"), int(case == "conflict"), output)
+        self.assertNotIn("update --check-json", calls[start:], output)
+        if installed:
+            self.assertIn("loaded versions/previous/Widget.qml", output)
+        if case == "conflict":
+            self.assertIn("Conflicting legacy and replacement Cirrove widget settings", output)
+            self.assertFalse((home / "calls").exists())
+            self.assertEqual((shell.stat().st_ino, destination.stat().st_mtime_ns), before)
+        else:
+            self.assertIn("centerEnd 2 false 17", output)
+            self.assertIn("plugin disable cirrove.tray", (home / "calls").read_text())
+        if case in ("conflict", "rollback", "stale"):
+            self.assertIn("helper exit 1", output)
+            self.assertEqual(shell.read_text(), original)
+            self.assertEqual(destination.exists(), installed)
+            self.assertIn("final " + ("versions/previous/Widget.qml" if installed else "absent"), output)
+        else:
+            self.assertIn("helper exit 0", output)
+            self.assertIn("centerEnd 1 false 17", output)
+            self.assertIn("final versions/", output)
+            saved = json.loads(shell.read_text())["bar"]["layout"]
+            self.assertEqual(saved["centerEnd"], ["clock", replacement, "volume"])
+            self.assertEqual(saved["right"], [])
+            self.assertTrue((destination / "manifest.json").is_file())
+
+    def test_async_migration_and_lost_reply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["bash", OMARCHY_DIR / "stage-panel.sh", tmp, PLUGIN_DIR.name],
+                           cwd=ROOT, check=True)
+            packaged = Path(tmp) / "usr/lib/cirrove/cirrove-omarchy-panel"
+            for installer, action in ((INSTALLER, "sync-if-enabled"), (packaged, "enable")):
+                for state in ("populated", "absent", "empty"):
+                    for fault in ("", "lost reply", "late flush"):
+                        with self.subTest(action=action, state=state, fault=fault):
+                            self.check_legacy_migration(installer, action, state, fault, delayed=True)
+
+    def test_conflicting_active_preferences_rejected_before_ipc(self):
+        for action in ("enable", "sync-if-enabled"):
+            for fault in ("conflict", "conflicting hours"):
+                with self.subTest(action=action, fault=fault):
+                    self.check_legacy_migration(INSTALLER, action, "populated", fault, existing=True)
+
+    def test_sync_repairs_only_managed_placed_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            shell = home / ".config/omarchy/shell.json"
+            shell.parent.mkdir(parents=True)
+            receipt = home / ".local/state/cirrove-omarchy-panel/installation.json"
+            receipt.parent.mkdir(parents=True)
+            destination = shell.parent / "plugins" / PLUGIN_DIR.name
+            cli = home / "omarchy"
+            cli.write_text("""#!/bin/sh
+case "$2" in
+    probe) echo '{"health":"ready"}' ;;
+    validate|rescanPlugins|reloadPlugins) echo ok ;;
+    *) exit 1 ;;
+esac
+""")
+            cli.chmod(0o700)
+            (home / "omarchy-shell").symlink_to(cli)
+            for placed, managed in ((True, False), (False, True), (True, True)):
+                rows = [dict(id=PLUGIN_DIR.name, checkUpdates=False)] if placed else []
+                original = json.dumps(dict(version=1, bar=dict(layout=dict(right=rows))))
+                shell.write_text(original)
+                if managed:
+                    receipt.write_text('{"hid_cirrove":true}')
+                subprocess.run([sys.executable, INSTALLER, "sync-if-enabled"], env=dict(HOME=tmp, PATH=tmp),
+                               check=True, capture_output=True, timeout=6)
+                self.assertEqual(shell.read_text(), original)
+                self.assertEqual(destination.exists(), placed and managed)
+            manifest = json.loads((destination / "manifest.json").read_text())
+            self.assertTrue((destination / manifest["entryPoints"]["barWidget"]).is_file())
+            self.assertTrue(json.loads(receipt.read_text())["hid_cirrove"])
+            # A stale receipt must not grant ownership of a Marketplace checkout.
+            independent = (PLUGIN_DIR / "manifest.json").read_bytes()
+            (destination / "manifest.json").write_bytes(independent)
+            subprocess.run([sys.executable, INSTALLER, "sync-if-enabled"], env=dict(HOME=tmp, PATH=tmp),
+                           check=True, capture_output=True, timeout=6)
+            self.assertEqual((destination / "manifest.json").read_bytes(), independent)
 
     def test_legacy_migration_uses_effective_layout(self):
         with tempfile.TemporaryDirectory() as tmp:

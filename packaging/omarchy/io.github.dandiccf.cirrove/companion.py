@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 import folio_manager as folio
@@ -122,6 +123,19 @@ def tray_items(*, require_tray=False):
     return effective_bar(require_tray=require_tray)[1]
 
 
+def wait_until(predicate, timeout=3.0, interval=0.03):
+    """Retry a read-only check that raises until FileView's atomic write lands."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return predicate()
+        except (OSError, ValueError, RuntimeError):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(interval, remaining))
+
+
 def stop_auto(command):
     key = {"folio-disable": "autoSyncFolio", "restore-tray": "hideDuplicateTray"}[command]
 
@@ -132,11 +146,14 @@ def stop_auto(command):
             raise ValueError("Missing or ambiguous Cirrove widget")
         return entries[0]
 
+    def verify():
+        if settings().get(key) is not False:
+            raise ValueError("Widget settings did not persist")
+
     settings()
     subprocess.run(["omarchy", "bar", "set", PLUGIN, key, "false", "--json"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-    if settings().get(key) is not False:
-        raise ValueError("Widget settings did not persist")
+    wait_until(verify, timeout=1.0)
 
 
 def tray(hide=False, restore=False):
@@ -155,10 +172,13 @@ def tray(hide=False, restore=False):
     elif restore and owned:
         updated = [item for item in items if item != "cirrove"]
     if updated != items:
+        def verify():
+            if tray_items(require_tray=True) != updated:
+                raise ValueError("Tray settings did not persist")
+
         subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-        if tray_items(require_tray=True) != updated:
-            raise ValueError("Tray settings did not persist")
+        wait_until(verify, timeout=1.0)
         owned = hide
         record_tray(owned)
     elif owned and "cirrove" not in items:
