@@ -2,6 +2,7 @@
 """Read desktop integration state and apply explicitly requested user-level changes."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -28,22 +29,34 @@ BAR_SECTIONS = ("left", "centerBegin", "center", "centerEnd", "right", "tray")
 ERRORS = (OSError, ValueError, TypeError, subprocess.SubprocessError)
 
 
-def tray_owned():
+def tray_state():
     if not RECEIPT.exists():
-        return False
+        return False, None
     if not folio.trusted(STATE) or not folio.trusted(RECEIPT):
         raise ValueError("Untrusted tray receipt")
     state = json.loads(RECEIPT.read_text())
-    return isinstance(state, dict) and state.get("added_tray_hidden") is True
+    if not isinstance(state, dict):
+        return False, None
+    owned = state.get("added_tray_hidden") is True
+    pending = state.get("pending_tray")
+    if not (isinstance(pending, dict) and pending.get("op") in ("hide", "restore")
+            and isinstance(pending.get("expected"), list)
+            and all(isinstance(item, str) for item in pending["expected"])
+            and isinstance(pending.get("started_at"), float) and math.isfinite(pending["started_at"])):
+        pending = None
+    return owned, pending
 
 
-def record_tray(owned):
+def record_tray(owned, pending=None):
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not folio.trusted(STATE):
         raise ValueError("Untrusted tray state directory")
     STATE.chmod(0o700)
+    state = {"added_tray_hidden": bool(owned)}
+    if pending:
+        state["pending_tray"] = pending
     with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as stream:
-        json.dump({"added_tray_hidden": owned}, stream)
+        json.dump(state, stream)
         os.fchmod(stream.fileno(), 0o600)
     os.replace(stream.name, RECEIPT)
 
@@ -161,29 +174,45 @@ def tray(hide=False, restore=False):
         if hide or restore:
             raise ValueError("Missing Omarchy CLI")
         return False, False, False
-    owned = tray_owned()
+    owned, pending = tray_state()
     # Only a confirmed tray can establish that the user restored the icon.
-    items = tray_items(require_tray=bool(hide or restore or owned))
+    items = tray_items(require_tray=bool(hide or restore or owned or pending))
+    hidden = "cirrove" in items
+    if pending:
+        deadline = pending["started_at"] + 30.0
+        if pending["op"] == "hide":
+            # A later user edit must not give us permission to undo their choice.
+            path = shell_config_path()
+            mtime = path.stat().st_mtime if has_shell_settings(path) else None
+            owned = hidden and items == pending["expected"] and (mtime is None or mtime <= deadline)
+            complete = hidden
+        else:
+            owned = hidden
+            complete = not hidden
+        if complete or time.time() > deadline:
+            record_tray(owned)
+    elif owned and not hidden and not hide:
+        owned = False
+        record_tray(False)
+
     updated = items.copy()
-    if hide and "cirrove" not in items:
-        if not owned:
-            record_tray(False)  # Check that the receipt is writable before hiding.
+    if hide and not hidden:
         updated.append("cirrove")
-    elif restore and owned:
+    elif restore and owned and hidden:
         updated = [item for item in items if item != "cirrove"]
     if updated != items:
+        record_tray(owned, {"op": "hide" if hide else "restore",
+                            "expected": updated, "started_at": time.time()})
+
         def verify():
             if tray_items(require_tray=True) != updated:
                 raise ValueError("Tray settings did not persist")
 
         subprocess.run(["omarchy", "bar", "set", "omarchy.tray", "hidden", json.dumps(updated), "--json"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
-        wait_until(verify, timeout=1.0)
+        wait_until(verify, timeout=1.5)
         owned = hide
         record_tray(owned)
-    elif owned and "cirrove" not in items:
-        record_tray(False)
-        owned = False
     elif hide and not RECEIPT.exists():
         record_tray(False)
     return "cirrove" in updated, owned, True
