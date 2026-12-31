@@ -116,6 +116,18 @@ impl Default for Settings {
         }
     }
 }
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BEFORE_VERIFIED_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run once on this thread after checking the daemon and just before publication.
+#[cfg(feature = "test-support")]
+pub fn before_verified_rename_for_test(hook: impl FnOnce() + 'static) {
+    BEFORE_VERIFIED_RENAME.set(Some(Box::new(hook)));
+}
+
 impl Settings {
     pub fn load(state: &Path) -> Result<Self> {
         match std::fs::read(state.join("accounts.json")) {
@@ -269,19 +281,25 @@ impl Settings {
         verified: Option<&VerifiedDaemon>,
     ) -> Result<bool> {
         self.save_with(state, |tmp, destination| {
-            // Stage and sync first. Offline, exclude daemon startup only
-            // across the rename, releasing even on error or a concurrent fork.
-            let _guard = if let Some(peer) = verified {
+            // The caller holds config_lock throughout. Online, the peer owns
+            // daemon.lock and can exit during rename, so stage the previous
+            // bytes before the last pre-publication check.
+            let rollback;
+            let _guard;
+            if let Some(peer) = verified {
+                rollback = stage_settings_rollback(state, destination)?;
                 if !peer.unchanged(state)? {
                     return Ok(false);
                 }
-                None
             } else {
-                match daemon_lock(state) {
-                    Ok(file) => Some(ConfigLock {
+                rollback = None;
+                // Offline, exclude startup across rename even if a fork
+                // inherits the descriptor.
+                _guard = match daemon_lock(state) {
+                    Ok(file) => ConfigLock {
                         file,
                         pid: std::process::id(),
-                    }),
+                    },
                     Err(error)
                         if error
                             .downcast_ref::<std::io::Error>()
@@ -290,9 +308,26 @@ impl Settings {
                         return Ok(false);
                     }
                     Err(error) => return Err(error),
-                }
-            };
+                };
+            }
+            #[cfg(feature = "test-support")]
+            if let Some(hook) = BEFORE_VERIFIED_RENAME.take() {
+                hook();
+            }
             std::fs::rename(tmp, destination)?;
+            if let Some(peer) = verified {
+                let check = peer.unchanged(state);
+                // Restore on a changed owner or an inconclusive check. Only
+                // retry the socket exchange after a durable rollback.
+                if !matches!(check, Ok(true)) {
+                    match rollback {
+                        Some(previous) => std::fs::rename(previous, destination)?,
+                        None => std::fs::remove_file(destination)?,
+                    }
+                    File::open(state)?.sync_all()?;
+                    return check;
+                }
+            }
             Ok(true)
         })
     }
@@ -326,6 +361,26 @@ impl Settings {
         result
     }
 }
+
+fn stage_settings_rollback(state: &Path, destination: &Path) -> Result<Option<tempfile::TempPath>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bytes = match std::fs::read(destination) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    // TempPath unlinks an unused copy on every return path.
+    let mut previous = tempfile::Builder::new()
+        .prefix(&format!(".accounts-rollback-{}.tmp", uuid::Uuid::new_v4()))
+        .rand_bytes(0)
+        .permissions(std::fs::Permissions::from_mode(0o600))
+        .tempfile_in(state)?;
+    previous.write_all(&bytes)?;
+    previous.as_file().sync_all()?;
+    Ok(Some(previous.into_temp_path()))
+}
+
 pub fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 48

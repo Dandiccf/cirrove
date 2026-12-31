@@ -892,9 +892,66 @@ mod management {
         same_inode_restart(Change::Reauth).await
     }
 
+    #[tokio::test]
+    async fn online_boundary_offline_guard() -> Result<()> {
+        use cirrove_service::accounts::{before_verified_rename_for_test, daemon_lock};
+
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let path = state.clone();
+        let (send, mut receive) = tokio::sync::oneshot::channel();
+        before_verified_rename_for_test(move || {
+            assert!(!path.join("accounts.json").exists());
+            let error = daemon_lock(&path).expect_err("offline publication must exclude startup");
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .expect("lock error")
+                    .kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            send.send(()).expect("signal guard checked");
+        });
+        let saved = connected(tmp.path(), &state, &vault).await?;
+        receive.try_recv()?;
+        daemon_lock(&state)?;
+        assert_saved(&state, &vault, &saved, "read")
+    }
+
+    #[tokio::test]
+    async fn online_boundary_control() -> Result<()> {
+        check_publication(Change::Connect, Restart::Never).await
+    }
+
+    #[tokio::test]
+    async fn online_boundary_connect() -> Result<()> {
+        check_publication(Change::Connect, Restart::BeforeRename).await
+    }
+
+    #[tokio::test]
+    async fn online_boundary_access() -> Result<()> {
+        check_publication(Change::Access, Restart::BeforeRename).await
+    }
+
+    #[tokio::test]
+    async fn online_boundary_reauth() -> Result<()> {
+        check_publication(Change::Reauth, Restart::BeforeRename).await
+    }
+
+    #[derive(Clone, Copy)]
+    enum Restart {
+        AfterReply,
+        BeforeRename,
+        Never,
+    }
+
     async fn same_inode_restart(change: Change) -> Result<()> {
-        use cirrove_service::accounts::daemon_lock;
-        use std::io::Read;
+        check_publication(change, Restart::AfterReply).await
+    }
+
+    async fn check_publication(change: Change, restart: Restart) -> Result<()> {
+        use cirrove_service::accounts::{before_verified_rename_for_test, daemon_lock};
         use std::os::unix::fs::MetadataExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let tmp = tempfile::tempdir()?;
@@ -906,6 +963,13 @@ mod management {
         } else {
             Some(connected(tmp.path(), &state, &vault).await?)
         };
+        if matches!(restart, Restart::Never) {
+            // Exercise cleanup of an unused rollback copy on success.
+            fs::write(
+                state.join("accounts.json"),
+                serde_json::to_vec(&Settings::default())?,
+            )?;
+        }
         let (send, mut receive) = tokio::sync::oneshot::channel();
         *vault.after_save.lock().expect("vault") = Some(Box::new(move || {
             let addr = path.join("control.sock");
@@ -928,14 +992,61 @@ mod management {
                     assert_eq!(&buf, b"capabilities\n");
                     stream.write_all(&reply).await.expect("reply to probe");
                 }
-                drop(listener);
-                fs2::FileExt::unlock(&lock).expect("release initial daemon lock");
-                drop(lock);
-                // Current-thread runtime. Replace the server before polling the client again.
-                let mut new_server = Command::new("python3")
-                    .arg("-c")
-                    .arg(
-                        r#"
+                let switch = move || {
+                    let settings = path.join("accounts.json");
+                    let before = fs::read(&settings).ok();
+                    if matches!(restart, Restart::Never) {
+                        send.send((Some((listener, lock)), None))
+                            .expect("retain verified daemon");
+                        return;
+                    }
+                    drop(listener);
+                    fs2::FileExt::unlock(&lock).expect("release initial daemon lock");
+                    drop(lock);
+                    let new_server = start_replacement_daemon(&path);
+                    assert_eq!(
+                        inode,
+                        fs::metadata(path.join("daemon.lock"))
+                            .expect("replacement lock metadata")
+                            .ino()
+                    );
+                    assert!(daemon_lock(&path).is_err());
+                    assert_eq!(before, fs::read(settings).ok());
+                    send.send((None, Some(new_server)))
+                        .expect("return replacement daemon");
+                };
+                match restart {
+                    Restart::AfterReply => switch(),
+                    Restart::BeforeRename | Restart::Never => {
+                        before_verified_rename_for_test(switch)
+                    }
+                }
+            });
+        }));
+        let result = publish_change(tmp.path(), &state, &vault, change, old.as_ref()).await;
+        let (_held, child) = receive.try_recv()?;
+        assert!(!fs::read_dir(&state)?.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".accounts-")
+        }));
+        let Some(mut new_server) = child else {
+            return assert_saved(&state, &vault, &result?, "read");
+        };
+        let current = cirrove_service::capabilities(&state.join("control.sock")).await?;
+        drop(new_server.stdin.take());
+        assert!(new_server.wait()?.success());
+        assert!(current.capabilities.is_empty());
+        assert_rejected(&state, &vault, old, result)
+    }
+
+    fn start_replacement_daemon(path: &Path) -> std::process::Child {
+        use std::io::Read;
+        let mut new_server = Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"
 import fcntl, os, select, socket, sys
 with open('daemon.lock', 'r+') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -953,39 +1064,21 @@ with open('daemon.lock', 'r+') as lock:
             c.recv(64)
             c.sendall(b'{"version":"0.8.0","capabilities":{}}')
 "#,
-                    )
-                    .current_dir(&path)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .expect("start replacement daemon");
-                let mut signal = [0];
-                new_server
-                    .stdout
-                    .take()
-                    .expect("ready pipe")
-                    .read_exact(&mut signal)
-                    .expect("replacement daemon ready");
-                assert_eq!(signal, [b'y']);
-                assert_eq!(
-                    inode,
-                    fs::metadata(path.join("daemon.lock"))
-                        .expect("replacement lock metadata")
-                        .ino()
-                );
-                assert!(daemon_lock(&path).is_err());
-                send.send(new_server).expect("return replacement daemon");
-            });
-        }));
-        let result = publish_change(tmp.path(), &state, &vault, change, old.as_ref()).await;
-        let mut new_server = receive.try_recv()?;
-        drop(new_server.stdin.take());
-        assert!(new_server.wait()?.success());
-        assert!(
-            result.is_err(),
-            "accepted previous daemon reply after same-inode restart"
-        );
-        assert_rejected(&state, &vault, old, result)
+            )
+            .current_dir(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start replacement daemon");
+        let mut signal = [0];
+        new_server
+            .stdout
+            .take()
+            .expect("ready pipe")
+            .read_exact(&mut signal)
+            .expect("replacement daemon ready");
+        assert_eq!(signal, [b'y']);
+        new_server
     }
 
     #[tokio::test]
@@ -1419,7 +1512,7 @@ with open('daemon.lock', 'r+') as lock:
                     .expect("vault")
                     .contains_key(&saved.credential_id)
             );
-            panic!("published despite replacement of the flock using the same descriptor number");
+            panic!("published grant despite incompatible daemon replacement before rename");
         }
         assert!(result.is_err_and(|e| e.to_string().contains("current Cirrove service")));
         assert!(vault.after_save.lock().expect("vault").is_none());
