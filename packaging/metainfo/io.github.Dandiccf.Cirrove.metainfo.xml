@@ -54,6 +54,12 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.3" date="2026-12-31" type="stable">
+      <description>
+        <p>Add the Marketplace-ready Omarchy bar panel (io.github.dandiccf.cirrove) with keyboard navigation, seven languages, opt-in Folio synchronization, reversible duplicate-tray hiding and automatic migration from cirrove.tray.</p>
+        <p>Bundle the Folio 4.6 file-manager plugin in cirrove-desktop with sidebar drive entries, status badges, offline pinning and sharing actions, and add Ubuntu 26.04 LTS APT and Fedora 45 package support.</p>
+      </description>
+    </release>
     <release version="0.9.2" date="2026-12-31" type="stable">
       <description>
         <p>Set up external drives in the Cirrove window. Install a reviewed plugin folder, fill in the credential form defined by the plugin and choose a collection. On a saved drive, update credentials or switch between read-only and read-write access where supported. German translations are complete.</p>

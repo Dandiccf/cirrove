@@ -1,9 +1,15 @@
-cirrove (1.0.0~dev-1) unstable; urgency=medium
+cirrove (0.9.3-1) unstable; urgency=medium
 
-  * Development build from the tree. scripts/build-deb-package.sh rewrites
-    this version with the commit it builds.
+  * Upgrade the Omarchy bar widget to io.github.dandiccf.cirrove with opt-in
+    Folio user-plugin sync, reversible duplicate-tray hiding, pending-journal
+    migration from cirrove.tray and seven language catalogs.
+  * Package the Folio 4.6 plugin in cirrove-desktop under
+    /usr/share/folio/plugins/cirrove with drive sidebar places, status badges,
+    offline actions, sharing links and seven language catalogs.
+  * Stage dual-suite signed APT repositories for Ubuntu 24.04 (noble) and
+    Ubuntu 26.04 LTS (resolute) and target Ubuntu 26.04 and Fedora 45 in CI.
 
- -- Christian Dandachi <dandiccf@users.noreply.github.com>  Thu, 31 Dec 2026 05:10:00 +0100
+ -- Christian Dandachi <dandiccf@users.noreply.github.com>  Thu, 31 Dec 2026 19:35:00 +0100
 
 cirrove (0.9.2-1) unstable; urgency=medium
 
