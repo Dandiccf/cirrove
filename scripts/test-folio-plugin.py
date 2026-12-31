@@ -14,6 +14,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from folio_test_socket import status_socket
+
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = {"account_id": "fixture", "label": "Test drive", "mount_path": "/fixtures/Cirrove Drive",
            "mounted": True, "state": "sign_in_required", "recovery_only": False,
@@ -463,8 +465,39 @@ class FolioPlugin(SyntheticSocket):
         self.install()
         self.assertEqual(self.hook(self.manifest["poll"]["command"]), {"actions": []})
 
+    def test_sync_keeps_verified_socket_and_refreshes_only_its_scopes(self):
+        default = self.directory / "cirrove/control.sock"
+        other = status_socket(self, default, "/default/B")
+        self.server.accounts = [dict(ACCOUNT, mount_path="/custom/A")]
+        env = dict(HOME=str(self.directory), XDG_RUNTIME_DIR=str(self.directory))
+        def sync(*args):
+            subprocess.run([sys.executable, ROOT / "scripts/install-folio.py",
+                            "--data-home", self.directory, *args], env=env, check=True, timeout=5,
+                           capture_output=True)
+            return json.loads((self.plugin / "manifest.json").read_text())
+
+        refreshed = sync()
+        self.assertEqual(refreshed["details"]["under"], ["~/Cloud/", "/custom/A/"])
+        self.assertEqual(refreshed["poll"]["command"][-3:], ["--socket", str(self.address), "poll"])
+        self.address.unlink()
+        self.assertEqual(sync(), refreshed)
+        self.assertEqual(other.requests, [])
+        changed = sync("--socket", default)
+        self.assertEqual(changed["details"]["under"], ["~/Cloud/", "/default/B/"])
+        self.assertEqual(changed["poll"]["command"][-3:], ["--socket", str(default), "poll"])
+
+    def test_unmanaged_edits_stop_socket_access_and_absent_remove_creates_nothing(self):
+        config = self.plugin / "manifest.json"
+        config.write_bytes(config.read_bytes() + b"\n")
+        self.assertNotEqual(self.install(check=False).returncode, 0)
+        self.assertEqual(self.server.requests, [])
+        absent = self.directory / "absent"
+        self.install("--data-home", absent, "--remove")
+        self.assertFalse(absent.exists())
+
     def test_runtime_socket_and_companion_refresh(self):
-        # The static and companion manifests resolve the session socket at invocation.
+        # A fresh companion install resolves the session socket at invocation.
+        self.install("--remove")
         runtime = self.directory / "runtime"
         (runtime / "cirrove").mkdir(parents=True)
         address = runtime / "cirrove/control.sock"

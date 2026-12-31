@@ -78,7 +78,7 @@ function classifyAccount(acct) {
   if (mountPath.indexOf("/") !== 0) mountPath = ""
 
   return {
-    id: clampText(acct.account_id || acct.label || "", 128),
+    id: clampText(acct.account_id || "", 128),
     label: clampText(acct.label || acct.drive || providerTitle(acct.provider), 120),
     provider: clampText(acct.provider || "", 32).toLowerCase(),
     providerName: providerTitle(acct.provider),

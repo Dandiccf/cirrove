@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 
+from folio_test_socket import status_socket
+
 ROOT = Path(__file__).resolve().parents[1]
 OMARCHY_DIR = ROOT / "packaging/omarchy"
 PLUGIN_DIR = OMARCHY_DIR / "io.github.dandiccf.cirrove"
@@ -47,6 +49,15 @@ class OmarchyPluginStaticChecks(unittest.TestCase):
             "i18n/de.json",
         ):
             self.assertTrue((PLUGIN_DIR / rel).is_file(), f"missing {rel}")
+
+    def test_marketplace_listing(self):
+        manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text())
+        self.assertEqual(manifest.get("aliases"), [
+            "onedrive", "gdrive", "dropbox", "nextcloud", "icloud", "s3", "webdav", "folio"])
+        readme = (PLUGIN_DIR / "README.md").read_text()
+        for text in ("![Cirrove for Omarchy](preview.png)", "## Why Cirrove on Omarchy", "0.9.2",
+                     "en", "de", "pt-BR", "zh-CN", "Folio"):
+            self.assertIn(text, readme)
 
     def test_marketplace_previews(self):
         size = 0
@@ -231,6 +242,8 @@ assert.equal(parsed.totalCount, 2);
 assert.equal(parsed.readyCount, 1);
 assert.equal(parsed.attentionCount, 1);
 assert.equal(parsed.accounts[0].providerName, "OneDrive");
+assert.equal(parsed.accounts[0].id, "1");
+assert.equal(M.classifyAccount({label: "Ambiguous"}).id, "");
 assert.equal(parsed.accounts[1].mountPath, "");
 
 assert.equal(M.isStrictReleaseTag("v0.6.1"), true);
@@ -294,6 +307,7 @@ assert.equal(legacyAvail.supportsNoClosePrompt, false);
         subprocess.run(["node", "-e", functions + """
 const assert = require("node:assert/strict")
 let headerActionIndex = 0, driveIndex = 0, cursorActive = true, focusSection = "manager:folio-enable"
+let focusedDriveId = ""
 let onboarding = false, showUpdateSection = false, showRestartSection = false, showEmptySection = false
 let showDrivesSection = true, managers = [], effectiveStatus = {accounts: [{}]}, calls = []
 let panelFlick = {}, driveColumn = {children: ["drive"]}, panel = {loadedContent: {
@@ -320,6 +334,47 @@ assert.deepEqual(calls, ["update", "restart", "empty", "drive", "manager0"])
 """], check=True, timeout=10)
         for key in ("Managers", "Onboarding", "ShowUpdateSection", "ShowRestartSection", "ShowEmptySection"):
             self.assertIn("on" + key + "Changed:", widget)
+
+    @unittest.skipUnless(shutil.which("node"), "node is optional on minimal test hosts")
+    def test_drive_focus_tracks_identity_across_refreshes(self):
+        widget = (PLUGIN_DIR / "Widget.qml").read_text()
+        self.assertIn("onEffectiveStatusChanged: ensureCursor()", widget)
+        functions = "\n".join(re.findall(
+            r"^  function (?:availableSections|driveFocusKey|ensureCursor|moveCursor|setDriveCursor|"
+            r"selectedDrive|activateCursor)\(.*?^  }", widget, re.M | re.S))
+        for change in ("removed", "reordered", "missing-id"):
+            with self.subTest(change=change):
+                subprocess.run(["node", "-e", functions + """
+const assert = require("node:assert/strict")
+const change = process.argv[1]
+const a = {id: change === "missing-id" ? "" : "A"}, b = {id: "B"}
+let headerActionIndex = 2, driveIndex = 0, cursorActive = true, focusSection = "header"
+let focusedDriveId = "", managers = [], effectiveStatus = {accounts: [a, b]}, calls = []
+let onboarding = false, showUpdateSection = false, showRestartSection = false
+let showEmptySection = false, showDrivesSection = true
+function scrollCursorIntoView() {}
+function activateDrive(drive) { calls.push(drive.id) }
+function launchDesktop() { calls.push("desktop") }
+if (change === "reordered") {
+  moveCursor(0, 1)
+  moveCursor(0, 1)
+  moveCursor(0, -1)
+} else {
+  setDriveCursor(0)
+}
+effectiveStatus = {accounts: change === "removed" ? [b] : [b, a]}
+ensureCursor()
+activateCursor()
+if (change === "reordered") {
+  assert.deepEqual(calls, ["A"])
+  assert.equal(driveIndex, 1)
+  assert.equal(focusedDriveId, "A")
+} else {
+  assert.deepEqual(calls, [])
+  assert.deepEqual([cursorActive, focusedDriveId, driveIndex, focusSection, headerActionIndex],
+                   [false, "", 0, "header", 0])
+}
+""", change], check=True, timeout=10)
 
 
 class CompanionTests(unittest.TestCase):
@@ -375,6 +430,93 @@ class CompanionTests(unittest.TestCase):
         self.invoke("folio-disable", success=False)
         self.assertEqual(svg.read_text(), "custom")
 
+    def test_sync_and_enable_keep_explicit_folio_socket(self):
+        explicit = self.root / "explicit.sock"
+        primary = status_socket(self, explicit, "/custom/A")
+        default = status_socket(self, self.root / "cirrove/control.sock", "/default/B")
+        for args in (("probe", "--auto-folio"), ("folio-enable",)):
+            with self.subTest(args=args):
+                primary.mount = "/previous"
+                subprocess.run([sys.executable, ROOT / "scripts/install-folio.py", "--socket", explicit],
+                               env=self.env, check=True, timeout=5, capture_output=True)
+                primary.mount = "/custom/A"
+                self.assertFalse(self.invoke(*args)["failed"])
+                manifest = json.loads((self.target / "manifest.json").read_text())
+                self.assertEqual(manifest["details"]["under"], ["~/Cloud/", "/custom/A/"])
+                for hook in [manifest["poll"], manifest["details"], *manifest["actions"]]:
+                    self.assertEqual(hook["command"][-3:-1], ["--socket", str(explicit)])
+                self.assertEqual(default.requests, [])
+
+    def check_shell_config(self, real):
+        # The real CLI reads the fixture and delegates writes to shell IPC.
+        # Substitute only that IPC endpoint. The stub also models a silent get failure.
+        self.env.update(XDG_CONFIG_HOME=str(self.root / ".config"),
+                        OMARCHY_PATH=str(self.root / "defaults"), OMARCHY_PACKAGED_BIN_DIR="/usr/bin")
+        shell = self.root / ".config/omarchy/shell.json"
+        shell.parent.mkdir(parents=True)
+        ipc = self.bin / "omarchy-shell"
+        ipc.write_text("""#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+assert sys.argv[1:5] == ["shell", "setBarWidget", "omarchy.tray", "hidden"]
+(Path.home() / "set-called").touch()
+path = Path.home() / ".config/omarchy/shell.json"
+doc = json.loads(path.read_text())
+doc["bar"]["layout"]["right"][1]["hidden"] = json.loads(sys.argv[5])
+path.write_text(json.dumps(doc))
+print("ok")
+""")
+        ipc.chmod(0o700)
+        if real:
+            self.env["PATH"] += ":/usr/bin"
+        else:
+            stub = self.bin / "omarchy"
+            stub.write_text("""#!/bin/sh
+[ "$2" = get ] && exit 1
+exec omarchy-shell shell setBarWidget "$3" "$4" "$5"
+""")
+            stub.chmod(0o700)
+
+        called = self.root / "set-called"
+        receipt = self.root / ".local/state/cirrove-omarchy-companion/state.json"
+        defaults = Path(self.env["OMARCHY_PATH"]) / "config/omarchy/shell.json"
+        defaults.parent.mkdir(parents=True)
+        defaults.write_text(json.dumps({"bar": {"layout": {"left": [
+            "omarchy.clock", {"id": "omarchy.tray", "hidden": ["cirrove"]}]}}}))
+        self.assertTrue(self.invoke("probe")["trayHidden"])
+        defaults.write_text("{")
+        self.assertFalse(self.invoke("probe")["trayAvailable"])
+        for bad in ("{", "[]", '{"bar":null}', '{"bar":{"layout":[]}}',
+                    '{"bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":[]}],"left":{}}}}',
+                    '{"bar":{"layout":{"right":["clock",{"id":"omarchy.tray","hidden":[1]}]}}}'):
+            with self.subTest(bad=bad):
+                shell.write_text(bad)
+                self.assertTrue(self.invoke("hide-tray", success=False)["failed"])
+                self.assertFalse(called.exists())
+                self.assertFalse(receipt.exists())
+                self.assertEqual(shell.read_text(), bad)
+        for original in (["private", "cirrove", "another"], ["private", "another"]):
+            with self.subTest(original=original):
+                rows = ["omarchy.clock", {"id": "omarchy.tray", "hidden": original}]
+                shell.write_text(json.dumps({"bar": {"layout": {"right": rows}}}))
+                def hidden():
+                    return json.loads(shell.read_text())["bar"]["layout"]["right"][1]["hidden"]
+                owns = "cirrove" not in original
+                result = self.invoke("hide-tray")
+                self.assertEqual(hidden(), original + (["cirrove"] if owns else []))
+                self.assertEqual(result["trayOwned"], owns)
+                self.assertEqual(json.loads(receipt.read_text())["added_tray_hidden"], owns)
+                self.invoke("restore-tray")
+                self.assertEqual(hidden(), original)
+                self.assertEqual(called.exists(), owns)
+
+    def test_mixed_and_malformed_shell_with_stub(self):
+        self.check_shell_config(False)
+
+    @unittest.skipUnless(Path("/usr/bin/omarchy").is_file(), "Omarchy CLI unavailable")
+    def test_mixed_and_malformed_shell_with_real_cli(self):
+        self.check_shell_config(True)
+
     def fake_tray(self):
         hidden = self.root / "hidden"
         hidden.write_text('["other"]')
@@ -388,6 +530,38 @@ else: hidden.write_text(sys.argv[5])
 """)
         cli.chmod(0o700)
         return hidden
+
+    def test_restore_with_auto_hide_does_not_set_anything_on_invalid_layout(self):
+        shell = self.root / "omarchy/shell.json"
+        shell.parent.mkdir()
+        shell.write_text('{"bar":{"layout":{"right":[{"id":"omarchy.tray","hidden":false}]}}}')
+        cli = self.bin / "omarchy"
+        cli.write_text('#!/bin/sh\n[ "$2" = set ] && echo "$4" >> "$HOME/sets"\n')
+        cli.chmod(0o700)
+        self.invoke("restore-tray", "--stop-auto", success=False)
+        self.assertFalse((self.root / "sets").exists())
+
+    def test_user_shell_precedence_and_cli_without_user_config(self):
+        hidden = self.fake_tray()
+        hidden.write_text('["cirrove"]')
+        xdg = self.root / "omarchy/shell.json"
+        home = self.root / ".config/omarchy/shell.json"
+        for path in (xdg, home):
+            path.parent.mkdir(parents=True)
+            path.touch()
+        self.env["OMARCHY_PATH"] = str(self.root / "defaults")
+        defaults = Path(self.env["OMARCHY_PATH"]) / "config/omarchy/shell.json"
+        defaults.parent.mkdir(parents=True)
+        defaults.write_text("{")
+        self.assertTrue(self.invoke("probe")["trayHidden"])
+        home.write_text('{"bar":{"layout":{"left":[{"id":"omarchy.tray","hidden":null}]}}}')
+        self.assertFalse(self.invoke("probe")["trayHidden"])
+        xdg.write_text("{")
+        self.assertFalse(self.invoke("restore-tray", success=False)["trayAvailable"])
+        xdg.unlink()
+        xdg.mkdir()
+        self.assertFalse(self.invoke("hide-tray", success=False)["trayAvailable"])
+        self.assertEqual(hidden.read_text(), '["cirrove"]')
 
     def test_default_probe_and_restore_preserve_existing_tray_choice(self):
         hidden = self.fake_tray()

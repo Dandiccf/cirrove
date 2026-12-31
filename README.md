@@ -266,6 +266,11 @@ URL or sharing options in the terminal.
 
 ### Deep Omarchy Desktop Integration
 
+One native Rust service mounts all seven cloud and storage backends on
+demand without full-disk mirroring or `rclone`. Use Folio on Omarchy 4.6+,
+Files on 4.0–4.5, Strata or Yazi. The Linux keyring protects credentials,
+and **Keep Both** can recover eligible OneDrive edits as dated conflict copies.
+
 The [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel) shows
 drive status, transfers and failed saves. Choose one installation route.
 The **0.9.2 Arch archives** include the earlier English and German panel

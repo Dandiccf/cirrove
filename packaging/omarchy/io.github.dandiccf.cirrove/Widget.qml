@@ -75,6 +75,7 @@ Panel {
   property string focusSection: "header"
   property int headerActionIndex: 0
   property int driveIndex: 0
+  property string focusedDriveId: ""
 
   readonly property Item panelFlick: panel.loadedContent ? panel.loadedContent.panelFlick : null
   readonly property Item driveColumn: panel.loadedContent ? panel.loadedContent.driveColumn : null
@@ -204,13 +205,23 @@ Panel {
     return list
   }
 
+  function driveFocusKey(acct) {
+    return acct && acct.id ? String(acct.id) : ""
+  }
+
   function ensureCursor() {
     headerActionIndex = Math.max(0, Math.min(3, headerActionIndex))
-    var count = effectiveStatus.accounts.length
-    driveIndex = count > 0 ? Math.max(0, Math.min(count - 1, driveIndex)) : 0
-    var sections = availableSections()
-    if (sections.indexOf(focusSection) === -1) {
+    var accounts = effectiveStatus.accounts
+    if (focusSection === "drives") {
+      driveIndex = focusedDriveId === "" ? -1
+        : accounts.findIndex(acct => driveFocusKey(acct) === focusedDriveId)
+    } else {
+      driveIndex = Math.max(0, Math.min(accounts.length - 1, driveIndex))
+    }
+    if (driveIndex < 0 || availableSections().indexOf(focusSection) === -1) {
       cursorActive = false
+      focusedDriveId = ""
+      driveIndex = 0
       focusSection = onboarding ? "empty" : "header"
       headerActionIndex = 0
     }
@@ -230,18 +241,18 @@ Panel {
     if (focusSection === "drives") {
       var nextDrive = driveIndex + (dy > 0 ? 1 : -1)
       if (nextDrive >= 0 && nextDrive < effectiveStatus.accounts.length) {
-        driveIndex = nextDrive
-        scrollCursorIntoView()
+        setDriveCursor(nextDrive)
         return
       }
     }
     var nextPos = Math.max(0, Math.min(sections.length - 1, pos + (dy > 0 ? 1 : -1)))
     if (nextPos !== pos) {
-      focusSection = sections[nextPos]
-      if (focusSection === "drives") {
-        driveIndex = dy > 0 ? 0 : Math.max(0, effectiveStatus.accounts.length - 1)
+      if (sections[nextPos] === "drives") {
+        setDriveCursor(dy > 0 ? 0 : effectiveStatus.accounts.length - 1)
+      } else {
+        focusSection = sections[nextPos]
+        scrollCursorIntoView()
       }
-      scrollCursorIntoView()
     }
   }
 
@@ -261,6 +272,7 @@ Panel {
     cursorActive = true
     focusSection = "drives"
     driveIndex = idx
+    focusedDriveId = driveFocusKey(effectiveStatus.accounts[idx])
     scrollCursorIntoView()
   }
 

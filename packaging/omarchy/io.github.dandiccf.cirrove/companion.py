@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,18 +44,60 @@ def record_tray(owned):
     os.replace(stream.name, RECEIPT)
 
 
-def tray(hide=False, restore=False):
-    if not shutil.which("omarchy"):
-        return False, False, False
+def layout_hidden(path):
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError("Unreadable shell settings") from error
+    if not isinstance(document, dict) or not isinstance(document.get("bar", {}), dict):
+        raise ValueError("Invalid shell settings")
+    layout = document.get("bar", {}).get("layout", {})
+    if not isinstance(layout, dict) or not all(isinstance(rows, list) for rows in layout.values()):
+        raise ValueError("Invalid bar layout")
+    for rows in layout.values():
+        for entry in rows:
+            if isinstance(entry, dict) and entry.get("id") == "omarchy.tray":
+                hidden = entry.get("hidden")
+                return [] if hidden is None else hidden
+    return []
+
+
+def tray_hidden():
+    # A shorthand widget before the tray makes bar get fail just like an unset key.
+    # Validate the whole active layout even when the CLI can read the first tray.
+    for path in (CONFIG / "omarchy/shell.json", HOME / ".config/omarchy/shell.json"):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise ValueError("Broken shell settings link")
+            continue
+        except OSError as error:
+            raise ValueError("Unreadable shell settings") from error
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Invalid shell settings file")
+        if info.st_size:
+            return layout_hidden(path)
     result = subprocess.run(["omarchy", "bar", "get", "omarchy.tray", "hidden"],
                             capture_output=True, timeout=3)
     if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
-        items = []
-    else:
-        result.check_returncode()
-        items = json.loads(result.stdout)
+        base = Path(os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy")
+        return layout_hidden(base / "config/omarchy/shell.json")
+    result.check_returncode()
+    return json.loads(result.stdout)
+
+
+def tray_items():
+    items = tray_hidden()
     if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
         raise ValueError("Invalid tray settings")
+    return items
+
+
+def tray(hide=False, restore=False):
+    if not shutil.which("omarchy"):
+        return False, False, False
+    items = tray_items()
     owned = tray_owned()
     if owned and "cirrove" not in items:
         # The user restored the icon elsewhere. Relinquish ownership.
@@ -106,6 +149,8 @@ def probe(args):
     try:
         # A manual opt-out must survive the next automatic refresh.
         if args.stop_auto:
+            # Even changing the automatic setting writes to the same layout.
+            tray_items()
             key = {"folio-disable": "autoSyncFolio", "restore-tray": "hideDuplicateTray"}[args.command]
             subprocess.run(["omarchy", "bar", "set", "io.github.dandiccf.cirrove", key, "false", "--json"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)

@@ -105,26 +105,37 @@ def detected_mounts(address):
             [account["mount_path"] for account in accounts if provider.sharing_identity(account)])
 
 
+def checked_installation(data_home, target, create=False):
+    for directory in (data_home, data_home / "folio", target.parent, target):
+        if not directory.exists() and not directory.is_symlink():
+            if not create:
+                return False
+            directory.mkdir(mode=0o700, parents=True)
+        if not trusted(directory) or not directory.is_dir():
+            raise InstallError("The Folio plugin directory is untrusted.")
+    return verify(target)
+
+
+def managed_socket(target, managed):
+    data = (target / "manifest.json").read_bytes()
+    if digest(data) != managed["manifest.json"]:
+        raise InstallError("The Folio manifest changed during synchronization.")
+    command = json.loads(data)["poll"]["command"]
+    if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
+        raise InstallError("Invalid Folio poll command.")
+    if "--socket" not in command:
+        return None
+    index = command.index("--socket") + 1
+    if index >= len(command) or not os.path.isabs(command[index]):
+        raise InstallError("Invalid Folio socket.")
+    return command[index]
+
+
 def install(data_home, address, remove=False):
     if not data_home.is_absolute() or (address is not None and not os.path.isabs(address)):
         raise InstallError("The data directory and Cirrove socket must be absolute paths.")
     target = data_home / "folio/plugins/cirrove"
-    if remove and not target.exists() and not target.is_symlink():
-        return
-    # Finish socket I/O before checking the local files we're about to replace.
-    scopes = None
-    if not remove:
-        try:
-            scopes = detected_mounts(address)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            pass
-    for directory in (data_home, data_home / "folio", target.parent, target):
-        if directory.exists() or directory.is_symlink():
-            if not trusted(directory) or not directory.is_dir():
-                raise InstallError("The Folio plugin directory is untrusted.")
-        else:
-            directory.mkdir(mode=0o700, parents=True)
-    managed = verify(target)
+    managed = checked_installation(data_home, target)
     if remove:
         if managed:
             for name in (*managed, MARKER):
@@ -132,16 +143,24 @@ def install(data_home, address, remove=False):
             (target / "i18n").rmdir()
             target.rmdir()
         return
+    effective_address = managed_socket(target, managed) if address is None and managed else address
+    try:
+        scopes = detected_mounts(effective_address)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        scopes = None
     if scopes is None and managed:
         # Keep custom scopes intact while the daemon is unreachable.
         return
     mounts, browser, sharing = scopes or ([], [], [])
     contents = {name: source.read_bytes() for name, source in ASSETS.items()}
-    document = manifest(mounts, address, browser, sharing)
+    document = manifest(mounts, effective_address, browser, sharing)
     contents["manifest.json"] = (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
     checksums = {name: digest(data) for name, data in contents.items()}
     if managed == checksums:
         return
+    # Socket I/O may have given another installer or a local editor time to act.
+    if checked_installation(data_home, target, create=True) != managed:
+        raise InstallError("The Folio installation changed during synchronization.")
     contents[MARKER] = (json.dumps(checksums) + "\n").encode()
     (target / "i18n").mkdir(mode=0o700, exist_ok=True)
     for name, data in contents.items():

@@ -1,9 +1,37 @@
 # Cirrove for Omarchy
 
-See which cloud drives are ready, open a folder, and review sync problems
-from the bar. The panel follows Omarchy’s theme and language. It works with
-OneDrive, Google Drive, Dropbox, Nextcloud, iCloud Drive, S3 and WebDAV.
-Availability depends on the connected account and provider.
+![Cirrove for Omarchy](preview.png)
+
+Open a cloud folder, check transfers and review failed saves from the bar.
+
+## Why Cirrove on Omarchy
+
+- **On-demand virtual drives.** Browse indexed folders under `~/Cloud` without
+  mirroring whole drives. The bounded content cache fills as apps read files
+  or you choose **Keep Offline**.
+- **Seven backends, one native Rust service.** Connect OneDrive, Google Drive,
+  Dropbox, Nextcloud and experimental iCloud Drive, plus S3-compatible storage
+  and WebDAV through bundled plugins. No `rclone` or per-provider daemons.
+  The Rust Plugin SDK supports additional providers in separate processes.
+  The host uses Bubblewrap when available and can run without it.
+- **Native file managers.** Folio on Omarchy 4.6+ shows sidebar drives, live
+  status badges, offline availability in Columns view and **Share → Manage Sharing…**
+  for eligible items. Cirrove also integrates with Files (Nautilus)
+  on Omarchy 4.0–4.5, provider-enabled Strata builds and Yazi.
+- **Read-only by default.** Enable changes for supported drives when ready.
+  Remote version checks protect concurrent edits. On eligible OneDrive saves,
+  **Keep Both** queues a dated conflict copy. Tokens stay in the Linux Secret
+  Service keyring and never enter widget files. The updater checks SHA-256.
+  You can also [verify Sigstore SLSA v1 build attestations](https://github.com/Dandiccf/cirrove/blob/main/docs/release-procedure.md#the-signature-and-the-one-decision-it-needs).
+- **Live theme and language changes.** The widget follows Omarchy colors and
+  motion settings, runs without elevated privileges and switches live between
+  English (`en`), German (`de`), Spanish (`es`), French (`fr`), Brazilian
+  Portuguese (`pt-BR`), Japanese (`ja`) and Simplified Chinese (`zh-CN`).
+
+The published **0.9.2 Arch desktop archive** ships the earlier widget in
+English (`en`) and German (`de`) only, without the Folio plugin. This standalone
+Marketplace widget includes all seven languages and the Folio 4.6 integration
+now. Upcoming Arch desktop packages will include the same files.
 
 ## Add the widget
 
