@@ -1,5 +1,5 @@
 # Three packages from one build, the same split as packaging/arch/PKGBUILD:
-# cirrove (daemon, CLI, S3 and Yazi plugins, user unit), cirrove-desktop (window, tray, entries,
+# cirrove (daemon, CLI, S3, WebDAV and Yazi plugins, user unit), cirrove-desktop (window, tray, entries,
 # icons, metainfo, Python extensions), and cirrove-dolphin (KF6 plugins).
 # scripts/build-rpm-package.sh rewrites
 # Version with the commit it builds and supplies the tarball.
@@ -10,6 +10,7 @@
 
 %global debug_package %{nil}
 %global s3_plugin /usr/lib/cirrove/plugins/ext.cirrove.s3
+%global webdav_plugin /usr/lib/cirrove/plugins/ext.cirrove.webdav
 %global app_id io.github.Dandiccf.Cirrove
 
 Name:           cirrove
@@ -50,7 +51,8 @@ Suggests:       yazi
 %description
 Cirrove mounts cloud drives as folders. It downloads files when you open them
 and uploads changes in the background on writable connections. This package
-provides the daemon, user service, command line, S3 provider and optional Yazi plugin.
+provides the daemon, user service, command line, S3 and WebDAV providers
+and optional Yazi plugin.
 
 %package        desktop
 Summary:        Settings window, tray and desktop integration for Cirrove
@@ -100,6 +102,8 @@ install -Dm755 target/release/cirroved %{buildroot}%{_bindir}/cirroved
 install -Dm755 target/release/cirrove %{buildroot}%{_bindir}/cirrove
 install -Dm755 target/release/cirrove-provider-s3 -t %{buildroot}%{s3_plugin}
 install -Dm644 crates/cirrove-s3/manifest.json -t %{buildroot}%{s3_plugin}
+install -Dm755 target/release/cirrove-provider-webdav -t %{buildroot}%{webdav_plugin}
+install -Dm644 crates/cirrove-webdav/manifest.json -t %{buildroot}%{webdav_plugin}
 install -Dm755 packaging/yazi/cirrove-yazi-plugin -t %{buildroot}/usr/lib/cirrove/
 install -Dm755 packaging/yazi/cirrove.yazi/helper.py -t %{buildroot}%{_datadir}/cirrove/yazi/cirrove.yazi/
 install -Dm644 packaging/yazi/cirrove.yazi/main.lua -t %{buildroot}%{_datadir}/cirrove/yazi/cirrove.yazi/
@@ -145,6 +149,9 @@ DESTDIR=%{buildroot} cmake --install target/dolphin --prefix /usr
 %dir %{s3_plugin}
 %{s3_plugin}/cirrove-provider-s3
 %{s3_plugin}/manifest.json
+%dir %{webdav_plugin}
+%{webdav_plugin}/cirrove-provider-webdav
+%{webdav_plugin}/manifest.json
 
 %files desktop
 %license LICENSE

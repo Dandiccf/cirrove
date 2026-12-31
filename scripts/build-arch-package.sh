@@ -72,6 +72,10 @@ desktop=$(ls "$out"/cirrove-desktop-"$ver"-*.pkg.tar.* | grep -v -- '-debug-')
 dolphin=$(ls "$out"/cirrove-dolphin-"$ver"-*.pkg.tar.* | grep -v -- '-debug-')
 expect "$core" \
   usr/bin/cirroved usr/bin/cirrove \
+  usr/lib/cirrove/plugins/ext.cirrove.s3/cirrove-provider-s3 \
+  usr/lib/cirrove/plugins/ext.cirrove.s3/manifest.json \
+  usr/lib/cirrove/plugins/ext.cirrove.webdav/cirrove-provider-webdav \
+  usr/lib/cirrove/plugins/ext.cirrove.webdav/manifest.json \
   usr/lib/cirrove/cirrove-yazi-plugin \
   usr/share/cirrove/yazi/cirrove.yazi/main.lua \
   usr/share/cirrove/yazi/cirrove.yazi/helper.py \

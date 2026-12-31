@@ -59,6 +59,10 @@ core=$(ls "$out"/cirrove_"$ver"-1_*.deb)
 desktop=$(ls "$out"/cirrove-desktop_"$ver"-1_*.deb)
 expect "$core" \
   usr/bin/cirroved usr/bin/cirrove \
+  usr/lib/cirrove/plugins/ext.cirrove.s3/cirrove-provider-s3 \
+  usr/lib/cirrove/plugins/ext.cirrove.s3/manifest.json \
+  usr/lib/cirrove/plugins/ext.cirrove.webdav/cirrove-provider-webdav \
+  usr/lib/cirrove/plugins/ext.cirrove.webdav/manifest.json \
   usr/lib/cirrove/cirrove-yazi-plugin \
   usr/share/cirrove/yazi/cirrove.yazi/main.lua \
   usr/share/cirrove/yazi/cirrove.yazi/helper.py \

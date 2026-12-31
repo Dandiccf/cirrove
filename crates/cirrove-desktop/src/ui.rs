@@ -35,12 +35,26 @@ struct Operation {
     id: String,
     text: &'static str,
 }
+
+#[test]
+fn literal_text_handles_interior_nul_before_escaping_markup() {
+    assert_eq!(
+        literal_text("a\0b<&"),
+        r#"<span insert_hyphens="false">a�b&lt;&amp;</span>"#
+    );
+}
+
 // A generated hyphen at a line break looks like part of an address or path.
 // Escape the entire string including all provider and account text.
 fn literal_text(text: &str) -> String {
+    let clean: std::borrow::Cow<'_, str> = if text.contains('\0') {
+        text.replace('\0', "\u{fffd}").into()
+    } else {
+        text.into()
+    };
     format!(
         r#"<span insert_hyphens="false">{}</span>"#,
-        glib::markup_escape_text(text)
+        glib::markup_escape_text(&clean)
     )
 }
 
@@ -140,9 +154,13 @@ struct ActivityRow {
     timestamp: gtk::Label,
 }
 
+type PluginFolderChooser = dyn Fn(&adw::ApplicationWindow, Box<dyn FnOnce(gio::File)>);
+
 pub struct Window {
     pub window: glib::WeakRef<adw::ApplicationWindow>,
     backend: Backend,
+    plugin_vault: std::sync::Arc<dyn cirrove_auth::CredentialVault>,
+    choose_plugin_folder: Box<PluginFolderChooser>,
     heading: gtk::Box,
     summary: gtk::Label,
     group: adw::PreferencesGroup,
@@ -801,6 +819,21 @@ impl Window {
     pub const APP_ID: &'static str = "io.github.Dandiccf.Cirrove";
 
     pub fn new(app: &adw::Application, backend: Backend) -> Rc<Self> {
+        Self::new_with_plugin_services(
+            app,
+            backend,
+            std::sync::Arc::new(cirrove_auth::DesktopVault),
+            Box::new(connect::choose_plugin_folder),
+        )
+    }
+
+    /// Keep both desktop boundaries replaceable for synthetic GTK scenarios.
+    pub fn new_with_plugin_services(
+        app: &adw::Application,
+        backend: Backend,
+        plugin_vault: std::sync::Arc<dyn cirrove_auth::CredentialVault>,
+        choose_plugin_folder: Box<PluginFolderChooser>,
+    ) -> Rc<Self> {
         // Before any surface is realized: GTK reads the program name when it
         // creates the first one, and setting it afterwards would silently do
         // nothing.
@@ -996,6 +1029,8 @@ impl Window {
         let ui = Rc::new(Self {
             window: window.downgrade(),
             backend,
+            plugin_vault,
+            choose_plugin_folder,
             heading,
             summary,
             group,
@@ -1888,8 +1923,16 @@ impl Window {
         row.sign_in.set_visible(sign_in_required);
         row.sign_in.set_sensitive(idle);
         let renew_dropbox = card.provider_id == "dropbox" && card.writable && card.supports_writes;
-        row.renew_session
-            .set_visible((card.provider_id == "icloud" || renew_dropbox) && !sign_in_required);
+        let plugin = cirrove_plugin_protocol::is_valid_plugin_id(card.provider_id);
+        let renew_plugin = plugin && card.supports_reauthentication && card.controls_available;
+        row.renew_session.set_label(&if plugin {
+            gettext("Update credentials…")
+        } else {
+            gettext("Sign in again")
+        });
+        row.renew_session.set_visible(
+            (card.provider_id == "icloud" || renew_dropbox || renew_plugin) && !sign_in_required,
+        );
         row.renew_session
             .set_sensitive(idle && (!renew_dropbox || card.controls_available));
         row.spinner
@@ -1912,7 +1955,9 @@ impl Window {
         } else {
             gettext("Allow changes")
         });
-        row.consent.set_tooltip_text(Some(&if card.provider_id == "icloud" {
+        row.consent.set_tooltip_text(Some(&if plugin {
+            gettext("Change whether Cirrove can save files using this plugin. Your provider permissions stay unchanged.")
+        } else if card.provider_id == "icloud" {
             gettext("Sign in again to change Cirrove's local access policy. Apple session permissions stay unchanged; native document packages remain protected.")
         } else if card.provider_id == "nextcloud" {
             gettext("Sign in again to change whether Cirrove saves files to this drive. Your Nextcloud permissions stay unchanged.")
@@ -2425,6 +2470,14 @@ impl Window {
         let Some(card) = self.card(id) else {
             return;
         };
+        if cirrove_plugin_protocol::is_valid_plugin_id(card.provider_id) {
+            if let Some(wanted) = access {
+                connect::change_plugin_access(self, id, wanted);
+            } else if card.supports_reauthentication && card.controls_available {
+                connect::present_plugin_reauth(self, card);
+            }
+            return;
+        }
         if card.provider_id == "icloud" {
             connect::present_icloud_reauth(self, id, access);
             return;

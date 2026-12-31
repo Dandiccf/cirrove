@@ -95,6 +95,8 @@ if [[ $fast != --fast ]]; then
       -- --ignored --exact --test-threads=1
     cargo test -p cirrove-service --test s3_plugin_end_to_end --locked real_s3_plugin_mount \
       -- --ignored --exact --test-threads=1
+    cargo test -p cirrove-service --test webdav_plugin_end_to_end --locked real_webdav_plugin_mount \
+      -- --ignored --exact --test-threads=1
     cargo test -p cirrove-service --test google_drive --locked real_ \
       -- --ignored --test-threads=1
     cargo test -p cirrove-service --test google_slides_and_folders --locked real_ \

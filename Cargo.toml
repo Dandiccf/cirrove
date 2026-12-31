@@ -14,6 +14,7 @@ default-members = [
     "crates/cirrove-plugin-sdk",
     "crates/cirrove-plugin-host",
     "crates/cirrove-s3",
+    "crates/cirrove-webdav",
     "crates/cirrove-service",
     "crates/cirrove-store",
 ]
@@ -38,6 +39,7 @@ cirrove-plugin-protocol = { path = "crates/cirrove-plugin-protocol" }
 cirrove-plugin-sdk = { path = "crates/cirrove-plugin-sdk" }
 cirrove-plugin-host = { path = "crates/cirrove-plugin-host" }
 cirrove-s3 = { path = "crates/cirrove-s3" }
+cirrove-webdav = { path = "crates/cirrove-webdav" }
 cirrove-auth = { path = "crates/cirrove-auth" }
 cirrove-service = { path = "crates/cirrove-service" }
 anyhow = "1.0"

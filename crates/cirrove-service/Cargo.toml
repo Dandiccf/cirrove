@@ -71,6 +71,7 @@ cirrove-plugin-protocol.workspace = true
 [dev-dependencies]
 cirrove-plugin-sdk.workspace = true
 cirrove-s3.workspace = true
+cirrove-webdav.workspace = true
 cirrove-icloud = { path = "../cirrove-icloud", features = ["test-support"] }
 base64.workspace = true
 tokio-rustls = "0.26.5"

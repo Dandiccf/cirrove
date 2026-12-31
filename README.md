@@ -37,6 +37,24 @@ have fixture coverage only.
 
 ## External Provider Plugins & Coding-Agent Specification
 
+**Coming in 0.9.2** — Connect and manage external drives in the
+[GTK4 window](docs/desktop.md#external-provider-plugins). In **Connect a drive**,
+choose a bundled plugin or use **Install plugin folder…** for a reviewed
+third-party bundle. For plugins that declare `fields` authentication, you can
+rotate credentials and switch between read-only and **Allow changes** where
+supported. The [plugin CLI](docs/plugin-authoring.md#verify-install-and-connect)
+also supports installation and connection. Verification stays on the CLI.
+Plugin `oauth2_pkce` sign-in remains unavailable.
+
+The official plugins run without desktop libraries in the Arch, Ubuntu and
+Fedora core packages. Both have synthetic coverage only. Start read-only
+and check conditional writes on each server. Deletion may be irreversible.
+
+| Bundled plugin | What you can connect |
+| --- | --- |
+| [S3-compatible storage](crates/cirrove-s3) (`ext.cirrove.s3`, included in 0.9.1) | A bucket and optional prefix on AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage or MinIO. |
+| [WebDAV storage](docs/webdav.md) (`ext.cirrove.webdav`, coming in 0.9.2) | An RFC 4918 HTTPS collection or subfolder. Stream and pin files with byte ranges and strong ETags. Renames and moves change item IDs, so the plugin refuses them. It also refuses folder deletion because RFC 4918 collection `DELETE` is recursive. |
+
 A v1 provider runs in its own process and supplies metadata and file
 ranges. Cirrove handles FUSE, the local index, cache, offline pins and
 recovery. The host pins the executable’s SHA-256, clears inherited
@@ -46,8 +64,8 @@ environment variables and supports a Bubblewrap
 A plugin sees the credentials and data you supply. Check that `bwrap` works
 first. The CLI and daemon grant the plugin your filesystem access if the
 namespace probe fails. Verification runs the executable before reporting
-isolation. Installation and connection are CLI-only. GTK4 shows status for
-connected accounts.
+isolation. With the published 0.9.1 packages, use the CLI to install and
+connect plugins. GTK4 shows their status.
 
 **One provider, seven file managers.** A mounted
 `ext.<vendor>.<name>` provider automatically inherits the installed
@@ -58,12 +76,6 @@ shells. Implement and declare `browser_url` or `native_sharing` in
 `manifest.json` for browser pages or confirmed sharing links, respectively.
 The host checks returned URLs against approved HTTPS origins and the client
 checks the origin again before opening a page.
-
-The Arch, Ubuntu and Fedora core packages bundle the
-[S3 reference plugin](crates/cirrove-s3) (`ext.cirrove.s3`) without desktop
-libraries. It targets AWS S3, Cloudflare R2, Backblaze B2, Hetzner Object Storage
-and MinIO. Tests use synthetic storage. Start read-only and validate conditional
-writes on each endpoint separately. Deletion can be irreversible.
 
 1. Follow the [authoring guide](docs/plugin-authoring.md) or give any coding
    agent the [standalone specification](docs/PLUGIN_AGENT_SPEC.md) at
@@ -292,7 +304,7 @@ cargo build --workspace --locked
 ```
 
 The demo uses synthetic metadata and needs no cloud account. A plain
-`cargo build --locked` builds the service, CLI and S3 plugin.
+`cargo build --locked` builds the service, CLI and both S3 and WebDAV plugins.
 The [development guide](docs/development.md)
 covers FUSE requirements, installing from source, and running `scripts/check.sh`.
 

@@ -9,9 +9,23 @@ have synthetic test coverage. Live sessions and cloud accounts still need
 separate validation.
 
 The core package includes the [v1 provider plugin platform](plugin-authoring.md)
-and the S3-compatible reference plugin, `ext.cirrove.s3`. See the
-[compatibility matrix](compatibility.md) for provider coverage and limits.
-S3 endpoints still need separate live trials.
+and the S3-compatible reference plugin, `ext.cirrove.s3`. The 0.9.2 recipes
+add [WebDAV storage](webdav.md) to the same headless package on all three
+distributions. Each directory under `/usr/lib/cirrove/plugins/` contains a
+root-owned executable (0755) and `manifest.json` (0644).
+
+| Directory | Executable |
+| --- | --- |
+| `ext.cirrove.s3` | `cirrove-provider-s3` |
+| `ext.cirrove.webdav` | `cirrove-provider-webdav` |
+
+Install `cirrove-desktop` alongside the matching core package for the
+[0.9.2 GTK4 setup and account controls](desktop.md#external-provider-plugins).
+Both bundles and reviewed third-party `fields` plugins support graphical
+connection, credential rotation and access changes where available. CLI
+installation, connection and verification remain available without GTK4.
+Check Bubblewrap and Linux namespace support on the target machine.
+Both official plugins need [endpoint-specific trials](compatibility.md#development-coverage).
 
 The release page provides verified Linux x86_64 packages for Arch, Ubuntu
 24.04 and Fedora 42. For updates, see [Installing](user-guide.md#installing).
@@ -346,7 +360,7 @@ headless host should be able to install the daemon without a desktop library:
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 plugin and manifest under `/usr/lib/cirrove/plugins/ext.cirrove.s3/`, optional Yazi plugin, licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
+| `cirrove` | `/usr/bin/cirroved`, `/usr/bin/cirrove`, `/usr/lib/systemd/user/cirroved.service`, S3 and (from 0.9.2) WebDAV bundles under `/usr/lib/cirrove/plugins/`, optional Yazi plugin, licence | `fuse3` for mounting and `xdg-utils` for browser sign-in. Optional extras include a Secret Service keyring, Bubblewrap for plugin isolation, and Yazi with Python 3. |
 | `cirrove-desktop` | `/usr/bin/cirrove-desktop`, `/usr/bin/cirrove-tray`, desktop and `/etc/xdg/autostart` entries, hicolor icons, translations, AppStream metainfo, Files extension under `/usr/share/nautilus-python/extensions/`, Nemo and Thunar extensions, optional Omarchy bar panel, licence | `cirrove`, `gtk4` and `libadwaita`. Optional extras include GNOME AppIndicator, `nautilus-python`, `nemo-python`, `thunarx-python` and Python 3 for the panel installer. |
 | `cirrove-dolphin` | KF6 context-menu and overlay-icon plugins under Qt's plugin directory, licence | `cirrove-desktop` for the shared icons and translations, plus Qt 6, KIO and KI18n; optional unless Dolphin integration is wanted |
 

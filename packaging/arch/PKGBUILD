@@ -1,8 +1,8 @@
 # Maintainer: Christian Dandachi <dandiccf@users.noreply.github.com>
 #
-# Three packages from one source: `cirrove` provides the daemon, CLI and S3
-# plugin without desktop libraries. `cirrove-desktop` is the GTK window, tray and
-# Python extensions; `cirrove-dolphin` is the optional KF6 integration. A
+# Three packages from one source: `cirrove` provides the daemon, CLI, S3
+# and WebDAV plugins without desktop libraries. `cirrove-desktop` is the GTK window,
+# tray and Python extensions. `cirrove-dolphin` is the optional KF6 integration. A
 # headless host installs the first alone.
 #
 # A standalone source build needs the checksum of the tagged archive.
@@ -85,7 +85,7 @@ package_cirrove() {
   optdepends=(
     'yazi: terminal file manager for the optional Cirrove plugin'
     'python: install and run the Yazi plugin'
-    'bubblewrap: sandbox external providers including S3'
+    'bubblewrap: sandbox external providers including S3 and WebDAV'
     'gnome-keyring: keep sign-in grants in a desktop keyring (or any Secret Service)'
     'cirrove-desktop: settings window, tray, and desktop integration'
   )
@@ -102,6 +102,10 @@ package_cirrove() {
   local s3="$pkgdir/usr/lib/cirrove/plugins/ext.cirrove.s3"
   install -Dm755 target/release/cirrove-provider-s3 -t "$s3"
   install -Dm644 crates/cirrove-s3/manifest.json -t "$s3"
+
+  local webdav="$pkgdir/usr/lib/cirrove/plugins/ext.cirrove.webdav"
+  install -Dm755 target/release/cirrove-provider-webdav -t "$webdav"
+  install -Dm644 crates/cirrove-webdav/manifest.json -t "$webdav"
 
   # The unit in the tree is the template a developer installs into their own
   # home, so it runs %h/.local/bin/cirroved; a package puts the binary in

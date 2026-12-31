@@ -2674,7 +2674,7 @@ impl Manager {
                 account.registration,
                 cirrove_auth::AppRegistration::Plugin { .. }
             ) {
-            let provider = crate::accounts::plugin::provider(
+            let (provider, owner) = crate::accounts::plugin::provider_with_owner(
                 &state,
                 &account,
                 &cirrove_auth::DesktopVault,
@@ -2692,7 +2692,7 @@ impl Manager {
                 } else {
                     None
                 };
-            (provider as Arc<dyn ReadProvider>, None, writer)
+            (provider as Arc<dyn ReadProvider>, Some(owner), writer)
         } else if owned {
             let directory = state.join("accounts").join(&account.id);
             crate::private_dir(&directory)?;

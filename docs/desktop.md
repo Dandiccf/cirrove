@@ -101,6 +101,30 @@ a download in flight, reads its progress off the row and stops it. GTK binds to 
 every test its own, so that file is its own small harness, running the
 scenarios in order on one thread; CI runs it under Xvfb.
 
+## External provider plugins
+
+The 0.9.1 window shows connected plugin accounts. Coming in 0.9.2, GTK4
+builds the setup form from each plugin's `fields` declaration.
+
+1. Select **Connect a drive**. The official **S3-compatible storage**
+   (`ext.cirrove.s3`) and [**WebDAV storage**](webdav.md)
+   (`ext.cirrove.webdav`) plugins come with the 0.9.2 core package.
+2. For a third-party plugin, review the publisher, executable and requested
+   access first. Use **Install plugin folder…** or `cirrove plugin install`
+   to register the reviewed folder in place. Keep it at that location.
+3. Choose the plugin, enter the connection name, empty mount folder and
+   provider fields, then select a collection if offered. Start read-only.
+   The plugin receives the credentials you enter.
+4. On the saved drive, use **Sign in again** to update credentials. For a
+   write-capable plugin, choose **Allow changes** under **Access** to enable
+   writes. Switch to read-only there to stop uploads. Server permissions still
+   apply. Use a new connection for a different endpoint or account.
+
+[Verification](plugin-authoring.md#verify-install-and-connect) stays on the
+command line. Check that Bubblewrap works before running a plugin, including
+`cirrove plugin verify`. If its namespace probe fails, the plugin runs with
+your filesystem access. Plugin `oauth2_pkce` sign-in remains unavailable.
+
 ## Run
 
 Build with the [desktop dependencies](../README.md#build-and-try) installed:
@@ -117,11 +141,9 @@ built with status protocol 1; an older running daemon shows “Service update re
 Building the source alone does not update an installed service.
 
 The default paths are the same as the CLI. The window does not start, install or
-upgrade a daemon, and does not change an existing account's read/write
-permission -- that is `cirrove reauth --write-access`, which discards nothing
-but is a consent change worth typing. The app registration itself is still
-created by hand, see the [OneDrive setup flow](onedrive-setup.md); the window
-asks for its client id.
+upgrade a daemon. For plugin credentials and access changes in 0.9.2, see
+[External provider plugins](#external-provider-plugins). For a custom
+Microsoft application ID, follow the [OneDrive setup flow](onedrive-setup.md).
 
 ### Standalone sharing dialog (`--share`)
 

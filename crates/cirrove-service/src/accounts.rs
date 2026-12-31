@@ -18,6 +18,7 @@ use cirrove_icloud::{
     ICloudDrive, ICloudReadSession, ROOT_ID, SealedSessionVault, probe_session_key,
 };
 use cirrove_onedrive::{OneDrive, StaticToken};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -61,7 +62,7 @@ impl Account {
         socket: Option<&Path>,
         access: AccessMode,
         tenant: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<VerifiedDaemon>> {
         let capability = match &self.registration {
             AppRegistration::Dropbox { .. } if self.is_dropbox_mounted_share() => {
                 dropbox_share_capability(access)
@@ -73,7 +74,7 @@ impl Account {
                 crate::NEXTCLOUD_WRITES_CAPABILITY
             }
             AppRegistration::Plugin { .. } => crate::EXTERNAL_PROVIDER_PLUGINS_CAPABILITY,
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         require_daemon_capability(state, socket, capability).await
     }
@@ -115,6 +116,18 @@ impl Default for Settings {
         }
     }
 }
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BEFORE_VERIFIED_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run once on this thread after checking the daemon and just before publication.
+#[cfg(feature = "test-support")]
+pub fn before_verified_rename_for_test(hook: impl FnOnce() + 'static) {
+    BEFORE_VERIFIED_RENAME.set(Some(Box::new(hook)));
+}
+
 impl Settings {
     pub fn load(state: &Path) -> Result<Self> {
         match std::fs::read(state.join("accounts.json")) {
@@ -253,6 +266,77 @@ impl Settings {
         Ok(())
     }
     pub(crate) fn save(&self, state: &Path) -> Result<()> {
+        self.save_with(state, |tmp, destination| {
+            std::fs::rename(tmp, destination)?;
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
+    // A false result leaves the old settings in place. Retry the socket
+    // exchange only after releasing the settings lock.
+    pub(crate) fn save_for_verified_daemon(
+        &self,
+        state: &Path,
+        verified: Option<&VerifiedDaemon>,
+    ) -> Result<bool> {
+        self.save_with(state, |tmp, destination| {
+            // The caller holds config_lock throughout. Online, the peer owns
+            // daemon.lock and can exit during rename, so stage the previous
+            // bytes before the last pre-publication check.
+            let rollback;
+            let _guard;
+            if let Some(peer) = verified {
+                rollback = stage_settings_rollback(state, destination)?;
+                if !peer.unchanged(state)? {
+                    return Ok(false);
+                }
+            } else {
+                rollback = None;
+                // Offline, exclude startup across rename even if a fork
+                // inherits the descriptor.
+                _guard = match daemon_lock(state) {
+                    Ok(file) => ConfigLock {
+                        file,
+                        pid: std::process::id(),
+                    },
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+                    {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                };
+            }
+            #[cfg(feature = "test-support")]
+            if let Some(hook) = BEFORE_VERIFIED_RENAME.take() {
+                hook();
+            }
+            std::fs::rename(tmp, destination)?;
+            if let Some(peer) = verified {
+                let check = peer.unchanged(state);
+                // Restore on a changed owner or an inconclusive check. Only
+                // retry the socket exchange after a durable rollback.
+                if !matches!(check, Ok(true)) {
+                    match rollback {
+                        Some(previous) => std::fs::rename(previous, destination)?,
+                        None => std::fs::remove_file(destination)?,
+                    }
+                    File::open(state)?.sync_all()?;
+                    return check;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    fn save_with(
+        &self,
+        state: &Path,
+        publish: impl FnOnce(&Path, &Path) -> Result<bool>,
+    ) -> Result<bool> {
         self.validate_for_state(state)?;
         let tmp = state.join(format!(".accounts-{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -265,9 +349,11 @@ impl Settings {
             anyhow::ensure!(bytes.len() <= 1024 * 1024, "account settings exceed limit");
             file.write_all(&bytes)?;
             file.sync_all()?;
-            std::fs::rename(&tmp, state.join("accounts.json"))?;
+            if !publish(&tmp, &state.join("accounts.json"))? {
+                return Ok(false);
+            }
             File::open(state)?.sync_all()?;
-            Ok(())
+            Ok(true)
         })();
         if tmp.exists() {
             let _ = std::fs::remove_file(tmp);
@@ -275,6 +361,26 @@ impl Settings {
         result
     }
 }
+
+fn stage_settings_rollback(state: &Path, destination: &Path) -> Result<Option<tempfile::TempPath>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bytes = match std::fs::read(destination) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    // TempPath unlinks an unused copy on every return path.
+    let mut previous = tempfile::Builder::new()
+        .prefix(&format!(".accounts-rollback-{}.tmp", uuid::Uuid::new_v4()))
+        .rand_bytes(0)
+        .permissions(std::fs::Permissions::from_mode(0o600))
+        .tempfile_in(state)?;
+    previous.write_all(&bytes)?;
+    previous.as_file().sync_all()?;
+    Ok(Some(previous.into_temp_path()))
+}
+
 pub fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 48
@@ -344,9 +450,9 @@ pub fn daemon_lock(state: &Path) -> Result<File> {
 // Probe the same flock as daemon_lock without creating state or holding a
 // lock across a control request. A stale lock file alone means nothing.
 fn held_daemon_lock(state: &Path) -> Result<Option<std::fs::Metadata>> {
+    // A read-only probe must not generate a CLOSE_WRITE on the owner's watch.
     let file = match OpenOptions::new()
         .read(true)
-        .write(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(state.join("daemon.lock"))
     {
@@ -1934,23 +2040,105 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
     }
 }
 
-fn peer_has_lock_open(stream: &tokio::net::UnixStream, lock: &std::fs::Metadata) -> Result<bool> {
-    let pid = stream
-        .peer_cred()?
-        .pid()
-        .context("missing Cirrove service peer PID")?;
-    let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .context("cannot verify the Cirrove service's open files")?;
-    for entry in descriptors {
-        // Follow the procfs link to the open file. Descriptors may close mid-scan.
-        if let Ok(file) = std::fs::metadata(entry?.path())
-            && file.dev() == lock.dev()
-            && file.ino() == lock.ino()
-        {
-            return Ok(true);
+#[derive(Debug)]
+pub(crate) struct VerifiedDaemon {
+    watch: std::os::fd::OwnedFd,
+    pid: i32,
+    start_ticks: u64,
+    lock_fd: u32,
+    lock_id: (u64, u64),
+    socket: PathBuf,
+    socket_id: (u64, u64),
+}
+
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn start_ticks(pid: i32) -> Result<u64> {
+    // Field 2 (comm) can itself contain spaces and closing parentheses.
+    let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+    let fields = stat
+        .rsplit(|&b| b == b')')
+        .next()
+        .context("missing process stat")?;
+    Ok(std::str::from_utf8(fields)?
+        .split_ascii_whitespace()
+        .nth(22 - 3)
+        .context("missing process start time")?
+        .parse()?)
+}
+
+fn owns_flock(pid: i32, fd: u32, lock_id: (u64, u64)) -> bool {
+    // Another descriptor can still refer to the same inode after unlock.
+    std::fs::metadata(format!("/proc/{pid}/fd/{fd}")).is_ok_and(|meta| file_id(&meta) == lock_id)
+        && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{fd}")).is_ok_and(|info| {
+            info.lines().any(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                fields.next() == Some("lock:")
+                    && fields.nth(1) == Some("FLOCK")
+                    && fields.next() == Some("ADVISORY")
+                    && fields.next() == Some("WRITE")
+                    && fields.next().and_then(|owner| owner.parse().ok()) == Some(pid)
+            })
+        })
+}
+
+impl VerifiedDaemon {
+    fn peer(
+        stream: &tokio::net::UnixStream,
+        watch: std::os::fd::OwnedFd,
+        lock: &std::fs::Metadata,
+        socket: &Path,
+        socket_id: (u64, u64),
+    ) -> Result<Option<Self>> {
+        let pid = stream
+            .peer_cred()?
+            .pid()
+            .context("missing Cirrove service peer PID")?;
+        let start_ticks = start_ticks(pid)?;
+        let lock_id = file_id(lock);
+        let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .context("cannot verify the Cirrove service's open files")?;
+        for entry in descriptors {
+            // Unrelated descriptors may close mid-scan.
+            let lock_fd = entry?.file_name().to_string_lossy().parse()?;
+            if owns_flock(pid, lock_fd, lock_id) {
+                return Ok(Some(Self {
+                    watch,
+                    pid,
+                    start_ticks,
+                    lock_fd,
+                    lock_id,
+                    socket: socket.to_owned(),
+                    socket_id,
+                }));
+            }
         }
+        Ok(None)
     }
-    Ok(false)
+
+    // Only local checks here. A changed owner needs a new socket exchange
+    // after dropping the settings lock.
+    fn unchanged(&self, state: &Path) -> Result<bool> {
+        // A close and reopen can reuse both the inode and descriptor number.
+        // Reject any event (including overflow) or read failure, and check
+        // again for changes during the /proc and socket lookups.
+        let mut buf = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = inotify::Reader::new(&self.watch, &mut buf);
+        let mut quiet = || matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK));
+        if !quiet() {
+            return Ok(false);
+        }
+        Ok(
+            held_daemon_lock(state)?.is_some_and(|lock| file_id(&lock) == self.lock_id)
+                && start_ticks(self.pid).ok() == Some(self.start_ticks)
+                && owns_flock(self.pid, self.lock_fd, self.lock_id)
+                && std::fs::metadata(&self.socket)
+                    .is_ok_and(|meta| file_id(&meta) == self.socket_id)
+                && quiet(),
+        )
+    }
 }
 
 /// Ignore absent or stale sockets and unrelated listeners found by discovery.
@@ -1959,25 +2147,50 @@ async fn check_daemon_socket(
     socket: &Path,
     explicit: bool,
     capability: &str,
-) -> Result<bool> {
+) -> Result<Option<VerifiedDaemon>> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
 
     tokio::time::timeout(crate::EXCHANGE_TIMEOUT, async {
+        // Snapshot the endpoint before connecting, including for a custom
+        // socket reached through a symlink.
+        let socket_id = match std::fs::metadata(socket) {
+            Ok(meta) => file_id(&meta),
+            Err(error) if error.kind() == NotFound => return Ok(None),
+            Err(error) => return Err(error).context("cannot inspect Cirrove service socket"),
+        };
         let stream = match tokio::net::UnixStream::connect(socket).await {
             Ok(stream) => stream,
-            Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(false),
+            Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(None),
             Err(error) => return Err(error).context("Cirrove service is not reachable"),
         };
-        if let Some(lock) = held_daemon_lock(state)?
-            && !peer_has_lock_open(&stream, &lock)?
-        {
-            if explicit {
-                bail!("the selected control socket belongs to a different Cirrove state directory");
+        // Arm before identifying the owner or sending the capability request.
+        // A socket alone need not have an associated daemon lock.
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+        let lock = match inotify::add_watch(
+            &watch,
+            state.join("daemon.lock"),
+            WatchFlags::CLOSE_WRITE | WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF,
+        ) {
+            Ok(_) => held_daemon_lock(state)?,
+            Err(rustix::io::Errno::NOENT) => None,
+            Err(error) => return Err(error).context("cannot watch the Cirrove daemon lock"),
+        };
+        let verified = if let Some(lock) = lock {
+            let peer = VerifiedDaemon::peer(&stream, watch, &lock, socket, socket_id)?;
+            if peer.is_none() {
+                if explicit {
+                    bail!(
+                        "the selected control socket belongs to a different Cirrove state directory"
+                    );
+                }
+                return Ok(None);
             }
-            return Ok(false);
-        }
+            peer
+        } else {
+            None
+        };
         match crate::exchange::<crate::Capabilities>(stream, "capabilities\n").await {
-            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(true),
+            Ok(reply) if reply.capabilities.get(capability) == Some(&1) => Ok(verified),
             _ => bail!(
                 "this connection needs the current Cirrove service; restart it with \
                  `systemctl --user restart cirroved.service` and try again"
@@ -2003,36 +2216,38 @@ async fn require_daemon_capability(
     state: &Path,
     socket: Option<&Path>,
     capability: &str,
-) -> Result<()> {
+) -> Result<Option<VerifiedDaemon>> {
     let local = state.join("control.sock");
-    let local_online =
-        check_daemon_socket(state, &local, socket == Some(&local), capability).await?;
-    let online = if let Some(path) = socket {
+    let local_peer = check_daemon_socket(state, &local, socket == Some(&local), capability).await?;
+    let verified = if let Some(path) = socket {
         if path == local {
-            local_online
+            local_peer
         } else {
             check_daemon_socket(state, path, true, capability).await?
         }
     } else {
         // cirroved --state-dir still defaults to the runtime socket. Only
         // consult it for custom state when an owner has no local listener.
-        if !is_default_state(state) && (local_online || held_daemon_lock(state)?.is_none()) {
-            return Ok(());
+        if !is_default_state(state) && (local_peer.is_some() || held_daemon_lock(state)?.is_none())
+        {
+            return Ok(local_peer);
         }
         match crate::socket_path() {
             Ok(runtime) if runtime != local => {
-                check_daemon_socket(state, &runtime, false, capability).await? || local_online
+                check_daemon_socket(state, &runtime, false, capability)
+                    .await?
+                    .or(local_peer)
             }
-            _ => local_online,
+            _ => local_peer,
         }
     };
-    if !online && held_daemon_lock(state)?.is_some() {
+    if verified.is_none() && held_daemon_lock(state)?.is_some() {
         bail!(
             "a running Cirrove service owns this state directory on another control socket; \
              pass its --socket path or stop the daemon first"
         );
     }
-    Ok(())
+    Ok(verified)
 }
 
 pub async fn begin_connect_google(

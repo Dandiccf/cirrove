@@ -611,6 +611,7 @@ dependencies = [
  "cirrove-s3",
  "cirrove-service",
  "cirrove-store",
+ "cirrove-webdav",
  "clap",
  "fs2",
  "fuser",
@@ -644,6 +645,29 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cirrove-webdav"
+version = "1.0.0-dev"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cirrove-core",
+ "cirrove-plugin-host",
+ "cirrove-plugin-sdk",
+ "hex",
+ "httpdate",
+ "percent-encoding",
+ "reqwest",
+ "roxmltree",
+ "secrecy",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
 ]
 
 [[package]]

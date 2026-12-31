@@ -574,9 +574,14 @@ can misuse its credentials even inside a filesystem sandbox.
 
 ## Verify, install and connect
 
-Installation and connection are **CLI-only** in Cirrove 0.9.1.
-The GTK4 status window shows connected plugin accounts. Enrollment forms
-and interactive publisher trust dialogs are planned.
+Cirrove 0.9.1 uses the CLI for installation and connection. In 0.9.2 the
+[GTK4 window](desktop.md#external-provider-plugins) also renders `fields`
+forms for bundled and reviewed third-party plugins. Under **Connect a drive**,
+use **Install plugin folder…** or `cirrove plugin install` for a user bundle.
+Supply clear labels, mark every secret and keep defaults free of credentials.
+Users can rotate credentials on a saved drive and switch between read-only
+and **Allow changes** where supported. `cirrove plugin verify` remains CLI-only.
+`oauth2_pkce` is reserved and cannot sign in through either interface.
 
 | Action | CLI syntax |
 | --- | --- |
@@ -659,3 +664,15 @@ cirrove plugin verify /usr/lib/cirrove/plugins/ext.cirrove.s3 \
   --field "endpoint=$S3_ENDPOINT" --field "bucket=$S3_BUCKET" \
   --field "access_key_id=$S3_ACCESS_KEY_ID" --secret-stdin secret_access_key
 ```
+
+## Study the WebDAV plugin
+
+The second official bundle, [WebDAV storage](webdav.md)
+(`ext.cirrove.webdav`, coming in 0.9.2), demonstrates a configured HTTPS
+origin and separate public and secret [fields](../crates/cirrove-webdav/manifest.json).
+Its [loopback tests](../crates/cirrove-webdav/tests/plugin.rs) exercise
+collection confinement, exact ranges, strong ETags and lost upload replies.
+A path-derived item ID changes on relocation, so the plugin disables file
+and folder moves and renames even if the server accepts `MOVE`.
+It also disables `empty_folder_remove`. RFC 4918 collection `DELETE` is
+recursive, and a new child may leave the collection ETag unchanged.
