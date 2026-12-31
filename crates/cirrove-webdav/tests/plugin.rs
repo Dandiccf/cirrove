@@ -155,7 +155,6 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -259,10 +258,47 @@ async fn sandbox_conformance() -> anyhow::Result<()> {
         report.checks.len(),
         report.isolation
     );
-    assert!(report.checks.len() >= 33);
-    if Path::new("/usr/bin/bwrap").exists() {
-        assert_eq!(report.isolation, Isolation::Bubblewrap)
-    }
+    assert_eq!(
+        report.checks,
+        [
+            "manifest schema",
+            "protocol version",
+            "external provider identity",
+            "executable containment",
+            "owner and mode",
+            "SHA-256 pin",
+            match report.isolation {
+                Isolation::Bubblewrap => "bubblewrap startup",
+                Isolation::EnvironmentOnly => "environment-only startup",
+            },
+            "pre-handshake rejection",
+            "version mismatch rejection",
+            "handshake identity",
+            "negotiated version",
+            "malformed credential rejection",
+            "verified account",
+            "unique collection identities",
+            "collection URL origins",
+            "root identity",
+            "missing item error",
+            "change identity",
+            "bounded changes pagination",
+            "child identity",
+            "parent binding",
+            "bounded directory pagination",
+            "browser origin",
+            "origin allowlist",
+            "response correlation",
+            "bounded cancellation",
+            "clean shutdown",
+            "stderr and error canary",
+            "oversized header",
+            "oversized payload",
+            "malformed JSON",
+            "truncated header length",
+            "truncated header",
+        ]
+    );
     Ok(())
 }
 
