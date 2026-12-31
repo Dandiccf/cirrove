@@ -557,7 +557,7 @@ jobs:
       attestations: write
     steps:
       - name: Packaging tools, and the desktop libraries the desktop packages build against
-        run: dnf install -y git python3 rpm-build gcc cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
+        run: dnf install -y git python3 rpm-build gcc gcc-c++ systemd-rpm-macros gettext cmake pkgconf-pkg-config gtk4-devel libadwaita-devel fuse3 desktop-file-utils appstream curl tar gzip qt6-qtbase-devel kf6-kio-devel kf6-ki18n-devel
       - name: Install pinned toolchain
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.1
