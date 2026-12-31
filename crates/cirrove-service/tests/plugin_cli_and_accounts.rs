@@ -1074,7 +1074,193 @@ with open('daemon.lock', 'r+') as lock:
         assert_saved(&state, &vault, &read, "write")
     }
 
+    #[tokio::test]
+    async fn extra_same_number() -> Result<()> {
+        daemon_during_save(Change::Connect, Some(Replacement::SameNumber)).await
+    }
+
+    #[tokio::test]
+    async fn extra_missing_settings() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let initial = connected(tmp.path(), &state, &vault).await?;
+        let old =
+            plugin::set_access_with_socket(&state, &initial.id, ReadWrite, &vault, None).await?;
+        vault
+            .pause_load
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let launch = plugin::provider_with_owner(&state, &old, &vault, false);
+        tokio::pin!(launch);
+        tokio::select! {
+            _ = &mut launch => panic!("expected paused startup"),
+            _ = vault.read_grant.notified() => {}
+        }
+        let _updated =
+            plugin::set_access_with_socket(&state, &old.id, ReadOnly, &vault, None).await?;
+        fs::rename(state.join("accounts.json"), state.join("settings.saved"))?;
+        vault.resume_load.notify_one();
+        let (provider, _lease) = match launch.await {
+            Err(error) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("account settings changed during plugin startup")
+                );
+                return Ok(());
+            }
+            Ok(started) => started,
+        };
+        provider.shutdown().await;
+        panic!("started retired writable provider with absent settings after downgrade");
+    }
+
+    #[tokio::test]
+    async fn extra_during_publication() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = setup(tmp.path(), true)?;
+        let vault = Vault::default();
+        let path = state.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        *vault.after_save.lock().expect("vault") = Some(Box::new(move || {
+            // The save is synchronous. Watch from another thread and serve the
+            // retry on the test runtime before waiting for connect to return.
+            let runtime = tokio::runtime::Handle::current();
+            let (started, ready) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _enter = runtime.enter();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                started.send(()).expect("start watcher");
+                while std::time::Instant::now() < deadline {
+                    if fs::read_dir(&path).expect("state").flatten().any(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".accounts-")
+                    }) {
+                        incompatible_daemon(&path, None).expect("start daemon while staging");
+                        send.send(!path.join("accounts.json").exists())
+                            .expect("publication status");
+                        return;
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            ready.recv().expect("watcher ready");
+        }));
+        let result = connected(tmp.path(), &state, &vault).await;
+        assert!(
+            receive.recv_timeout(std::time::Duration::from_secs(6))?,
+            "missed test window"
+        );
+        assert!(cirrove_service::accounts::daemon_lock(&state).is_err());
+        if let Ok(account) = &result {
+            assert_saved(&state, &vault, account, "read")?;
+            panic!(
+                "published after incompatible daemon acquired lock and bound socket before rename"
+            );
+        }
+        assert!(!fs::read_dir(&state)?.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".accounts-")
+        }));
+        assert_rejected(&state, &vault, None, result)
+    }
+
+    #[tokio::test]
+    async fn extra_retired_upload() -> Result<()> {
+        use cirrove_core::upload::{
+            UploadIntent, UploadProvider, UploadRepresentation, UploadRequest,
+        };
+        let tmp = tempfile::tempdir()?;
+        let state = tmp.path().join("state");
+        fixture(tmp.path())?;
+        plugin::install(&state, tmp.path())?;
+        let vault = Vault::default();
+        let initial = plugin::connect(
+            &state,
+            Connection {
+                provider_id: support::ID.into(),
+                label: "memory".into(),
+                mount_path: tmp.path().join("mount"),
+                collection: Some("drive".into()),
+                access: ReadWrite,
+                fields: Fields {
+                    secrets: support::account("fixture", true).secrets,
+                    ..Default::default()
+                },
+            },
+            &vault,
+        )
+        .await?;
+        vault
+            .pause_load
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let launch = plugin::provider_with_owner(&state, &initial, &vault, false);
+        tokio::pin!(launch);
+        tokio::select! {
+            _ = &mut launch => panic!("expected paused startup"),
+            _ = vault.read_grant.notified() => {}
+        }
+        let updated =
+            plugin::set_access_with_socket(&state, &initial.id, ReadOnly, &vault, None).await?;
+        assert_eq!(updated.access, ReadOnly);
+        assert_ne!(updated.credential_id, initial.credential_id);
+        assert!(
+            !vault
+                .entries
+                .lock()
+                .expect("vault")
+                .contains_key(&initial.credential_id)
+        );
+        fs::rename(state.join("accounts.json"), state.join("settings.saved"))?;
+        vault.resume_load.notify_one();
+        let (provider, _lease) = match launch.await {
+            Err(error) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("account settings changed during plugin startup")
+                );
+                return Ok(());
+            }
+            Ok(started) => started,
+        };
+        let request = UploadRequest {
+            scope: support::account(&initial.id, true).scope,
+            representation: UploadRepresentation::FileBytes,
+            intent: UploadIntent::Create {
+                parent: "root".into(),
+                name: "preview.txt".into(),
+            },
+            size: 1,
+            sha256: "0".repeat(64),
+        };
+        let allowed = provider
+            .begin_upload(&request, &CancellationToken::new())
+            .await
+            .is_ok();
+        provider.shutdown().await;
+        panic!(
+            "started retired provider after downgrade and settings loss, synthetic upload accepted = {allowed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn extra_same_number_access() -> Result<()> {
+        daemon_during_save(Change::Access, Some(Replacement::SameNumberSecond)).await
+    }
+
+    #[tokio::test]
+    async fn extra_same_number_reauth() -> Result<()> {
+        daemon_during_save(Change::Reauth, Some(Replacement::SameNumberSecond)).await
+    }
+
     enum Replacement {
+        SameNumberSecond,
+        SameNumber,
         LockFile,
         LockDescriptor,
         Socket,
@@ -1094,6 +1280,20 @@ with open('daemon.lock', 'r+') as lock:
                 assert_eq!(&request, b"capabilities\n");
                 let reply = if let Some(replacement) = switch.take() {
                     match replacement {
+                        Replacement::SameNumberSecond => {
+                            switch = Some(Replacement::SameNumber);
+                        }
+                        Replacement::SameNumber => {
+                            use rustix::io::{DupFlags, dup3};
+                            // Reserve the number across close and reopen so parallel
+                            // tests cannot take it. The listener is just a placeholder.
+                            let mut slot = lock.into();
+                            dup3(&listener, &mut slot, DupFlags::CLOEXEC).expect("close old lock");
+                            let replacement = daemon_lock(&state).expect("replacement");
+                            dup3(&replacement, &mut slot, DupFlags::CLOEXEC)
+                                .expect("reuse lock fd");
+                            lock = slot.into();
+                        }
                         Replacement::LockFile => {
                             fs::rename(state.join("daemon.lock"), state.join("previous.lock"))
                                 .expect("replace");
@@ -1207,6 +1407,20 @@ with open('daemon.lock', 'r+') as lock:
         original: Option<Account>,
         result: Result<Account>,
     ) -> Result<()> {
+        if let Ok(saved) = &result {
+            assert_eq!(
+                Settings::load(state)?.accounts[0].credential_id,
+                saved.credential_id
+            );
+            assert!(
+                vault
+                    .entries
+                    .lock()
+                    .expect("vault")
+                    .contains_key(&saved.credential_id)
+            );
+            panic!("published despite replacement of the flock using the same descriptor number");
+        }
         assert!(result.is_err_and(|e| e.to_string().contains("current Cirrove service")));
         assert!(vault.after_save.lock().expect("vault").is_none());
         if let Some(old) = original {

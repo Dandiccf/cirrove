@@ -914,16 +914,18 @@ impl Publication<'_> {
                 settings.accounts.push(account.clone());
             }
             check_cancelled(self.cancel)?;
-            if !VerifiedDaemon::unchanged(state, verified.as_ref())? {
-                continue;
-            }
-            // A failed directory sync can follow the rename. On an
-            // existing drive DesiredState can still durably roll it back.
-            if let Err(error) = settings.save(state) {
-                if !Settings::load(state).is_ok_and(|s| !referenced(&s, &account.credential_id)) {
-                    *obsolete = None;
+            match settings.save_for_verified_daemon(state, verified.as_ref()) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    // A failed directory sync can follow the rename. On an
+                    // existing drive DesiredState can still durably roll it back.
+                    if !Settings::load(state).is_ok_and(|s| !referenced(&s, &account.credential_id))
+                    {
+                        *obsolete = None;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
             }
             *obsolete = original
                 .map(|old| old.credential_id.clone())
@@ -974,23 +976,22 @@ pub async fn provider_with_owner(
     let owner = Arc::new(account_lock(&directory)?);
     {
         let _lock = config_lock(state)?;
-        if state.join("accounts.json").try_exists()? {
-            let settings = Settings::load(state)?;
-            ensure!(
-                settings.accounts.iter().any(|current| {
-                    current.id == account.id
-                        && current.credential_id == account.credential_id
-                        && current.access == account.access
-                        && current.registration == account.registration
-                        && current.identity.subject == account.identity.subject
-                        && current.identity.tenant_id == account.identity.tenant_id
-                        && current.drive.id == account.drive.id
-                        && current.root_id == account.root_id
-                        && (recovery_only || current.enabled)
-                }),
-                "account settings changed during plugin startup"
-            );
-        }
+        // A missing settings file leaves no grant authorized for startup.
+        let settings = Settings::load(state)?;
+        ensure!(
+            settings.accounts.iter().any(|current| {
+                current.id == account.id
+                    && current.credential_id == account.credential_id
+                    && current.access == account.access
+                    && current.registration == account.registration
+                    && current.identity.subject == account.identity.subject
+                    && current.identity.tenant_id == account.identity.tenant_id
+                    && current.drive.id == account.drive.id
+                    && current.root_id == account.root_id
+                    && (recovery_only || current.enabled)
+            }),
+            "account settings changed during plugin startup"
+        );
         check_pin(state, &trusted, None)
             .context("account settings changed during plugin startup")?;
     }

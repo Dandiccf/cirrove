@@ -18,6 +18,7 @@ use cirrove_icloud::{
     ICloudDrive, ICloudReadSession, ROOT_ID, SealedSessionVault, probe_session_key,
 };
 use cirrove_onedrive::{OneDrive, StaticToken};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -253,6 +254,54 @@ impl Settings {
         Ok(())
     }
     pub(crate) fn save(&self, state: &Path) -> Result<()> {
+        self.save_with(state, |tmp, destination| {
+            std::fs::rename(tmp, destination)?;
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
+    // A false result leaves the old settings in place. Retry the socket
+    // exchange only after releasing the settings lock.
+    pub(crate) fn save_for_verified_daemon(
+        &self,
+        state: &Path,
+        verified: Option<&VerifiedDaemon>,
+    ) -> Result<bool> {
+        self.save_with(state, |tmp, destination| {
+            // Stage and sync first. Offline, exclude daemon startup only
+            // across the rename, releasing even on error or a concurrent fork.
+            let _guard = if let Some(peer) = verified {
+                if !peer.unchanged(state)? {
+                    return Ok(false);
+                }
+                None
+            } else {
+                match daemon_lock(state) {
+                    Ok(file) => Some(ConfigLock {
+                        file,
+                        pid: std::process::id(),
+                    }),
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+                    {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            std::fs::rename(tmp, destination)?;
+            Ok(true)
+        })
+    }
+
+    fn save_with(
+        &self,
+        state: &Path,
+        publish: impl FnOnce(&Path, &Path) -> Result<bool>,
+    ) -> Result<bool> {
         self.validate_for_state(state)?;
         let tmp = state.join(format!(".accounts-{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -265,9 +314,11 @@ impl Settings {
             anyhow::ensure!(bytes.len() <= 1024 * 1024, "account settings exceed limit");
             file.write_all(&bytes)?;
             file.sync_all()?;
-            std::fs::rename(&tmp, state.join("accounts.json"))?;
+            if !publish(&tmp, &state.join("accounts.json"))? {
+                return Ok(false);
+            }
             File::open(state)?.sync_all()?;
-            Ok(())
+            Ok(true)
         })();
         if tmp.exists() {
             let _ = std::fs::remove_file(tmp);
@@ -344,9 +395,9 @@ pub fn daemon_lock(state: &Path) -> Result<File> {
 // Probe the same flock as daemon_lock without creating state or holding a
 // lock across a control request. A stale lock file alone means nothing.
 fn held_daemon_lock(state: &Path) -> Result<Option<std::fs::Metadata>> {
+    // A read-only probe must not generate a CLOSE_WRITE on the owner's watch.
     let file = match OpenOptions::new()
         .read(true)
-        .write(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(state.join("daemon.lock"))
     {
@@ -1935,7 +1986,8 @@ fn dropbox_share_capability(access: AccessMode) -> &'static str {
 }
 
 #[derive(Debug)]
-struct VerifiedDaemon {
+pub(crate) struct VerifiedDaemon {
+    watch: std::os::fd::OwnedFd,
     pid: i32,
     start_ticks: u64,
     lock_fd: u32,
@@ -1980,6 +2032,7 @@ fn owns_flock(pid: i32, fd: u32, lock_id: (u64, u64)) -> bool {
 impl VerifiedDaemon {
     fn peer(
         stream: &tokio::net::UnixStream,
+        watch: std::os::fd::OwnedFd,
         lock: &std::fs::Metadata,
         socket: &Path,
         socket_id: (u64, u64),
@@ -1997,6 +2050,7 @@ impl VerifiedDaemon {
             let lock_fd = entry?.file_name().to_string_lossy().parse()?;
             if owns_flock(pid, lock_fd, lock_id) {
                 return Ok(Some(Self {
+                    watch,
                     pid,
                     start_ticks,
                     lock_fd,
@@ -2011,16 +2065,24 @@ impl VerifiedDaemon {
 
     // Only local checks here. A changed owner needs a new socket exchange
     // after dropping the settings lock.
-    fn unchanged(state: &Path, verified: Option<&Self>) -> Result<bool> {
-        match (verified, held_daemon_lock(state)?) {
-            (None, None) => Ok(true),
-            (Some(peer), Some(lock)) => Ok(file_id(&lock) == peer.lock_id
-                && start_ticks(peer.pid).ok() == Some(peer.start_ticks)
-                && owns_flock(peer.pid, peer.lock_fd, peer.lock_id)
-                && std::fs::metadata(&peer.socket)
-                    .is_ok_and(|meta| file_id(&meta) == peer.socket_id)),
-            _ => Ok(false),
+    fn unchanged(&self, state: &Path) -> Result<bool> {
+        // A close and reopen can reuse both the inode and descriptor number.
+        // Reject any event (including overflow) or read failure, and check
+        // again for changes during the /proc and socket lookups.
+        let mut buf = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = inotify::Reader::new(&self.watch, &mut buf);
+        let mut quiet = || matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK));
+        if !quiet() {
+            return Ok(false);
         }
+        Ok(
+            held_daemon_lock(state)?.is_some_and(|lock| file_id(&lock) == self.lock_id)
+                && start_ticks(self.pid).ok() == Some(self.start_ticks)
+                && owns_flock(self.pid, self.lock_fd, self.lock_id)
+                && std::fs::metadata(&self.socket)
+                    .is_ok_and(|meta| file_id(&meta) == self.socket_id)
+                && quiet(),
+        )
     }
 }
 
@@ -2046,8 +2108,20 @@ async fn check_daemon_socket(
             Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => return Ok(None),
             Err(error) => return Err(error).context("Cirrove service is not reachable"),
         };
-        let verified = if let Some(lock) = held_daemon_lock(state)? {
-            let peer = VerifiedDaemon::peer(&stream, &lock, socket, socket_id)?;
+        // Arm before identifying the owner or sending the capability request.
+        // A socket alone need not have an associated daemon lock.
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+        let lock = match inotify::add_watch(
+            &watch,
+            state.join("daemon.lock"),
+            WatchFlags::CLOSE_WRITE | WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF,
+        ) {
+            Ok(_) => held_daemon_lock(state)?,
+            Err(rustix::io::Errno::NOENT) => None,
+            Err(error) => return Err(error).context("cannot watch the Cirrove daemon lock"),
+        };
+        let verified = if let Some(lock) = lock {
+            let peer = VerifiedDaemon::peer(&stream, watch, &lock, socket, socket_id)?;
             if peer.is_none() {
                 if explicit {
                     bail!(
