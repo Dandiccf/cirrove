@@ -202,6 +202,31 @@ fn build_accounts(cloud_root: &Path) -> Settings {
                 cache_bytes: 6 * 1024 * 1024 * 1024,
             },
             Account {
+                id: "00000000-0000-4000-8000-000000000106".into(),
+                label: "orchard".into(),
+                registration: AppRegistration::ICloud,
+                identity: Identity {
+                    tenant_id: String::new(),
+                    subject: "icloud:ada@orchard.example".into(),
+                    username: "ada@orchard.example".into(),
+                    graph_user_id: String::new(),
+                    display_name: "iCloud Drive".into(),
+                },
+                credential_id: "00000000-0000-4000-8000-000000000306".into(),
+                access: AccessMode::ReadWrite,
+                drive: CollectionInfo {
+                    id: "drive".into(),
+                    name: "iCloud Drive".into(),
+                    drive_type: "icloud_drive".into(),
+                    web_url: "https://www.icloud.com/iclouddrive".into(),
+                },
+                root_id: "FOLDER::com.apple.CloudDocs::root".into(),
+                mount_path: cloud_root.join("Orchard-iCloud"),
+                enabled: true,
+                poll_seconds: 60,
+                cache_bytes: 5 * 1024 * 1024 * 1024,
+            },
+            Account {
                 id: "00000000-0000-4000-8000-000000000103".into(),
                 label: "homelab".into(),
                 registration: AppRegistration::Nextcloud {
@@ -478,9 +503,9 @@ fn build_status(
         protocol_version: 1,
         version: "0.9.3".into(),
         milestone: "writable-preview".into(),
-        indexed_feeds: 5,
-        indexed_items: 74_100,
-        active_mounts: 5,
+        indexed_feeds: 6,
+        indexed_items: 88_920,
+        active_mounts: 6,
         accounts,
         restart_required: false,
         allocator_trims: 0,
@@ -837,13 +862,13 @@ fn main() -> Result<()> {
         Box::new(move |_, selected| selected(gio::File::for_path(&fallback_bundle))),
     );
     let window = ui.window.upgrade().context("main window missing")?;
-    window.set_default_size(760, 740);
-    window.set_size_request(760, 740);
+    window.set_default_size(760, 800);
+    window.set_size_request(760, 800);
     set_version_badge(window.upcast_ref(), &display_version);
 
     let root: &gtk::Widget = window.upcast_ref();
-    pump_until("5 mounted drives rendered", || {
-        displays_text_containing(root, "5 of 5 mounted")
+    pump_until("6 mounted drives rendered", || {
+        displays_text_containing(root, "6 of 6 mounted")
             && displays_text_containing(root, "why-full-disk-sync-ate-my-nvme.md")
     })?;
     pump_for(Duration::from_millis(350));
@@ -872,8 +897,8 @@ fn main() -> Result<()> {
             exp.set_expanded(true);
         }
     }
-    window.set_default_size(780, 910);
-    window.set_size_request(780, 910);
+    window.set_default_size(780, 965);
+    window.set_size_request(780, 965);
     pump_for(Duration::from_millis(450));
     pump_until("recovery buttons mapped", || {
         find_button(root, "Keep both copies").is_some()

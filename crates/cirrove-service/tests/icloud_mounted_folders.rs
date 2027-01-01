@@ -1994,3 +1994,242 @@ async fn keep_both_against_real_icloud_drive_refuses_conflicted_bundle_flipped_t
 
     fixture.cloud.assert_rules_held();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE and loopback TLS; no Apple credentials"]
+async fn mounted_keep_both_rescues_two_identity_replacement_and_refuses_deleted_or_package_successor()
+ {
+    use cirrove_service::{
+        SelectedMountRequest,
+        accounts::Settings,
+        check_keep_both_selected, keep_both_selected,
+        manager::{Manager, ProviderFactory, WriteFactory},
+        serve_managed,
+    };
+
+    let mut fixture = Fixture::new().await;
+    fixture.account.enabled = true;
+    fixture.account.label = "synthetic-icloud-two-id-keep-both".into();
+    fixture.account.identity.tenant_id.clear();
+    fixture.account.identity.graph_user_id.clear();
+
+    const TRASH: &str = "FOLDER::com.apple.CloudDocs::TRASH_ROOT";
+    let (sub_id, report_old, deleted_old, bundle_old, folder_old) = {
+        let mut state = fixture.cloud.state();
+        let sub = state.folder(ROOT_ID, "Projects");
+        let report = state.add(
+            "FILE::com.apple.CloudDocs::two-id-report-v1",
+            &sub,
+            "report.txt",
+            "FILE",
+        );
+        state.items.get_mut(&report).unwrap().body = b"v1-report".to_vec();
+        let deleted = state.add(
+            "FILE::com.apple.CloudDocs::two-id-deleted-v1",
+            &sub,
+            "deleted.txt",
+            "FILE",
+        );
+        state.items.get_mut(&deleted).unwrap().body = b"v1-deleted".to_vec();
+        let bundle = state.add(
+            "FILE::com.apple.CloudDocs::two-id-bundle-v1",
+            &sub,
+            "bundle.rtfd",
+            "FILE",
+        );
+        state.items.get_mut(&bundle).unwrap().body = b"v1-bundle-data".to_vec();
+        let turned = state.add(
+            "FILE::com.apple.CloudDocs::two-id-turned-v1",
+            &sub,
+            "turned-folder",
+            "FILE",
+        );
+        state.items.get_mut(&turned).unwrap().body = b"v1-flat".to_vec();
+        (sub, report, deleted, bundle, turned)
+    };
+
+    {
+        std::fs::create_dir_all(fixture.metadata().parent().unwrap()).unwrap();
+        let mut store = Store::open(fixture.metadata()).unwrap();
+        for id in [&report_old, &deleted_old, &bundle_old, &folder_old] {
+            store
+                .observe_node(&fixture.scope, &node(&fixture.cloud, id))
+                .unwrap();
+        }
+    }
+
+    let journal_dir = fixture
+        .state
+        .path()
+        .join("accounts")
+        .join(&fixture.account.id)
+        .join("journal");
+    let (report_op, deleted_op, bundle_op, folder_op) = {
+        let mut j =
+            UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+        let mut conflict = |item_id: &str, orig: &[u8], local: &[u8]| {
+            let wf = j
+                .create_working(
+                    fixture.scope.clone(),
+                    node(&fixture.cloud, item_id),
+                    false,
+                    orig,
+                )
+                .unwrap();
+            j.write_working(wf.id, 0, local).unwrap();
+            j.seal_working(wf.id).unwrap();
+            let claimed = j.claim_next().unwrap().expect("replace queued");
+            j.stop_attempt(claimed.id, claimed.attempt.unwrap(), UploadState::Conflict)
+                .unwrap();
+            claimed.id
+        };
+        (
+            conflict(&report_old, b"v1-report", b"local-report-conflict"),
+            conflict(&deleted_old, b"v1-deleted", b"local-deleted-conflict"),
+            conflict(&bundle_old, b"v1-bundle-data", b"local-bundle-conflict"),
+            conflict(&folder_old, b"v1-flat", b"local-turned-folder-conflict"),
+        )
+    };
+
+    {
+        let mut state = fixture.cloud.state();
+        state.relocate_elsewhere(&report_old, TRASH, "report 2.txt");
+        let report_new = state.add(
+            "FILE::com.apple.CloudDocs::two-id-report-v2",
+            &sub_id,
+            "report.txt",
+            "FILE",
+        );
+        state.items.get_mut(&report_new).unwrap().body = b"v2-remote-report".to_vec();
+
+        state.relocate_elsewhere(&deleted_old, TRASH, "deleted 2.txt");
+
+        state.relocate_elsewhere(&bundle_old, TRASH, "bundle 2.rtfd");
+        let bundle_new = state.add(
+            "FILE::com.apple.CloudDocs::two-id-bundle-v2",
+            &sub_id,
+            "bundle.rtfd",
+            "FILE",
+        );
+        state.items.get_mut(&bundle_new).unwrap().package = true;
+        state.items.get_mut(&bundle_new).unwrap().body = b"v2-remote-bundle-pkg".to_vec();
+
+        state.relocate_elsewhere(&folder_old, TRASH, "turned-folder 2");
+        state.folder(&sub_id, "turned-folder");
+    }
+
+    let settings = Settings {
+        version: 2,
+        accounts: vec![fixture.account.clone()],
+    };
+    settings.validate().unwrap();
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(fixture.state.path().join("accounts.json"))
+            .unwrap();
+        f.write_all(&serde_json::to_vec(&settings).unwrap())
+            .unwrap();
+        f.sync_all().unwrap();
+    }
+
+    let cancel = CancellationToken::new();
+    let read_factory: ProviderFactory = Arc::new({
+        let state_dir = fixture.state.path().to_owned();
+        move |account| {
+            let scope = Scope {
+                account: account.id.clone(),
+                provider: "icloud".into(),
+                collection: account.drive.id.clone(),
+            };
+            let drive = ICloudDrive::on_demand_from_sealed_session(
+                scope,
+                account.identity.username.clone(),
+                account.credential_id.clone(),
+                &state_dir,
+            )?
+            .with_package_artifacts(&state_dir, account.cache_bytes)?;
+            Ok(Arc::new(drive))
+        }
+    });
+    let write_factory: WriteFactory = Arc::new(|account, context| {
+        cirrove_service::accounts::write_provider_with_context(account, context)
+    });
+    let (manager, manager_worker) = Manager::start_with_providers(
+        fixture.state.path().to_owned(),
+        cancel.clone(),
+        read_factory,
+        Some(write_factory),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = manager.status.read().await;
+            if status
+                .first()
+                .is_some_and(|a| a.mounted && a.writable_mount == Some(true))
+            {
+                break;
+            }
+            drop(status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("writable iCloud Manager mount became ready");
+
+    let socket = fixture.state.path().join("run/control");
+    let status_db = fixture.state.path().join("status.sqlite");
+    let server = tokio::spawn({
+        let (socket, manager, cancel) = (socket.clone(), manager.clone(), cancel.clone());
+        async move { serve_managed(status_db, socket, cancel, Some(manager)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control socket ready");
+
+    let selected = SelectedMountRequest {
+        label: fixture.account.label.clone(),
+        account: fixture.account.id.clone(),
+        provider: "icloud".into(),
+        drive: fixture.account.drive.id.clone(),
+        root: fixture.account.root_id.clone(),
+        mount: fixture.account.mount_path.clone(),
+    };
+
+    let check = check_keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (check.considered, check.passed, check.location_mismatch),
+        (4, 1, 0),
+        "two-ID DATA replacement must pass while deleted, package_token and folder successors are refused"
+    );
+
+    let reply = keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (reply.considered, reply.kept),
+        (4, 1),
+        "only report.txt two-ID DATA replacement may be rescued"
+    );
+
+    cancel.cancel();
+    manager_worker.await.unwrap();
+    let _ = server.await;
+
+    let j = UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+    assert_eq!(j.get(report_op).unwrap().state, UploadState::Resolved);
+    for untouched_op in [deleted_op, bundle_op, folder_op] {
+        assert_eq!(j.get(untouched_op).unwrap().state, UploadState::Conflict);
+        j.local_export_source(untouched_op)
+            .expect("refused conflict export-save UUID must remain valid");
+    }
+    drop(j);
+
+    fixture.cloud.assert_rules_held();
+}

@@ -21,7 +21,7 @@ The service must support `pin-selected` and `unpin-selected`. A refusal
 does not trigger a retry with a label alone.
 
 **Open in Browser** works for one file or folder on OneDrive, Google Drive,
-Nextcloud, Dropbox, experimental iCloud Drive or an external provider that
+Nextcloud, Dropbox, iCloud Drive (preview) or an external provider that
 implements `browser_url`. The plugin sends the selected mount and path to
 `item-web-url`. The service resolves the item, including one renamed or moved
 here. For iCloud it checks the item and returns the Drive landing page.

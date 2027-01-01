@@ -604,7 +604,7 @@ msgstr ""
 
 #: /home/dandiccf/Work/cirrove/crates/cirrove-desktop/src/ui/connect.rs:544
 msgid ""
-"Experimental iCloud Drive. Read-only is the default. Allow changes enables "
+"iCloud Drive (preview). Read-only is the default. Allow changes enables "
 "ordinary-file edits; native document packages remain protected. Access is "
 "enforced locally by Cirrove, not by a narrower Apple permission. Cirrove "
 "keeps a short key in your desktop keyring and the Apple web session "

@@ -10,7 +10,7 @@ Open a cloud folder, check transfers and review failed saves from the bar.
   mirroring whole drives. The bounded content cache fills as apps read files
   or you choose **Keep Offline**.
 - **Seven backends, one native Rust service.** Connect OneDrive, Google Drive,
-  Dropbox, Nextcloud and experimental iCloud Drive, plus S3-compatible storage
+  Dropbox, Nextcloud and iCloud Drive (preview), plus S3-compatible storage
   and WebDAV through bundled plugins. No `rclone` or per-provider daemons.
   The Rust Plugin SDK supports additional providers in separate processes.
   The host uses Bubblewrap when available and can run without it.

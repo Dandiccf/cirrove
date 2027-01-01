@@ -85,6 +85,7 @@ class SyntheticControlServer(socketserver.ThreadingUnixStreamServer):
             socket_path.unlink()
         northwind = str(cloud_dir / "Northwind-Lab")
         alpine = str(cloud_dir / "Alpine-Studio")
+        orchard = str(cloud_dir / "Orchard-iCloud")
         homelab = str(cloud_dir / "Homelab-Attic")
         observatory = str(cloud_dir / "Observatory-Logs")
         coldvault = str(cloud_dir / "Cold-Vault")
@@ -114,6 +115,19 @@ class SyntheticControlServer(socketserver.ThreadingUnixStreamServer):
                 "recovery_only": False,
                 "state": "ready",
                 "indexed_items": 6240,
+            },
+            {
+                "account_id": "00000000-0000-4000-8000-000000000106",
+                "label": "Orchard-iCloud",
+                "provider": "icloud",
+                "drive_id": "drive",
+                "root_id": "FOLDER::com.apple.CloudDocs::root",
+                "mount_path": orchard,
+                "mounted": True,
+                "enabled": True,
+                "recovery_only": False,
+                "state": "ready",
+                "indexed_items": 14820,
             },
             {
                 "account_id": "00000000-0000-4000-8000-000000000103",
@@ -247,6 +261,7 @@ def populate_synthetic_home(home: Path) -> Path:
     for name in (
         "Northwind-Lab",
         "Alpine-Studio",
+        "Orchard-iCloud",
         "Homelab-Attic",
         "Observatory-Logs",
         "Cold-Vault",
@@ -266,7 +281,7 @@ def populate_synthetic_home(home: Path) -> Path:
 
 ## Life with Cirrove
 
-1. Mounted 5 drives (`0 B` mirrored).
+1. Mounted 6 drives (`0 B` mirrored).
 2. Pinned `Runbooks/` for flight mode.
 3. Edited offline — ETag checks saved
    `final-architecture-v7` from a race.
@@ -665,6 +680,12 @@ def run_inside_isolated_home(args: argparse.Namespace) -> int:
             )
             if probe.returncode == 0:
                 print("==> Entering isolated /home/ada mount namespace via bwrap…", flush=True)
+                repo_bind = work / "repo"
+                repo_bind.mkdir(mode=0o755)
+                staged_bin = work / "render_showcase"
+                shutil.copy2(showcase_bin, staged_bin)
+                staged_out = work / "out"
+                staged_out.mkdir(mode=0o755)
                 cmd = [
                     "bwrap",
                     "--dev-bind",
@@ -677,6 +698,9 @@ def run_inside_isolated_home(args: argparse.Namespace) -> int:
                     "--bind",
                     str(ada_home),
                     "/home/ada",
+                    "--ro-bind",
+                    str(ROOT),
+                    str(repo_bind),
                     "--setenv",
                     "HOME",
                     "/home/ada",
@@ -691,16 +715,20 @@ def run_inside_isolated_home(args: argparse.Namespace) -> int:
                     "/usr/local/bin:/usr/bin:/bin",
                     "--unshare-ipc",
                     "/usr/bin/python3",
-                    str(Path(__file__).resolve()),
+                    str(repo_bind / "scripts" / "render-screenshots.py"),
                     "--in-namespace",
                     "--work-dir",
                     str(work),
                     "--showcase-bin",
-                    str(showcase_bin),
+                    str(staged_bin),
                     "--out-dir",
-                    str(out_dir),
+                    str(staged_out),
                 ]
-                return subprocess.run(cmd, check=False).returncode
+                rc = subprocess.run(cmd, check=False).returncode
+                if rc == 0:
+                    for png in sorted(staged_out.glob("*.png")):
+                        shutil.copy2(png, out_dir / png.name)
+                return rc
 
         return render_all_scenes(
             work=work,

@@ -525,6 +525,28 @@ pub trait ReadProvider: MetadataProvider {
     ) -> Result<(), ProviderError> {
         Ok(())
     }
+    /// Look up a single active child by exact display name inside `parent`
+    /// without necessarily classifying unrelated sibling packages. Returns
+    /// `Ok(Some(node))` only when exactly one active child in `parent` matches `name`.
+    async fn active_child_by_name(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Node>, ProviderError> {
+        let mut matches = self
+            .children(scope, parent, None, cancel)
+            .await?
+            .nodes
+            .into_iter()
+            .filter(|node| node.name == name);
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Ok(None);
+        }
+        Ok(first)
+    }
     /// Metadata-only admission before changing an existing remote item's local
     /// bytes or namespace. Providers may refuse representations that ordinary
     /// filesystem writes cannot preserve. This must not download file content or

@@ -40,7 +40,7 @@ const COLLECTION: &str = "drive";
 const MAX_CURSOR: usize = 128 * 1024;
 const MAX_DEPTH: usize = 128;
 
-/// An experimental iCloud adapter. Its exact-range guard is implemented, but
+/// Native iCloud Drive preview adapter. Its exact-range guard is implemented, but
 /// Apple's ETag revision behavior needs broader validation. The service can
 /// construct it for a saved read-only account; window connection and
 /// re-sign-in each passed one isolated live run.
@@ -924,6 +924,40 @@ impl ReadProvider for ICloudDrive {
         let (parent, entries, listed) = self.active_file_entry(id, cancel).await?;
         self.single_document_node(&parent, &entries, listed, cancel)
             .await
+    }
+
+    async fn active_child_by_name(
+        &self,
+        scope: &Scope,
+        parent: &str,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Node>, ProviderError> {
+        self.check_scope(scope)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        if !parent.starts_with("FOLDER::com.apple.CloudDocs::")
+            || parent == crate::write_transport::TRASH_ROOT
+        {
+            return Err(ProviderError::NotFound);
+        }
+        let entries = self.list_folder(parent, cancel).await?;
+        let mut matches = entries.iter().filter(|entry| entry.display_name() == name);
+        let Some(listed) = matches.next().cloned() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Ok(None);
+        }
+        if listed.is_folder() {
+            let mut nodes = directory_nodes(parent, vec![listed])?;
+            return Ok(nodes.pop());
+        }
+        Ok(Some(
+            self.single_document_node(parent, &entries, listed, cancel)
+                .await?,
+        ))
     }
 
     async fn children(

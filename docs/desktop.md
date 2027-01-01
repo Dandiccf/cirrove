@@ -329,7 +329,7 @@ shows what Cirrove keeps offline and offers to change it:
   offered only when every selected item is pinned in its own right: an
   inherited pin belongs to the folder above, which the user did not select.
 - **Open in Browser** for one selected file or folder in a OneDrive, Google
-  Drive, Nextcloud, Dropbox, experimental iCloud Drive or external provider
+  Drive, Nextcloud, Dropbox, iCloud Drive (preview) or external provider
   mount. iCloud opens the Drive landing page. Plugins need `browser_url`.
   The action requires `item-web-url: 1` from the daemon. The click sends
   `item-web-url` with the mount identity and relative path. The service finds the item, which can
