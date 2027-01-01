@@ -46,7 +46,7 @@ have fixture coverage only.
 | --- | --- | --- |
 | [OneDrive](docs/onedrive-setup.md) | Ordinary-file writes, linked libraries and SharePoint discovery via `cirrove connect --sharepoint-site`. | Rename or move ordinary folders within a drive, preview Personal conflict copies with `keep-both --check` and enter a SharePoint site URL in GTK4. |
 | [Google Drive](docs/google-drive.md) | Ordinary-file writes and folder moves in My Drive and selected Shared Drives. Read-only shortcuts and Docs, Sheets and Slides exports. | Drawings (`.gdraw` to SVG, PNG or PDF), Workspace domain links with `allowFileDiscovery: false` and mounted shortcut write protection. Conditional folder trash checks the strong ETag after the child scan. A concurrent addition can still race removal. |
-| [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** checks the selection and opens the iCloud Drive landing page. |
+| [iCloud Drive](docs/user-guide.md#icloud-development-preview) | Experimental native sign-in and opt-in ordinary-file writes. See the [tested iWork workflows](#icloud-integration-progress). | **Open in Browser** checks the selection and opens the iCloud Drive landing page. Synthetic fixtures also cover **Keep both copies** (`keep-both --check`) for ordinary `DATA` conflicts and universal `package_token` bundle protection. |
 | [Dropbox](docs/dropbox.md) | Personal home with browser sign-in, opt-in writes and separate shared-folder mounts. | Opt-in writes on eligible mounted shares and confirmed view-only links with both sharing scopes. |
 | [Nextcloud](docs/nextcloud.md) | Home files and opt-in ordinary-file writes on your HTTPS server. | Fast root ETag watch (`Depth: 0`, including `oc:etag`) and `<oc:permissions>` checks for shares and group folders. The adapter option `NextcloudProvider::with_index_php_urls` allows `/index.php/f/<id>` without automatic fallback or a UI toggle. |
 
@@ -352,7 +352,8 @@ URL or sharing options in the terminal.
 One native Rust service mounts all seven cloud and storage backends on
 demand without full-disk mirroring or `rclone`. Use Folio on Omarchy 4.6+,
 Files on 4.0–4.5, Strata or Yazi. The Linux keyring protects credentials,
-and **Keep Both** can recover eligible OneDrive edits as dated conflict copies.
+and **Keep Both** can recover eligible OneDrive and ordinary iCloud Drive
+edits as dated conflict copies.
 
 The [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel) shows
 drive status, transfers and failed saves. Choose one installation route.
