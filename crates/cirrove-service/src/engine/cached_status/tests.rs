@@ -222,6 +222,7 @@ struct PolledDirectoriesProvider {
     changed: std::sync::Mutex<Vec<String>>,
     fetched: std::sync::Mutex<Vec<String>>,
     auth_expired: std::sync::atomic::AtomicBool,
+    throttled_secs: std::sync::atomic::AtomicU64,
 }
 
 #[async_trait::async_trait]
@@ -276,6 +277,12 @@ impl ReadProvider for PolledDirectoriesProvider {
         if self.auth_expired.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(ProviderError::Authentication);
         }
+        let throttle = self
+            .throttled_secs
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if throttle > 0 {
+            return Err(ProviderError::Throttled(Duration::from_secs(throttle)));
+        }
         let mut child = node(&format!("child-of-{parent}"), false);
         child.parent_id = Some(parent.to_owned());
         Ok(cirrove_core::DirectoryPage {
@@ -306,6 +313,7 @@ async fn poll_drains_changed_directories_for_cached_and_active_folders_only_and_
         changed: std::sync::Mutex::new(Vec::new()),
         fetched: std::sync::Mutex::new(Vec::new()),
         auth_expired: std::sync::atomic::AtomicBool::new(false),
+        throttled_secs: std::sync::atomic::AtomicU64::new(0),
     });
     let engine = Engine::new(account, provider.clone(), temp.path().join("engine"))
         .await
@@ -417,4 +425,79 @@ async fn poll_drains_changed_directories_for_cached_and_active_folders_only_and_
         "DirectoryActivity must pause all other active folders after Authentication failure"
     );
     engine.stop().await;
+}
+
+#[tokio::test]
+async fn poll_round_short_circuits_changed_directories_on_auth_or_throttle_without_clobbering_health()
+ {
+    for (auth_failure, expected_state) in [(true, "sign_in_required"), (false, "throttled")] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut account = crate::engine::discovery::fixture_account(temp.path().join("mount"));
+        account.poll_seconds = 3600;
+        account.cache_bytes = 64 * 1024 * 1024;
+        let provider = Arc::new(PolledDirectoriesProvider {
+            changed: std::sync::Mutex::new(vec!["dir1".into(), "dir2".into(), "dir3".into()]),
+            fetched: std::sync::Mutex::new(Vec::new()),
+            auth_expired: std::sync::atomic::AtomicBool::new(auth_failure),
+            throttled_secs: std::sync::atomic::AtomicU64::new(if auth_failure { 0 } else { 30 }),
+        });
+        let engine = Engine::new(account, provider.clone(), temp.path().join("engine"))
+            .await
+            .unwrap();
+        let scope = engine.scope(&engine.account.drive.id);
+
+        crate::refresh(
+            provider.as_ref(),
+            &scope,
+            &engine.db,
+            false,
+            &engine.cancel,
+            None,
+        )
+        .await
+        .unwrap();
+
+        {
+            let mut store = Store::open(&engine.db).unwrap();
+            for dir in ["dir1", "dir2", "dir3"] {
+                store.observe_node(&scope, &node(dir, true)).unwrap();
+                store.observe_directory(&scope, dir, &[]).unwrap();
+            }
+        }
+
+        engine.start().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !provider.fetched.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Engine::poll never attempted dir1"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Allow Engine::poll to finish its post-drain health persistence step.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(
+            provider.fetched.lock().unwrap().as_slice(),
+            &["dir1"],
+            "refresh_polled_changed_directories must short-circuit after dir1 ({expected_state})"
+        );
+        let live_health = engine.health().await;
+        assert_eq!(
+            live_health[0].state, expected_state,
+            "Engine::poll must not clobber {expected_state} back to ready"
+        );
+        let persisted_json = Store::open(&engine.db)
+            .unwrap()
+            .health(&scope)
+            .unwrap()
+            .expect("persisted feed health");
+        let persisted: serde_json::Value = serde_json::from_str(&persisted_json).unwrap();
+        assert_eq!(persisted["state"].as_str(), Some(expected_state));
+
+        engine.stop().await;
+    }
 }

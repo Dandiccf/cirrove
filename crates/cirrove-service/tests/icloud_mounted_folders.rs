@@ -1773,3 +1773,224 @@ async fn expired_session_before_dispatch_recovers_on_retry_without_needs_review_
         fixture.cloud.assert_rules_held();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE and loopback TLS; no Apple credentials"]
+async fn keep_both_against_real_icloud_drive_refuses_conflicted_bundle_flipped_to_package_token_and_preserves_export_uuid()
+ {
+    use cirrove_service::{
+        SelectedMountRequest,
+        accounts::Settings,
+        check_keep_both_selected, keep_both_selected,
+        manager::{Manager, ProviderFactory, WriteFactory},
+        serve_managed,
+    };
+
+    let mut fixture = Fixture::new().await;
+    fixture.account.enabled = true;
+    fixture.account.label = "synthetic-icloud-keep-both".into();
+    fixture.account.identity.tenant_id.clear();
+    fixture.account.identity.graph_user_id.clear();
+
+    let (bundle_id, ordinary_id) = {
+        let mut state = fixture.cloud.state();
+        let bundle = state.add(
+            "FILE::com.apple.CloudDocs::flipped-rtfd",
+            ROOT_ID,
+            "Bundle.rtfd",
+            "FILE",
+        );
+        state.items.get_mut(&bundle).unwrap().body = b"v1-data-rtfd".to_vec();
+        let ordinary = state.add(
+            "FILE::com.apple.CloudDocs::ordinary-note",
+            ROOT_ID,
+            "Ordinary.txt",
+            "FILE",
+        );
+        state.items.get_mut(&ordinary).unwrap().body = b"v1-ordinary".to_vec();
+        (bundle, ordinary)
+    };
+
+    {
+        std::fs::create_dir_all(fixture.metadata().parent().unwrap()).unwrap();
+        let mut store = Store::open(fixture.metadata()).unwrap();
+        store
+            .observe_node(&fixture.scope, &node(&fixture.cloud, &bundle_id))
+            .unwrap();
+        store
+            .observe_node(&fixture.scope, &node(&fixture.cloud, &ordinary_id))
+            .unwrap();
+    }
+
+    let journal_dir = fixture
+        .state
+        .path()
+        .join("accounts")
+        .join(&fixture.account.id)
+        .join("journal");
+    let (bundle_op, ordinary_op) = {
+        let mut j =
+            UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+        let bundle_wf = j
+            .create_working(
+                fixture.scope.clone(),
+                node(&fixture.cloud, &bundle_id),
+                false,
+                &b"v1-data-rtfd"[..],
+            )
+            .unwrap();
+        j.write_working(bundle_wf.id, 0, b"local-edited-rtfd-bytes")
+            .unwrap();
+        j.seal_working(bundle_wf.id).unwrap();
+        let bundle_claimed = j.claim_next().unwrap().expect("bundle replace queued");
+        j.stop_attempt(
+            bundle_claimed.id,
+            bundle_claimed.attempt.unwrap(),
+            UploadState::Conflict,
+        )
+        .unwrap();
+
+        let ordinary_wf = j
+            .create_working(
+                fixture.scope.clone(),
+                node(&fixture.cloud, &ordinary_id),
+                false,
+                &b"v1-ordinary"[..],
+            )
+            .unwrap();
+        j.write_working(ordinary_wf.id, 0, b"local-edited-ordinary")
+            .unwrap();
+        j.seal_working(ordinary_wf.id).unwrap();
+        let ordinary_claimed = j.claim_next().unwrap().expect("ordinary replace queued");
+        j.stop_attempt(
+            ordinary_claimed.id,
+            ordinary_claimed.attempt.unwrap(),
+            UploadState::Conflict,
+        )
+        .unwrap();
+        (bundle_claimed.id, ordinary_claimed.id)
+    };
+
+    // Another device flips Bundle.rtfd from data_token to package_token, and
+    // edits Ordinary.txt while keeping data_token.
+    {
+        let mut state = fixture.cloud.state();
+        state.edit_elsewhere(&bundle_id, true, b"v2-package-rtfd".to_vec());
+        state.edit_elsewhere(&ordinary_id, false, b"v2-ordinary-remote".to_vec());
+    }
+
+    let settings = Settings {
+        version: 2,
+        accounts: vec![fixture.account.clone()],
+    };
+    settings.validate().unwrap();
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(fixture.state.path().join("accounts.json"))
+            .unwrap();
+        f.write_all(&serde_json::to_vec(&settings).unwrap())
+            .unwrap();
+        f.sync_all().unwrap();
+    }
+
+    let cancel = CancellationToken::new();
+    let read_factory: ProviderFactory = Arc::new({
+        let state_dir = fixture.state.path().to_owned();
+        move |account| {
+            let scope = Scope {
+                account: account.id.clone(),
+                provider: "icloud".into(),
+                collection: account.drive.id.clone(),
+            };
+            let drive = ICloudDrive::on_demand_from_sealed_session(
+                scope,
+                account.identity.username.clone(),
+                account.credential_id.clone(),
+                &state_dir,
+            )?
+            .with_package_artifacts(&state_dir, account.cache_bytes)?;
+            Ok(Arc::new(drive))
+        }
+    });
+    let write_factory: WriteFactory = Arc::new(|account, context| {
+        cirrove_service::accounts::write_provider_with_context(account, context)
+    });
+    let (manager, manager_worker) = Manager::start_with_providers(
+        fixture.state.path().to_owned(),
+        cancel.clone(),
+        read_factory,
+        Some(write_factory),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = manager.status.read().await;
+            if status
+                .first()
+                .is_some_and(|a| a.mounted && a.writable_mount == Some(true))
+            {
+                break;
+            }
+            drop(status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("writable iCloud Manager mount became ready");
+
+    let socket = fixture.state.path().join("run/control");
+    let status_db = fixture.state.path().join("status.sqlite");
+    let server = tokio::spawn({
+        let (socket, manager, cancel) = (socket.clone(), manager.clone(), cancel.clone());
+        async move { serve_managed(status_db, socket, cancel, Some(manager)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control socket ready");
+
+    let selected = SelectedMountRequest {
+        label: fixture.account.label.clone(),
+        account: fixture.account.id.clone(),
+        provider: "icloud".into(),
+        drive: fixture.account.drive.id.clone(),
+        root: fixture.account.root_id.clone(),
+        mount: fixture.account.mount_path.clone(),
+    };
+
+    let check = check_keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (check.considered, check.passed, check.location_mismatch),
+        (2, 1, 0),
+        "Bundle.rtfd flipped to package_token must fail validate_write_target in check_keep_both"
+    );
+
+    let reply = keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (reply.considered, reply.kept),
+        (2, 1),
+        "only Ordinary.txt may be rescued; flipped Bundle.rtfd must stay untouched"
+    );
+
+    cancel.cancel();
+    manager_worker.await.unwrap();
+    let _ = server.await;
+
+    let j = UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+    let bundle_row = j.get(bundle_op).unwrap();
+    assert_eq!(bundle_row.state, UploadState::Conflict);
+    assert_eq!(bundle_row.size, b"local-edited-rtfd-bytes".len() as u64);
+    j.local_export_source(bundle_op)
+        .expect("Bundle.rtfd original export-save UUID must remain exportable");
+    assert_eq!(j.get(ordinary_op).unwrap().state, UploadState::Resolved);
+    drop(j);
+
+    fixture.cloud.assert_rules_held();
+}

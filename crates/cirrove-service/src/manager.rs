@@ -1035,6 +1035,19 @@ impl Manager {
                             reply.location_mismatch += 1;
                             continue;
                         }
+                        if tokio::time::Instant::now() >= deadline {
+                            continue;
+                        }
+                        let Ok(Ok(())) = tokio::time::timeout_at(
+                            deadline,
+                            engine
+                                .provider
+                                .validate_write_target(&scope, &current, &engine.cancel),
+                        )
+                        .await
+                        else {
+                            continue;
+                        };
                         current
                     } else {
                         if tokio::time::Instant::now() >= deadline {

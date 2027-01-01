@@ -3067,6 +3067,53 @@ fn icloud_keep_both_dispatches_one_click_selected_mount_recovery() {
         Some(&1)
     );
 
+    // An older un-restarted daemon omitting `icloud-keep-both-check` must keep
+    // iCloud "Keep both copies" disabled while retaining Try again / Discard.
+    {
+        let legacy_dir = temp.path().join("legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let mut legacy_caps = cirrove_service::Capabilities::current();
+        legacy_caps
+            .capabilities
+            .remove(cirrove_service::ICLOUD_KEEP_BOTH_CHECK_CAPABILITY);
+        let mut legacy_status = status.clone();
+        legacy_status.accounts[0].stuck_changes = 1;
+        let legacy_service =
+            fake_service_with_capabilities(&runtime, &legacy_dir, legacy_status, legacy_caps);
+        let legacy_app = application("ICloudLegacyKeepBothGated");
+        let legacy_ui = Window::new(
+            &legacy_app,
+            Backend::Live {
+                runtime: runtime.handle().clone(),
+                state: state.clone(),
+                socket: legacy_service.socket.clone(),
+            },
+        );
+        let legacy_window = legacy_ui.window.upgrade().unwrap();
+        pump_until("legacy iCloud status loaded", || {
+            expand_all(legacy_window.upcast_ref());
+            button(legacy_window.upcast_ref(), "Discard").is_some_and(|b| b.is_sensitive())
+                && button(legacy_window.upcast_ref(), "Keep both copies").is_some()
+        });
+        let legacy_keep = button(legacy_window.upcast_ref(), "Keep both copies").unwrap();
+        assert!(
+            legacy_keep.is_visible() && !legacy_keep.is_sensitive(),
+            "Keep both copies must stay insensitive on a legacy daemon lacking icloud-keep-both-check"
+        );
+        legacy_ui.keep_both_saves(&settings.accounts[0].id);
+        assert!(
+            !legacy_service
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with("keep-both")),
+            "keep_both_saves must never dispatch to a legacy daemon lacking icloud-keep-both-check"
+        );
+        legacy_window.close();
+        legacy_service.task.abort();
+    }
+
     let service = fake_service(&runtime, temp.path(), status);
     let app = application("ICloudOneClickKeepBoth");
     let ui = Window::new(

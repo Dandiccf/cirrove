@@ -9,7 +9,10 @@ use secrecy::{ExposeSecret, SecretString};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -117,6 +120,45 @@ impl SealedSessionVault {
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).context("cannot probe iCloud account owner lock");
+            }
+        }
+        match probe.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Ok(()) => {
+                let _ = probe.unlock();
+                bail!("iCloud account owner lock is not exclusively held");
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("cannot probe iCloud account owner lock");
+            }
+        }
+        let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", owner.as_raw_fd()))
+            .context("cannot inspect iCloud account owner lock descriptor")?;
+        let owns_exclusive_flock = fdinfo
+            .lines()
+            .filter_map(|line| line.strip_prefix("lock:"))
+            .any(|entry| {
+                let mut has_flock = false;
+                let mut has_write = false;
+                for token in entry.split_whitespace() {
+                    if token == "FLOCK" {
+                        has_flock = true;
+                    } else if token == "WRITE" {
+                        has_write = true;
+                    }
+                }
+                has_flock && has_write
+            });
+        if !owns_exclusive_flock {
+            bail!("iCloud account owner lock handle does not hold LOCK_EX");
+        }
+        match owner.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!("iCloud account owner lock handle does not hold LOCK_EX");
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("cannot confirm iCloud account owner lock ownership");
             }
         }
         match probe.try_lock_shared() {
@@ -332,7 +374,14 @@ impl SealedSessionVault {
         value: &SecretString,
         owner: Option<&File>,
     ) -> Result<()> {
-        self.existing_directory()?;
+        let (dir_dev, _) = self.existing_directory()?;
+        if let Some(owner) = owner {
+            if !self.is_session_vault() {
+                bail!("owned session save is restricted to the iCloud session vault");
+            }
+            let expected_uid = fs::metadata("/proc/self")?.uid();
+            self.verify_account_owner_lock(owner, dir_dev, expected_uid)?;
+        }
         let mut nonce_bytes = [0u8; aead::NONCE_LEN];
         getrandom::fill(&mut nonce_bytes)
             .map_err(|_| anyhow::anyhow!("cannot create iCloud session nonce"))?;
@@ -565,6 +614,12 @@ impl OwnedSealedSession {
         {
             bail!("iCloud session binding changed");
         }
+        if !self.vault.is_session_vault() {
+            bail!("owned session save is restricted to the iCloud session vault");
+        }
+        let expected_uid = fs::metadata("/proc/self")?.uid();
+        self.vault
+            .verify_account_owner_lock(&self.owner, bound.directory.0, expected_uid)?;
         let current = self.vault.read_sealed(&self.credential, &bound.key)?;
         if current.expose_secret() != bound.expected.expose_secret() {
             if !bound

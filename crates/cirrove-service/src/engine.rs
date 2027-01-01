@@ -1877,11 +1877,58 @@ impl Engine {
                     health.last_success = Some(now());
                     health.message = None;
                     delay = Duration::from_secs(self.account.poll_seconds);
+                    health.retry_at = Some(now() + delay.as_secs());
+                    if matches!(feed_notice(&was, &health.state), FeedNotice::Recovered) {
+                        tracing::info!(
+                            collection = %scope.collection,
+                            was = %was,
+                            "a collection is updating again"
+                        );
+                    }
+                    self.set_health(&scope, &health, &cancel).await;
                     self.changed.metadata();
                     // One coalescing worker, not a task per notification burst.
                     self.discovery.notify_one();
-                    self.refresh_polled_changed_directories(&scope, &cancel)
-                        .await;
+                    match self
+                        .refresh_polled_changed_directories(&scope, &cancel)
+                        .await
+                    {
+                        Some(error @ ProviderError::Authentication) => {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            failures = failures.saturating_add(1);
+                            let jitter =
+                                self.account.id.bytes().fold(0u64, |a, b| a + b as u64) % 4;
+                            delay = Duration::from_secs(60 + jitter);
+                            health.state = "sign_in_required".into();
+                            health.message = Some(error.to_string());
+                            health.retry_at = Some(now() + delay.as_secs());
+                            self.set_health(&scope, &health, &cancel).await;
+                        }
+                        Some(ProviderError::Throttled(wait)) => {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            failures = failures.saturating_add(1);
+                            let jitter =
+                                self.account.id.bytes().fold(0u64, |a, b| a + b as u64) % 4;
+                            let error = ProviderError::Throttled(wait);
+                            delay = wait + Duration::from_secs(1 + jitter);
+                            health.state = "throttled".into();
+                            health.message = Some(error.to_string());
+                            health.retry_at = Some(now() + delay.as_secs());
+                            tracing::warn!(
+                                collection = %scope.collection,
+                                state = %health.state,
+                                reason = health.message.as_deref().unwrap_or("unknown"),
+                                "a collection stopped updating"
+                            );
+                            self.set_health(&scope, &health, &cancel).await;
+                        }
+                        _ => {}
+                    }
+                    continue;
                 }
                 Err(error) => {
                     if cancel.is_cancelled() {
@@ -1945,10 +1992,10 @@ impl Engine {
         self: &Arc<Self>,
         scope: &Scope,
         cancel: &CancellationToken,
-    ) {
+    ) -> Option<ProviderError> {
         let changed_dirs = self.provider.drain_polled_changed_directories(scope);
         if changed_dirs.is_empty() || cancel.is_cancelled() {
-            return;
+            return None;
         }
         let mut candidates = Vec::new();
         for dir_id in changed_dirs {
@@ -1957,7 +2004,7 @@ impl Engine {
             }
         }
         if candidates.is_empty() {
-            return;
+            return None;
         }
         let db = self.db.clone();
         let s = scope.clone();
@@ -1974,7 +2021,7 @@ impl Engine {
             })
             .await;
         let Ok(Ok(cached_dirs)) = cached_dirs else {
-            return;
+            return None;
         };
         for dir_id in cached_dirs {
             if cancel.is_cancelled() || self.cancel.is_cancelled() {
@@ -1987,9 +2034,19 @@ impl Engine {
                 continue;
             };
             if let Ok(_guard) = gate.try_lock_owned() {
-                let _ = self.fetch_directory(scope, &dir_id).await;
+                match self.fetch_directory(scope, &dir_id).await {
+                    Err(ProviderError::Authentication) => {
+                        return Some(ProviderError::Authentication);
+                    }
+                    Err(ProviderError::Throttled(delay)) => {
+                        self.activity.pause(delay);
+                        return Some(ProviderError::Throttled(delay));
+                    }
+                    _ => {}
+                }
             }
         }
+        None
     }
 
     async fn note_authentication_failure(&self, scope: &Scope) {

@@ -408,9 +408,10 @@
           <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
             Cirrove 0.9.3 starts read-only unless you allow changes. OneDrive
-            folder moves, writes to Dropbox shares and Nextcloud group folders,
-            and native sharing links have synthetic coverage only.
-            See the
+            folder moves, iCloud <strong>Keep both copies</strong> and
+            <code>package_token</code> bundle guards, writes to Dropbox shares
+            and Nextcloud group folders, and native sharing links have synthetic
+            coverage only. See the
             <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/compatibility.md">compatibility matrix</a>
             for results from real accounts.
           </p>
@@ -474,8 +475,10 @@
             </header>
             <p>
               Sign in with Apple and a trusted device. Ordinary files support
-              opt-in writes and <strong>Keep both copies</strong> conflict
-              recovery, while <code>package_token</code> bundles stay protected.
+              opt-in writes, while iWork packages keep separate protections.
+              Synthetic fixtures also cover <strong>Keep both copies</strong>
+              (<code>keep-both --check</code>) and non-iWork
+              <code>package_token</code> bundle guards.
               <strong>Open in Browser</strong> checks the item and opens the
               iCloud Drive landing page.
             </p>
@@ -1032,7 +1035,8 @@ cirrove update</code></pre>
               on demand without full-disk mirroring or <code>rclone</code>.
               Use Folio on Omarchy 4.6+, Files on 4.0–4.5, Strata or Yazi.
               The Linux keyring protects credentials, and <strong>Keep Both</strong>
-              can recover eligible OneDrive and ordinary iCloud Drive edits as dated conflict copies.
+              can recover eligible OneDrive edits (and ordinary iCloud Drive
+              conflicts, covered in synthetic fixtures) as dated conflict copies.
             </p>
             <p>
               Track transfers and review failed saves from the bar.

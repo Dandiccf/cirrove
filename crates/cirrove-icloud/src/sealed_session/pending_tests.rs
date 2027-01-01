@@ -404,3 +404,85 @@ async fn owned_session_quarantine_refuses_unlocked_foreign_owner_checkpoints_and
 
     assert_eq!(fs::read(store.path()).unwrap(), original_blob);
 }
+
+#[tokio::test]
+async fn owned_session_save_and_writeback_refuse_unlocked_bystander_while_another_handle_holds_lock_ex()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let account = Uuid::new_v4().to_string();
+    let store = SealedSessionVault::new(root.path(), &account).unwrap();
+    let keys = Arc::new(Keys::default());
+    let key_id = "synthetic-owned";
+    store
+        .save_with(key_id, SecretString::from("original"), keys.as_ref())
+        .await
+        .unwrap();
+    let original_blob = fs::read(store.path()).unwrap();
+    let pending = store.account_dir.join(".icloud-session.pending");
+    let quarantined = store
+        .account_dir
+        .join(".icloud-session.pending.quarantined");
+
+    // Process A (or another open file description) legitimately holds LOCK_EX.
+    let real_owner = lock_account_owner(&store);
+    let bystander = Arc::new(File::open(store.account_dir.join("owner.lock")).unwrap());
+
+    // 1. Without `.icloud-session.pending` occupied: both `save_owned_with` and
+    //    `OwnedSealedSession::store` must refuse the unlocked bystander handle.
+    assert!(
+        store
+            .save_owned_with(
+                key_id,
+                SecretString::from("bystander-save"),
+                &bystander,
+                keys.as_ref()
+            )
+            .await
+            .is_err(),
+        "save_owned_with must reject an unlocked handle even when another fd holds LOCK_EX"
+    );
+    let owned_bystander = OwnedSealedSession::new(
+        SealedSessionVault::new(root.path(), &account).unwrap(),
+        key_id.into(),
+        bystander.clone(),
+        keys.clone(),
+    );
+    owned_bystander.load(key_id).await.unwrap().unwrap();
+    assert!(
+        owned_bystander
+            .store(SecretString::from("bystander-writeback"), 1)
+            .await
+            .is_err(),
+        "OwnedSealedSession::store without pending slot must still verify owner LOCK_EX"
+    );
+    assert_eq!(fs::read(store.path()).unwrap(), original_blob);
+
+    // 2. With `.icloud-session.pending` occupied: both paths must also refuse
+    //    without quarantining `.icloud-session.pending`.
+    write_pending(&pending, b"pending-under-active-owner");
+    assert!(
+        store
+            .save_owned_with(
+                key_id,
+                SecretString::from("bystander-pending-save"),
+                &bystander,
+                keys.as_ref()
+            )
+            .await
+            .is_err(),
+        "save_owned_with with pending slot must reject unlocked bystander handle"
+    );
+    assert!(
+        owned_bystander
+            .store(SecretString::from("bystander-pending-writeback"), 2)
+            .await
+            .is_err(),
+        "OwnedSealedSession::store with pending slot must reject unlocked bystander handle"
+    );
+    assert_eq!(fs::read(&pending).unwrap(), b"pending-under-active-owner");
+    assert!(!quarantined.exists());
+    assert_eq!(fs::read(store.path()).unwrap(), original_blob);
+
+    // Keep real_owner alive across every bystander assertion above.
+    drop(real_owner);
+}

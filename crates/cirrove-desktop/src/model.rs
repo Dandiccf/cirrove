@@ -167,6 +167,7 @@ pub struct AccountCard {
     /// Whether the desktop can request a change to the saved access mode.
     pub supports_writes: bool,
     pub supports_reauthentication: bool,
+    pub supports_keep_both: bool,
     pub provider_id: &'static str,
     pub(crate) check_copy_folders: Option<CopyFolderCheck>,
     /// Ordinary writes do not imply an irreversible provider deletion API.
@@ -381,6 +382,10 @@ impl AccountCard {
             && self.mounted
             && self.writable
             && !self.recovery_only
+    }
+
+    pub fn can_keep_both_changes(&self) -> bool {
+        self.can_resolve_changes() && self.supports_keep_both
     }
 
     pub fn can_import_native_package(&self) -> bool {
@@ -711,6 +716,12 @@ impl Overview {
             supports(cirrove_service::DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY);
         let onedrive_personal_keep_both_check =
             supports(cirrove_service::ONEDRIVE_PERSONAL_KEEP_BOTH_CHECK_CAPABILITY);
+        let icloud_keep_both_check_supported = compatible
+            && snapshot
+                .capabilities
+                .capabilities
+                .get(cirrove_service::ICLOUD_KEEP_BOTH_CHECK_CAPABILITY)
+                == Some(&1);
         // Only from a compatible daemon: an older one always answers false,
         // which would be indistinguishable from "no upgrade is pending".
         let service_restart_required = snapshot
@@ -933,6 +944,8 @@ impl Overview {
                         .capabilities
                         .get("watch-native-import")
                         == Some(&1),
+                    supports_keep_both: account.registration.provider_id() != "icloud"
+                        || icloud_keep_both_check_supported,
                     provider_id: account.registration.provider_id(),
                     check_copy_folders: match (
                         account.registration.provider_id(),
@@ -1167,4 +1180,71 @@ fn older_services_still_check_sharepoint_permissions_but_skip_personal_previews(
         Some(CopyFolderCheck::SharePointPermissions)
     );
     assert_eq!(view.accounts[1].check_copy_folders, None);
+}
+
+#[test]
+fn icloud_keep_both_requires_service_capability_without_gating_other_providers_or_resolution_actions()
+ {
+    let build_snapshot = |with_capability: bool| {
+        let mut sample = crate::demo::snapshot().expect("synthetic accounts");
+        let onedrive_acc = &mut sample.settings.as_mut().expect("settings").accounts[0];
+        onedrive_acc.access = cirrove_auth::AccessMode::ReadWrite;
+        onedrive_acc.enabled = true;
+        let onedrive_status = &mut sample.status.as_mut().expect("status").accounts[0];
+        onedrive_status.enabled = true;
+        onedrive_status.mounted = true;
+        onedrive_status.writable_mount = Some(true);
+
+        let icloud_acc = &mut sample.settings.as_mut().expect("settings").accounts[1];
+        icloud_acc.registration = cirrove_auth::AppRegistration::ICloud;
+        icloud_acc.identity.tenant_id.clear();
+        icloud_acc.identity.graph_user_id.clear();
+        icloud_acc.drive.id = "drive".into();
+        icloud_acc.drive.name = "iCloud Drive".into();
+        icloud_acc.drive.drive_type = "icloud_drive".into();
+        icloud_acc.drive.web_url = "https://www.icloud.com/iclouddrive/".into();
+        icloud_acc.root_id = "FOLDER::com.apple.CloudDocs::root".into();
+        icloud_acc.access = cirrove_auth::AccessMode::ReadWrite;
+        icloud_acc.enabled = true;
+        let icloud_status = &mut sample.status.as_mut().expect("status").accounts[1];
+        icloud_status.provider = "icloud".into();
+        icloud_status.tenant.clear();
+        icloud_status.drive_id = "drive".into();
+        icloud_status.drive = "iCloud Drive".into();
+        icloud_status.root_id = "FOLDER::com.apple.CloudDocs::root".into();
+        icloud_status.enabled = true;
+        icloud_status.mounted = true;
+        icloud_status.writable_mount = Some(true);
+
+        if !with_capability {
+            sample
+                .capabilities
+                .capabilities
+                .remove(cirrove_service::ICLOUD_KEEP_BOTH_CHECK_CAPABILITY);
+        }
+        Overview::from_snapshot(sample)
+    };
+
+    let legacy = build_snapshot(false);
+    assert_eq!(legacy.accounts[0].provider_id, "onedrive");
+    assert!(legacy.accounts[0].can_resolve_changes());
+    assert!(legacy.accounts[0].can_keep_both_changes());
+
+    assert_eq!(legacy.accounts[1].provider_id, "icloud");
+    assert!(
+        legacy.accounts[1].can_resolve_changes(),
+        "Try again and Discard remain available via can_resolve_changes()"
+    );
+    assert!(
+        !legacy.accounts[1].can_keep_both_changes(),
+        "iCloud Keep both copies must be disabled when ICLOUD_KEEP_BOTH_CHECK_CAPABILITY is absent"
+    );
+
+    let current = build_snapshot(true);
+    assert!(current.accounts[0].can_keep_both_changes());
+    assert!(current.accounts[1].can_resolve_changes());
+    assert!(
+        current.accounts[1].can_keep_both_changes(),
+        "iCloud Keep both copies must be enabled when ICLOUD_KEEP_BOTH_CHECK_CAPABILITY is advertised"
+    );
 }

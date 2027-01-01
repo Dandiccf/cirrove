@@ -39,8 +39,9 @@ Quickshell toolkits at `@2x` HiDPI using synthetic sample drives
 Cirrove 0.9.3 includes five built-in services. Connections start read-only
 unless you opt in to changes. The [compatibility matrix](docs/compatibility.md)
 separates bounded live trials from synthetic tests. OneDrive folder moves,
-writes to Dropbox shares and Nextcloud group folders, and native sharing links
-have fixture coverage only.
+iCloud **Keep both copies** and `package_token` bundle guards, writes to
+Dropbox shares and Nextcloud group folders, and native sharing links have
+fixture coverage only.
 
 | Service and setup | Core features | Features and limits |
 | --- | --- | --- |
@@ -352,8 +353,8 @@ URL or sharing options in the terminal.
 One native Rust service mounts all seven cloud and storage backends on
 demand without full-disk mirroring or `rclone`. Use Folio on Omarchy 4.6+,
 Files on 4.0–4.5, Strata or Yazi. The Linux keyring protects credentials,
-and **Keep Both** can recover eligible OneDrive and ordinary iCloud Drive
-edits as dated conflict copies.
+and **Keep Both** can recover eligible OneDrive edits (and ordinary iCloud
+Drive conflicts, covered in synthetic fixtures) as dated conflict copies.
 
 The [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel) shows
 drive status, transfers and failed saves. Choose one installation route.

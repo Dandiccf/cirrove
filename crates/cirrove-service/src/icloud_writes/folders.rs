@@ -118,8 +118,8 @@ impl ICloudWriteProvider {
             _ = cancel.cancelled() => Err(MutationError::Uncertain),
             result = async {
                 let vault = SealedSessionVault::new(&self.state, &self.scope.account).map_err(|_| MutationError::Invalid)?;
-                let snapshot = vault.load(&self.credential_id).await.map_err(|_| MutationError::Uncertain)?.ok_or(MutationError::Uncertain)?;
-                let mut session = ICloudReadSession::from_session_snapshot(&snapshot, &self.apple_id).map_err(|_| MutationError::Uncertain)?;
+                let snapshot = vault.load(&self.credential_id).await.map_err(cirrove_icloud::mutation_error)?.ok_or(MutationError::Uncertain)?;
+                let mut session = ICloudReadSession::from_session_snapshot(&snapshot, &self.apple_id).map_err(cirrove_icloud::mutation_error)?;
                 session.hash_file_in_folder_for_revision(parent, &before.id, etag, before.size).await.map_err(cirrove_icloud::mutation_error)
             } => result,
         }
@@ -1226,6 +1226,197 @@ pub(super) mod tests {
                 .remove(key);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn capture_original_digest_maps_session_rejection_and_elapsed_max_age_cookie_to_authentication()
+     {
+        use base64::Engine as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        use tokio_rustls::{
+            TlsAcceptor,
+            rustls::{
+                ServerConfig,
+                pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+            },
+        };
+
+        let cert = base64::engine::general_purpose::STANDARD
+            .decode(
+                include_str!("../../../cirrove-icloud/src/package_create/fixtures/server-cert.b64")
+                    .trim(),
+            )
+            .unwrap();
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(
+                include_str!("../../../cirrove-icloud/src/package_create/fixtures/server-key.b64")
+                    .trim(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(cert.clone())],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+                )
+                .unwrap(),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("fixture.icloud-content.com", listener.local_addr().unwrap())
+            .tls_certs_only([reqwest::Certificate::from_der(&cert).unwrap()])
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            for check_absent_cookie in [false, true] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(socket).await.unwrap();
+                let mut req = Vec::new();
+                loop {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr = std::str::from_utf8(&req[..end]).unwrap().to_lowercase();
+                        if check_absent_cookie {
+                            assert!(
+                                !hdr.contains("x-apple-webauth-token"),
+                                "elapsed Max-Age cookie must not be replayed: {hdr}"
+                            );
+                        }
+                        break;
+                    }
+                }
+                stream
+                    .write_all(
+                        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        struct SwitchableKeys {
+            inner: Mutex<std::collections::HashMap<String, SecretString>>,
+            reject_load: AtomicBool,
+            rejected_factory: Mutex<Option<anyhow::Error>>,
+        }
+        #[async_trait]
+        impl CredentialVault for SwitchableKeys {
+            async fn load(&self, key: &str) -> anyhow::Result<Option<SecretString>> {
+                if self.reject_load.load(Ordering::SeqCst) {
+                    return Err(self
+                        .rejected_factory
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("typed SessionRejected error"));
+                }
+                Ok(self.inner.lock().unwrap().get(key).cloned())
+            }
+            async fn save(&self, key: &str, value: SecretString) -> anyhow::Result<()> {
+                self.inner.lock().unwrap().insert(key.into(), value);
+                Ok(())
+            }
+            async fn remove(&self, key: &str) -> anyhow::Result<()> {
+                self.inner.lock().unwrap().remove(key);
+                Ok(())
+            }
+        }
+
+        let (temp, mut p) = fixture();
+        p.apple_id = format!("{}@example.invalid", p.scope.account);
+        let keys = Arc::new(SwitchableKeys {
+            inner: Mutex::new(std::collections::HashMap::new()),
+            reject_load: AtomicBool::new(false),
+            rejected_factory: Mutex::new(None),
+        });
+        let _bound = cirrove_icloud::SyntheticAccount::bind(
+            temp.path(),
+            &p.scope.account,
+            &p.apple_id,
+            &p.credential_id,
+            keys.clone(),
+            client,
+        )
+        .await
+        .unwrap();
+
+        // Produce a genuine `cirrove_icloud` SessionRejected error and confirm
+        // `capture_original_digest` maps `vault.load` via `cirrove_icloud::mutation_error`.
+        let vault = SealedSessionVault::new(&p.state, &p.scope.account).unwrap();
+        let initial_snap = vault.load(&p.credential_id).await.unwrap().unwrap();
+        let mut probe_session =
+            ICloudReadSession::from_session_snapshot(&initial_snap, &p.apple_id).unwrap();
+        let session_rejected_err = probe_session.list_root().await.unwrap_err();
+        *keys.rejected_factory.lock().unwrap() = Some(session_rejected_err);
+        keys.reject_load.store(true, Ordering::SeqCst);
+
+        let before = Node {
+            id: "FILE::com.apple.CloudDocs::digest-file".into(),
+            parent_id: Some(ROOT_ID.into()),
+            name: "Digest.txt".into(),
+            kind: NodeKind::File,
+            size: 4,
+            etag: Some("v1".into()),
+            ..folder(ROOT_ID)
+        };
+        let err = p
+            .capture_original_digest(&before, &CancellationToken::new())
+            .await
+            .expect_err("SessionRejected from vault.load must fail");
+        assert!(
+            matches!(
+                err,
+                MutationError::Provider(cirrove_core::ProviderError::Authentication)
+            ),
+            "expected Authentication from capture_original_digest vault.load, got {err:?}"
+        );
+
+        // Seal a snapshot with an elapsed Max-Age auth cookie and verify
+        // `capture_original_digest` omits the expired cookie and surfaces Authentication.
+        keys.reject_load.store(false, Ordering::SeqCst);
+        let mut snap_val: serde_json::Value =
+            serde_json::from_str(initial_snap.expose_secret()).unwrap();
+        snap_val["cookies"] = serde_json::json!([{
+            "source": "https://setup.icloud.com/setup/ws/1/accountLogin",
+            "set_cookie": "X-APPLE-WEBAUTH-TOKEN=expired; Max-Age=60; Domain=.icloud.com; Path=/; Secure; HttpOnly",
+            "lifetime": {
+                "received_at_unix": 1_000_000,
+                "expires_at_unix": 1_000_060
+            }
+        }]);
+        vault
+            .save(
+                &p.credential_id,
+                SecretString::from(serde_json::to_string(&snap_val).unwrap()),
+            )
+            .await
+            .unwrap();
+
+        let err = p
+            .capture_original_digest(&before, &CancellationToken::new())
+            .await
+            .expect_err("elapsed Max-Age cookie snapshot must fail");
+        assert!(
+            matches!(
+                err,
+                MutationError::Provider(cirrove_core::ProviderError::Authentication)
+            ),
+            "expected Authentication for elapsed Max-Age cookie snapshot, got {err:?}"
+        );
+        server.await.unwrap();
     }
 }
 

@@ -1751,13 +1751,21 @@ impl cirrove_auth::CredentialVault for TestWrappingKeys {
 
 struct ICloudRecoveryProvider {
     nodes: std::sync::Mutex<Vec<Node>>,
+    package_token_ids: std::sync::Mutex<std::collections::HashSet<String>>,
     calls: std::sync::Mutex<Vec<String>>,
 }
 
 impl ICloudRecoveryProvider {
     fn new(nodes: Vec<Node>) -> Arc<Self> {
+        Self::with_package_tokens(nodes, std::iter::empty())
+    }
+    fn with_package_tokens(
+        nodes: Vec<Node>,
+        package_tokens: impl IntoIterator<Item = String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             nodes: std::sync::Mutex::new(nodes),
+            package_token_ids: std::sync::Mutex::new(package_tokens.into_iter().collect()),
             calls: std::sync::Mutex::new(Vec::new()),
         })
     }
@@ -1822,6 +1830,24 @@ impl cirrove_core::ReadProvider for ICloudRecoveryProvider {
         _: &CancellationToken,
     ) -> std::result::Result<Vec<u8>, cirrove_core::ProviderError> {
         Err(cirrove_core::ProviderError::Unavailable)
+    }
+    async fn validate_write_target(
+        &self,
+        _: &cirrove_core::Scope,
+        node: &Node,
+        _: &CancellationToken,
+    ) -> std::result::Result<(), cirrove_core::ProviderError> {
+        if node.kind != NodeKind::File
+            || node.package
+            || self
+                .package_token_ids
+                .lock()
+                .expect("package_token_ids")
+                .contains(&node.id)
+        {
+            return Err(cirrove_core::ProviderError::Permission);
+        }
+        Ok(())
     }
 }
 
@@ -2258,6 +2284,9 @@ async fn icloud_keep_both_preserves_original_export_uuid_on_moved_renamed_trashe
         target: None,
         package: false,
     };
+    // Non-iWork FILE items that flipped DATA -> PACKAGE return package: false
+    // from /retrieveItemDetails (ICloudDrive::node) and are only uncovered via
+    // /download/by_id in validate_write_target.
     let flipped_package_remote = Node {
         id: "FILE::com.apple.CloudDocs::flipped-pkg".into(),
         parent_id: Some(cirrove_icloud::ROOT_ID.into()),
@@ -2268,17 +2297,20 @@ async fn icloud_keep_both_preserves_original_export_uuid_on_moved_renamed_trashe
         etag: Some("p-v2".into()),
         content_version: None,
         target: None,
-        package: true,
+        package: false,
     };
 
-    let provider = ICloudRecoveryProvider::new(vec![
-        root_folder,
-        other_folder,
-        app_container.clone(),
-        renamed_remote.clone(),
-        moved_remote.clone(),
-        flipped_package_remote.clone(),
-    ]);
+    let provider = ICloudRecoveryProvider::with_package_tokens(
+        vec![
+            root_folder,
+            other_folder,
+            app_container.clone(),
+            renamed_remote.clone(),
+            moved_remote.clone(),
+            flipped_package_remote.clone(),
+        ],
+        [flipped_package_remote.id.clone()],
+    );
     let account = icloud_recovery_account(temp.path().join("mount"));
     let engine = Engine::new(account.clone(), provider, state.clone()).await?;
     let scope = engine.scope(&account.drive.id);

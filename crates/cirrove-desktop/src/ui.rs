@@ -2141,10 +2141,11 @@ impl Window {
         row.export.set_sensitive(
             idle && (offline_recovery || (card.enabled && card.mounted && card.local_recovery)),
         );
+        let can_keep_both = card.can_keep_both_changes();
         row.recovery.set_title(&gettext("Recover local changes"));
         row.keep_both.set_visible(can_resolve);
         row.keep_both
-            .set_sensitive(idle && can_resolve && card.failed_uploads > 0);
+            .set_sensitive(idle && can_keep_both && card.failed_uploads > 0);
         row.keep_both.set_tooltip_text(Some(&gettext(
             "Put your version beside the cloud's, under a new name, instead of losing one of them",
         )));
@@ -3212,7 +3213,7 @@ impl Window {
     pub fn keep_both_saves(self: &Rc<Self>, id: &str) {
         let Some(card) = self
             .card(id)
-            .filter(|c| c.can_resolve_changes() && c.failed_uploads > 0)
+            .filter(|c| c.can_keep_both_changes() && c.failed_uploads > 0)
         else {
             return;
         };
@@ -3264,7 +3265,7 @@ impl Window {
     fn copy_selection_matches(&self, selected: &AccountCard) -> bool {
         self.card(&selected.id).is_some_and(|c| {
             c.same_mount(selected)
-                && c.can_resolve_changes()
+                && c.can_keep_both_changes()
                 && c.failed_uploads == selected.failed_uploads
                 && c.check_copy_folders == selected.check_copy_folders
         })
