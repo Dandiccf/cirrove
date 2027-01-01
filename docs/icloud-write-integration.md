@@ -1,11 +1,11 @@
 # iCloud Drive write integration boundary
 
 This is the detailed evidence and historical development record for Cirrove's
-experimental native iCloud adapter. Start with the
+native iCloud Drive preview adapter. Start with the
 [visitor-facing status](../README.md#icloud-integration-progress) and
 [fresh isolated testing guide](user-guide.md#icloud-development-preview).
 New connections default to read-only; ordinary-file changes require explicit
-experimental opt-in. All six registered criteria, 485–490, are complete within
+opt-in. All six registered criteria, 485–490, are complete within
 the [joined acceptance boundaries](benchmarks/icloud-full-integration-acceptance-2026-10-10.json),
 including installed account lifecycle, Strata preservation and bounded conflict
 and recovery endpoints. The decision is accepted with documented limits, not a
@@ -71,9 +71,13 @@ reauthentication verify an exclusively held kernel lock on `owner.lock`, check
 regular-file ownership and mode invariants, and atomically move an orphaned
 pending file to the single bounded forensic slot
 `.icloud-session.pending.quarantined` before publishing the new session,
-leaving upload and native-package checkpoints untouched. This self-healing has
-synthetic test coverage only and performs no pending-content adoption or cloud
-replay.
+leaving upload and native-package checkpoints untouched. A [1 January 2027
+isolated live trial](benchmarks/icloud-keep-both-vault-and-polling-live-2027-01-01.md)
+verified this self-healing during live Apple `Set-Cookie` rotation alongside
+two-identity ordinary-file `keep-both` / `keep-both --check` conflict recovery,
+idle root-polling quiescence, **Open in Browser**, and pre-dispatch
+session-rejection folder mutation retry. It performs no pending-content adoption
+or cloud replay.
 
 ## Current checkpoint, 10 October 2026
 

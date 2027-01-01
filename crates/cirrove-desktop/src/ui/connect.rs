@@ -537,7 +537,7 @@ pub(super) fn present(ui: &Rc<Window>) {
         .build();
     let icloud_disclosure = gtk::Label::builder()
         .label(gettext(
-            "Experimental iCloud Drive. Read-only is the default. Allow changes enables ordinary-file edits; native document packages remain protected. Access is enforced locally by Cirrove, not by a narrower Apple permission. Cirrove keeps a short key in your desktop keyring and the Apple web session encrypted in private local account data. Apple's Drive web protocol is undocumented; this connection is still under validation.",
+            "iCloud Drive (preview). Read-only is the default. Allow changes enables ordinary-file edits; native document packages remain protected. Access is enforced locally by Cirrove, not by a narrower Apple permission. Cirrove keeps a short key in your desktop keyring and the Apple web session encrypted in private local account data. Apple's Drive web protocol is undocumented; this connection is still under validation.",
         ))
         .wrap(true)
         .xalign(0.0)

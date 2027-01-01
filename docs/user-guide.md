@@ -4,7 +4,7 @@ Cirrove puts a cloud drive into Files without copying the cloud onto your
 disk. Files appear at once; their contents download when you open them and
 stay in a bounded local cache; changes you make upload in the background.
 What you want with you when there is no network, you mark once, and Cirrove
-keeps it. OneDrive, Google Drive and the experimental iCloud adapter have
+keeps it. OneDrive, Google Drive and the iCloud Drive preview adapter have
 documented validation boundaries. For iCloud, start
 with the [fresh isolated testing instructions](#icloud-development-preview).
 
@@ -97,12 +97,12 @@ tray starts with your next login (it is an autostart entry); to have it now,
 run `cirrove-tray`.
 
 Sign-in grants are kept in your desktop keyring.
-Experimental iCloud connections keep a short sealing key there and their
+iCloud Drive connections keep a short sealing key there and their
 encrypted web session in Cirrove's private local account data.
 On a new desktop profile,
 Cirrove creates the ordinary default ("Login") collection when you first
 connect a drive. Your desktop owns the keyring unlock prompt. For Microsoft
-and Google, Cirrove receives no account password; the experimental native
+and Google, Cirrove receives no account password; the native
 iCloud flow asks for the Apple Account password in Cirrove's local window.
 If the collection already exists but is locked, Cirrove asks the
 desktop to unlock it before opening the browser.
@@ -385,7 +385,7 @@ Folio and Strata need their Cirrove integration.
   addresses may answer that the page does not exist.
 - Dropbox opens the selected folder or file preview under `www.dropbox.com/home`,
   including mounted shared folders.
-- Experimental iCloud Drive checks the selected item, then opens the Drive
+- iCloud Drive (preview) checks the selected item, then opens the Drive
   landing page. You may need to find the item again there.
 
 **Managing cloud sharing.** Right-click one file or folder
@@ -437,7 +437,7 @@ over a section would damage the notebook rather than edit it.
 
 **Renaming and moving folders.** Within one writable collection you can
 rename and move ordinary folders on OneDrive, Google Drive, Dropbox
-(including eligible shared folders) and experimental iCloud Drive.
+(including eligible shared folders) and iCloud Drive (preview).
 Nextcloud, S3 and WebDAV refuse folder moves and renames.
 The new OneDrive folder operations, Dropbox shared-folder writes and
 native sharing links have [synthetic coverage only](compatibility.md#development-coverage).
@@ -1222,11 +1222,13 @@ cirrove keep-both --label work --check
 
 Use version 0.9.2 of both the command and the service for OneDrive Personal.
 The Personal preview checks the destination folder without SharePoint
-rights masks and has synthetic coverage only. On `1.0.0-dev` builds,
-`cirrove keep-both --check` and 1-click **Keep both copies** in the window
-also verify active ordinary `DATA` sources and destination folders on writable
-iCloud Drive connections while keeping native iWork `PACKAGE` saves untouched
-(synthetic coverage only). Versions 0.4.0 and 0.5.0 reject the option.
+rights masks and has synthetic coverage only. On `1.0.0-dev` builds, `cirrove keep-both --check` and 1-click **Keep both
+copies** in the window also verify active ordinary `DATA` sources (including
+two-identity CloudDocs replacements) and destination folders on writable iCloud
+Drive connections while keeping native iWork `PACKAGE` saves untouched
+([bounded live trial](benchmarks/icloud-keep-both-vault-and-polling-live-2027-01-01.md);
+native `PACKAGE` exclusion and non-iWork `package_token` successors have
+synthetic coverage). Versions 0.4.0 and 0.5.0 reject the option.
 If the command rejects `--check` or asks you to update the service,
 **keep the flag in place**. Removing it can queue copies and invalidate
 the original export IDs.

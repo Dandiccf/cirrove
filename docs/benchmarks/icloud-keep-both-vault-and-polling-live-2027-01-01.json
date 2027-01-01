@@ -1,0 +1,119 @@
+{
+  "question": "Do Cirrove's PR #166 iCloud Drive enhancements — ordinary-file Keep both copies (cirrove keep-both --check and cirrove keep-both), owner.lock-verified .icloud-session.pending self-healing, idle root-polling quiescence (cached-only wastebasket()), Open in Browser item verification, and pre-dispatch session-rejection mutation retry — behave as specified against real Apple CloudDocs in an isolated Btrfs workspace?",
+  "kind": "Pre-registered, explicitly authorized bounded live validation on one real iCloud Drive account inside a single disposable UUID-named test folder.",
+  "authorization": "The account owner explicitly requested running the bounded Step 3 live validation on their iCloud Drive account ('ja mache das in meinem iCloud Konto'). All cloud mutations were strictly confined to Cirrove-Live-20270101-ee00127770/ while the host cirroved.service, ~/.local/state/cirrove, and ~/Cloud/* remained untouched.",
+  "registered_before_run": true,
+  "registered_at": "2027-01-01T18:56:00+00:00",
+  "completed_at": "2027-01-01T19:37:16+00:00",
+  "active_window": false,
+  "source_revision_initial": "335751243fb14070cd1293ecb04d5f98a06b8c91",
+  "binaries_initial": {
+    "cirrove_sha256": "70a991e78f47cf593d9b16df8c4d25e67c7526fe41e44b9578e8dd5cca6ed540",
+    "cirroved_sha256": "75cad9e538e9c2ce3a56e438f122defe04c70506eab7a9305f62f44db4f669e3"
+  },
+  "binaries_after_arm1_two_identity_replacement_fix": {
+    "cirrove_sha256": "d9d624f78ffdd768c5085506dcf385d19a043442f315691ff20cd07855b48b1a",
+    "cirroved_sha256": "9109e46ec9a601e602635bcc6a7458f4456c444d1c6ca70d35107614cb340eab"
+  },
+  "environment": {
+    "workspace": "/home/dandiccf/.cache/cirrove-icloud-live-20270101",
+    "tmpdir": "/home/dandiccf/.cache/cirrove-icloud-live-20270101/tmp",
+    "sqlite_tmpdir": "/home/dandiccf/.cache/cirrove-icloud-live-20270101/tmp",
+    "filesystem_findmnt": "btrfs",
+    "disposable_remote_folder": "Cirrove-Live-20270101-ee00127770",
+    "host_production_service_untouched_during_trials": true
+  },
+  "registered_payloads": {
+    "icloud_v1_initial": {
+      "bytes": 4109,
+      "sha256": "cf1c3e840d9dfaf83229b43fe24c942c2db170500813d0d61a9550c0f1ee93e1"
+    },
+    "icloud_v2_competing_remote": {
+      "bytes": 4237,
+      "sha256": "74d69b95bd13232dea57f21f2b41f487c75699eef40a56c5777b5f6e15c348e1"
+    },
+    "icloud_local_conflict": {
+      "bytes": 4381,
+      "sha256": "5f5149d281478fbe30554c098e31d05d7f30c36983ded8d875218e3a510b8770"
+    },
+    "icloud_movable_file": {
+      "bytes": 1031,
+      "sha256": "8256889e4b7af9f696e7ea74787f4003a98856886475ccb0ccd38fc7ec4adf53"
+    }
+  },
+  "results": {
+    "arm_1_keep_both_conflict_recovery": {
+      "status": "pass_after_code_fix",
+      "defect_found_and_fixed": "In Arm 1 Run 1, writing competing remote v2 via independent mount_b2 used Cirrove's two-identity CloudDocs handoff, retiring predecessor FILE::com.apple.CloudDocs::0FB8EC80-1449-49B5-85C9-D3437791210D into TRASH_ROOT and creating a new FILE UUID at (parent, 'report.txt'). Manager::keep_both_candidates previously required the predecessor UUID itself to remain active via ICloudDrive::node(item), so keep-both --check and keep-both safely refused the rescue (Passed preliminary checks: 0, Other or incomplete checks: 1) while preserving both sealed local generations and their export-save UUIDs. Reproduced RED in mounted_keep_both_rescues_two_identity_replacement_and_refuses_deleted_or_package_successor, implemented ReadProvider::active_child_by_name (1 folder listing on iCloud, 0 sibling package downloads) + 10s/15s CloudDocs keep-both timeout budget when node(item) returns NotFound (requiring a unique active ordinary FILE at (expected_parent, expected_name), validate_write_target Data representation, and a live non-package destination folder), verified GREEN across 36 tests, and passed Arm 1 Run 2 live against the retained durable conflict.",
+      "interrupted_replacement_verify_required_reconciled": true,
+      "conflict_and_linear_successor_survived_daemon_restart": true,
+      "capability_icloud_keep_both_check": 1,
+      "v1_uploaded_and_verified_sha256": "cf1c3e840d9dfaf83229b43fe24c942c2db170500813d0d61a9550c0f1ee93e1",
+      "competing_remote_v2_preserved_sha256": "74d69b95bd13232dea57f21f2b41f487c75699eef40a56c5777b5f6e15c348e1",
+      "export_save_before_and_after_check_sha256": "5f5149d281478fbe30554c098e31d05d7f30c36983ded8d875218e3a510b8770",
+      "keep_both_check_considered": 1,
+      "keep_both_check_passed": 1,
+      "keep_both_kept": 1,
+      "multi_generation_write_successors_coalesced": [
+        "4026a495-e258-4c9d-b3d1-3aa5c3af7c64",
+        "765dc977-4262-4e25-a341-9838adf8757b"
+      ],
+      "conflicted_copy_filename": "report (conflicted copy 2027-01-01).txt",
+      "conflicted_copy_cold_readback_sha256": "5f5149d281478fbe30554c098e31d05d7f30c36983ded8d875218e3a510b8770",
+      "resolved_export_uuids_retired": true,
+      "retained_remote_stage_observed_and_cleaned_in_teardown": "staged-by-cirrove-4026a495-e258-4c9d-b3d1-3aa5c3af7c64.txt"
+    },
+    "arm_2_sealed_session_pending_self_healing": {
+      "status": "pass",
+      "live_apple_set_cookie_triggered_quarantine": true,
+      "pending_removed": true,
+      "quarantined_created": true,
+      "quarantined_dev_ino_preserved": true,
+      "quarantined_sha256_preserved": true,
+      "daemon_feed_state_remained_ready": true
+    },
+    "arm_3_idle_polling_quiescence_and_open_in_browser": {
+      "status": "pass",
+      "host_080_baseline_active_while_idle": 1,
+      "active_immediately_after_directory_access": 1,
+      "active_after_65s_idle_across_13_status_cycles": 0,
+      "open_in_browser_file": "https://www.icloud.com/iclouddrive/",
+      "open_in_browser_conflicted_copy": "https://www.icloud.com/iclouddrive/",
+      "open_in_browser_folder": "https://www.icloud.com/iclouddrive/"
+    },
+    "arm_4_session_rejection_mutation_retry_and_cleanup": {
+      "status": "pass",
+      "live_apple_drivews_rejected_state": "sign_in_required",
+      "unauthenticated_file_write_admission_failed_closed_eio": true,
+      "folder_mutations_during_rejection": [
+        {
+          "id": "5da690fa-391c-4916-ada1-e2e3fa736f1d",
+          "operation": "remove_folder",
+          "state": "failed",
+          "create_not_sent": true,
+          "prepared_item": null
+        },
+        {
+          "id": "78a0019c-fba7-47ab-adcf-9cd1327c9582",
+          "operation": "relocate_folder",
+          "state": "failed",
+          "create_not_sent": true,
+          "prepared_item": null
+        }
+      ],
+      "zero_needs_review_wedge": true,
+      "retry_stuck_stdout": "2 change(s) will be tried again",
+      "mutations_after_session_restore_and_retry": [
+        ["5da690fa-391c-4916-ada1-e2e3fa736f1d", "applied"],
+        ["78a0019c-fba7-47ab-adcf-9cd1327c9582", "applied"]
+      ],
+      "cold_readback_relocated_child_sha256": "8256889e4b7af9f696e7ea74787f4003a98856886475ccb0ccd38fc7ec4adf53",
+      "cold_readback_empty_dir_removed": true,
+      "disposable_folder_removed_from_root": true,
+      "ephemeral_keyring_credential_removed": true,
+      "host_production_icloud_state": "ready",
+      "host_production_icloud_mounted": true
+    }
+  },
+  "status": "passed"
+}

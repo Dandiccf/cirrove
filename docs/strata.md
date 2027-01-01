@@ -16,8 +16,8 @@ never imports Cirrove Python code or a cloud SDK into its UI process.
   selection within one active account. Folders send `recursive: true`.
 - **Stop keeping offline** appears only if every selected item has a direct pin.
   Inherited pins belong to the ancestor folder, so they offer Keep instead.
-- **Open in browser** opens a verified page for one selected item. Experimental
-  iCloud Drive opens its landing page. **Manage Sharing…** opens the GTK4
+- **Open in browser** opens a verified page for one selected item. iCloud
+  Drive (preview) opens its landing page. **Manage Sharing…** opens the GTK4
   dialog when available, otherwise a verified sharing page. Sharing requires
   provider support and is unavailable on iCloud Drive.
 - **Show availability** reports each selected item's on-demand/kept/fetching

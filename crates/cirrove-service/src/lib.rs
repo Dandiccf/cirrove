@@ -559,11 +559,12 @@ pub async fn keep_both_selected(
     socket: &Path,
     body: &SelectedMountRequest,
 ) -> Result<KeepBothReply> {
-    request(
+    request_within(
         socket,
         "keep-both-selected",
         Some(body),
         "Cirrove keep-both",
+        KEEP_BOTH_EXCHANGE_TIMEOUT,
     )
     .await
 }
@@ -747,7 +748,7 @@ pub async fn confirm_keep_both(
     selection: SelectedMountRequest,
     revision: [u8; 32],
 ) -> Result<KeepBothReply> {
-    request(
+    request_within(
         socket,
         "keep-both-confirm",
         Some(ConfirmCopies {
@@ -755,6 +756,7 @@ pub async fn confirm_keep_both(
             revision,
         }),
         "Cirrove confirm recovery",
+        KEEP_BOTH_EXCHANGE_TIMEOUT,
     )
     .await
 }
@@ -764,9 +766,14 @@ async fn check_keep_both_request(
     verb: &str,
     body: &impl Serialize,
 ) -> Result<KeepBothCheck> {
-    let report: KeepBothCheck =
-        request(socket, verb, Some(body), "Cirrove keep-both check")
-            .await
+    let report: KeepBothCheck = request_within(
+        socket,
+        verb,
+        Some(body),
+        "Cirrove keep-both check",
+        KEEP_BOTH_EXCHANGE_TIMEOUT,
+    )
+    .await
             .map_err(|error| {
                 if error.is::<serde_json::Error>() {
                     anyhow::anyhow!("Invalid recovery preview reply. Check or update the service. No copies were requested.")
@@ -1229,13 +1236,14 @@ pub async fn export_working(socket: &Path, body: &ExportWorkingRequest) -> Resul
 /// Put the person's version of every refused save beside the cloud's, under a
 /// new name, instead of making them choose which one to lose.
 pub async fn keep_both(socket: &Path, label: &str) -> Result<KeepBothReply> {
-    request(
+    request_within(
         socket,
         "keep-both",
         Some(DiscardRequest {
             label: label.to_owned(),
         }),
         "Cirrove keep-both",
+        KEEP_BOTH_EXCHANGE_TIMEOUT,
     )
     .await
 }
@@ -1568,6 +1576,9 @@ pub async fn recover_control_socket(socket: &Path) -> Result<()> {
 /// reply or one event. Deliberately not a budget for a whole connection, which
 /// is what it used to be -- a subscription is meant to stay open and idle.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Provider-checked `keep-both` and `keep-both --check` exchanges may perform
+/// multi-step online item, representation and parent-folder checks.
+const KEEP_BOTH_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Request slots that a long-lived subscriber can never consume, so the CLI
 /// keeps working no matter how many desktop clients are watching.
 const REQUEST_SLOTS: usize = 16;

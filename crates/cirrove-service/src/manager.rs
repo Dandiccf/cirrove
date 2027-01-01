@@ -926,7 +926,13 @@ impl Manager {
         [u8; 32],
     )> {
         // Leave time for the journal and reply within the control socket deadline.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        // Overseas CloudDocs round-trips need a slightly wider budget than single-call Graph reads.
+        let budget = if engine.provider.provider_id() == "icloud" {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(2)
+        };
+        let deadline = tokio::time::Instant::now() + budget;
         let (plans, journal_revision) = control.keep_both_plans(1000).await?;
         // Equal counts can describe different failed saves. Bind the input
         // identities and the actual copy destinations to this engine instance.
@@ -1013,13 +1019,39 @@ impl Manager {
                         if tokio::time::Instant::now() >= deadline {
                             continue;
                         }
-                        let Ok(Ok(current)) = tokio::time::timeout_at(
+                        let current = match tokio::time::timeout_at(
                             deadline,
                             engine.provider.node(&scope, item, &engine.cancel),
                         )
                         .await
-                        else {
-                            continue;
+                        {
+                            Ok(Ok(current)) => current,
+                            // Two-identity CloudDocs replacements (another Cirrove
+                            // device or macOS atomic save) retire `item` to
+                            // TRASH_ROOT and publish a new active FILE ID at
+                            // `(expected_parent, expected_name)`. Only accept a
+                            // unique active successor file at that exact parent
+                            // and name; plain deletions or moves stay unqueued.
+                            Ok(Err(cirrove_core::ProviderError::NotFound)) => {
+                                if tokio::time::Instant::now() >= deadline {
+                                    continue;
+                                }
+                                let Ok(Ok(Some(successor))) = tokio::time::timeout_at(
+                                    deadline,
+                                    engine.provider.active_child_by_name(
+                                        &scope,
+                                        &expected_parent,
+                                        &expected_name,
+                                        &engine.cancel,
+                                    ),
+                                )
+                                .await
+                                else {
+                                    continue;
+                                };
+                                successor
+                            }
+                            _ => continue,
                         };
                         if current.kind != cirrove_core::NodeKind::File
                             || current.package

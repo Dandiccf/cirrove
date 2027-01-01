@@ -190,8 +190,8 @@
           </div>
 
           <div class="gallery-stage" id="panel-shot-overview" role="tabpanel" aria-labelledby="tab-shot-overview">
-            <button class="shot-zoom" type="button" data-lightbox data-caption="Cirrove GTK4 / Libadwaita overview showing five mounted drives (OneDrive, Google Drive, Nextcloud, WebDAV and S3) and live transfer activity.">
-              <img src="assets/screenshots/gtk4-drives-overview.png" alt="Cirrove GTK4 window showing five mounted drives and recent cloud and upload activity." width="1600" height="1040">
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Cirrove GTK4 / Libadwaita overview showing six mounted drives (OneDrive, Google Drive, iCloud Drive, Nextcloud, WebDAV and S3) and live transfer activity.">
+              <img src="assets/screenshots/gtk4-drives-overview.png" alt="Cirrove GTK4 window showing six mounted drives and recent cloud and upload activity." width="1600" height="1040">
               <span class="shot-zoom-hint">Click to zoom</span>
             </button>
             <div class="gallery-caption">
@@ -408,10 +408,9 @@
           <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
             Cirrove 0.9.3 starts read-only unless you allow changes. OneDrive
-            folder moves, iCloud <strong>Keep both copies</strong> and
-            <code>package_token</code> bundle guards, writes to Dropbox shares
-            and Nextcloud group folders, and native sharing links have synthetic
-            coverage only. See the
+            folder moves, non-iWork iCloud <code>package_token</code> bundle
+            guards, writes to Dropbox shares and Nextcloud group folders, and
+            native sharing links have synthetic coverage only. See the
             <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/compatibility.md">compatibility matrix</a>
             for results from real accounts.
           </p>
@@ -471,14 +470,15 @@
           <article class="provider-card">
             <header>
               <h3>iCloud Drive</h3>
-              <span class="badge-mode preview">Experimental</span>
+              <span class="badge-mode preview">Read &amp; Write · Preview</span>
             </header>
             <p>
               Sign in with Apple and a trusted device. Ordinary files support
-              opt-in writes, while iWork packages keep separate protections.
-              Synthetic fixtures also cover <strong>Keep both copies</strong>
-              (<code>keep-both --check</code>) and non-iWork
-              <code>package_token</code> bundle guards.
+              opt-in writes and (on current <code>main</code> builds)
+              <strong>Keep both copies</strong> (<code>keep-both --check</code>)
+              conflict recovery, while iWork packages keep separate protections
+              and non-iWork <code>package_token</code> bundle guards have
+              synthetic fixture coverage.
               <strong>Open in Browser</strong> checks the item and opens the
               iCloud Drive landing page.
             </p>
@@ -571,7 +571,7 @@
               </tr>
               <tr>
                 <td><strong>iCloud Drive</strong></td>
-                <td>Personal iCloud Drive (experimental preview)</td>
+                <td>Personal iCloud Drive (preview)</td>
                 <td>Create, replace, rename, move, iCloud Trash</td>
                 <td>Supported (incl. moves to root)</td>
                 <td>Drive landing page only. No sharing</td>
@@ -1035,8 +1035,9 @@ cirrove update</code></pre>
               on demand without full-disk mirroring or <code>rclone</code>.
               Use Folio on Omarchy 4.6+, Files on 4.0–4.5, Strata or Yazi.
               The Linux keyring protects credentials, and <strong>Keep Both</strong>
-              can recover eligible OneDrive edits (and ordinary iCloud Drive
-              conflicts, covered in synthetic fixtures) as dated conflict copies.
+              can recover eligible OneDrive edits (and on current
+              <code>main</code> builds, ordinary iCloud Drive conflicts) as
+              dated conflict copies.
             </p>
             <p>
               Track transfers and review failed saves from the bar.

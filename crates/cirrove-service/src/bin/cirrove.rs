@@ -931,7 +931,7 @@ enum Command {
         #[arg(long)]
         write_access: bool,
     },
-    /// Experimental iCloud Drive connection; defaults to locally enforced read-only.
+    /// iCloud Drive connection (preview); defaults to locally enforced read-only.
     ConnectIcloud {
         #[arg(long)]
         label: String,
@@ -2151,7 +2151,7 @@ async fn main() -> Result<()> {
             )
             .await?;
             println!(
-                "Connected {} {} at {}. Access is enforced locally by Cirrove; this iCloud path remains experimental.",
+                "Connected {} {} at {}. Access is enforced locally by Cirrove; iCloud Drive support is in preview.",
                 account.label,
                 access_name(account.access),
                 account.mount_path.display()

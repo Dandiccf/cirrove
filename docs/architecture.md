@@ -8,7 +8,7 @@ The current implementation is a **writable preview under validation**. Accounts
 whose verified OAuth grant allows changes mount read-write; read-only grants stay
 read-only. Nextcloud binds the browser-issued app password to its originating
 server and account, and a separate local opt-in enables writes within the
-server's permissions. Experimental native iCloud connections use Apple web-session sign-in
+server's permissions. Native iCloud Drive preview connections use Apple web-session sign-in
 and default to read-only, with a separate explicit write opt-in. The shared upload
 journal and workers protect sealed edits, persist
 resumable provider sessions through the keyring, reconcile uncertain attempts and
@@ -1159,7 +1159,7 @@ Factory code resolves metadata in scoped snapshots and releases SQLite before
 network I/O. iCloud's selected upload vault seals per-operation checkpoints on
 disk; other providers retain the existing desktop keyring backend. Selecting
 storage does not grant write consent: settings and the iCloud factory require an
-explicit read-write account. The adapter remains experimental, with application
+explicit read-write account. The adapter remains a preview under validation, with application
 and installed-state acceptance separate from account-wide routing.
 
 Sealed iCloud session and upload-checkpoint publication each use one exclusive
