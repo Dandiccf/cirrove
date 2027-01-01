@@ -68,7 +68,8 @@
             people open and keeps selected files available offline.
           </p>
           <div class="actions">
-            <a class="button primary" href="PLUGIN_AGENT_SPEC.md">AI Coding-Agent Spec ↗</a>
+            <a class="button primary" href="#directory">Browse &amp; Submit Plugins</a>
+            <a class="button secondary" href="PLUGIN_AGENT_SPEC.md">AI Coding-Agent Spec ↗</a>
             <a class="button secondary" href="https://github.com/Dandiccf/cirrove/blob/main/docs/plugin-authoring.md">Developer Guide on GitHub ↗</a>
           </div>
           <ul class="hero-highlights">
@@ -203,6 +204,188 @@
               Mounted plugins automatically appear in GNOME Files, Dolphin, Nemo, Thunar, Folio 4.6, Strata, Yazi and the Omarchy bar.
             </figcaption>
           </figure>
+        </div>
+      </section>
+
+      <section class="section" id="directory" aria-labelledby="directory-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Serverless Plugin Directory · Community Wishlist</p>
+          <h2 id="directory-heading">Official &amp; Most-Wanted Storage Plugins</h2>
+          <p>
+            Cirrove runs no central marketplace server. Submissions happen
+            transparently on GitHub: community repositories in any language are
+            listed here at a pinned audited commit SHA, while Apache-2.0 Rust
+            plugins using <code>cirrove-plugin-sdk</code> can be proposed for
+            official bundling in the core Linux packages.
+          </p>
+        </div>
+
+        <div class="directory-toolbar">
+          <div class="filter-group" role="group" aria-label="Filter storage plugins">
+            <button class="filter-pill active" type="button" data-plugin-filter="all" aria-pressed="true">All (6)</button>
+            <button class="filter-pill" type="button" data-plugin-filter="bundled" aria-pressed="false">Official Bundled (2)</button>
+            <button class="filter-pill" type="button" data-plugin-filter="wanted" aria-pressed="false">Most Wanted · Open to Build (4)</button>
+          </div>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml">+ Submit a Plugin on GitHub ↗</a>
+          </div>
+        </div>
+
+        <div class="directory-grid">
+          <article class="directory-card" data-plugin-kind="bundled">
+            <div>
+              <header>
+                <div>
+                  <h3>S3-Compatible Storage</h3>
+                  <div class="plugin-slug">ext.cirrove.s3</div>
+                </div>
+                <span class="badge-mode">Bundled</span>
+              </header>
+              <p>
+                Connects a bucket and optional prefix on AWS S3, Cloudflare R2,
+                Hetzner Object Storage, Backblaze B2 or MinIO. Pre-installed in
+                the Arch, Ubuntu and Fedora core packages (synthetic test coverage).
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Rust · Apache-2.0</span>
+              <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-s3">Source ↗</a>
+            </div>
+          </article>
+
+          <article class="directory-card" data-plugin-kind="bundled">
+            <div>
+              <header>
+                <div>
+                  <h3>WebDAV Storage</h3>
+                  <div class="plugin-slug">ext.cirrove.webdav</div>
+                </div>
+                <span class="badge-mode">Bundled</span>
+              </header>
+              <p>
+                Mounts an RFC 4918 HTTPS collection or subfolder with exact byte
+                ranges and strong ETags. Refuses unsafe recursive collection
+                <code>DELETE</code>. Pre-installed in 0.9.2+ core packages.
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Rust · Apache-2.0</span>
+              <a href="https://github.com/Dandiccf/cirrove/tree/main/crates/cirrove-webdav">Source ↗</a>
+            </div>
+          </article>
+
+          <article class="directory-card" data-plugin-kind="wanted">
+            <div>
+              <header>
+                <div>
+                  <h3>Seafile Server</h3>
+                  <div class="plugin-slug">ext.&lt;vendor&gt;.seafile</div>
+                </div>
+                <span class="badge-mode wanted">Most Wanted</span>
+              </header>
+              <p>
+                Buildable today with <code>fields</code> API-token authentication:
+                expose libraries as collections, stream blocks on demand and pin
+                folders offline across all seven file managers.
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Auth: HTTPS + API token</span>
+              <a href="https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml">Submit yours ↗</a>
+            </div>
+          </article>
+
+          <article class="directory-card" data-plugin-kind="wanted">
+            <div>
+              <header>
+                <div>
+                  <h3>SFTP / SSH Storage</h3>
+                  <div class="plugin-slug">ext.&lt;vendor&gt;.sftp</div>
+                </div>
+                <span class="badge-mode wanted">Most Wanted</span>
+              </header>
+              <p>
+                On-demand remote Linux directory browsing with persistent SQLite
+                metadata, offline folder pins and host-key fingerprint pinning —
+                without fragile full-session SSHFS hangs.
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Auth: Hostkey + key/secret</span>
+              <a href="https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml">Submit yours ↗</a>
+            </div>
+          </article>
+
+          <article class="directory-card" data-plugin-kind="wanted">
+            <div>
+              <header>
+                <div>
+                  <h3>Koofr / pCloud App Token</h3>
+                  <div class="plugin-slug">ext.&lt;vendor&gt;.koofr</div>
+                </div>
+                <span class="badge-mode wanted">Most Wanted</span>
+              </header>
+              <p>
+                Connect personal European cloud storage via scoped app password
+                or access token brokered through the Linux Secret Service keyring.
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Auth: Scoped app secret</span>
+              <a href="https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml">Submit yours ↗</a>
+            </div>
+          </article>
+
+          <article class="directory-card" data-plugin-kind="wanted">
+            <div>
+              <header>
+                <div>
+                  <h3>Azure Blob Storage</h3>
+                  <div class="plugin-slug">ext.&lt;vendor&gt;.azblob</div>
+                </div>
+                <span class="badge-mode wanted">Most Wanted</span>
+              </header>
+              <p>
+                Mount a container and optional prefix with range streaming and
+                strict <code>If-Match</code> ETag replacement preconditions,
+                following the architecture of <code>ext.cirrove.s3</code>.
+              </p>
+            </div>
+            <div class="directory-footer">
+              <span>Auth: Account key or SAS</span>
+              <a href="https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml">Submit yours ↗</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="stage-grid" id="submission-gate" aria-label="Three-stage plugin review pipeline">
+          <article class="usp-card">
+            <span class="usp-icon">STAGE 1 · DETERMINISTIC ACTION</span>
+            <h3>Automated static baseline</h3>
+            <p>
+              Opening a submission issue triggers a zero-execution static scan:
+              <code>manifest.json</code> schema conformance, HTTPS origin checks,
+              binary/symlink rejection and hazard pattern rules.
+            </p>
+          </article>
+          <article class="usp-card">
+            <span class="usp-icon">STAGE 2 · DEEP SECURITY REVIEW</span>
+            <h3>Pinned-commit protocol &amp; AI audit</h3>
+            <p>
+              Maintainers run an isolated read-only security audit on your exact
+              40-character commit SHA — checking secret redaction, true server
+              <code>If-Match</code> preconditions and the 12 fault-injection tests.
+            </p>
+          </article>
+          <article class="usp-card">
+            <span class="usp-icon">STAGE 3 · PINNED LISTING</span>
+            <h3>Immutable commit link or core bundle</h3>
+            <p>
+              Approved community plugins are listed at their audited commit SHA
+              (never a mutable branch) with full author credit, or merged into
+              Cirrove's core packages under Apache-2.0.
+            </p>
+          </article>
         </div>
       </section>
 

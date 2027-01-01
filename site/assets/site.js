@@ -82,4 +82,22 @@
       }
     });
   }
+
+  const filterButtons = [...document.querySelectorAll("[data-plugin-filter]")];
+  if (filterButtons.length > 0) {
+    const cards = [...document.querySelectorAll("[data-plugin-kind]")];
+    filterButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-plugin-filter");
+        filterButtons.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        cards.forEach((card) => {
+          card.hidden = target !== "all" && card.getAttribute("data-plugin-kind") !== target;
+        });
+      });
+    });
+  }
 })();
