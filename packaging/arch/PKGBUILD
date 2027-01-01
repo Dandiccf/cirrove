@@ -122,7 +122,7 @@ package_cirrove() {
 
 package_cirrove-desktop() {
   pkgdesc+=" (settings window, tray and desktop integration)"
-  depends=(cirrove gtk4 libadwaita)
+  depends=("cirrove=$pkgver-$pkgrel" gtk4 libadwaita)
   optdepends=(
     'gnome-shell-extension-appindicator: show the tray icon on GNOME'
     'folio: native Omarchy 4.6 file manager sidebar, badges and actions'
@@ -175,7 +175,7 @@ package_cirrove-dolphin() {
   pkgdesc+=" (Dolphin badges and offline actions)"
   # The desktop package owns the shared icon theme entries and gettext domain
   # used by the file-manager integrations.
-  depends=(cirrove-desktop kio ki18n qt6-base)
+  depends=("cirrove-desktop=$pkgver-$pkgrel" kio ki18n qt6-base)
 
   cd "$pkgbase-$pkgver"
   DESTDIR="$pkgdir" cmake --install target/dolphin --prefix /usr

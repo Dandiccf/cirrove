@@ -31,7 +31,7 @@ pkgname = cirrove
 
 pkgname = cirrove-desktop
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (settings window, tray and desktop integration)
-	depends = cirrove
+	depends = cirrove=1.0.0dev-1
 	depends = gtk4
 	depends = libadwaita
 	optdepends = gnome-shell-extension-appindicator: show the tray icon on GNOME
@@ -44,7 +44,7 @@ pkgname = cirrove-desktop
 
 pkgname = cirrove-dolphin
 	pkgdesc = Cloud drive filesystem with on-demand reads, offline files and optional writes (Dolphin badges and offline actions)
-	depends = cirrove-desktop
+	depends = cirrove-desktop=1.0.0dev-1
 	depends = kio
 	depends = ki18n
 	depends = qt6-base

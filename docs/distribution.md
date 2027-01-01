@@ -444,6 +444,49 @@ survived. A container has no login session: it shows the packages are correct,
 not that the service starts at login. The AUR recipe and `.SRCINFO` follow the
 first tag.
 
+### Local signed Pacman channel test
+
+On an x86_64 host with Podman and a cached `docker.io/library/archlinux:base-devel`
+image containing Python 3, run [the channel test](../scripts/test-arch-channel.sh)
+separately from `scripts/check.sh`, which checks the two scripts' Bash syntax.
+
+```bash
+scripts/test-arch-channel.sh
+# Optionally also verify downloads of the original 0.9.3 release artifacts.
+scripts/test-arch-channel.sh ./cirrove{,-desktop,-dolphin}-0.9.3-1-x86_64.pkg.tar.zst
+```
+
+The test uses `--pull=never --network=none` and serves HTTP on container
+loopback. Disposable Pacman roots trust locally certified Ed25519 keys with
+`SigLevel = Required`. Only synthetic packages are installed. Tests cover
+upgrades, a client with a cached database, signer rotation, missing signatures
+and altered bytes. The optional release inputs are mounted read-only and
+compared byte for byte after download. This exercises no public channel.
+
+To stage a snapshot on Arch, first verify the release artifacts' provenance
+and authenticate each previous snapshot. Use a dedicated `GNUPGHOME` containing
+only the exported signing subkey and a `sec#` primary stub.
+
+```bash
+scripts/stage-arch-repo.sh --sign-key "$SUBKEY_FPR" --previous "$old" \
+  "$new" "$core" "$desktop" "$dolphin"
+(cd "$new/x86_64" && sha256sum --check SHA256SUMS)
+```
+
+[Staging](../scripts/stage-arch-repo.sh) requires a new directory. Omit
+`--sign-key` for an unsigned dry run. The two indexes advertise only the
+new triplet. Repeat `--previous` for each still-supported snapshot to retain
+the three packages and signatures referenced by its database. Omit it for
+the first snapshot. Each retained package must match its database entry
+and be strictly older. The output uses regular files for the short database
+names and their signatures so a static host can serve them directly.
+
+The recipe pins desktop to core and Dolphin to desktop at exactly
+`pkgver-pkgrel`. Supply `--allow-unpinned-legacy-depends` only when staging or
+retaining verified older releases such as 0.9.3 that declared those dependencies
+without versions. The flag still rejects missing, conflicting and incorrect
+pins. Reserve `--allow-prerelease` for development snapshots.
+
 ## Real desktops, in virtual machines
 
 CI's containers prove the packages; they have no login session, no display
