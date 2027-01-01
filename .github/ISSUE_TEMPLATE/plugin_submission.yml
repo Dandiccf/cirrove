@@ -1,0 +1,101 @@
+name: Submit a Cloud Plugin
+description: Propose an external storage plugin (ext.<vendor>.<name>) for the Cirrove Plugin Directory or official core bundling
+title: "[Plugin]: ext."
+labels: ["plugin-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for building a Cirrove storage plugin! Every submission goes through a **three-stage review**:
+        1. **Automated deterministic static baseline** (manifest schema, HTTPS origin rules, no prebuilt binaries/symlinks, static hazard scan — runs automatically on this issue without executing untrusted code).
+        2. **Isolated deep security & protocol review** on your **exact 40-character commit SHA** (credential hygiene, ETag preconditions, Bubblewrap isolation and the 12 fault-injection loopback tests).
+        3. **Pinned maintainer sign-off** before listing on `cirrove.org/plugins.html` or merging upstream.
+
+        **Never include real credentials, tokens, signed URLs, tenant IDs or personal filenames.**
+
+  - type: input
+    id: provider_id
+    attributes:
+      label: Provider ID
+      description: Lowercase v1 plugin identifier matching `ext.<vendor>.<name>`.
+      placeholder: ext.acme.seafile
+    validations:
+      required: true
+
+  - type: input
+    id: display_name
+    attributes:
+      label: Display Name
+      description: Human-readable storage service name shown in GTK4 and the directory.
+      placeholder: Seafile Server
+    validations:
+      required: true
+
+  - type: input
+    id: repository_url
+    attributes:
+      label: Public GitHub Repository URL
+      description: HTTPS URL of the public repository containing `manifest.json` (at the repository root or declared subdirectory).
+      placeholder: https://github.com/acme/cirrove-plugin-seafile
+    validations:
+      required: true
+
+  - type: input
+    id: commit_sha
+    attributes:
+      label: Pinned 40-Character Commit SHA
+      description: Exact 40-character hex commit SHA to review and list. Branch or tag names alone are rejected so reviewed code cannot change silently.
+      placeholder: 0123456789abcdef0123456789abcdef01234567
+    validations:
+      required: true
+
+  - type: input
+    id: manifest_subdir
+    attributes:
+      label: Plugin Subdirectory (optional)
+      description: Leave blank if `manifest.json` sits at the repository root, or give a clean relative directory path.
+      placeholder: "."
+    validations:
+      required: false
+
+  - type: dropdown
+    id: submission_track
+    attributes:
+      label: Submission Track
+      options:
+        - Community Directory listing on cirrove.org (any language, author-hosted repository)
+        - Propose for Official Core Bundling (Rust + cirrove-plugin-sdk, Apache-2.0)
+    validations:
+      required: true
+
+  - type: input
+    id: language_license
+    attributes:
+      label: Implementation Language & SPDX License
+      description: Language/runtime and open-source license identifier found in your repository's `LICENSE` file.
+      placeholder: Rust · Apache-2.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: verify_evidence
+    attributes:
+      label: Local Conformance & Loopback Test Output
+      description: Paste sanitized output from `cirrove plugin verify` and your 12 synthetic loopback / fault-injection tests.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: disclosures
+    attributes:
+      label: Security & Capability Declarations
+      options:
+        - label: Uses `fields` authentication (`oauth2_pkce` is not enabled) and starts read-only unless the user explicitly enables `Allow changes`.
+          required: true
+        - label: Never logs credentials, tokens, signed URLs or raw provider payloads, and works inside Bubblewrap (`RequireBubblewrap`).
+          required: true
+        - label: Any declared `write_replace_if_match` capability enforces a server-side revision/ETag precondition rather than an unconditional overwrite.
+          required: true
+        - label: Tested with synthetic loopback fixtures only (or live trials are documented separately without real secrets or personal data).
+          required: true

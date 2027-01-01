@@ -104,6 +104,11 @@ checks the origin again before opening a page.
    `cirrove plugin verify ./ext.acme.archive --secret-stdin token` for the
    completed example using a synthetic read-only token. This certifies
    local conformance only. Record live-provider trials separately.
+4. Built a storage adapter for Seafile, SFTP, Koofr, pCloud, Azure Blob or
+   another `fields`-authenticated service? Submit a pinned 40-character commit
+   through the [Cloud Plugin Submission form](https://github.com/Dandiccf/cirrove/issues/new?template=plugin_submission.yml)
+   to list your repository on [cirrove.org/plugins.html](https://cirrove.org/plugins.html#directory)
+   (any language) or propose an Apache-2.0 Rust adapter for official bundling.
 
 ## Install Cirrove
 

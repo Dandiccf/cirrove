@@ -143,6 +143,7 @@ python=$(command -v /usr/bin/python3 || command -v python3)
 "$python" scripts/test-omarchy-plugin.py
 "$python" scripts/test-file-manager-docs.py
 "$python" scripts/test-plugin-docs.py
+"$python" scripts/test-audit-plugin-submission.py
 "$python" scripts/check-oauth-site.py --release
 "$python" scripts/google-release-gate.py
 scripts/check-dolphin.sh
