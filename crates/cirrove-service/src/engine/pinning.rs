@@ -1830,3 +1830,139 @@ async fn accepted_stop_after_failed_download_releases_pin_and_reports_stopped() 
     assert!(engine.pin_status().await.unwrap().is_empty());
     engine.stop().await;
 }
+
+struct EmptyGuardProvider;
+
+#[async_trait::async_trait]
+impl cirrove_core::MetadataProvider for EmptyGuardProvider {
+    fn provider_id(&self) -> &'static str {
+        "onedrive"
+    }
+    async fn changes(
+        &self,
+        _: &Scope,
+        _: Option<&cirrove_core::Cursor>,
+        _: &CancellationToken,
+    ) -> std::result::Result<cirrove_core::ChangePage, ProviderError> {
+        Err(ProviderError::Unavailable)
+    }
+}
+
+#[async_trait::async_trait]
+impl cirrove_core::ReadProvider for EmptyGuardProvider {
+    async fn validate_empty_read(
+        &self,
+        _: &Scope,
+        node: &Node,
+        _: &CancellationToken,
+    ) -> std::result::Result<(), ProviderError> {
+        if node.id == "empty-package-bundle" {
+            Err(ProviderError::Permission)
+        } else {
+            Ok(())
+        }
+    }
+    async fn node(
+        &self,
+        _: &Scope,
+        _: &str,
+        _: &CancellationToken,
+    ) -> std::result::Result<Node, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
+    async fn children(
+        &self,
+        _: &Scope,
+        _: &str,
+        _: Option<&cirrove_core::Cursor>,
+        _: &CancellationToken,
+    ) -> std::result::Result<cirrove_core::DirectoryPage, ProviderError> {
+        Err(ProviderError::Unavailable)
+    }
+    async fn read_range(
+        &self,
+        _: &Scope,
+        _: &Node,
+        _: u64,
+        _: u32,
+        _: &CancellationToken,
+    ) -> std::result::Result<Vec<u8>, ProviderError> {
+        Err(ProviderError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn empty_package_file_refuses_read_and_keep_offline_pin_with_permission() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut account = fixture_account(temp.path().join("mount"));
+    account.cache_bytes = 64 * 1024 * 1024;
+    let provider = Arc::new(EmptyGuardProvider);
+    let engine = Engine::new(account, provider.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    let empty_pkg = Node {
+        id: "empty-package-bundle".into(),
+        parent_id: Some("root".into()),
+        name: "EmptyBundle.rtfd".into(),
+        kind: cirrove_core::NodeKind::File,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("v1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let empty_ordinary = Node {
+        id: "empty-ordinary-file".into(),
+        name: "Empty.txt".into(),
+        ..empty_pkg.clone()
+    };
+
+    let scope = engine_scope(&engine);
+    assert!(matches!(
+        engine
+            .cache
+            .read(
+                provider.as_ref(),
+                &scope,
+                &empty_pkg,
+                0,
+                4096,
+                &engine.cancel,
+            )
+            .await,
+        Err(ProviderError::Permission)
+    ));
+    let pin_err = engine
+        .materialise_pin(&scope, &empty_pkg)
+        .await
+        .expect_err("0-byte package file pin must fail with Permission");
+    assert!(matches!(
+        pin_err.downcast_ref::<ProviderError>(),
+        Some(ProviderError::Permission)
+    ));
+
+    assert!(
+        engine
+            .cache
+            .read(
+                provider.as_ref(),
+                &scope,
+                &empty_ordinary,
+                0,
+                4096,
+                &engine.cancel,
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        engine
+            .materialise_pin(&scope, &empty_ordinary)
+            .await
+            .unwrap(),
+        0
+    );
+    engine.stop().await;
+}

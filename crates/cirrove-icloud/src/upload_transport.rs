@@ -1,7 +1,8 @@
 //! iCloud content-slot transport. A slot upload alone does not create a visible
 //! Drive item; registration and reconciliation belong to an upload provider.
 use crate::{
-    ICLOUD_ORIGIN, ICloudReadSession, checked_content_url, drive_request_failure, read_json,
+    ICLOUD_ORIGIN, ICloudReadSession, checked_content_url, drive_request_failure,
+    drive_request_failure_with_headers, read_json,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -178,8 +179,9 @@ impl ICloudReadSession {
             bail!("iCloud file registration response deliberately discarded");
         }
         if !response.status().is_success() {
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud file registration",
             ));
         }
@@ -228,8 +230,9 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud upload allocation failed"))?;
         if !response.status().is_success() {
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud upload allocation",
             ));
         }

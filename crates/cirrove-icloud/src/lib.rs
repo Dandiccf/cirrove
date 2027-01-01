@@ -234,6 +234,35 @@ fn check_file_etag(entry: &DriveEntry, id: &str, expected: &str) -> Result<()> {
 pub(crate) struct SessionRejected;
 
 #[derive(Debug)]
+pub(crate) struct PackageRepresentationRefused;
+
+impl std::fmt::Display for PackageRepresentationRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("iCloud package representation is not ordinary file content")
+    }
+}
+impl std::error::Error for PackageRepresentationRefused {}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DriveThrottled(pub Duration);
+
+impl std::fmt::Display for DriveThrottled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "iCloud throttled requests; retry after {:?}", self.0)
+    }
+}
+impl std::error::Error for DriveThrottled {}
+
+pub(crate) fn retry_after_delay(headers: &HeaderMap) -> Duration {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| Duration::from_secs(seconds.clamp(1, 3600)))
+        .unwrap_or(Duration::from_secs(30))
+}
+
+#[derive(Debug)]
 pub(crate) struct StorageRefused;
 
 impl std::fmt::Display for StorageRefused {
@@ -290,6 +319,8 @@ pub fn mutation_error(error: anyhow::Error) -> cirrove_core::mutation::MutationE
         cirrove_core::mutation::MutationError::Conflict
     } else if error.downcast_ref::<StorageRefused>().is_some() {
         cirrove_core::mutation::MutationError::InsufficientStorage
+    } else if let Some(DriveThrottled(delay)) = error.downcast_ref::<DriveThrottled>() {
+        cirrove_core::ProviderError::Throttled(*delay).into()
     } else if error.downcast_ref::<SessionRejected>().is_some() {
         cirrove_core::ProviderError::Authentication.into()
     } else {
@@ -298,26 +329,46 @@ pub fn mutation_error(error: anyhow::Error) -> cirrove_core::mutation::MutationE
 }
 
 /// Signed content URLs can expire independently of the account session.
-/// Only a typed storage refusal survives this boundary; 401/403 stay uncertain.
-fn content_request_failure(status: StatusCode, stage: &'static str) -> anyhow::Error {
+/// Only typed storage or rate-limit refusals survive this boundary; 401/403 stay uncertain.
+pub(crate) fn content_request_failure_with_headers(
+    status: StatusCode,
+    headers: &HeaderMap,
+    stage: &'static str,
+) -> anyhow::Error {
     if status == StatusCode::INSUFFICIENT_STORAGE {
         StorageRefused.into()
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
+        DriveThrottled(retry_after_delay(headers)).into()
+    } else {
+        anyhow!("{stage} failed ({})", status.as_u16())
+    }
+}
+
+fn content_request_failure(status: StatusCode, stage: &'static str) -> anyhow::Error {
+    content_request_failure_with_headers(status, &HeaderMap::new(), stage)
+}
+
+pub(crate) fn drive_request_failure_with_headers(
+    status: StatusCode,
+    headers: &HeaderMap,
+    stage: &'static str,
+) -> anyhow::Error {
+    // RFC 4918 section 11.5: server storage refusal requires a separate user
+    // action before retry. It does not prove the user's account quota is full
+    // or establish the outcome of an earlier mutation.
+    if status == StatusCode::INSUFFICIENT_STORAGE {
+        StorageRefused.into()
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
+        DriveThrottled(retry_after_delay(headers)).into()
+    } else if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        SessionRejected.into()
     } else {
         anyhow!("{stage} failed ({})", status.as_u16())
     }
 }
 
 fn drive_request_failure(status: StatusCode, stage: &'static str) -> anyhow::Error {
-    // RFC 4918 section 11.5: server storage refusal requires a separate user
-    // action before retry. It does not prove the user's account quota is full
-    // or establish the outcome of an earlier mutation.
-    if status == StatusCode::INSUFFICIENT_STORAGE {
-        StorageRefused.into()
-    } else if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        SessionRejected.into()
-    } else {
-        anyhow!("{stage} failed ({})", status.as_u16())
-    }
+    drive_request_failure_with_headers(status, &HeaderMap::new(), stage)
 }
 
 impl std::fmt::Display for StaleRead {
@@ -512,6 +563,7 @@ impl DownloadLocation {
 }
 
 impl ContentRepresentation {
+    #[cfg(any(test, feature = "write-probe"))]
     fn for_exact_read(self) -> Url {
         // Read callers still validate the complete length/range and source revision.
         // Package materialization with its own length is a separate open path.
@@ -523,7 +575,7 @@ impl ContentRepresentation {
     fn for_ordinary_file(self) -> Result<Url> {
         match self {
             Self::Data(url) => Ok(url),
-            Self::Package(_) => bail!("iCloud package representation is not ordinary file content"),
+            Self::Package(_) => Err(PackageRepresentationRefused.into()),
         }
     }
 }
@@ -1187,8 +1239,9 @@ impl ICloudReadSession {
             if response.status() == StatusCode::MISDIRECTED_REQUEST {
                 return Err(SessionRejected.into());
             }
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud Drive listing",
             ));
         }
@@ -1264,10 +1317,7 @@ impl ICloudReadSession {
         if before.is_folder() || before.size > MAX_FILE as u64 || before.etag.is_empty() {
             bail!("file is not eligible for the bounded read-only probe");
         }
-        let signed_url = self
-            .download_representation(drive_id)
-            .await?
-            .for_exact_read();
+        let signed_url = self.ordinary_download_url(drive_id).await?;
         let mut response = self
             .http
             .get(signed_url)
@@ -1275,10 +1325,11 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud content request failed"))?;
         if response.status() != StatusCode::OK {
-            bail!(
-                "iCloud content request failed ({})",
-                response.status().as_u16()
-            );
+            return Err(content_request_failure_with_headers(
+                response.status(),
+                response.headers(),
+                "iCloud content request",
+            ));
         }
         let mut bytes = Vec::with_capacity(before.size as usize);
         while let Some(chunk) = response
@@ -1336,6 +1387,25 @@ impl ICloudReadSession {
         if before.is_folder() || before.etag.is_empty() {
             bail!("file is not eligible for the bounded read-only probe");
         }
+        if before.size == 0 {
+            let _ = self
+                .ordinary_download_url(drive_id)
+                .await
+                .context("iCloud read: download lookup")?;
+            let after = self
+                .item_for_read(drive_id, Some(folder_id))
+                .await
+                .context("iCloud read: final parent lookup")?;
+            check_expected_revision(&after, expected_revision)
+                .context("iCloud read: final revision check")?;
+            if before.etag != after.etag || before.size != after.size {
+                if expected_revision.is_some() {
+                    return Err(StaleRead.into());
+                }
+                bail!("iCloud file changed during the range read");
+            }
+            return Ok(Vec::new());
+        }
         let expected = before.size.saturating_sub(offset).min(u64::from(length));
         if expected == 0 {
             return Ok(Vec::new());
@@ -1344,10 +1414,9 @@ impl ICloudReadSession {
             .checked_add(expected - 1)
             .context("iCloud range overflow")?;
         let signed_url = self
-            .download_representation(drive_id)
+            .ordinary_download_url(drive_id)
             .await
-            .context("iCloud read: download lookup")?
-            .for_exact_read();
+            .context("iCloud read: download lookup")?;
         let response = self
             .http
             .get(signed_url)
@@ -1408,10 +1477,11 @@ impl ICloudReadSession {
                 .await
                 .map_err(|_| anyhow!("iCloud verification download failed"))?;
             if response.status() != StatusCode::OK {
-                bail!(
-                    "iCloud verification download failed ({})",
-                    response.status().as_u16()
-                );
+                return Err(content_request_failure_with_headers(
+                    response.status(),
+                    response.headers(),
+                    "iCloud verification download",
+                ));
             }
             headers.finish();
             let _body = probe_timing::Timing::start("verification download body");
@@ -1465,8 +1535,9 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud download lookup failed"))?;
         if !response.status().is_success() {
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud download lookup",
             ));
         }
@@ -1529,8 +1600,9 @@ impl ICloudReadSession {
             if response.status() == StatusCode::NOT_FOUND {
                 return Err(MissingItem.into());
             }
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud item lookup",
             ));
         }
@@ -1783,6 +1855,15 @@ fn checked_range_response_length(
     end: u64,
     size: u64,
 ) -> Result<usize> {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        || response.status() == StatusCode::INSUFFICIENT_STORAGE
+    {
+        return Err(content_request_failure_with_headers(
+            response.status(),
+            response.headers(),
+            "iCloud range response",
+        ));
+    }
     if response
         .headers()
         .get(reqwest::header::CONTENT_ENCODING)

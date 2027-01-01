@@ -1166,11 +1166,18 @@ Sealed iCloud session and upload-checkpoint publication each use one exclusive
 private pending slot per vault directory. Creation failure preserves that slot
 and the previous sealed file and key; only its creating writer may clean up an
 unpublished slot. Ownership ends immediately after rename, before directory
-fsync. A process interruption can therefore leave one pending file that blocks
-further publication until manual recovery. Reads continue to use the final
-sealed file. Historical UUID temporary files are preserved: this bounds new
-unpublished files per vault, not total account disk use or existing remnants.
-See [safe handling of occupied slots](icloud-write-integration.md#occupied-sealed-publication-slots).
+fsync. For operation and upload checkpoints (`.checkpoint.pending`), a process
+interruption leaves one pending file that blocks further publication of that
+checkpoint until manual recovery. For the session cookie vault
+(`.icloud-session.pending`), unowned writes remain strictly refused, while
+daemon cookie writeback and foreground reauthentication verify exclusive kernel
+ownership of `owner.lock` and atomically rotate an orphaned private pending
+file into the single bounded forensic slot
+`.icloud-session.pending.quarantined` before publishing the new session. Reads
+continue to use the final sealed file. Historical UUID temporary files are
+preserved: this bounds new unpublished files per vault, not total account disk
+use or existing remnants. See
+[safe handling of occupied slots](icloud-write-integration.md#occupied-sealed-publication-slots).
 
 The journal's pending-byte budget is the account's configured `cache_bytes`,
 read when this context is opened. It is separate from the evictable read cache's

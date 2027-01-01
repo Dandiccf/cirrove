@@ -81,20 +81,35 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let owner = Arc::new(
-            std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(temp.path().join("owner"))
-                .unwrap(),
-        );
-        owner.try_lock().unwrap();
-        Self {
-            temp,
-            keys,
-            scope,
-            credential,
-            owner,
+        let accounts_dir = temp.path().join("accounts");
+        let account_dir = accounts_dir.join(&scope.account);
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&account_dir)
+                .unwrap();
+            std::fs::set_permissions(&accounts_dir, std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let owner = Arc::new(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(account_dir.join("owner.lock"))
+                    .unwrap(),
+            );
+            owner.try_lock().unwrap();
+            Self {
+                temp,
+                keys,
+                scope,
+                credential,
+                owner,
+            }
         }
     }
     fn sealed_path(&self) -> std::path::PathBuf {
@@ -580,4 +595,127 @@ fn owned_poll_concurrent_cookie_replay_matches_live_jar_and_revision() {
     let restored = RecordingCookies::default();
     restored.restore(records).unwrap();
     assert!(cookies.cookies(&URL.parse().unwrap()) == restored.cookies(&URL.parse().unwrap()));
+}
+
+#[tokio::test]
+async fn owned_poll_cookie_writeback_quarantines_orphaned_pending_and_survives_restart() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let f = Fixture::new().await;
+    let account_dir = f.sealed_path().parent().unwrap().to_path_buf();
+    let pending = account_dir.join(".icloud-session.pending");
+    let quarantined = account_dir.join(".icloud-session.pending.quarantined");
+    let before = std::fs::read(f.sealed_path()).unwrap();
+
+    let owned_provider = |owner: Arc<std::fs::File>| {
+        let vault = Arc::new(OwnedSealedSession::new(
+            SealedSessionVault::new(f.temp.path(), &f.scope.account).unwrap(),
+            f.credential.clone(),
+            owner,
+            f.keys.clone(),
+        ));
+        let mut drive = ICloudDrive::on_demand_from_vault(
+            f.scope.clone(),
+            APPLE.into(),
+            f.credential.clone(),
+            vault.clone(),
+        )
+        .unwrap();
+        drive.writeback = Some(vault);
+        drive
+    };
+
+    let foreign_owner = Arc::new(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(f.temp.path().join("foreign-owner"))
+            .unwrap(),
+    );
+    foreign_owner.try_lock().unwrap();
+
+    // Unlocked handle to `<account_dir>/owner.lock` while `f.owner` holds LOCK_EX.
+    let unlocked_bystander = Arc::new(std::fs::File::open(account_dir.join("owner.lock")).unwrap());
+
+    // Negative controls WITHOUT `.icloud-session.pending` occupied:
+    // both a non-`owner.lock` path and an unlocked bystander handle must refuse.
+    for bad_owner in [foreign_owner.clone(), unlocked_bystander.clone()] {
+        let bad_drive = owned_provider(bad_owner);
+        add_cookie(&bad_drive, "synthetic=refused-no-pending; Secure; Path=/").await;
+        assert!(matches!(
+            bad_drive
+                .persist_poll_cookies(&CancellationToken::new())
+                .await,
+            Err(ProviderError::Unavailable)
+        ));
+        assert_eq!(std::fs::read(f.sealed_path()).unwrap(), before);
+        assert!(!pending.exists());
+        assert!(!quarantined.exists());
+    }
+
+    let mut orphan = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap();
+    std::io::Write::write_all(&mut orphan, b"crashed pending writeback").unwrap();
+    orphan.sync_all().unwrap();
+    let orphan_meta = orphan.metadata().unwrap();
+
+    // Negative controls WITH `.icloud-session.pending` occupied:
+    // both a non-`owner.lock` path and an unlocked bystander handle must refuse
+    // without touching `icloud-session.sealed` or `.icloud-session.pending`.
+    for bad_owner in [foreign_owner, unlocked_bystander] {
+        let bad_drive = owned_provider(bad_owner);
+        add_cookie(&bad_drive, "synthetic=refused-with-pending; Secure; Path=/").await;
+        assert!(matches!(
+            bad_drive
+                .persist_poll_cookies(&CancellationToken::new())
+                .await,
+            Err(ProviderError::Unavailable)
+        ));
+        assert_eq!(std::fs::read(f.sealed_path()).unwrap(), before);
+        assert_eq!(
+            std::fs::read(&pending).unwrap(),
+            b"crashed pending writeback"
+        );
+        assert!(!quarantined.exists());
+    }
+
+    // Real account owner lock at `<account_dir>/owner.lock` (`f.owner`) enables bounded self-healing.
+    let drive = f.provider(true);
+    let (address, server) = response(
+        "Set-Cookie: synthetic=healed; Max-Age=60; Secure; Path=/\r\n",
+        None,
+    )
+    .await;
+    configure(&drive, address).await;
+    drive
+        .changes(&f.scope, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    server.await.unwrap();
+
+    assert!(!pending.exists());
+    let q_meta = std::fs::symlink_metadata(&quarantined).unwrap();
+    assert_eq!(
+        (q_meta.dev(), q_meta.ino()),
+        (orphan_meta.dev(), orphan_meta.ino())
+    );
+    assert_eq!(
+        std::fs::read(&quarantined).unwrap(),
+        b"crashed pending writeback"
+    );
+    drop(drive);
+
+    let restarted = f.provider(true);
+    let (address, server) = response("", Some("synthetic=healed")).await;
+    configure(&restarted, address).await;
+    restarted
+        .changes(&f.scope, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    server.await.unwrap();
 }

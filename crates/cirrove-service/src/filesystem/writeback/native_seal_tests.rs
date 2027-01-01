@@ -87,6 +87,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Writeback, WorkingFile) {
         preserving_cursor: Default::default(),
         maintenance_retries: Default::default(),
         provider: Default::default(),
+        checkpoints: Default::default(),
     };
     (temp, writer, file)
 }

@@ -273,3 +273,161 @@ async fn uploaded_receipt_with_content_revision_equal_to_etag_opens_a_session() 
     assert!(sink.bytes.is_empty());
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn ordinary_session_read_range_refuses_non_iwork_package_token_with_zero_content_gets() {
+    use base64::Engine as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            ServerConfig,
+            pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+        },
+    };
+
+    const CONTENT_HOST: &str = "fixture.icloud-content.com";
+    let decode = base64::engine::general_purpose::STANDARD;
+    let cert = decode
+        .decode(include_str!("../../package_create/fixtures/server-cert.b64").trim())
+        .unwrap();
+    let key = decode
+        .decode(include_str!("../../package_create/fixtures/server-key.b64").trim())
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert)],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+            )
+            .unwrap(),
+    ));
+
+    let content_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let content_addr = content_listener.local_addr().unwrap();
+    let content_gets = Arc::new(AtomicUsize::new(0));
+    let content_counter = content_gets.clone();
+    let content_server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = content_listener.accept().await else {
+                break;
+            };
+            content_counter.fetch_add(1, Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(mut tls) = acceptor.accept(socket).await {
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    let payload = [b'p'; 64];
+                    let reply = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-63/64\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = tls.write_all(reply.as_bytes()).await;
+                    let _ = tls.write_all(&payload).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_server = tokio::spawn(async move {
+        loop {
+            let Ok((mut peer, _)) = api_listener.accept().await else {
+                break;
+            };
+            let mut request = Vec::new();
+            loop {
+                let mut bytes = [0u8; 4096];
+                let n = peer.read(&mut bytes).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&bytes[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let header = std::str::from_utf8(&request).unwrap();
+            let body = if header.starts_with("GET /ws/com.apple.CloudDocs/download/by_id?") {
+                json!({"package_token": {"url": "https://fixture.icloud-content.com/package-bytes"}})
+            } else {
+                assert!(header.starts_with("POST /retrieveItemDetailsInFolders"));
+                json!([{
+                    "drivewsid": ROOT_ID,
+                    "type": "FOLDER",
+                    "numberOfItems": 2,
+                    "items": [
+                        {"drivewsid": "FILE::com.apple.CloudDocs::rtfd", "type": "FILE", "name": "Notes", "extension": "rtfd", "etag": "v1", "size": 64},
+                        {"drivewsid": "FILE::com.apple.CloudDocs::rawbundle", "type": "FILE", "name": "RawBundle", "extension": "", "etag": "v1", "size": 64}
+                    ]
+                }])
+            };
+            let encoded = serde_json::to_vec(&body).unwrap();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                encoded.len()
+            );
+            peer.write_all(reply.as_bytes()).await.unwrap();
+            peer.write_all(&encoded).await.unwrap();
+        }
+    });
+
+    let mut transport = ICloudReadSession::new().unwrap();
+    transport.http = reqwest::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .resolve(CONTENT_HOST, content_addr)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    transport.drive_endpoint = Some(format!("http://{api_addr}/").parse().unwrap());
+    transport.docs_endpoint = transport.drive_endpoint.clone();
+
+    let drive = ICloudDrive::on_demand_from_live_session(scope(), transport).unwrap();
+    let cancel = CancellationToken::new();
+    for (id, name) in [
+        ("FILE::com.apple.CloudDocs::rtfd", "Notes.rtfd"),
+        ("FILE::com.apple.CloudDocs::rawbundle", "RawBundle"),
+    ] {
+        let target = Node {
+            id: id.into(),
+            parent_id: Some(ROOT_ID.into()),
+            name: name.into(),
+            kind: NodeKind::File,
+            size: 64,
+            modified_unix: 0,
+            etag: Some("v1".into()),
+            content_version: None,
+            target: None,
+            package: false,
+        };
+        let opened = drive
+            .open_read_session(&scope(), &target, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+        let range_result = opened.read_range(0, 64, &cancel).await;
+        assert!(
+            matches!(range_result, Err(ProviderError::Permission)),
+            "OrdinarySession::read_range must refuse package_token FILE {name} with Permission, got {range_result:?}"
+        );
+        assert_eq!(content_gets.load(Ordering::SeqCst), 0);
+
+        let mut sink = Sink::default();
+        let window_result = opened.read_window(0, 64, &mut sink, &cancel).await;
+        assert!(
+            matches!(window_result, Err(ProviderError::Permission)),
+            "OrdinarySession::read_window must refuse package_token FILE {name} with Permission, got {window_result:?}"
+        );
+        assert!(sink.bytes.is_empty());
+        assert_eq!(content_gets.load(Ordering::SeqCst), 0);
+    }
+
+    api_server.abort();
+    content_server.abort();
+}

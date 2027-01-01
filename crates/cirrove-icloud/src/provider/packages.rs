@@ -25,7 +25,7 @@ pub(super) struct Packages {
     #[cfg(test)]
     resolution_probe: Mutex<Option<Arc<native_archive::ParserProbe>>>,
     storage: Arc<Semaphore>,
-    classifications: Mutex<VecDeque<(String, String, u64, bool)>>,
+    pub(super) classifications: Mutex<VecDeque<(String, String, u64, bool)>>,
     artifacts: Mutex<VecDeque<(Node, Arc<DiskArtifact>)>>,
 }
 
@@ -150,6 +150,45 @@ impl ICloudDrive {
                 Ok((result, true))
             } => result,
         }
+    }
+
+    pub(super) async fn single_document_node(
+        &self,
+        parent: &str,
+        entries: &[DriveEntry],
+        listed: DriveEntry,
+        cancel: &CancellationToken,
+    ) -> Outcome<Node> {
+        let mut node = directory_nodes(parent, vec![listed.clone()])?
+            .pop()
+            .ok_or(ProviderError::VersionChanged)?;
+        let Some(packages) = &self.packages else {
+            return Ok(node);
+        };
+        if !candidate(&listed) {
+            return Ok(node);
+        }
+        let (is_package, fresh) = self.classify(Some(&listed), cancel).await?;
+        if fresh && fingerprint(entries)? != fingerprint(&self.list_folder(parent, cancel).await?)?
+        {
+            return Err(ProviderError::VersionChanged);
+        }
+        let mut cache = packages.classifications.lock().await;
+        cache.retain(|(id, _, _, _)| id != &listed.drivewsid);
+        cache.push_back((
+            listed.drivewsid.clone(),
+            listed.etag.clone(),
+            listed.size,
+            is_package,
+        ));
+        while cache.len() > 1024 {
+            cache.pop_front();
+        }
+        if is_package {
+            node.kind = NodeKind::Folder;
+            node.package = true;
+        }
+        Ok(node)
     }
 
     pub(super) async fn document_nodes(
@@ -788,5 +827,138 @@ mod tests {
             std::fs::read_dir(&directory).unwrap().next().is_none(),
             "staging must not leave named files"
         );
+    }
+
+    #[tokio::test]
+    async fn single_item_node_and_web_url_do_not_classify_sibling_package_candidates() {
+        let temp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let count = lookups.clone();
+        let server = tokio::spawn(async move {
+            let report = serde_json::json!({"drivewsid":"FILE::com.apple.CloudDocs::report","parentId":ROOT_ID,"type":"FILE","name":"report","extension":"txt","etag":"v1","size":10});
+            let pages = serde_json::json!({"drivewsid":"FILE::com.apple.CloudDocs::doc","parentId":ROOT_ID,"type":"FILE","name":"Doc","extension":"pages","etag":"v1","size":20});
+            let numbers = serde_json::json!({"drivewsid":"FILE::com.apple.CloudDocs::sheet","parentId":ROOT_ID,"type":"FILE","name":"Sheet","extension":"numbers","etag":"v1","size":30});
+            let deck = serde_json::json!({"drivewsid":"FILE::com.apple.CloudDocs::deck","parentId":ROOT_ID,"type":"FILE","name":"Presentation","extension":"key","etag":"v1","size":40});
+            loop {
+                let Ok((mut peer, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let header_end = loop {
+                    let mut bytes = [0u8; 4096];
+                    let n = peer.read(&mut bytes).await.unwrap();
+                    assert!(n > 0 && request.len() < 32 * 1024);
+                    request.extend_from_slice(&bytes[..n]);
+                    if let Some(pos) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let header = std::str::from_utf8(&request[..header_end])
+                    .unwrap()
+                    .to_owned();
+                let content_len: usize = header
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|v| v.parse().ok())
+                    })
+                    .unwrap_or(0);
+                while request.len() < header_end + content_len {
+                    let mut bytes = [0u8; 4096];
+                    let n = peer.read(&mut bytes).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&bytes[..n]);
+                }
+                let body = if header.starts_with("GET /ws/com.apple.CloudDocs/download/by_id?") {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    serde_json::json!({"package_token":{"url":"https://fixture.icloud-content.com/archive"}})
+                } else if header.starts_with("POST /retrieveItemDetails ") {
+                    let payload: serde_json::Value =
+                        serde_json::from_slice(&request[header_end..header_end + content_len])
+                            .unwrap();
+                    let id = payload["items"][0]["drivewsid"].as_str().unwrap();
+                    let item = match id {
+                        "FILE::com.apple.CloudDocs::report" => report.clone(),
+                        "FILE::com.apple.CloudDocs::deck" => deck.clone(),
+                        other => panic!("unexpected item_details request for {other}"),
+                    };
+                    serde_json::json!({"items":[item]})
+                } else {
+                    assert!(header.starts_with("POST /retrieveItemDetailsInFolders "));
+                    serde_json::json!([{
+                        "drivewsid": ROOT_ID,
+                        "type": "FOLDER",
+                        "numberOfItems": 4,
+                        "items": [report.clone(), pages.clone(), numbers.clone(), deck.clone()]
+                    }])
+                };
+                let data = serde_json::to_vec(&body).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                peer.write_all(reply.as_bytes()).await.unwrap();
+                peer.write_all(&data).await.unwrap();
+            }
+        });
+
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(format!("http://{address}/").parse().unwrap());
+        session.docs_endpoint = session.drive_endpoint.clone();
+        let scope = Scope {
+            account: uuid::Uuid::new_v4().to_string(),
+            provider: "icloud".into(),
+            collection: "drive".into(),
+        };
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session)
+            .unwrap()
+            .with_package_artifacts(temp.path(), 64 * 1024 * 1024)
+            .unwrap();
+        let cancel = CancellationToken::new();
+
+        let report = drive
+            .node(&scope, "FILE::com.apple.CloudDocs::report", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(report.name, "report.txt");
+        assert_eq!(report.kind, NodeKind::File);
+        assert!(!report.package);
+        assert_eq!(
+            lookups.load(Ordering::SeqCst),
+            0,
+            "node() for ordinary file must make 0 /download/by_id requests for iWork siblings"
+        );
+
+        let web_url = drive
+            .item_web_url(&scope, "FILE::com.apple.CloudDocs::deck", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            web_url.as_deref(),
+            Some("https://www.icloud.com/iclouddrive/")
+        );
+        assert_eq!(
+            lookups.load(Ordering::SeqCst),
+            0,
+            "item_web_url() for CloudDocs iWork file must make 0 /download/by_id requests"
+        );
+
+        let deck = drive
+            .node(&scope, "FILE::com.apple.CloudDocs::deck", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(deck.name, "Presentation.key");
+        assert_eq!(deck.kind, NodeKind::Folder);
+        assert!(deck.package);
+        assert_eq!(
+            lookups.load(Ordering::SeqCst),
+            1,
+            "node() for iWork candidate must classify only the target item, not its siblings"
+        );
+
+        server.abort();
     }
 }

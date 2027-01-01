@@ -208,11 +208,12 @@ async fn owned_data_trash_reader_refuses_invalid_registered_nodes() {
         // No endpoints configured: assert the binding guard, not a later
         // sign-in/transport failure, refuses every registered malformed arm.
         let mut session = ICloudReadSession::new().unwrap();
-        let error = session
+        let Err(error) = session
             .verify_owned_data_in_trash(&original, &backup, &sha)
             .await
-            .err()
-            .expect("invalid binding admitted");
+        else {
+            panic!("invalid binding admitted");
+        };
         assert_eq!(
             error.to_string(),
             "invalid owned ordinary DATA Trash binding"
@@ -245,11 +246,12 @@ async fn owned_data_trash_reader_refuses_changed_metadata_and_bytes() {
             _ => unreachable!(),
         }
         let (mut session, calls, stop, task) = fixture(first, second, &bytes, package).await;
-        let error = session
+        let Err(error) = session
             .verify_owned_data_in_trash(&original, &backup, &hex::encode(Sha256::digest(b"raw")))
             .await
-            .err()
-            .expect("changed Trash proof admitted");
+        else {
+            panic!("changed Trash proof admitted");
+        };
         stop.cancel();
         task.await.unwrap();
         sanitized(&error);
@@ -276,9 +278,9 @@ async fn owned_data_trash_reader_refuses_unbound_completed_backup() {
     stop.cancel();
     task.await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 4);
-    let error = result
-        .err()
-        .expect("completed backup revision was not bound");
+    let Err(error) = result else {
+        panic!("completed backup revision was not bound");
+    };
     assert_eq!(
         error.to_string(),
         "owned ordinary DATA Trash receipt differs from the completed backup"

@@ -556,6 +556,7 @@ fn fake_service_with_capabilities(
                             })
                             .unwrap()
                         } else if line.starts_with("keep-both-check-selected ") || line.starts_with("keep-both-confirm ") ||
+                            line.starts_with("keep-both-selected ") ||
                             line.starts_with("retry-stuck-selected ") ||
                             line.starts_with("discard-stuck-selected ") {
                             seen.lock().unwrap().push(line.trim_end().to_owned());
@@ -583,6 +584,16 @@ fn fake_service_with_capabilities(
                             } else if verb == "keep-both-confirm" {
                                 let kept = std::mem::take(&mut work.failed_uploads);
                                 serde_json::json!({"considered": kept, "kept": kept})
+                            } else if verb == "keep-both-selected" {
+                                if work.provider == "icloud" && work.failed_uploads > 1 {
+                                    let considered = work.failed_uploads;
+                                    let kept = considered - 1;
+                                    work.failed_uploads = 1;
+                                    serde_json::json!({"considered": considered, "kept": kept})
+                                } else {
+                                    let kept = std::mem::take(&mut work.failed_uploads);
+                                    serde_json::json!({"considered": kept, "kept": kept})
+                                }
                             } else if verb == "retry-stuck-selected" {
                                 retryable.store(false, Ordering::SeqCst);
                                 work.stuck_changes = work.stuck_changes.saturating_sub(1);
@@ -3020,6 +3031,155 @@ fn personal_keep_both_previews_destination_and_confirms_revision() {
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
+fn icloud_keep_both_dispatches_one_click_selected_mount_recovery() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    cirrove_service::private_dir(&state).unwrap();
+    let sample = demo::snapshot().unwrap();
+    let mut settings = sample.settings.unwrap();
+    settings.accounts[0].registration = cirrove_auth::AppRegistration::ICloud;
+    settings.accounts[0].identity.tenant_id.clear();
+    settings.accounts[0].identity.graph_user_id.clear();
+    settings.accounts[0].drive.id = "drive".into();
+    settings.accounts[0].drive.name = "iCloud Drive".into();
+    settings.accounts[0].drive.drive_type = "icloud_drive".into();
+    settings.accounts[0].drive.web_url = "https://www.icloud.com/iclouddrive/".into();
+    settings.accounts[0].root_id = "FOLDER::com.apple.CloudDocs::root".into();
+    settings.accounts[0].access = cirrove_auth::AccessMode::ReadWrite;
+    settings.validate().unwrap();
+    write_settings(&state, &settings);
+
+    let mut status = sample.status.unwrap();
+    status.accounts[0].provider = "icloud".into();
+    status.accounts[0].tenant.clear();
+    status.accounts[0].drive_id = "drive".into();
+    status.accounts[0].drive = "iCloud Drive".into();
+    status.accounts[0].root_id = "FOLDER::com.apple.CloudDocs::root".into();
+    status.accounts[0].writable_mount = Some(true);
+    // 1 ordinary FileBytes conflict + 1 native PACKAGE conflict that remains local.
+    status.accounts[0].failed_uploads = 2;
+
+    assert_eq!(
+        cirrove_service::Capabilities::current()
+            .capabilities
+            .get(cirrove_service::ICLOUD_KEEP_BOTH_CHECK_CAPABILITY),
+        Some(&1)
+    );
+
+    // An older un-restarted daemon omitting `icloud-keep-both-check` must keep
+    // iCloud "Keep both copies" disabled while retaining Try again / Discard.
+    {
+        let legacy_dir = temp.path().join("legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let mut legacy_caps = cirrove_service::Capabilities::current();
+        legacy_caps
+            .capabilities
+            .remove(cirrove_service::ICLOUD_KEEP_BOTH_CHECK_CAPABILITY);
+        let mut legacy_status = status.clone();
+        legacy_status.accounts[0].stuck_changes = 1;
+        let legacy_service =
+            fake_service_with_capabilities(&runtime, &legacy_dir, legacy_status, legacy_caps);
+        let legacy_app = application("ICloudLegacyKeepBothGated");
+        let legacy_ui = Window::new(
+            &legacy_app,
+            Backend::Live {
+                runtime: runtime.handle().clone(),
+                state: state.clone(),
+                socket: legacy_service.socket.clone(),
+            },
+        );
+        let legacy_window = legacy_ui.window.upgrade().unwrap();
+        pump_until("legacy iCloud status loaded", || {
+            expand_all(legacy_window.upcast_ref());
+            button(legacy_window.upcast_ref(), "Discard").is_some_and(|b| b.is_sensitive())
+                && button(legacy_window.upcast_ref(), "Keep both copies").is_some()
+        });
+        let legacy_keep = button(legacy_window.upcast_ref(), "Keep both copies").unwrap();
+        assert!(
+            legacy_keep.is_visible() && !legacy_keep.is_sensitive(),
+            "Keep both copies must stay insensitive on a legacy daemon lacking icloud-keep-both-check"
+        );
+        legacy_ui.keep_both_saves(&settings.accounts[0].id);
+        assert!(
+            !legacy_service
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with("keep-both")),
+            "keep_both_saves must never dispatch to a legacy daemon lacking icloud-keep-both-check"
+        );
+        legacy_window.close();
+        legacy_service.task.abort();
+    }
+
+    let service = fake_service(&runtime, temp.path(), status);
+    let app = application("ICloudOneClickKeepBoth");
+    let ui = Window::new(
+        &app,
+        Backend::Live {
+            runtime: runtime.handle().clone(),
+            state,
+            socket: service.socket.clone(),
+        },
+    );
+    let window = ui.window.upgrade().unwrap();
+    let keep = || button(window.upcast_ref(), "Keep both copies");
+    pump_until("iCloud recovery action", || {
+        expand_all(window.upcast_ref());
+        keep().is_some_and(|b| b.is_sensitive())
+    });
+    assert!(
+        ui.current()
+            .is_some_and(|view| view.accounts[0].provider_id == "icloud")
+    );
+
+    keep().unwrap().emit_clicked();
+    let requests = || {
+        service
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("keep-both"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    pump_until("single-click keep-both-selected dispatch", || {
+        !requests().is_empty()
+    });
+    assert_eq!(requests().len(), 1);
+    assert!(
+        requests()[0].starts_with("keep-both-selected "),
+        "unexpected recovery verb: {:?}",
+        requests()
+    );
+    assert!(
+        window.visible_dialog().is_none(),
+        "iCloud Keep both copies must execute in 1 click without a 2-step preview modal"
+    );
+    let payload: serde_json::Value =
+        serde_json::from_str(requests()[0].strip_prefix("keep-both-selected ").unwrap()).unwrap();
+    assert_eq!(payload["provider"], "icloud");
+    assert_eq!(payload["drive"], "drive");
+    assert_eq!(payload["root"], "FOLDER::com.apple.CloudDocs::root");
+
+    pump_until(
+        "partial-skip toast for retained native package save",
+        || {
+            displays_text_containing(
+                window.upcast_ref(),
+                "Copies queued for upload: 1. 1 saves remain local.",
+            )
+        },
+    );
+
+    window.close();
+    service.task.abort();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}
+
 fn dropbox_shared_folders_allow_explicit_write_access() {
     with_connect_dialog("DropboxSharedConnect", |window| {
         let selector = provider_selector(window).unwrap();
@@ -5327,6 +5487,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "personal_keep_both_previews_destination_and_confirms_revision",
         personal_keep_both_previews_destination_and_confirms_revision,
+    ),
+    (
+        "icloud_keep_both_dispatches_one_click_selected_mount_recovery",
+        icloud_keep_both_dispatches_one_click_selected_mount_recovery,
     ),
     (
         "dropbox_shared_folders_on_older_services_stay_read_only",

@@ -24,6 +24,12 @@ pub(crate) struct Reservation {
     pub(super) atomic_source: Option<Uuid>,
 }
 
+impl Reservation {
+    pub(crate) fn metadata_original(&self) -> Option<&Node> {
+        self.metadata_original.as_deref()
+    }
+}
+
 impl UploadRecord {
     /// The persisted naming contract reserved before provider activity. This
     /// accessor grants no new authority; callers must validate the operation.

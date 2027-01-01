@@ -1408,7 +1408,7 @@ enum Command {
     /// that cannot be resolved stays in the journal. Queuing a copy does not
     /// confirm upload or grant write access to the folder.
     KeepBoth {
-        /// Check up to 1000 refused OneDrive saves without queuing copies.
+        /// Check up to 1000 refused OneDrive or iCloud Drive saves without queuing copies.
         #[arg(long)]
         check: bool,
         #[arg(long, default_value = "")]

@@ -29,6 +29,9 @@ use uuid::Uuid;
 pub(crate) fn map_session_error(error: anyhow::Error) -> UploadError {
     if error.downcast_ref::<crate::StorageRefused>().is_some() {
         UploadError::InsufficientStorage
+    } else if let Some(crate::DriveThrottled(delay)) = error.downcast_ref::<crate::DriveThrottled>()
+    {
+        cirrove_core::ProviderError::Throttled(*delay).into()
     } else if error.downcast_ref::<crate::SessionRejected>().is_some() {
         cirrove_core::ProviderError::Authentication.into()
     } else {

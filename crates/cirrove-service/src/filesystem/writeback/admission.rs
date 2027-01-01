@@ -347,8 +347,27 @@ impl Writeback {
                 }
                 check_pathname(journal, &scope, known.as_ref(), pathname.as_ref())?;
                 let remote = match &known {
+                    Some(known) if known.follows_remote => {
+                        let mut fresh = node.clone();
+                        fresh.id = known
+                            .remote
+                            .as_ref()
+                            .ok_or(JournalError::Corrupt)?
+                            .id
+                            .clone();
+                        if let Some(parent) = &fresh.parent_id {
+                            fresh.parent_id = Some(journal.provider_parent(&scope, parent)?);
+                        }
+                        Some(fresh)
+                    }
                     Some(known) => known.remote.clone(),
-                    None => Some(node.clone()),
+                    None => {
+                        let mut fresh = node.clone();
+                        if let Some(parent) = &fresh.parent_id {
+                            fresh.parent_id = Some(journal.provider_parent(&scope, parent)?);
+                        }
+                        Some(fresh)
+                    }
                 };
                 // Only a journal-owned object with no remote backing is exempt.
                 // An unknown/local-looking string must still reach provider validation.

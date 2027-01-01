@@ -167,6 +167,12 @@ pub trait MetadataProvider: Send + Sync {
     fn feed_mode(&self) -> FeedMode {
         FeedMode::Incremental
     }
+    /// Drain any positive directory-change hints observed during recent feed
+    /// polls. Empty means no positive hint was queued; callers must never treat
+    /// emptiness as proof that unpolled subdirectories are unchanged.
+    fn drain_polled_changed_directories(&self, _scope: &Scope) -> Vec<String> {
+        Vec::new()
+    }
     /// Maintain one collection's notification session until cancellation, renewal
     /// or failure. Implementations report connected only after subscribing, and
     /// turn remote hints into `changed`; metadata is still fetched via `changes`.
@@ -508,6 +514,16 @@ pub trait ReadProvider: MetadataProvider {
         _cancel: &CancellationToken,
     ) -> Result<Option<reads::NativeArchiveBinding>, ProviderError> {
         Ok(None)
+    }
+    /// Metadata-only or representation-only guard before serving an empty (`size == 0`)
+    /// file read when no byte-range request would otherwise reach the provider.
+    async fn validate_empty_read(
+        &self,
+        _scope: &Scope,
+        _node: &Node,
+        _cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        Ok(())
     }
     /// Metadata-only admission before changing an existing remote item's local
     /// bytes or namespace. Providers may refuse representations that ordinary

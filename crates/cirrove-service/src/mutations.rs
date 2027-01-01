@@ -111,8 +111,10 @@ impl MutationWorker {
                         _ => Duration::from_secs(2u64.pow(record.failed_attempts.min(6) + 1)),
                     };
                     if state != MutationState::Pending {
-                        self.local(move |j| j.defer_mutation(id, attempt, state, delay))
-                            .await?;
+                        self.local(move |j| {
+                            j.fail_mutation_before_dispatch(id, attempt, state, delay)
+                        })
+                        .await?;
                     } else {
                         self.local(move |j| j.defer_mutation_preparation(id, attempt, delay))
                             .await?;

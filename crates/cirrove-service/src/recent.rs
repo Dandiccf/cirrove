@@ -202,6 +202,10 @@ mod tests {
 
 pub(crate) type SavePlans = (Vec<(cirrove_core::Scope, SavePlan)>, [u8; 32]);
 
+fn default_file_bytes() -> bool {
+    true
+}
+
 /// One save that could be kept beside the remote version.
 ///
 /// A create carries its own parent and name; a replace carries only the item it
@@ -213,4 +217,8 @@ pub struct SavePlan {
     pub item: Option<String>,
     pub parent: Option<String>,
     pub name: Option<String>,
+    #[serde(default = "default_file_bytes")]
+    pub file_bytes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_source: Option<(String, String)>,
 }

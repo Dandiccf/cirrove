@@ -114,7 +114,25 @@ impl ReadSession for OrdinarySession {
                 let mut transport = self.transport.read_only_fork();
                 let before = transport.item_for_read(&self.node.id, Some(self.parent())).await.map_err(|error| map_read_error(&error))?;
                 crate::check_expected_revision(&before,self.expected()).map_err(|error| map_read_error(&error))?;
-                if length == 0 || offset >= self.node.size { return Ok(()); }
+                if length == 0 {
+                    return Ok(());
+                }
+                if self.node.size == 0 {
+                    let _ = transport
+                        .ordinary_download_url(&self.node.id)
+                        .await
+                        .map_err(|error| map_read_error(&error))?;
+                    let after = transport
+                        .item_for_read(&self.node.id, Some(self.parent()))
+                        .await
+                        .map_err(|error| map_read_error(&error))?;
+                    crate::check_expected_revision(&after, self.expected())
+                        .map_err(|error| map_read_error(&error))?;
+                    return Ok(());
+                }
+                if offset >= self.node.size {
+                    return Ok(());
+                }
                 let count = u64::from(length).min(self.node.size-offset);
                 let end = offset+count-1;
                 // Resolve afresh for every validated window. A signed URL is

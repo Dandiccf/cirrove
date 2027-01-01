@@ -1730,3 +1730,684 @@ async fn copy_preview_detects_later_working_edits_and_successors() -> Result<()>
     server.await?;
     Ok(())
 }
+
+#[derive(Default)]
+struct TestWrappingKeys(std::sync::Mutex<std::collections::HashMap<String, secrecy::SecretString>>);
+
+#[async_trait::async_trait]
+impl cirrove_auth::CredentialVault for TestWrappingKeys {
+    async fn load(&self, key: &str) -> Result<Option<secrecy::SecretString>> {
+        Ok(self.0.lock().expect("keys").get(key).cloned())
+    }
+    async fn save(&self, key: &str, value: secrecy::SecretString) -> Result<()> {
+        self.0.lock().expect("keys").insert(key.to_owned(), value);
+        Ok(())
+    }
+    async fn remove(&self, key: &str) -> Result<()> {
+        self.0.lock().expect("keys").remove(key);
+        Ok(())
+    }
+}
+
+struct ICloudRecoveryProvider {
+    nodes: std::sync::Mutex<Vec<Node>>,
+    package_token_ids: std::sync::Mutex<std::collections::HashSet<String>>,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl ICloudRecoveryProvider {
+    fn new(nodes: Vec<Node>) -> Arc<Self> {
+        Self::with_package_tokens(nodes, std::iter::empty())
+    }
+    fn with_package_tokens(
+        nodes: Vec<Node>,
+        package_tokens: impl IntoIterator<Item = String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            nodes: std::sync::Mutex::new(nodes),
+            package_token_ids: std::sync::Mutex::new(package_tokens.into_iter().collect()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl cirrove_core::MetadataProvider for ICloudRecoveryProvider {
+    fn provider_id(&self) -> &'static str {
+        "icloud"
+    }
+    async fn changes(
+        &self,
+        _: &cirrove_core::Scope,
+        _: Option<&cirrove_core::Cursor>,
+        _: &CancellationToken,
+    ) -> std::result::Result<cirrove_core::ChangePage, cirrove_core::ProviderError> {
+        Err(cirrove_core::ProviderError::Unavailable)
+    }
+}
+
+#[async_trait::async_trait]
+impl cirrove_core::ReadProvider for ICloudRecoveryProvider {
+    fn unknown_directories_require_fetch(&self) -> bool {
+        true
+    }
+    async fn node(
+        &self,
+        _: &cirrove_core::Scope,
+        id: &str,
+        _: &CancellationToken,
+    ) -> std::result::Result<Node, cirrove_core::ProviderError> {
+        self.calls.lock().expect("calls").push(id.to_owned());
+        if !id.starts_with("FOLDER::") && !id.starts_with("FILE::") {
+            return Err(cirrove_core::ProviderError::Unavailable);
+        }
+        self.nodes
+            .lock()
+            .expect("nodes")
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .ok_or(cirrove_core::ProviderError::NotFound)
+    }
+    async fn children(
+        &self,
+        _: &cirrove_core::Scope,
+        _: &str,
+        _: Option<&cirrove_core::Cursor>,
+        _: &CancellationToken,
+    ) -> std::result::Result<cirrove_core::DirectoryPage, cirrove_core::ProviderError> {
+        Err(cirrove_core::ProviderError::Unavailable)
+    }
+    async fn read_range(
+        &self,
+        _: &cirrove_core::Scope,
+        _: &Node,
+        _: u64,
+        _: u32,
+        _: &CancellationToken,
+    ) -> std::result::Result<Vec<u8>, cirrove_core::ProviderError> {
+        Err(cirrove_core::ProviderError::Unavailable)
+    }
+    async fn validate_write_target(
+        &self,
+        _: &cirrove_core::Scope,
+        node: &Node,
+        _: &CancellationToken,
+    ) -> std::result::Result<(), cirrove_core::ProviderError> {
+        if node.kind != NodeKind::File
+            || node.package
+            || self
+                .package_token_ids
+                .lock()
+                .expect("package_token_ids")
+                .contains(&node.id)
+        {
+            return Err(cirrove_core::ProviderError::Permission);
+        }
+        Ok(())
+    }
+}
+
+fn icloud_recovery_account(mount_path: PathBuf) -> Account {
+    Account {
+        id: uuid::Uuid::new_v4().to_string(),
+        label: "icloud-recovery".into(),
+        registration: cirrove_auth::AppRegistration::ICloud,
+        identity: cirrove_auth::Identity {
+            tenant_id: String::new(),
+            subject: "synthetic-icloud".into(),
+            username: "icloud@example.invalid".into(),
+            graph_user_id: "synthetic-icloud".into(),
+            display_name: "Synthetic iCloud".into(),
+        },
+        credential_id: uuid::Uuid::new_v4().to_string(),
+        access: cirrove_auth::AccessMode::ReadWrite,
+        drive: cirrove_core::CollectionInfo {
+            id: "drive".into(),
+            name: "iCloud Drive".into(),
+            drive_type: "icloud_drive".into(),
+            web_url: "https://www.icloud.com/iclouddrive/".into(),
+        },
+        root_id: cirrove_icloud::ROOT_ID.into(),
+        mount_path,
+        enabled: true,
+        poll_seconds: 3600,
+        cache_bytes: 64 * 1024 * 1024,
+    }
+}
+
+fn capture_test_package_archive(
+    dir: &Path,
+    package_name: &str,
+) -> Result<crate::native_import::ValidatedPackageArchive> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let zip_path = dir.join(format!("pkg-{}.zip", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&zip_path)?;
+    file.write_all(&crate::native_import::synthetic_package_archive(
+        &format!("{package_name}/Document"),
+        b"synthetic native package bytes",
+    ))?;
+    file.sync_all()?;
+    Ok(crate::native_import::ValidatedPackageArchive::capture(
+        &zip_path,
+        dir,
+        package_name,
+        &CancellationToken::new(),
+    )?)
+}
+
+#[tokio::test]
+async fn icloud_keep_both_rescues_ordinary_conflicts_and_strictly_excludes_native_packages()
+-> Result<()> {
+    use cirrove_auth::CredentialVault;
+    use cirrove_core::upload::{PackageSemanticIdentity, UploadIntent};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir()?;
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))?;
+    let state = temp.path().join("state");
+    crate::private_dir(&state)?;
+
+    let root_folder = Node {
+        id: cirrove_icloud::ROOT_ID.into(),
+        parent_id: None,
+        name: "iCloud Drive".into(),
+        kind: NodeKind::Folder,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("root-v1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let docs_folder = Node {
+        id: "FOLDER::com.apple.CloudDocs::docs".into(),
+        parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+        name: "Docs".into(),
+        kind: NodeKind::Folder,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("docs-v1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let unindexed_remote_v2 = Node {
+        id: "FILE::com.apple.CloudDocs::unindexed-doc".into(),
+        parent_id: Some(docs_folder.id.clone()),
+        name: "Notes.md".into(),
+        kind: NodeKind::File,
+        size: 42,
+        modified_unix: 0,
+        etag: Some("notes-v2".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let native_pkg = Node {
+        id: "FILE::com.apple.CloudDocs::native-pkg".into(),
+        parent_id: Some(docs_folder.id.clone()),
+        name: "Deck.pages".into(),
+        kind: NodeKind::Folder,
+        size: 128,
+        modified_unix: 0,
+        etag: Some("pkg-v1".into()),
+        content_version: None,
+        target: None,
+        package: true,
+    };
+
+    let provider = ICloudRecoveryProvider::new(vec![
+        root_folder,
+        docs_folder.clone(),
+        unindexed_remote_v2.clone(),
+        native_pkg.clone(),
+    ]);
+    let account = icloud_recovery_account(temp.path().join("mount"));
+    let engine = Engine::new(account.clone(), provider.clone(), state.clone()).await?;
+    let scope = engine.scope(&account.drive.id);
+    assert!(
+        engine
+            .cached_recovery_node(&scope, &unindexed_remote_v2.id)?
+            .is_none()
+    );
+
+    let keys = Arc::new(TestWrappingKeys::default());
+    let vault = Arc::new(
+        cirrove_icloud::SealedUploadCheckpointVault::with_test_key_vault(
+            &state,
+            &account.id,
+            keys,
+        )?,
+    );
+
+    let mut j = UploadJournal::open(
+        &state.join("accounts").join(&account.id).join("journal"),
+        &account.id,
+        64 * 1024 * 1024,
+    )?;
+
+    // 1. Conflicted ordinary Create in ROOT_ID.
+    let created_wf = j.create_working(
+        scope.clone(),
+        Node {
+            id: String::new(),
+            parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+            name: "Report.txt".into(),
+            kind: NodeKind::File,
+            size: 0,
+            modified_unix: 0,
+            etag: None,
+            content_version: None,
+            target: None,
+            package: false,
+        },
+        true,
+        &b""[..],
+    )?;
+    j.write_working(created_wf.id, 0, b"local report")?;
+    j.seal_working(created_wf.id)?;
+    let ordinary_create = j.claim_next()?.expect("create queued");
+    j.stop_attempt(
+        ordinary_create.id,
+        ordinary_create.attempt.expect("attempt"),
+        crate::journal::UploadState::Conflict,
+    )?;
+    vault
+        .save(
+            &format!("upload/{}", ordinary_create.id),
+            secrecy::SecretString::from("{\"stage\":\"create\"}"),
+        )
+        .await?;
+
+    // 2. Conflicted ordinary Replace whose folder/item is NOT in metadata.db,
+    // backed by confirmed_upload_base from the preceding Create receipt.
+    let notes_wf = j.create_working(
+        scope.clone(),
+        Node {
+            id: String::new(),
+            parent_id: Some(docs_folder.id.clone()),
+            name: "Notes.md".into(),
+            kind: NodeKind::File,
+            size: 0,
+            modified_unix: 0,
+            etag: None,
+            content_version: None,
+            target: None,
+            package: false,
+        },
+        true,
+        &b""[..],
+    )?;
+    j.write_working(notes_wf.id, 0, b"v1 notes")?;
+    j.seal_working(notes_wf.id)?;
+    let first_notes = j.claim_next()?.expect("first notes queued");
+    let mut unindexed_remote_v1 = unindexed_remote_v2.clone();
+    unindexed_remote_v1.size = 8;
+    unindexed_remote_v1.etag = Some("notes-v1".into());
+    j.acknowledge(
+        first_notes.id,
+        first_notes.attempt.expect("attempt"),
+        unindexed_remote_v1,
+    )?;
+    j.write_working(notes_wf.id, 0, b"v2 conflicted local notes")?;
+    j.seal_working(notes_wf.id)?;
+    let ordinary_replace = j.claim_next()?.expect("replace queued");
+    assert!(matches!(
+        ordinary_replace.intent,
+        UploadIntent::Replace { .. }
+    ));
+    j.stop_attempt(
+        ordinary_replace.id,
+        ordinary_replace.attempt.expect("attempt"),
+        crate::journal::UploadState::Conflict,
+    )?;
+    vault
+        .save(
+            &format!("upload/{}", ordinary_replace.id),
+            secrecy::SecretString::from("{\"stage\":\"replace\"}"),
+        )
+        .await?;
+
+    // 3. Failed ImportNativePackage (PackageArchive).
+    let import_archive = capture_test_package_archive(temp.path(), "Import.pages")?;
+    let native_import = j.enqueue_validated_package_archive(
+        scope.clone(),
+        UploadIntent::Create {
+            parent: cirrove_icloud::ROOT_ID.into(),
+            name: "Import.pages".into(),
+        },
+        import_archive,
+        &CancellationToken::new(),
+    )?;
+    let claimed_import = j.claim_next()?.expect("native import queued");
+    assert_eq!(claimed_import.id, native_import.id);
+    j.stop_attempt(
+        claimed_import.id,
+        claimed_import.attempt.expect("attempt"),
+        crate::journal::UploadState::Failed,
+    )?;
+    vault
+        .save(
+            &format!("upload/{}", native_import.id),
+            secrecy::SecretString::from("{\"stage\":\"native-import\"}"),
+        )
+        .await?;
+
+    // 4. Conflicted ReplaceNativePackage (PackageReplacementArchive).
+    let replace_archive = capture_test_package_archive(temp.path(), "Deck.pages")?;
+    let native_replace = j.enqueue_validated_package_replacement(
+        scope.clone(),
+        native_pkg.clone(),
+        PackageSemanticIdentity {
+            version: 1,
+            sha256: "a".repeat(64),
+            entries: 1,
+            files: 1,
+            expanded_bytes: 128,
+        },
+        replace_archive,
+        &CancellationToken::new(),
+    )?;
+    let claimed_native_replace = j.claim_next()?.expect("native replace queued");
+    assert_eq!(claimed_native_replace.id, native_replace.id);
+    j.stop_attempt(
+        claimed_native_replace.id,
+        claimed_native_replace.attempt.expect("attempt"),
+        crate::journal::UploadState::Conflict,
+    )?;
+
+    let journal = Arc::new(std::sync::Mutex::new(j));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let control = fs.write_control()?.with_checkpoints(vault.clone());
+    let manager = Manager::with_test_mount(engine.clone(), Some(control)).await;
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: "icloud".into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+
+    let check = manager
+        .check_keep_both(&account.label, Some(&selected))
+        .await?;
+    assert_eq!(super::describe_remote(&unindexed_remote_v2), "42 bytes");
+    assert_eq!(
+        crate::Capabilities::current()
+            .capabilities
+            .get("icloud-keep-both-check"),
+        Some(&1)
+    );
+    assert_eq!(
+        (check.considered, check.passed, check.location_mismatch),
+        (4, 2, 0)
+    );
+    assert!(
+        !provider.calls().iter().any(|id| id == &native_pkg.id),
+        "native package rows must make zero network calls: {:?}",
+        provider.calls()
+    );
+
+    let reply = manager
+        .keep_both_on(&account.label, Some(&selected))
+        .await?;
+    assert_eq!((reply.considered, reply.kept), (4, 2));
+
+    assert!(
+        vault
+            .load(&format!("upload/{}", ordinary_create.id))
+            .await?
+            .is_none(),
+        "resolved ordinary create checkpoint must be cleaned up"
+    );
+    assert!(
+        vault
+            .load(&format!("upload/{}", ordinary_replace.id))
+            .await?
+            .is_none(),
+        "resolved ordinary replace checkpoint must be cleaned up"
+    );
+    assert!(
+        vault
+            .load(&format!("upload/{}", native_import.id))
+            .await?
+            .is_some(),
+        "untouched native package import checkpoint must remain intact"
+    );
+
+    let j = journal.lock().expect("journal");
+    let remaining_failed = j.failed_upload_list(10)?;
+    let remaining_ids: Vec<_> = remaining_failed.iter().map(|r| r.id).collect();
+    assert_eq!(remaining_ids.len(), 2);
+    assert!(remaining_ids.contains(&native_import.id));
+    assert!(remaining_ids.contains(&native_replace.id));
+
+    let all = j.list(0, 20)?;
+    let pending_copies: Vec<_> = all
+        .iter()
+        .filter(|r| r.state == crate::journal::UploadState::Pending)
+        .collect();
+    assert_eq!(pending_copies.len(), 2);
+    assert!(pending_copies.iter().any(|r| matches!(
+        &r.intent,
+        UploadIntent::Create { parent, name }
+            if parent == cirrove_icloud::ROOT_ID
+                && name.starts_with("Report (conflicted copy ")
+                && name.ends_with(").txt")
+    )));
+    assert!(pending_copies.iter().any(|r| matches!(
+        &r.intent,
+        UploadIntent::Create { parent, name }
+            if parent == &docs_folder.id
+                && name.starts_with("Notes (conflicted copy ")
+                && name.ends_with(").md")
+    )));
+    Ok(())
+}
+
+#[tokio::test]
+async fn icloud_keep_both_preserves_original_export_uuid_on_moved_renamed_trashed_or_bad_parent()
+-> Result<()> {
+    use cirrove_core::upload::UploadIntent;
+
+    let temp = tempfile::tempdir()?;
+    let state = temp.path().join("state");
+    crate::private_dir(&state)?;
+
+    let root_folder = Node {
+        id: cirrove_icloud::ROOT_ID.into(),
+        parent_id: None,
+        name: "iCloud Drive".into(),
+        kind: NodeKind::Folder,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("root-v1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let other_folder = Node {
+        id: "FOLDER::com.apple.CloudDocs::other".into(),
+        parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+        name: "Other".into(),
+        kind: NodeKind::Folder,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("other-v1".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let app_container = Node {
+        id: "FOLDER::com.apple.CloudDocs::app-container".into(),
+        parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+        name: "Pages".into(),
+        kind: NodeKind::Folder,
+        size: 0,
+        modified_unix: 0,
+        etag: Some("app-v1".into()),
+        content_version: None,
+        target: None,
+        package: true,
+    };
+    let renamed_remote = Node {
+        id: "FILE::com.apple.CloudDocs::renamed".into(),
+        parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+        name: "RenamedOnPhone.txt".into(),
+        kind: NodeKind::File,
+        size: 10,
+        modified_unix: 0,
+        etag: Some("r-v2".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    let moved_remote = Node {
+        id: "FILE::com.apple.CloudDocs::moved".into(),
+        parent_id: Some(other_folder.id.clone()),
+        name: "Moved.txt".into(),
+        kind: NodeKind::File,
+        size: 10,
+        modified_unix: 0,
+        etag: Some("m-v2".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+    // Non-iWork FILE items that flipped DATA -> PACKAGE return package: false
+    // from /retrieveItemDetails (ICloudDrive::node) and are only uncovered via
+    // /download/by_id in validate_write_target.
+    let flipped_package_remote = Node {
+        id: "FILE::com.apple.CloudDocs::flipped-pkg".into(),
+        parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+        name: "Bundle.rtfd".into(),
+        kind: NodeKind::File,
+        size: 10,
+        modified_unix: 0,
+        etag: Some("p-v2".into()),
+        content_version: None,
+        target: None,
+        package: false,
+    };
+
+    let provider = ICloudRecoveryProvider::with_package_tokens(
+        vec![
+            root_folder,
+            other_folder,
+            app_container.clone(),
+            renamed_remote.clone(),
+            moved_remote.clone(),
+            flipped_package_remote.clone(),
+        ],
+        [flipped_package_remote.id.clone()],
+    );
+    let account = icloud_recovery_account(temp.path().join("mount"));
+    let engine = Engine::new(account.clone(), provider, state.clone()).await?;
+    let scope = engine.scope(&account.drive.id);
+
+    let mut j = UploadJournal::open(
+        &state.join("accounts").join(&account.id).join("journal"),
+        &account.id,
+        64 * 1024 * 1024,
+    )?;
+
+    let mut expected_exports = Vec::new();
+    for (id, original_name) in [
+        (renamed_remote.id.as_str(), "BeforeRename.txt"),
+        (moved_remote.id.as_str(), "Moved.txt"),
+        ("FILE::com.apple.CloudDocs::trashed-file", "Trashed.txt"),
+        (flipped_package_remote.id.as_str(), "Bundle.rtfd"),
+    ] {
+        let initial = Node {
+            id: id.into(),
+            parent_id: Some(cirrove_icloud::ROOT_ID.into()),
+            name: original_name.into(),
+            kind: NodeKind::File,
+            size: 4,
+            modified_unix: 0,
+            etag: Some("v1".into()),
+            content_version: None,
+            target: None,
+            package: false,
+        };
+        let wf = j.create_working(scope.clone(), initial, false, &b"base"[..])?;
+        j.write_working(wf.id, 0, b"edited")?;
+        j.seal_working(wf.id)?;
+        let row = j.claim_next()?.expect("replace queued");
+        j.stop_attempt(
+            row.id,
+            row.attempt.expect("attempt"),
+            crate::journal::UploadState::Conflict,
+        )?;
+        expected_exports.push(row.id);
+    }
+
+    let unconfirmed_local_parent = format!("local-directory-{}", uuid::Uuid::new_v4());
+    for (parent, name) in [
+        (
+            "FOLDER::com.apple.CloudDocs::trashed-folder",
+            "InTrashed.txt",
+        ),
+        (app_container.id.as_str(), "InAppContainer.txt"),
+        (unconfirmed_local_parent.as_str(), "InLocalDir.txt"),
+    ] {
+        let row = j.enqueue(
+            scope.clone(),
+            UploadIntent::Create {
+                parent: parent.into(),
+                name: name.into(),
+            },
+            &b"new bytes"[..],
+        )?;
+        let claimed = j.claim_next()?.expect("create queued");
+        assert_eq!(claimed.id, row.id);
+        j.stop_attempt(
+            claimed.id,
+            claimed.attempt.expect("attempt"),
+            crate::journal::UploadState::Conflict,
+        )?;
+        expected_exports.push(row.id);
+    }
+
+    let journal = Arc::new(std::sync::Mutex::new(j));
+    let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
+    let manager = Manager::with_test_mount(engine.clone(), Some(fs.write_control()?)).await;
+    let selected = crate::SelectedMountRequest {
+        label: account.label.clone(),
+        account: account.id.clone(),
+        provider: "icloud".into(),
+        drive: account.drive.id.clone(),
+        root: account.root_id.clone(),
+        mount: account.mount_path.clone(),
+    };
+
+    let reply = manager
+        .keep_both_on(&account.label, Some(&selected))
+        .await?;
+    assert_eq!((reply.considered, reply.kept), (7, 0));
+
+    let check = manager
+        .check_keep_both(&account.label, Some(&selected))
+        .await?;
+    assert_eq!(
+        (check.considered, check.passed, check.location_mismatch),
+        (7, 0, 2)
+    );
+
+    let j = journal.lock().expect("journal");
+    assert_eq!(j.failed_upload_list(10)?.len(), 7);
+    for id in expected_exports {
+        j.local_export_source(id)?;
+    }
+    Ok(())
+}

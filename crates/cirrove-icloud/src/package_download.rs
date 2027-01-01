@@ -35,7 +35,11 @@ pub(super) async fn stage_response(
         _ = cancel.cancelled() => Err(ProviderError::Cancelled.into()),
         result = async {
             if response.status() != StatusCode::OK {
-                return Err(crate::content_request_failure(response.status(), "iCloud package request"));
+                return Err(crate::content_request_failure_with_headers(
+                    response.status(),
+                    response.headers(),
+                    "iCloud package request",
+                ));
             }
             if response.headers().contains_key(CONTENT_RANGE)
                 || response.headers().get(reqwest::header::CONTENT_ENCODING).is_some_and(|v| v != "identity")

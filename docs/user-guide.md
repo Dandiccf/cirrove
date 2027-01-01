@@ -1222,7 +1222,11 @@ cirrove keep-both --label work --check
 
 Use version 0.9.2 of both the command and the service for OneDrive Personal.
 The Personal preview checks the destination folder without SharePoint
-rights masks and has synthetic coverage only. Versions 0.4.0 and 0.5.0 reject the option.
+rights masks and has synthetic coverage only. On `1.0.0-dev` builds,
+`cirrove keep-both --check` and 1-click **Keep both copies** in the window
+also verify active ordinary `DATA` sources and destination folders on writable
+iCloud Drive connections while keeping native iWork `PACKAGE` saves untouched
+(synthetic coverage only). Versions 0.4.0 and 0.5.0 reject the option.
 If the command rejects `--check` or asks you to update the service,
 **keep the flag in place**. Removing it can queue copies and invalidate
 the original export IDs.

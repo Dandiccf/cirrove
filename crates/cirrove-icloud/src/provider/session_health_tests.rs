@@ -173,3 +173,409 @@ fn folder_session_refusal_keeps_other_http_boundaries_uncertain() {
         cirrove_core::mutation::MutationError::InsufficientStorage
     ));
 }
+
+#[tokio::test]
+async fn clouddocs_http_429_maps_retry_after_and_default_to_throttled_across_reads_and_writes() {
+    use base64::Engine as _;
+    use cirrove_core::{mutation::MutationError, upload::UploadError};
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            ServerConfig,
+            pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+        },
+    };
+
+    async fn one_429_server(extra_header: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(3), async move {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = peer.read(&mut buf).await.unwrap();
+                let body = "PRIVATE throttle body";
+                let reply = format!(
+                    "HTTP/1.1 429 Too Many Requests\r\n{extra_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                peer.write_all(reply.as_bytes()).await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+        (endpoint, task)
+    }
+
+    for (header, expected_secs) in [
+        ("Retry-After: 17\r\n", 17),
+        ("", 30),
+        ("Retry-After: 0\r\n", 1),
+        ("Retry-After: 99999\r\n", 3600),
+    ] {
+        let expected = Duration::from_secs(expected_secs);
+        let scope = Scope {
+            account: "throttle-fixture".into(),
+            provider: PROVIDER_ID.into(),
+            collection: COLLECTION.into(),
+        };
+        let cancel = CancellationToken::new();
+
+        // 1. changes()
+        let (endpoint, server) = one_429_server(header).await;
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(endpoint.parse().unwrap());
+        let mut drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        drive.keyring_backed = true;
+        let err = drive.changes(&scope, None, &cancel).await.unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Throttled(d) if d == expected),
+            "changes() expected Throttled({expected:?}), got {err:?}"
+        );
+        server.await.unwrap();
+
+        // 2. children()
+        let (endpoint, server) = one_429_server(header).await;
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(endpoint.parse().unwrap());
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        let err = drive
+            .children(&scope, ROOT_ID, None, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Throttled(d) if d == expected),
+            "children() expected Throttled({expected:?}), got {err:?}"
+        );
+        server.await.unwrap();
+
+        // 3. read_range() (both download/by_id 429 and content host 429)
+        let file_node = Node {
+            id: "FILE::com.apple.CloudDocs::doc".into(),
+            parent_id: Some(ROOT_ID.into()),
+            name: "Doc.txt".into(),
+            kind: NodeKind::File,
+            size: 4,
+            modified_unix: 0,
+            etag: Some("v1".into()),
+            content_version: None,
+            target: None,
+            package: false,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let lookup_429 = tokio::spawn(async move {
+            for step in 0..2 {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = peer.read(&mut buf).await.unwrap();
+                if step == 0 {
+                    let body = serde_json::json!([{
+                        "drivewsid": ROOT_ID,
+                        "type": "FOLDER",
+                        "numberOfItems": 1,
+                        "items": [{"drivewsid": "FILE::com.apple.CloudDocs::doc", "type": "FILE", "name": "Doc", "extension": "txt", "etag": "v1", "size": 4}]
+                    }])
+                    .to_string();
+                    peer.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                } else {
+                    let body = "PRIVATE lookup throttle";
+                    peer.write_all(
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+        });
+        let mut session = ICloudReadSession::new().unwrap();
+        session.drive_endpoint = Some(endpoint.parse().unwrap());
+        session.docs_endpoint = Some(endpoint.parse().unwrap());
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        let err = drive
+            .read_range(&scope, &file_node, 0, 4, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Throttled(d) if d == expected),
+            "read_range() lookup expected Throttled({expected:?}), got {err:?}"
+        );
+        lookup_429.await.unwrap();
+
+        // Content host 429 on read_range()
+        let decode = base64::engine::general_purpose::STANDARD;
+        let cert = decode
+            .decode(include_str!("../package_create/fixtures/server-cert.b64").trim())
+            .unwrap();
+        let key = decode
+            .decode(include_str!("../package_create/fixtures/server-key.b64").trim())
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(cert)],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+                )
+                .unwrap(),
+        ));
+        let content_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let content_addr = content_listener.local_addr().unwrap();
+        let content_429 = tokio::spawn(async move {
+            let (socket, _) = content_listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(socket).await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tls.read(&mut buf).await.unwrap();
+            let body = "PRIVATE content throttle";
+            tls.write_all(
+                format!(
+                    "HTTP/1.1 429 Too Many Requests\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            let _ = tls.shutdown().await;
+        });
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_endpoint = format!("http://{}/", api_listener.local_addr().unwrap());
+        let api_task = tokio::spawn(async move {
+            for step in 0..2 {
+                let (mut peer, _) = api_listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = peer.read(&mut buf).await.unwrap();
+                let body = if step == 0 {
+                    serde_json::json!([{
+                        "drivewsid": ROOT_ID,
+                        "type": "FOLDER",
+                        "numberOfItems": 1,
+                        "items": [{"drivewsid": "FILE::com.apple.CloudDocs::doc", "type": "FILE", "name": "Doc", "extension": "txt", "etag": "v1", "size": 4}]
+                    }])
+                } else {
+                    serde_json::json!({"data_token": {"url": "https://fixture.icloud-content.com/file"}})
+                }
+                .to_string();
+                peer.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+        });
+        let mut session = ICloudReadSession::new().unwrap();
+        session.http = reqwest::Client::builder()
+            .no_proxy()
+            .danger_accept_invalid_certs(true)
+            .resolve("fixture.icloud-content.com", content_addr)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        session.drive_endpoint = Some(api_endpoint.parse().unwrap());
+        session.docs_endpoint = Some(api_endpoint.parse().unwrap());
+        let drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+        let err = drive
+            .read_range(&scope, &file_node, 0, 4, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Throttled(d) if d == expected),
+            "read_range() content expected Throttled({expected:?}), got {err:?}"
+        );
+        api_task.await.unwrap();
+        content_429.await.unwrap();
+
+        // 4. Mutations & Upload allocation
+        for op in ["create_folder", "rename", "move", "trash"] {
+            let (endpoint, server) = one_429_server(header).await;
+            let mut session = ICloudReadSession::new().unwrap();
+            session.drive_endpoint = Some(endpoint.parse().unwrap());
+            let raw_err = match op {
+                "create_folder" => session
+                    .create_folder_request(ROOT_ID, "NewFolder")
+                    .await
+                    .unwrap_err(),
+                "rename" => session
+                    .send_rename("FILE::com.apple.CloudDocs::doc", "v1", "Renamed.txt")
+                    .await
+                    .unwrap_err(),
+                "move" => session
+                    .send_move("FILE::com.apple.CloudDocs::doc", "v1", ROOT_ID)
+                    .await
+                    .unwrap_err(),
+                _ => session
+                    .send_trash("FILE::com.apple.CloudDocs::doc", "v1")
+                    .await
+                    .unwrap_err(),
+            };
+            assert!(!raw_err.to_string().contains("PRIVATE"));
+            let mapped = crate::mutation_error(raw_err);
+            assert!(
+                matches!(mapped, MutationError::Provider(ProviderError::Throttled(d)) if d == expected),
+                "mutation {op} expected Throttled({expected:?}), got {mapped:?}"
+            );
+            server.await.unwrap();
+        }
+
+        let (endpoint, server) = one_429_server(header).await;
+        let mut session = ICloudReadSession::new().unwrap();
+        session.docs_endpoint = Some(endpoint.parse().unwrap());
+        let raw_err = session
+            .allocate_upload_slot("New.txt", 4)
+            .await
+            .err()
+            .unwrap();
+        assert!(!raw_err.to_string().contains("PRIVATE"));
+        let mapped = crate::file_create::map_session_error(raw_err);
+        assert!(
+            matches!(mapped, UploadError::Provider(ProviderError::Throttled(d)) if d == expected),
+            "upload slot expected Throttled({expected:?}), got {mapped:?}"
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn root_poll_records_positive_changed_root_and_child_folder_etags_only_when_changed() {
+    let snapshots = vec![
+        serde_json::json!([{
+            "drivewsid": ROOT_ID,
+            "type": "FOLDER",
+            "etag": "r1",
+            "numberOfItems": 3,
+            "items": [
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::projects", "type": "FOLDER", "name": "Projects", "etag": "p1"},
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::archive", "type": "FOLDER", "name": "Archive", "etag": "a1"},
+                {"drivewsid": "FILE::com.apple.CloudDocs::note", "type": "FILE", "name": "note", "extension": "txt", "etag": "n1", "size": 5}
+            ]
+        }]),
+        serde_json::json!([{
+            "drivewsid": ROOT_ID,
+            "type": "FOLDER",
+            "etag": "r1",
+            "numberOfItems": 3,
+            "items": [
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::projects", "type": "FOLDER", "name": "Projects", "etag": "p1"},
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::archive", "type": "FOLDER", "name": "Archive", "etag": "a1"},
+                {"drivewsid": "FILE::com.apple.CloudDocs::note", "type": "FILE", "name": "note", "extension": "txt", "etag": "n1", "size": 5}
+            ]
+        }]),
+        serde_json::json!([{
+            "drivewsid": ROOT_ID,
+            "type": "FOLDER",
+            "etag": "r2",
+            "numberOfItems": 3,
+            "items": [
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::projects", "type": "FOLDER", "name": "Projects", "etag": "p2"},
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::archive", "type": "FOLDER", "name": "Archive", "etag": "a1"},
+                {"drivewsid": "FILE::com.apple.CloudDocs::note", "type": "FILE", "name": "note", "extension": "txt", "etag": "n1", "size": 5}
+            ]
+        }]),
+        serde_json::json!([{
+            "drivewsid": ROOT_ID,
+            "type": "FOLDER",
+            "etag": "r2",
+            "numberOfItems": 3,
+            "items": [
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::projects", "type": "FOLDER", "name": "Projects", "etag": "p2"},
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::archive", "type": "FOLDER", "name": "Archive", "etag": "a1"},
+                {"drivewsid": "FILE::com.apple.CloudDocs::note", "type": "FILE", "name": "note", "extension": "txt", "etag": "n1", "size": 5}
+            ]
+        }]),
+        serde_json::json!([{
+            "drivewsid": ROOT_ID,
+            "type": "FOLDER",
+            "etag": "r3",
+            "numberOfItems": 3,
+            "items": [
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::projects", "type": "FOLDER", "name": "Projects", "etag": "p2"},
+                {"drivewsid": "FOLDER::com.apple.CloudDocs::archive", "type": "FOLDER", "name": "Archive", "etag": "a1"},
+                {"drivewsid": "FILE::com.apple.CloudDocs::note", "type": "FILE", "name": "note", "extension": "txt", "etag": "n2", "size": 6}
+            ]
+        }]),
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for payload in snapshots {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = peer.read(&mut buf).await.unwrap();
+            let body = payload.to_string();
+            peer.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+
+    let mut session = ICloudReadSession::new().unwrap();
+    session.drive_endpoint = Some(endpoint.parse().unwrap());
+    let scope = Scope {
+        account: "poll-digest-fixture".into(),
+        provider: PROVIDER_ID.into(),
+        collection: COLLECTION.into(),
+    };
+    let mut drive = ICloudDrive::on_demand_from_live_session(scope.clone(), session).unwrap();
+    drive.keyring_backed = true;
+    let cancel = CancellationToken::new();
+
+    // Poll 1: baseline capture queues nothing.
+    let first = drive.changes(&scope, None, &cancel).await.unwrap();
+    let cursor = first.checkpoint.cursor().clone();
+    assert!(drive.drain_polled_changed_directories(&scope).is_empty());
+
+    // Poll 2: unchanged snapshot queues nothing.
+    drive.changes(&scope, Some(&cursor), &cancel).await.unwrap();
+    assert!(drive.drain_polled_changed_directories(&scope).is_empty());
+
+    // Poll 3: root + child folder `projects` changed; `archive` unchanged.
+    drive.changes(&scope, Some(&cursor), &cancel).await.unwrap();
+    let mut foreign = scope.clone();
+    foreign.account = "foreign".into();
+    assert!(drive.drain_polled_changed_directories(&foreign).is_empty());
+    assert_eq!(
+        drive.drain_polled_changed_directories(&scope),
+        vec![
+            ROOT_ID.to_string(),
+            "FOLDER::com.apple.CloudDocs::projects".to_string(),
+        ]
+    );
+    assert!(drive.drain_polled_changed_directories(&scope).is_empty());
+
+    // Poll 4: unchanged snapshot queues nothing.
+    drive.changes(&scope, Some(&cursor), &cancel).await.unwrap();
+    assert!(drive.drain_polled_changed_directories(&scope).is_empty());
+
+    // Poll 5: root file changed while child folder ETags stayed equal -> only ROOT_ID queued.
+    drive.changes(&scope, Some(&cursor), &cancel).await.unwrap();
+    assert_eq!(
+        drive.drain_polled_changed_directories(&scope),
+        vec![ROOT_ID.to_string()]
+    );
+
+    server.await.unwrap();
+}

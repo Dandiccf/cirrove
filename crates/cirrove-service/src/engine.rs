@@ -669,6 +669,22 @@ impl Engine {
         let (mut files_done, mut bytes_done) = (0u64, 0u64);
         let mut failure = None;
         'files: for file in files {
+            if file.size == 0 {
+                if cancel.is_cancelled() {
+                    break 'files;
+                }
+                let check = tokio::select! { biased;
+                    _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+                    result = tokio::time::timeout(
+                        self.provider.content_read_timeout(file).min(Duration::from_secs(360)),
+                        self.provider.validate_empty_read(scope, file, cancel),
+                    ) => result.unwrap_or(Err(ProviderError::Unavailable)),
+                };
+                if let Err(error) = check {
+                    failure = Some(error);
+                    break 'files;
+                }
+            }
             let mut start = 0;
             while start < file.size {
                 if cancel.is_cancelled() {
@@ -1029,7 +1045,7 @@ impl Engine {
     pub async fn wastebasket(self: &Arc<Self>) -> Option<String> {
         let scope = self.scope(&self.account.drive.id);
         let root = self.account.root_id.clone();
-        let children = self.children(&scope, &root).await.ok()?;
+        let children = self.status_children(&scope, &root, true).await.ok()?;
         children
             .into_iter()
             .map(|node| node.name)
@@ -1861,9 +1877,58 @@ impl Engine {
                     health.last_success = Some(now());
                     health.message = None;
                     delay = Duration::from_secs(self.account.poll_seconds);
+                    health.retry_at = Some(now() + delay.as_secs());
+                    if matches!(feed_notice(&was, &health.state), FeedNotice::Recovered) {
+                        tracing::info!(
+                            collection = %scope.collection,
+                            was = %was,
+                            "a collection is updating again"
+                        );
+                    }
+                    self.set_health(&scope, &health, &cancel).await;
                     self.changed.metadata();
                     // One coalescing worker, not a task per notification burst.
                     self.discovery.notify_one();
+                    match self
+                        .refresh_polled_changed_directories(&scope, &cancel)
+                        .await
+                    {
+                        Some(error @ ProviderError::Authentication) => {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            failures = failures.saturating_add(1);
+                            let jitter =
+                                self.account.id.bytes().fold(0u64, |a, b| a + b as u64) % 4;
+                            delay = Duration::from_secs(60 + jitter);
+                            health.state = "sign_in_required".into();
+                            health.message = Some(error.to_string());
+                            health.retry_at = Some(now() + delay.as_secs());
+                            self.set_health(&scope, &health, &cancel).await;
+                        }
+                        Some(ProviderError::Throttled(wait)) => {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            failures = failures.saturating_add(1);
+                            let jitter =
+                                self.account.id.bytes().fold(0u64, |a, b| a + b as u64) % 4;
+                            let error = ProviderError::Throttled(wait);
+                            delay = wait + Duration::from_secs(1 + jitter);
+                            health.state = "throttled".into();
+                            health.message = Some(error.to_string());
+                            health.retry_at = Some(now() + delay.as_secs());
+                            tracing::warn!(
+                                collection = %scope.collection,
+                                state = %health.state,
+                                reason = health.message.as_deref().unwrap_or("unknown"),
+                                "a collection stopped updating"
+                            );
+                            self.set_health(&scope, &health, &cancel).await;
+                        }
+                        _ => {}
+                    }
+                    continue;
                 }
                 Err(error) => {
                     if cancel.is_cancelled() {
@@ -1920,6 +1985,109 @@ impl Engine {
                 FeedNotice::Nothing => {}
             }
             self.set_health(&scope, &health, &cancel).await;
+        }
+    }
+
+    async fn refresh_polled_changed_directories(
+        self: &Arc<Self>,
+        scope: &Scope,
+        cancel: &CancellationToken,
+    ) -> Option<ProviderError> {
+        let changed_dirs = self.provider.drain_polled_changed_directories(scope);
+        if changed_dirs.is_empty() || cancel.is_cancelled() {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for dir_id in changed_dirs {
+            if !self.activity.hint_parent(scope, &dir_id) {
+                candidates.push(dir_id);
+            }
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let db = self.db.clone();
+        let s = scope.clone();
+        let cached_dirs =
+            tokio::task::spawn_blocking(move || -> cirrove_store::Result<Vec<String>> {
+                let store = Store::open(db)?;
+                let mut cached = Vec::new();
+                for dir_id in candidates {
+                    if store.with_snapshot_children(&s, &dir_id, |_| ())?.is_some() {
+                        cached.push(dir_id);
+                    }
+                }
+                Ok(cached)
+            })
+            .await;
+        let Ok(Ok(cached_dirs)) = cached_dirs else {
+            return None;
+        };
+        for dir_id in cached_dirs {
+            if cancel.is_cancelled() || self.cancel.is_cancelled() {
+                break;
+            }
+            let Ok(key) = serde_json::to_string(&(scope, &dir_id)) else {
+                continue;
+            };
+            let Ok(gate) = self.directory_gate(&key) else {
+                continue;
+            };
+            if let Ok(_guard) = gate.try_lock_owned() {
+                match self.fetch_directory(scope, &dir_id).await {
+                    Err(ProviderError::Authentication) => {
+                        return Some(ProviderError::Authentication);
+                    }
+                    Err(ProviderError::Throttled(delay)) => {
+                        self.activity.pause(delay);
+                        return Some(ProviderError::Throttled(delay));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    async fn note_authentication_failure(&self, scope: &Scope) {
+        self.activity.pause(Duration::from_secs(60));
+        let (health, cancel) = {
+            let mut feeds = self.feeds.write().await;
+            let Some(feed) = feeds.get_mut(&scope.collection) else {
+                return;
+            };
+            if feed.cancel.is_cancelled() {
+                return;
+            }
+            let mut health = feed.health.clone().unwrap_or_else(|| FeedHealth {
+                collection: scope.collection.clone(),
+                state: "indexing".into(),
+                last_success: None,
+                retry_at: None,
+                message: None,
+                notifications: Default::default(),
+            });
+            let was = std::mem::replace(&mut health.state, "sign_in_required".into());
+            health.message = Some(ProviderError::Authentication.to_string());
+            health.retry_at = Some(now() + 60);
+            if matches!(feed_notice(&was, &health.state), FeedNotice::Failed) {
+                tracing::warn!(
+                    collection = %scope.collection,
+                    state = %health.state,
+                    reason = health.message.as_deref().unwrap_or("unknown"),
+                    "a collection stopped updating"
+                );
+            }
+            feed.health = Some(health.clone());
+            (health, feed.cancel.clone())
+        };
+        if let Ok(body) = serde_json::to_string(&health) {
+            let db = self.db.clone();
+            let scope = scope.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                Store::open(db)?.set_health(&scope, &body, &cancel)
+            })
+            .await;
         }
     }
     async fn set_health(&self, scope: &Scope, health: &FeedHealth, cancel: &CancellationToken) {
@@ -2394,12 +2562,16 @@ impl Engine {
             self.fetch_directory_inner(scope, parent, Some(current), cancel.clone(), deadline)
                 .await
         };
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = tokio::time::timeout_at(deadline.into(), fetch) =>
-                result.map_err(|_| ProviderError::Unavailable)?,
+                result.unwrap_or(Err(ProviderError::Unavailable)),
+        };
+        if matches!(outcome, Err(ProviderError::Authentication)) {
+            self.note_authentication_failure(scope).await;
         }
+        outcome
     }
     async fn fetch_directory_inner(
         self: &Arc<Self>,

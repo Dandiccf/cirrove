@@ -331,6 +331,62 @@ impl UploadJournal {
         Ok(Some(node))
     }
 
+    pub(crate) fn confirmed_replace_source(
+        &self,
+        record: &UploadRecord,
+    ) -> Option<(String, String)> {
+        if !record.representation.is_file_bytes() {
+            return None;
+        }
+        let UploadIntent::Replace { item, .. } = &record.intent else {
+            return None;
+        };
+        let valid_file = |node: &Node| -> Option<(String, String)> {
+            if &node.id != item
+                || node.kind != NodeKind::File
+                || node.package
+                || node.target.is_some()
+                || node.name.is_empty()
+            {
+                return None;
+            }
+            let raw_parent = node.parent_id.as_deref().filter(|p| !p.is_empty())?;
+            let parent = self
+                .provider_parent(&record.scope, raw_parent)
+                .ok()
+                .filter(|p| !p.is_empty())?;
+            Some((parent, node.name.clone()))
+        };
+        if let Some(base) = self.confirmed_upload_base(record.id).ok().flatten()
+            && let Some(found) = valid_file(&base)
+        {
+            return Some(found);
+        }
+        if let Some(original) = record
+            .identity_handoff
+            .as_ref()
+            .and_then(|reservation| reservation.metadata_original())
+            && let Some(found) = valid_file(original)
+        {
+            return Some(found);
+        }
+        if let Some(object) = self.namespace_for_operation(record.id).ok().flatten() {
+            if let Some(remote) = object.remote.as_ref()
+                && let Some(found) = valid_file(remote)
+            {
+                return Some(found);
+            }
+            if let Some(working_id) = object.working_file
+                && let Ok(working) = self.working_file(working_id)
+                && let Some(initial) = working.initial_remote.as_ref()
+                && let Some(found) = valid_file(initial)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     /// A sealed ordinary stream's receipt can authorize its exact successor
     /// removal or relocation before the metadata index sees it.
     /// This supplies identity authority only; the provider still verifies the

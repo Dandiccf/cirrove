@@ -54,17 +54,26 @@ file, credential key and pending remnant. This bounds future unpublished files
 per vault; it does not impose an account-wide quota or remove historical UUID
 temporary files. Synthetic tests do not establish provider reliability.
 
-If publication reports an occupied pending slot, retain the diagnostic and
-Cirrove version and ask the maintainers for help. A pending file may belong to an
-active writer or contain an important recovery checkpoint. It is not disposable
-cache. Do not move or delete it while the account owner or a measurement is
-running. Safe manual handling requires controlled shutdown and verified owner
-closure, then preservation of the exact private file, permissions, checksum and
-a durable backup before any separately authorized single-file quarantine.
-Preserve the final sealed file, credential key, journal payloads and checkpoints.
-Do not post these files or credentials in an issue. No automatic cleanup,
-acceptance of pending contents, session-expiry interpretation or cloud replay is
-part of this change; further publication remains blocked until safe recovery.
+If upload- or operation-checkpoint publication reports an occupied
+`.checkpoint.pending` slot, retain the diagnostic and Cirrove version and ask
+the maintainers for help. A checkpoint pending file may belong to an active
+writer or contain an important recovery checkpoint. It is not disposable cache.
+Do not move or delete it while the account owner or a measurement is running.
+Safe manual handling requires controlled shutdown and verified owner closure,
+then preservation of the exact private file, permissions, checksum and a
+durable backup before any separately authorized single-file quarantine.
+Preserve the final sealed file, credential key, journal payloads and
+checkpoints. Do not post these files or credentials in an issue.
+
+For the session cookie vault (`.icloud-session.pending`), unowned callers still
+refuse an occupied slot, while daemon cookie writeback and foreground
+reauthentication verify an exclusively held kernel lock on `owner.lock`, check
+regular-file ownership and mode invariants, and atomically move an orphaned
+pending file to the single bounded forensic slot
+`.icloud-session.pending.quarantined` before publishing the new session,
+leaving upload and native-package checkpoints untouched. This self-healing has
+synthetic test coverage only and performs no pending-content adoption or cloud
+replay.
 
 ## Current checkpoint, 10 October 2026
 
@@ -381,9 +390,13 @@ now confirms that FILE listings can supply different download representations:
 one Pages document supplied `package_token`, while one Numbers document supplied
 `data_token`. Listing kind alone cannot authorize ordinary-blob replacement.
 The transport now retains Data versus Package until its consumer selects a
-contract. Ordinary-file hashing and replacement/Trash readback refuse package or
-ambiguous download locations. Exact reads keep their existing length, range and
-revision checks. A
+contract. Ordinary-file range reads, empty-file reads and offline pins,
+ordinary-file hashing, and replacement/Trash readback all refuse `package_token`
+or ambiguous download locations with a permission error before fetching content
+bytes, regardless of filename extension. Unclassified non-iWork bundles
+(including `.rtfd`, `.band`, extensionless `FILE` items and zero-byte listed
+packages) and external `DATA` to `PACKAGE` transitions on `follows_remote`
+items are covered in synthetic loopback and kernel FUSE fixtures. A
 [bounded range investigation](benchmarks/icloud-document-representation-boundary-2026-09-30.md)
 confirmed that the sampled Pages package ignores Range and returns HTTP 200,
 while Numbers and Keynote return exact 206 ranges with matching total size.

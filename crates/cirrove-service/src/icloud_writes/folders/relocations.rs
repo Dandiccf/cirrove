@@ -213,9 +213,9 @@ impl ICloudWriteProvider {
             _=cancel.cancelled()=>Err(MutationError::Uncertain),
             result=async {
                 let vault=SealedSessionVault::new(&self.state,&self.scope.account).map_err(|_|MutationError::Invalid)?;
-                let snapshot=vault.load(&self.credential_id).await.map_err(|_|MutationError::Uncertain)?.ok_or(MutationError::Uncertain)?;
-                let mut session=ICloudReadSession::from_session_snapshot(&snapshot,&self.apple_id).map_err(|_|MutationError::Uncertain)?;
-                let children=session.list_folder(&saved.destination.id).await.map_err(|_|MutationError::Uncertain)?;
+                let snapshot=vault.load(&self.credential_id).await.map_err(cirrove_icloud::mutation_error)?.ok_or(MutationError::Uncertain)?;
+                let mut session=ICloudReadSession::from_session_snapshot(&snapshot,&self.apple_id).map_err(cirrove_icloud::mutation_error)?;
+                let children=session.list_folder(&saved.destination.id).await.map_err(cirrove_icloud::mutation_error)?;
                 if children.iter().any(|item| { let name=item.display_name(); name==target || name==temporary }) { return Err(MutationError::Conflict); }
                 Ok(())
             }=>result,

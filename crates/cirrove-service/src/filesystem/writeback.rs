@@ -46,6 +46,7 @@ pub(super) struct Writeback {
     preserving_cursor: Mutex<u64>,
     maintenance_retries: Mutex<HashMap<Uuid, (u32, tokio::time::Instant)>>,
     provider: std::sync::OnceLock<Arc<dyn cirrove_core::mutation::MutationProvider>>,
+    checkpoints: std::sync::OnceLock<Arc<dyn cirrove_auth::CredentialVault>>,
 }
 #[derive(Default)]
 struct Projection {
@@ -358,10 +359,14 @@ impl Writeback {
             preserving_cursor: Mutex::new(0),
             maintenance_retries: Mutex::new(HashMap::new()),
             provider: std::sync::OnceLock::new(),
+            checkpoints: std::sync::OnceLock::new(),
         }))
     }
     pub(crate) fn set_provider(&self, provider: Arc<dyn cirrove_core::mutation::MutationProvider>) {
         let _ = self.provider.set(provider);
+    }
+    pub(crate) fn set_checkpoints(&self, checkpoints: Arc<dyn cirrove_auth::CredentialVault>) {
+        let _ = self.checkpoints.set(checkpoints);
     }
     fn present_observation(&self, expected: &Node, observed: Node) -> Result<Node> {
         let Some(provider) = self.provider.get() else {
@@ -843,36 +848,46 @@ impl Writeback {
     /// the one with an index to resolve that against.
     pub async fn keep_both_plans(&self, limit: usize) -> Result<crate::recent::SavePlans> {
         use cirrove_core::upload::UploadIntent;
-        let (records, revision) = self
-            .local(move |j| {
-                let records = j.failed_upload_list(limit)?;
-                let revision = j.rescue_revision(&records)?;
-                Ok((records, revision))
-            })
-            .await?;
-        let plans = records
-            .into_iter()
-            .map(|record| {
-                (
-                    record.scope,
-                    match record.intent {
-                        UploadIntent::Create { parent, name } => crate::recent::SavePlan {
-                            id: record.id,
-                            item: None,
-                            parent: Some(parent),
-                            name: Some(name),
-                        },
+        self.local(move |j| {
+            let records = j.failed_upload_list(limit)?;
+            let revision = j.rescue_revision(&records)?;
+            let plans = records
+                .into_iter()
+                .map(|record| {
+                    let file_bytes = record.representation.is_file_bytes();
+                    let confirmed_source = j.confirmed_replace_source(&record);
+                    let scope = record.scope;
+                    let plan = match record.intent {
+                        UploadIntent::Create { parent, name } => {
+                            let parent = if file_bytes {
+                                j.provider_parent(&scope, &parent).unwrap_or(parent)
+                            } else {
+                                parent
+                            };
+                            crate::recent::SavePlan {
+                                id: record.id,
+                                item: None,
+                                parent: Some(parent),
+                                name: Some(name),
+                                file_bytes,
+                                confirmed_source: None,
+                            }
+                        }
                         UploadIntent::Replace { item, .. } => crate::recent::SavePlan {
                             id: record.id,
                             item: Some(item),
                             parent: None,
                             name: None,
+                            file_bytes,
+                            confirmed_source,
                         },
-                    },
-                )
-            })
-            .collect();
-        Ok((plans, revision))
+                    };
+                    (scope, plan)
+                })
+                .collect();
+            Ok((plans, revision))
+        })
+        .await
     }
 
     /// Keep both copies for each save named here. One that cannot be resolved
@@ -883,7 +898,7 @@ impl Writeback {
         plans: Vec<(uuid::Uuid, String, String)>,
         revision: Option<[u8; 32]>,
     ) -> Result<u64> {
-        let kept = self
+        let (kept, resolved_ids) = self
             .local(move |j| {
                 // All provider checks happened outside this lock. Compare the
                 // entire batch again before resolving even the first save.
@@ -893,14 +908,25 @@ impl Writeback {
                     return Err(JournalError::Stale);
                 }
                 let mut kept = 0u64;
+                let mut resolved_ids = Vec::new();
                 for (id, parent, name) in plans {
                     if j.keep_both(id, parent, name).is_ok() {
                         kept += 1;
+                        resolved_ids.push(id);
                     }
                 }
-                Ok(kept)
+                Ok((kept, resolved_ids))
             })
             .await?;
+        if let Some(checkpoints) = self.checkpoints.get() {
+            for id in resolved_ids {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    checkpoints.remove(&format!("upload/{id}")),
+                )
+                .await;
+            }
+        }
         self.refresh_projection().await?;
         self.wake.notify_waiters();
         Ok(kept)
@@ -1526,6 +1552,7 @@ mod tests {
             preserving_cursor: Default::default(),
             maintenance_retries: Default::default(),
             provider: Default::default(),
+            checkpoints: Default::default(),
         };
         let recent = writeback.recent_local(8).await.expect("recent");
         assert_eq!(

@@ -161,6 +161,9 @@ impl Fixture {
         }
     }
     async fn mounted(&self) -> WritableSession {
+        self.mounted_with_journal().await.0
+    }
+    async fn mounted_with_journal(&self) -> (WritableSession, Arc<Mutex<UploadJournal>>) {
         let engine = self.engine().await;
         let (provider, journal) =
             ICloudWriteProvider::open_for_synthetic_account(&engine, self.state.path())
@@ -172,9 +175,10 @@ impl Fixture {
             self.keys.clone(),
         )
         .unwrap();
-        let session = WritableSession::mount(engine, journal, Arc::new(provider), Arc::new(vault))
-            .await
-            .unwrap();
+        let session =
+            WritableSession::mount(engine, journal.clone(), Arc::new(provider), Arc::new(vault))
+                .await
+                .unwrap();
         // A first listing can overlap the initial metadata publication. That
         // start-up window is not what these scenarios are about.
         let root = self.mount.path().to_owned();
@@ -191,7 +195,7 @@ impl Fixture {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        session
+        (session, journal)
     }
     fn metadata(&self) -> PathBuf {
         let account = self.state.path().join("accounts").join(&self.account.id);
@@ -1206,5 +1210,787 @@ async fn mounted_emptied_folder_removal_succeeds_after_child_unlink_or_move_bump
         }
     }
     session.shutdown().await.unwrap();
+    fixture.cloud.assert_rules_held();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE and loopback TLS; no Apple credentials"]
+async fn mounted_non_iwork_package_token_bundles_refuse_ordinary_reads_and_mutations_and_follow_external_revision_changes()
+ {
+    let fixture = Fixture::new().await;
+    {
+        let mut state = fixture.cloud.state();
+        state.folder(ROOT_ID, "move-dest");
+        for (doc, name, body) in [
+            ("pkg-rtfd", "Notes.rtfd", &b"rtfd-bundle-bytes"[..]),
+            ("pkg-band", "Song.band", &b"garageband-bundle"[..]),
+            ("pkg-raw", "RawBundle", &b"extensionless-bundle"[..]),
+            ("pkg-empty", "EmptyBundle.rtfd", &b""[..]),
+        ] {
+            let id = state.add(
+                &format!("FILE::com.apple.CloudDocs::{doc}"),
+                ROOT_ID,
+                name,
+                "FILE",
+            );
+            let item = state.items.get_mut(&id).unwrap();
+            item.package = true;
+            item.body = body.to_vec();
+        }
+    }
+
+    let (session, journal) = fixture.mounted_with_journal().await;
+
+    // Seed draft.tmp and drain it so baseline journal operation counts are settled.
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::write(root.join("draft.tmp"), b"atomic-draft-bytes").unwrap();
+    })
+    .await;
+    drained(&session).await;
+
+    let uploads_before = session.uploads(0, 100).await.unwrap().len();
+    let mutations_before = session.mutations(0, 100).await.unwrap().len();
+
+    // 1 & 2. Reads and all write/namespace mutations on non-iWork package_token
+    // bundles (including 0-byte EmptyBundle.rtfd) fail with EACCES and 0 journal writes.
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        let assert_eacces = |res: std::io::Result<()>, ctx: &str| {
+            let err = res.expect_err(ctx);
+            assert_eq!(
+                err.raw_os_error(),
+                Some(libc::EACCES),
+                "{ctx}: expected EACCES, got {err:?}"
+            );
+        };
+        for name in ["Notes.rtfd", "EmptyBundle.rtfd"] {
+            assert_eacces(
+                std::fs::read(root.join(name)).map(|_| ()),
+                &format!("read {name}"),
+            );
+        }
+        for name in ["Notes.rtfd", "Song.band", "RawBundle", "EmptyBundle.rtfd"] {
+            let target = root.join(name);
+            assert_eacces(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .map(|_| ()),
+                &format!("open(O_WRONLY) {name}"),
+            );
+            assert_eacces(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&target)
+                    .map(|_| ()),
+                &format!("truncate {name}"),
+            );
+            assert_eacces(
+                std::fs::rename(root.join("draft.tmp"), &target),
+                &format!("atomic replace {name}"),
+            );
+            assert_eq!(
+                std::fs::read(root.join("draft.tmp")).unwrap(),
+                b"atomic-draft-bytes",
+                "draft.tmp must remain intact after refused replace of {name}"
+            );
+            assert_eacces(
+                std::fs::rename(&target, root.join(format!("renamed-{name}"))),
+                &format!("rename {name}"),
+            );
+            assert_eacces(
+                std::fs::rename(&target, root.join("move-dest").join(name)),
+                &format!("move {name}"),
+            );
+            assert_eacces(std::fs::remove_file(&target), &format!("unlink {name}"));
+        }
+    })
+    .await;
+
+    assert_eq!(
+        session.uploads(0, 100).await.unwrap().len(),
+        uploads_before,
+        "package_token refusals must not enqueue journal uploads"
+    );
+    assert_eq!(
+        session.mutations(0, 100).await.unwrap().len(),
+        mutations_before,
+        "package_token refusals must not enqueue journal mutations"
+    );
+
+    // 3. Locally mkdir'd-and-drained folder ("local-directory-<uuid>"):
+    // ordinary DATA file edits/renames/unlinks succeed, while package_token .rtfd fails with EACCES.
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::create_dir(root.join("local-created")).unwrap();
+    })
+    .await;
+    drained(&session).await;
+
+    {
+        let mut state = fixture.cloud.state();
+        let remote_dir = state.at("local-created").expect("confirmed local-created");
+        for (doc, name) in [
+            ("nested-edit", "edit-me.txt"),
+            ("nested-rename", "rename-me.txt"),
+            ("nested-unlink", "unlink-me.txt"),
+        ] {
+            let data_id = state.add(
+                &format!("FILE::com.apple.CloudDocs::{doc}"),
+                &remote_dir,
+                name,
+                "FILE",
+            );
+            state.items.get_mut(&data_id).unwrap().body = b"remote-data".to_vec();
+        }
+        let pkg_id = state.add(
+            "FILE::com.apple.CloudDocs::nested-rtfd",
+            &remote_dir,
+            "nested.rtfd",
+            "FILE",
+        );
+        let pkg_item = state.items.get_mut(&pkg_id).unwrap();
+        pkg_item.package = true;
+        pkg_item.body = b"nested-pkg".to_vec();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let dir = fixture.path("local-created");
+        let visible = local(move || {
+            dir.join("edit-me.txt").exists()
+                && dir.join("rename-me.txt").exists()
+                && dir.join("unlink-me.txt").exists()
+                && dir.join("nested.rtfd").exists()
+        })
+        .await;
+        if visible {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "remote children inside local-created did not appear"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let local_dir = fixture.path("local-created");
+    local(move || {
+        for op in [
+            std::fs::read(local_dir.join("nested.rtfd")).map(|_| ()),
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(local_dir.join("nested.rtfd"))
+                .map(|_| ()),
+            std::fs::rename(
+                local_dir.join("nested.rtfd"),
+                local_dir.join("renamed-nested.rtfd"),
+            ),
+            std::fs::remove_file(local_dir.join("nested.rtfd")),
+        ] {
+            let err = op.expect_err("nested.rtfd inside local-directory must fail");
+            assert_eq!(err.raw_os_error(), Some(libc::EACCES), "got {err:?}");
+        }
+
+        assert_eq!(
+            std::fs::read(local_dir.join("edit-me.txt")).unwrap(),
+            b"remote-data"
+        );
+        std::fs::write(local_dir.join("edit-me.txt"), b"edited-in-local-dir").unwrap();
+        std::fs::rename(
+            local_dir.join("rename-me.txt"),
+            local_dir.join("renamed-ordinary.txt"),
+        )
+        .unwrap();
+        std::fs::remove_file(local_dir.join("unlink-me.txt")).unwrap();
+    })
+    .await;
+    drained(&session).await;
+
+    // 4. External v1 (DATA) -> v2 (DATA) and v1 (DATA) -> v2 (PACKAGE) transitions
+    // on follows_remote files validate v2 instead of wedging on stale v1.
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        std::fs::write(root.join("follow-data.txt"), b"v1").unwrap();
+        std::fs::write(root.join("follow-pkg.rtfd"), b"v1").unwrap();
+    })
+    .await;
+    drained(&session).await;
+
+    // Wait for local-copy maintenance to release both clean working files into follows_remote.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (follow_data_remote_id, follow_pkg_remote_id) = loop {
+        let root = fixture.mount.path().to_owned();
+        let _ = local(move || std::fs::read_dir(root)?.collect::<Result<Vec<_>, _>>()).await;
+        let ids = {
+            let state = fixture.cloud.state();
+            (
+                state.at("follow-data.txt").unwrap(),
+                state.at("follow-pkg.rtfd").unwrap(),
+            )
+        };
+        let ready = {
+            let j = journal.lock().unwrap();
+            let a = j.namespace_by_remote(&fixture.scope, &ids.0).unwrap();
+            let b = j.namespace_by_remote(&fixture.scope, &ids.1).unwrap();
+            a.is_some_and(|o| o.follows_remote && o.working_file.is_none())
+                && b.is_some_and(|o| o.follows_remote && o.working_file.is_none())
+        };
+        if ready {
+            break ids;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "working files did not release into follows_remote"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+
+    {
+        let mut state = fixture.cloud.state();
+        state.edit_elsewhere(&follow_data_remote_id, false, b"v2-external-data".to_vec());
+        state.edit_elsewhere(
+            &follow_pkg_remote_id,
+            true,
+            b"v2-external-package-bundle".to_vec(),
+        );
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let root = fixture.mount.path().to_owned();
+        let refreshed = local(move || {
+            let d = std::fs::metadata(root.join("follow-data.txt"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let p = std::fs::metadata(root.join("follow-pkg.rtfd"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            d == b"v2-external-data".len() as u64 && p == b"v2-external-package-bundle".len() as u64
+        })
+        .await;
+        if refreshed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "external v2 revisions did not appear in directory listing"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let root = fixture.mount.path().to_owned();
+    local(move || {
+        assert_eq!(
+            std::fs::read(root.join("follow-data.txt")).unwrap(),
+            b"v2-external-data"
+        );
+        std::fs::write(root.join("follow-data.txt"), b"v3-local-after-v2").unwrap();
+
+        for op in [
+            std::fs::read(root.join("follow-pkg.rtfd")).map(|_| ()),
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(root.join("follow-pkg.rtfd"))
+                .map(|_| ()),
+            std::fs::rename(
+                root.join("follow-pkg.rtfd"),
+                root.join("renamed-follow-pkg.rtfd"),
+            ),
+            std::fs::remove_file(root.join("follow-pkg.rtfd")),
+        ] {
+            let err = op.expect_err("v2 PACKAGE follows_remote file must fail with EACCES");
+            assert_eq!(err.raw_os_error(), Some(libc::EACCES), "got {err:?}");
+        }
+    })
+    .await;
+    drained(&session).await;
+
+    {
+        let state = fixture.cloud.state();
+        let final_id = state.at("follow-data.txt").unwrap();
+        assert_eq!(state.items[&final_id].body, b"v3-local-after-v2");
+    }
+
+    session.shutdown().await.unwrap();
+    fixture.cloud.assert_rules_held();
+}
+
+#[tokio::test]
+async fn expired_session_before_dispatch_recovers_on_retry_without_needs_review_for_removes_and_relocations()
+ {
+    for expire_after_prepare in [false, true] {
+        let fixture = Fixture::new().await;
+        let worker = fixture.worker().await;
+        let (
+            dest_dir,
+            remove_file_id,
+            remove_folder_id,
+            rename_file_id,
+            move_file_id,
+            combined_file_id,
+            rename_folder_id,
+            move_folder_id,
+            combined_folder_id,
+        ) = {
+            let mut state = fixture.cloud.state();
+            let dest = state.folder(ROOT_ID, "dest");
+            let rf = state.add(
+                "FILE::com.apple.CloudDocs::rm-file",
+                ROOT_ID,
+                "rm-file.txt",
+                "FILE",
+            );
+            state.items.get_mut(&rf).unwrap().body = b"rm-bytes".to_vec();
+            let rdir = state.folder(ROOT_ID, "rm-folder");
+            let ren_f = state.add(
+                "FILE::com.apple.CloudDocs::ren-file",
+                ROOT_ID,
+                "ren-file.txt",
+                "FILE",
+            );
+            state.items.get_mut(&ren_f).unwrap().body = b"ren-bytes".to_vec();
+            let mv_f = state.add(
+                "FILE::com.apple.CloudDocs::mv-file",
+                ROOT_ID,
+                "mv-file.txt",
+                "FILE",
+            );
+            state.items.get_mut(&mv_f).unwrap().body = b"mv-bytes".to_vec();
+            let cmb_f = state.add(
+                "FILE::com.apple.CloudDocs::cmb-file",
+                ROOT_ID,
+                "cmb-file.txt",
+                "FILE",
+            );
+            state.items.get_mut(&cmb_f).unwrap().body = b"cmb-bytes".to_vec();
+            let ren_d = state.folder(ROOT_ID, "ren-folder");
+            let mv_d = state.folder(ROOT_ID, "mv-folder");
+            let cmb_d = state.folder(ROOT_ID, "cmb-folder");
+            (dest, rf, rdir, ren_f, mv_f, cmb_f, ren_d, mv_d, cmb_d)
+        };
+
+        for id in [
+            &dest_dir,
+            &remove_file_id,
+            &remove_folder_id,
+            &rename_file_id,
+            &move_file_id,
+            &combined_file_id,
+            &rename_folder_id,
+            &move_folder_id,
+            &combined_folder_id,
+        ] {
+            worker.index(&node(&fixture.cloud, id));
+        }
+
+        let requests = vec![
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::RemoveFile {
+                    before: node(&fixture.cloud, &remove_file_id),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::RemoveFolder {
+                    before: node(&fixture.cloud, &remove_folder_id),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &rename_file_id),
+                    parent: ROOT_ID.into(),
+                    name: "ren-file-after.txt".into(),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &move_file_id),
+                    parent: dest_dir.clone(),
+                    name: "mv-file.txt".into(),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &combined_file_id),
+                    parent: dest_dir.clone(),
+                    name: "cmb-file-after.txt".into(),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &rename_folder_id),
+                    parent: ROOT_ID.into(),
+                    name: "ren-folder-after".into(),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &move_folder_id),
+                    parent: dest_dir.clone(),
+                    name: "mv-folder".into(),
+                },
+            },
+            MutationRequest {
+                scope: worker.scope.clone(),
+                intent: MutationIntent::Relocate {
+                    before: node(&fixture.cloud, &combined_folder_id),
+                    parent: dest_dir.clone(),
+                    name: "cmb-folder-after".into(),
+                },
+            },
+        ];
+
+        let mut op_ids = Vec::new();
+        for req in &requests {
+            let mut j = worker.journal.lock().unwrap();
+            op_ids.push(j.enqueue_mutation(req.clone()).unwrap().id);
+        }
+        if expire_after_prepare {
+            for (req, &id) in requests.iter().zip(&op_ids) {
+                fixture.cloud.state().reject_auth_status = None;
+                let prepared = worker
+                    .provider
+                    .prepare_mutation_for_operation(&id.to_string(), req, &CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .expect("prepared item");
+                {
+                    let mut j = worker.journal.lock().unwrap();
+                    let claimed = j.claim_mutation().unwrap().unwrap();
+                    assert_eq!(claimed.id, id);
+                    j.record_prepared_mutation(claimed.id, claimed.attempt.unwrap(), prepared)
+                        .unwrap();
+                    j.defer_mutation(
+                        claimed.id,
+                        claimed.attempt.unwrap(),
+                        MutationState::Failed,
+                        Duration::ZERO,
+                    )
+                    .unwrap();
+                    j.request_mutation_retry(id).unwrap();
+                }
+                let reconciled = worker.worker.run_once().await.unwrap().unwrap();
+                assert_eq!(reconciled.id, id);
+                assert_eq!(reconciled.state, MutationState::Pending);
+
+                fixture.cloud.state().reject_auth_status = Some(421);
+                let res = worker
+                    .worker
+                    .run_once()
+                    .await
+                    .unwrap()
+                    .expect("mutation attempted in mutate_operation under 421");
+                assert_eq!(res.id, id);
+                assert_eq!(
+                    res.state,
+                    MutationState::Failed,
+                    "post-prepare expired session must surface Failed, never {:?} (issue={:?})",
+                    res.state,
+                    res.issue
+                );
+                assert_eq!(
+                    res.issue.as_deref(),
+                    Some(
+                        cirrove_core::ProviderError::Authentication
+                            .to_string()
+                            .as_str()
+                    )
+                );
+            }
+        } else {
+            fixture.cloud.state().reject_auth_status = Some(401);
+            for &id in &op_ids {
+                let res = worker
+                    .worker
+                    .run_once()
+                    .await
+                    .unwrap()
+                    .expect("mutation attempted under expired session");
+                assert_eq!(res.id, id);
+                assert_eq!(
+                    res.state,
+                    MutationState::Failed,
+                    "pre-prepare expired session must surface Failed, never {:?} (issue={:?})",
+                    res.state,
+                    res.issue
+                );
+                assert_eq!(
+                    res.issue.as_deref(),
+                    Some(
+                        cirrove_core::ProviderError::Authentication
+                            .to_string()
+                            .as_str()
+                    )
+                );
+            }
+        }
+        assert_eq!(fixture.cloud.state().relocations(), 0);
+
+        // Restore valid session and click "Try again" (request_mutation_retry).
+        fixture.cloud.state().reject_auth_status = None;
+        {
+            let mut j = worker.journal.lock().unwrap();
+            for &id in &op_ids {
+                j.request_mutation_retry(id).unwrap();
+            }
+        }
+
+        for &id in &op_ids {
+            let states = worker.settle(id).await;
+            assert_eq!(
+                states.last().copied(),
+                Some(MutationState::Applied),
+                "mutation {id} wedged in {states:?} after reauth retry (expire_after_prepare={expire_after_prepare})"
+            );
+        }
+
+        {
+            let state = fixture.cloud.state();
+            assert_eq!(
+                state.items[&remove_file_id].parent,
+                "FOLDER::com.apple.CloudDocs::TRASH_ROOT"
+            );
+            assert_eq!(
+                state.items[&remove_folder_id].parent,
+                "FOLDER::com.apple.CloudDocs::TRASH_ROOT"
+            );
+            assert!(state.at("ren-file-after.txt").is_some());
+            assert!(state.at("dest/mv-file.txt").is_some());
+            assert!(state.at("dest/cmb-file-after.txt").is_some());
+            assert!(state.at("ren-folder-after").is_some());
+            assert!(state.at("dest/mv-folder").is_some());
+            assert!(state.at("dest/cmb-folder-after").is_some());
+        }
+        fixture.cloud.assert_rules_held();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires synthetic kernel FUSE and loopback TLS; no Apple credentials"]
+async fn keep_both_against_real_icloud_drive_refuses_conflicted_bundle_flipped_to_package_token_and_preserves_export_uuid()
+ {
+    use cirrove_service::{
+        SelectedMountRequest,
+        accounts::Settings,
+        check_keep_both_selected, keep_both_selected,
+        manager::{Manager, ProviderFactory, WriteFactory},
+        serve_managed,
+    };
+
+    let mut fixture = Fixture::new().await;
+    fixture.account.enabled = true;
+    fixture.account.label = "synthetic-icloud-keep-both".into();
+    fixture.account.identity.tenant_id.clear();
+    fixture.account.identity.graph_user_id.clear();
+
+    let (bundle_id, ordinary_id) = {
+        let mut state = fixture.cloud.state();
+        let bundle = state.add(
+            "FILE::com.apple.CloudDocs::flipped-rtfd",
+            ROOT_ID,
+            "Bundle.rtfd",
+            "FILE",
+        );
+        state.items.get_mut(&bundle).unwrap().body = b"v1-data-rtfd".to_vec();
+        let ordinary = state.add(
+            "FILE::com.apple.CloudDocs::ordinary-note",
+            ROOT_ID,
+            "Ordinary.txt",
+            "FILE",
+        );
+        state.items.get_mut(&ordinary).unwrap().body = b"v1-ordinary".to_vec();
+        (bundle, ordinary)
+    };
+
+    {
+        std::fs::create_dir_all(fixture.metadata().parent().unwrap()).unwrap();
+        let mut store = Store::open(fixture.metadata()).unwrap();
+        store
+            .observe_node(&fixture.scope, &node(&fixture.cloud, &bundle_id))
+            .unwrap();
+        store
+            .observe_node(&fixture.scope, &node(&fixture.cloud, &ordinary_id))
+            .unwrap();
+    }
+
+    let journal_dir = fixture
+        .state
+        .path()
+        .join("accounts")
+        .join(&fixture.account.id)
+        .join("journal");
+    let (bundle_op, ordinary_op) = {
+        let mut j =
+            UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+        let bundle_wf = j
+            .create_working(
+                fixture.scope.clone(),
+                node(&fixture.cloud, &bundle_id),
+                false,
+                &b"v1-data-rtfd"[..],
+            )
+            .unwrap();
+        j.write_working(bundle_wf.id, 0, b"local-edited-rtfd-bytes")
+            .unwrap();
+        j.seal_working(bundle_wf.id).unwrap();
+        let bundle_claimed = j.claim_next().unwrap().expect("bundle replace queued");
+        j.stop_attempt(
+            bundle_claimed.id,
+            bundle_claimed.attempt.unwrap(),
+            UploadState::Conflict,
+        )
+        .unwrap();
+
+        let ordinary_wf = j
+            .create_working(
+                fixture.scope.clone(),
+                node(&fixture.cloud, &ordinary_id),
+                false,
+                &b"v1-ordinary"[..],
+            )
+            .unwrap();
+        j.write_working(ordinary_wf.id, 0, b"local-edited-ordinary")
+            .unwrap();
+        j.seal_working(ordinary_wf.id).unwrap();
+        let ordinary_claimed = j.claim_next().unwrap().expect("ordinary replace queued");
+        j.stop_attempt(
+            ordinary_claimed.id,
+            ordinary_claimed.attempt.unwrap(),
+            UploadState::Conflict,
+        )
+        .unwrap();
+        (bundle_claimed.id, ordinary_claimed.id)
+    };
+
+    // Another device flips Bundle.rtfd from data_token to package_token, and
+    // edits Ordinary.txt while keeping data_token.
+    {
+        let mut state = fixture.cloud.state();
+        state.edit_elsewhere(&bundle_id, true, b"v2-package-rtfd".to_vec());
+        state.edit_elsewhere(&ordinary_id, false, b"v2-ordinary-remote".to_vec());
+    }
+
+    let settings = Settings {
+        version: 2,
+        accounts: vec![fixture.account.clone()],
+    };
+    settings.validate().unwrap();
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(fixture.state.path().join("accounts.json"))
+            .unwrap();
+        f.write_all(&serde_json::to_vec(&settings).unwrap())
+            .unwrap();
+        f.sync_all().unwrap();
+    }
+
+    let cancel = CancellationToken::new();
+    let read_factory: ProviderFactory = Arc::new({
+        let state_dir = fixture.state.path().to_owned();
+        move |account| {
+            let scope = Scope {
+                account: account.id.clone(),
+                provider: "icloud".into(),
+                collection: account.drive.id.clone(),
+            };
+            let drive = ICloudDrive::on_demand_from_sealed_session(
+                scope,
+                account.identity.username.clone(),
+                account.credential_id.clone(),
+                &state_dir,
+            )?
+            .with_package_artifacts(&state_dir, account.cache_bytes)?;
+            Ok(Arc::new(drive))
+        }
+    });
+    let write_factory: WriteFactory = Arc::new(|account, context| {
+        cirrove_service::accounts::write_provider_with_context(account, context)
+    });
+    let (manager, manager_worker) = Manager::start_with_providers(
+        fixture.state.path().to_owned(),
+        cancel.clone(),
+        read_factory,
+        Some(write_factory),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = manager.status.read().await;
+            if status
+                .first()
+                .is_some_and(|a| a.mounted && a.writable_mount == Some(true))
+            {
+                break;
+            }
+            drop(status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("writable iCloud Manager mount became ready");
+
+    let socket = fixture.state.path().join("run/control");
+    let status_db = fixture.state.path().join("status.sqlite");
+    let server = tokio::spawn({
+        let (socket, manager, cancel) = (socket.clone(), manager.clone(), cancel.clone());
+        async move { serve_managed(status_db, socket, cancel, Some(manager)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control socket ready");
+
+    let selected = SelectedMountRequest {
+        label: fixture.account.label.clone(),
+        account: fixture.account.id.clone(),
+        provider: "icloud".into(),
+        drive: fixture.account.drive.id.clone(),
+        root: fixture.account.root_id.clone(),
+        mount: fixture.account.mount_path.clone(),
+    };
+
+    let check = check_keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (check.considered, check.passed, check.location_mismatch),
+        (2, 1, 0),
+        "Bundle.rtfd flipped to package_token must fail validate_write_target in check_keep_both"
+    );
+
+    let reply = keep_both_selected(&socket, &selected).await.unwrap();
+    assert_eq!(
+        (reply.considered, reply.kept),
+        (2, 1),
+        "only Ordinary.txt may be rescued; flipped Bundle.rtfd must stay untouched"
+    );
+
+    cancel.cancel();
+    manager_worker.await.unwrap();
+    let _ = server.await;
+
+    let j = UploadJournal::open(&journal_dir, &fixture.account.id, 64 * 1024 * 1024).unwrap();
+    let bundle_row = j.get(bundle_op).unwrap();
+    assert_eq!(bundle_row.state, UploadState::Conflict);
+    assert_eq!(bundle_row.size, b"local-edited-rtfd-bytes".len() as u64);
+    j.local_export_source(bundle_op)
+        .expect("Bundle.rtfd original export-save UUID must remain exportable");
+    assert_eq!(j.get(ordinary_op).unwrap().state, UploadState::Resolved);
+    drop(j);
+
     fixture.cloud.assert_rules_held();
 }

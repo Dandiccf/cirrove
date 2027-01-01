@@ -46,6 +46,7 @@ pub const DROPBOX_MOUNTED_SHARES_CAPABILITY: &str = "dropbox-mounted-shares";
 pub const DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY: &str = "dropbox-writable-mounted-shares";
 pub const GOOGLE_WORKSPACE_DOMAIN_CAPABILITY: &str = "google-workspace-domain";
 pub const ONEDRIVE_PERSONAL_KEEP_BOTH_CHECK_CAPABILITY: &str = "onedrive-personal-keep-both-check";
+pub const ICLOUD_KEEP_BOTH_CHECK_CAPABILITY: &str = "icloud-keep-both-check";
 pub const EXTERNAL_PROVIDER_PLUGINS_CAPABILITY: &str = "external-provider-plugins";
 
 /// The formats this executable writes. Reporting does not open local state,
@@ -1643,6 +1644,7 @@ impl Capabilities {
                 (DROPBOX_WRITABLE_MOUNTED_SHARES_CAPABILITY.to_string(), 1),
                 (GOOGLE_WORKSPACE_DOMAIN_CAPABILITY.to_string(), 1),
                 (ONEDRIVE_PERSONAL_KEEP_BOTH_CHECK_CAPABILITY.to_string(), 1),
+                (ICLOUD_KEEP_BOTH_CHECK_CAPABILITY.to_string(), 1),
                 (EXTERNAL_PROVIDER_PLUGINS_CAPABILITY.to_string(), 1),
             ]
             .into_iter()
