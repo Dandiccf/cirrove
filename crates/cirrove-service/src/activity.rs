@@ -67,7 +67,7 @@ impl State {
                 used: now,
                 due: now,
                 running: false,
-                hinted: false,
+                hinted: true,
                 failures: 0,
             },
         );
@@ -191,6 +191,38 @@ impl DirectoryActivity {
         self.changed.notify_one();
     }
 
+    /// Expedite one active directory without extending its 60-second lease or
+    /// inserting a cold folder. Returns `true` if the folder is currently active.
+    pub fn hint_parent(&self, scope: &Scope, parent: &str) -> bool {
+        let mut active = false;
+        if let Ok(mut state) = self.state.lock() {
+            state.prune(Instant::now());
+            if let Some(entry) = state
+                .entries
+                .get_mut(&(scope.collection.clone(), parent.to_owned()))
+                && entry.scope == *scope
+            {
+                active = true;
+                if entry.failures == 0 {
+                    entry.hinted = true;
+                }
+            }
+        }
+        if active {
+            self.changed.notify_one();
+        }
+        active
+    }
+
+    pub fn pause(&self, delay: Duration) {
+        if let Ok(mut state) = self.state.lock() {
+            let until = Instant::now() + delay;
+            state.next_start = state.next_start.max(until);
+            state.earliest_start = state.earliest_start.max(until);
+        }
+        self.changed.notify_one();
+    }
+
     pub fn touch(&self, scope: &Scope, parent: &str) {
         if parent.is_empty() || parent.len() > 4096 || scope.collection.len() > 4096 {
             return;
@@ -304,19 +336,38 @@ mod tests {
         let one = s.take(now).0.expect("first job");
         s.touch(&scope(), "two", now + Duration::from_millis(1));
         s.finish(&one, Some(&Ok(())), now + Duration::from_millis(2));
-        assert!(s.take(now + Duration::from_secs(1)).0.is_none());
-        let two = s.take(now + SPACING).0.expect("second directory");
+        assert!(s.take(now + Duration::from_millis(100)).0.is_none());
+        let two_initial = s
+            .take(now + HINT_SPACING)
+            .0
+            .expect("initial second directory uses HINT_SPACING");
+        assert_eq!(two_initial.parent, "two");
+        s.finish(
+            &two_initial,
+            Some(&Ok(())),
+            now + HINT_SPACING + Duration::from_millis(2),
+        );
+        let periodic_base = now + INTERVAL + Duration::from_millis(10);
+        let one_periodic = s.take(periodic_base).0.expect("periodic first job");
+        assert_eq!(one_periodic.parent, "one");
+        s.finish(
+            &one_periodic,
+            Some(&Ok(())),
+            periodic_base + Duration::from_millis(2),
+        );
+        assert!(s.take(periodic_base + Duration::from_secs(1)).0.is_none());
+        let two = s.take(periodic_base + SPACING).0.expect("second directory");
         assert_eq!(two.parent, "two");
         s.finish(
             &two,
             Some(&Err(ProviderError::Throttled(Duration::from_secs(20)))),
-            now + SPACING,
+            periodic_base + SPACING,
         );
         for i in 3..20 {
-            s.touch(&scope(), "one", now + Duration::from_secs(i));
-            assert!(s.take(now + Duration::from_secs(i)).0.is_none());
+            s.touch(&scope(), "one", periodic_base + Duration::from_secs(i));
+            assert!(s.take(periodic_base + Duration::from_secs(i)).0.is_none());
         }
-        assert!(s.take(now + Duration::from_secs(24)).0.is_some());
+        assert!(s.take(periodic_base + Duration::from_secs(24)).0.is_some());
     }
     #[tokio::test(start_paused = true)]
     async fn hints_are_scoped_and_do_not_starve_periodic_work_or_extend_leases() {
@@ -330,14 +381,22 @@ mod tests {
         let first = activity.next(&cancel).await.expect("first job");
         activity.finish(&first, Some(&Ok(())));
         activity.touch(&other, "quiet");
-        for step in 1..=8 {
+        for step in 1..=21 {
             tokio::time::advance(HINT_SPACING).await;
             activity.hint(&scope());
             let job = activity.next(&cancel).await.expect("scheduled job");
-            assert_eq!(job.parent, if step == 8 { "quiet" } else { "busy" });
+            assert_eq!(
+                job.parent,
+                if matches!(step, 1 | 21) {
+                    "quiet"
+                } else {
+                    "busy"
+                },
+                "step {step}"
+            );
             activity.finish(&job, Some(&Ok(())));
         }
-        tokio::time::advance(LEASE - SPACING).await;
+        tokio::time::advance(LEASE).await;
         activity.hint(&scope());
         assert_eq!(activity.status().active, 0);
     }
@@ -356,5 +415,61 @@ mod tests {
         assert_eq!(s.take(now + SPACING).0.expect("other job").parent, "other");
         s.prune(now + LEASE + SPACING);
         assert!(!s.entries.contains_key(&("drive".into(), "denied".into())));
+    }
+
+    #[test]
+    fn reentering_quiescent_folder_uses_hint_spacing_while_active_renewals_keep_periodic_spacing() {
+        let now = Instant::now();
+        let mut s = state(now);
+        s.touch(&scope(), "root", now);
+        let root_job = s.take(now).0.expect("initial root job");
+        s.finish(&root_job, Some(&Ok(())), now + Duration::from_millis(5));
+
+        // Re-entering a newly touched subfolder (not yet in entries / lease expired)
+        // must be available at HINT_SPACING (250ms) rather than waiting SPACING (2s).
+        s.touch(
+            &scope(),
+            "quiescent-subfolder",
+            now + Duration::from_millis(10),
+        );
+        assert!(s.take(now + Duration::from_millis(100)).0.is_none());
+        let sub_job = s
+            .take(now + HINT_SPACING)
+            .0
+            .expect("newly inserted folder must use HINT_SPACING");
+        assert_eq!(sub_job.parent, "quiescent-subfolder");
+        s.finish(
+            &sub_job,
+            Some(&Ok(())),
+            now + HINT_SPACING + Duration::from_millis(5),
+        );
+
+        // Renewing already-active slots before their periodic INTERVAL must NOT
+        // re-mark them hinted or bypass SPACING (2s).
+        s.touch(&scope(), "root", now + Duration::from_secs(3));
+        s.touch(
+            &scope(),
+            "quiescent-subfolder",
+            now + Duration::from_secs(3),
+        );
+        let periodic_root = s
+            .take(now + INTERVAL + Duration::from_millis(10))
+            .0
+            .expect("periodic root job");
+        assert_eq!(periodic_root.parent, "root");
+        s.finish(
+            &periodic_root,
+            Some(&Ok(())),
+            now + INTERVAL + Duration::from_millis(15),
+        );
+        assert!(
+            s.take(now + INTERVAL + Duration::from_secs(1)).0.is_none(),
+            "renewing an already-leased folder must not turn periodic refreshes into HINT_SPACING"
+        );
+        let periodic_sub = s
+            .take(now + INTERVAL + Duration::from_millis(10) + SPACING)
+            .0
+            .expect("periodic subfolder after SPACING");
+        assert_eq!(periodic_sub.parent, "quiescent-subfolder");
     }
 }

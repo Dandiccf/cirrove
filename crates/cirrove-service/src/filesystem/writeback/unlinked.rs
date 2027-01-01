@@ -70,6 +70,14 @@ impl Writeback {
             // bytes by both item and parent need the remote parent here.
             node.parent_id = remote.parent_id.clone();
         }
+        if let Some(parent) = node.parent_id.as_deref()
+            && let Some(folder) = p.local_object(&file.view.scope, parent)
+            && folder.node.kind == NodeKind::Folder
+            && !folder.unlinked
+            && let Some(remote_folder) = folder.remote.as_ref()
+        {
+            node.parent_id = Some(remote_folder.id.clone());
+        }
         // Registration and switching to working bytes use the same short lock.
         // The token is a counter, not a filesystem lock held during network I/O.
         Ok(ReadSource::Remote(node, file.remote_reads.token()))

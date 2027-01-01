@@ -399,6 +399,7 @@ impl UploadJournal {
         } else {
             MutationState::Verifying
         };
+        record.create_not_sent = false;
         record.attempt = Some(Uuid::new_v4());
         self.save_mutation(&record)?;
         Ok(Some(record))
@@ -433,6 +434,7 @@ impl UploadJournal {
         if record.state != MutationState::Applying || record.prepared_item.is_some() {
             return Err(JournalError::Stale);
         }
+        record.create_not_sent = false;
         record.prepared_item = Some(item);
         self.save_mutation(&record)
     }
@@ -501,6 +503,30 @@ impl UploadJournal {
         record.create_not_sent = true;
         record.state = MutationState::Failed;
         record.attempt = None;
+        record.failed_attempts = record.failed_attempts.saturating_add(1);
+        self.save_mutation(&record)
+    }
+
+    pub(crate) fn fail_mutation_before_dispatch(
+        &mut self,
+        id: Uuid,
+        attempt: Uuid,
+        state: MutationState,
+        delay: std::time::Duration,
+    ) -> Result<()> {
+        if !matches!(state, MutationState::Failed | MutationState::Conflict) {
+            return Err(JournalError::Stale);
+        }
+        let mut record = self.mutation_attempt(id, attempt)?;
+        if record.state != MutationState::Applying || record.prepared_item.is_some() {
+            return Err(JournalError::Stale);
+        }
+        record.create_not_sent = state == MutationState::Failed;
+        record.state = state;
+        record.attempt = None;
+        record.retry_at = now_seconds()
+            .saturating_add(delay.as_secs())
+            .min(i64::MAX as u64);
         record.failed_attempts = record.failed_attempts.saturating_add(1);
         self.save_mutation(&record)
     }
@@ -688,12 +714,11 @@ impl UploadJournal {
         ) {
             return Err(JournalError::Stale);
         }
-        // Consume this evidence in the same commit that makes the create
-        // runnable. A subsequent interruption must require verification.
+        // Consume this evidence in the same commit that makes the unsent
+        // operation runnable. A subsequent interruption must require verification.
         record.state = if record.create_not_sent
             && record.state == MutationState::Failed
             && record.prepared_item.is_none()
-            && matches!(record.request.intent, MutationIntent::CreateFolder { .. })
         {
             MutationState::Pending
         } else {

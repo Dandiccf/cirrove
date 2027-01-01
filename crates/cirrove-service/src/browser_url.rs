@@ -218,6 +218,18 @@ async fn bounded<T>(lookup: impl Future<Output = Result<T, ProviderError>>) -> R
     }
 }
 
+fn icloud_source_id(node: &Node) -> &str {
+    if let Some(source_id) = node.id.strip_prefix("icloud-artifact:")
+        && source_id.starts_with("FILE::com.apple.CloudDocs::")
+        && !source_id.ends_with("::")
+        && node.parent_id.as_deref() == Some(source_id)
+    {
+        source_id
+    } else {
+        node.id.as_str()
+    }
+}
+
 /// Ask the provider about the resolved item and return a verified address.
 pub(crate) async fn item_url(
     engine: &Engine,
@@ -228,6 +240,7 @@ pub(crate) async fn item_url(
     let provider = engine.provider.provider_id();
     let item = match provider {
         "googledrive" => google_source_id(node)?,
+        "icloud" if scope.provider == "icloud" => icloud_source_id(node),
         _ => node.id.as_str(),
     };
     let known = bounded(engine.provider.item_web_url(scope, item, &engine.cancel)).await?;

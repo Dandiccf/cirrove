@@ -1142,26 +1142,7 @@ impl PendingICloudReauthentication {
         } = self;
 
         let (_operation, desired) = suspend_validated_account(&state, &original)?;
-        let result = async {
-            let directory = state.join("accounts").join(&original.id);
-            let _owner = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                loop {
-                    if let Ok(owner) = account_lock(&directory) {
-                        break owner;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-            })
-            .await
-            .context("account did not stop; close files in this mount and try again")?;
-            // The account has one sealed session file whose authenticated
-            // binding includes this key ID. Rotating only the keyring entry
-            // would invalidate the file, and removing it would delete the session.
-            SealedSessionVault::new(&state, &original.id)?
-                .save(&original.credential_id, snapshot)
-                .await
-        }
-        .await;
+        let result = save_reauthenticated_icloud_session(&state, &original, snapshot).await;
         complete_icloud_session_save(desired, requested, result)
     }
 
@@ -1170,6 +1151,30 @@ impl PendingICloudReauthentication {
             .context("a different Apple account signed in")?;
         Ok(())
     }
+}
+
+async fn save_reauthenticated_icloud_session(
+    state: &Path,
+    original: &Account,
+    snapshot: SecretString,
+) -> Result<()> {
+    let directory = state.join("accounts").join(&original.id);
+    let owner = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Ok(owner) = account_lock(&directory) {
+                break owner;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .context("account did not stop; close files in this mount and try again")?;
+    // The account has one sealed session file whose authenticated
+    // binding includes this key ID. Rotating only the keyring entry
+    // would invalidate the file, and removing it would delete the session.
+    SealedSessionVault::new(state, &original.id)?
+        .save_owned(&original.credential_id, snapshot, &owner)
+        .await
 }
 
 fn complete_icloud_session_save(
@@ -6267,6 +6272,193 @@ mod tests {
         drop(held);
         account_operation(&state, "00000000-0000-4000-8000-000000000001")
             .expect("dropping the guard must unlock flock even before a forked child execs");
+    }
+
+    #[tokio::test]
+    async fn reauth_icloud_session_save_heals_orphaned_pending_slot_preserving_journal_and_upload_checkpoints()
+    -> Result<()> {
+        use secrecy::ExposeSecret;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        #[derive(Default)]
+        struct MemoryKeys(std::sync::Mutex<std::collections::HashMap<String, SecretString>>);
+        #[async_trait::async_trait]
+        impl cirrove_auth::CredentialVault for MemoryKeys {
+            async fn load(&self, key: &str) -> Result<Option<SecretString>> {
+                Ok(self.0.lock().expect("keys").get(key).cloned())
+            }
+            async fn save(&self, key: &str, value: SecretString) -> Result<()> {
+                self.0.lock().expect("keys").insert(key.into(), value);
+                Ok(())
+            }
+            async fn remove(&self, key: &str) -> Result<()> {
+                self.0.lock().expect("keys").remove(key);
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))?;
+        let state = temp.path().join("state");
+        private_dir(&state)?;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let apple_id = format!("{id}@example.invalid");
+        let credential_id = uuid::Uuid::new_v4().to_string();
+        let keys = Arc::new(MemoryKeys::default());
+        let _bound = cirrove_icloud::SyntheticAccount::bind(
+            &state,
+            &id,
+            &apple_id,
+            &credential_id,
+            keys,
+            reqwest::Client::new(),
+        )
+        .await?;
+
+        let account = Account {
+            id: id.clone(),
+            label: "icloud-reauth".into(),
+            registration: AppRegistration::ICloud,
+            identity: Identity {
+                tenant_id: String::new(),
+                subject: "synthetic".into(),
+                username: apple_id.clone(),
+                graph_user_id: String::new(),
+                display_name: "Synthetic".into(),
+            },
+            credential_id: credential_id.clone(),
+            access: AccessMode::ReadWrite,
+            drive: cirrove_core::CollectionInfo {
+                id: "drive".into(),
+                name: "iCloud Drive".into(),
+                drive_type: "icloud_drive".into(),
+                web_url: "https://www.icloud.com/iclouddrive/".into(),
+            },
+            root_id: ROOT_ID.into(),
+            mount_path: temp.path().join("mount"),
+            enabled: true,
+            poll_seconds: 3600,
+            cache_bytes: 64 * 1024 * 1024,
+        };
+        Settings {
+            version: 2,
+            accounts: vec![account.clone()],
+        }
+        .save(&state)?;
+
+        let account_dir = state.join("accounts").join(&account.id);
+        let journal_dir = account_dir.join("journal");
+        let (sealed_obj_path, dirty_wf_path) = {
+            let mut journal =
+                crate::journal::UploadJournal::open(&journal_dir, &account.id, 16 * 1024 * 1024)?;
+            let scope = Scope {
+                account: account.id.clone(),
+                provider: "icloud".into(),
+                collection: "drive".into(),
+            };
+            let wf = journal.create_working(
+                scope,
+                cirrove_core::Node {
+                    id: String::new(),
+                    parent_id: Some(ROOT_ID.into()),
+                    name: "Retained.txt".into(),
+                    kind: cirrove_core::NodeKind::File,
+                    size: 0,
+                    modified_unix: 0,
+                    etag: None,
+                    content_version: None,
+                    target: None,
+                    package: false,
+                },
+                true,
+                &b""[..],
+            )?;
+            journal.write_working(wf.id, 0, b"retained sealed bytes")?;
+            let sealed = journal.seal_working(wf.id)?.expect("sealed");
+            journal.write_working(wf.id, 0, b"retained dirty bytes")?;
+            (
+                journal_dir.join("objects").join(sealed.id.to_string()),
+                journal_dir.join("working").join(wf.id.to_string()),
+            )
+        };
+        let uploads_db_before = std::fs::read(journal_dir.join("uploads.db"))?;
+        let sealed_obj_before = std::fs::read(&sealed_obj_path)?;
+        let dirty_wf_before = std::fs::read(&dirty_wf_path)?;
+
+        let checkpoint_op = uuid::Uuid::new_v4().to_string();
+        let checkpoint_dir = account_dir.join("upload-checkpoints").join(&checkpoint_op);
+        private_dir(&checkpoint_dir)?;
+        let checkpoint_pending = checkpoint_dir.join(".checkpoint.pending");
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&checkpoint_pending)?;
+            f.write_all(b"retained-upload-checkpoint-pending")?;
+            f.sync_all()?;
+        }
+
+        let orphaned_session_pending = account_dir.join(".icloud-session.pending");
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&orphaned_session_pending)?;
+            f.write_all(b"orphaned-session-pending")?;
+            f.sync_all()?;
+        }
+
+        let key = probe_session_key(&apple_id)?;
+        let snapshot = SecretString::from(
+            serde_json::json!({
+                "version": 1,
+                "account_hash": key.strip_prefix("icloud-probe-").context("account hash")?,
+                "headers": {
+                    "scnt": "",
+                    "session_id": "",
+                    "session_token": "reauthenticated-synthetic-token",
+                    "trust_token": "",
+                    "account_country": "",
+                    "auth_attributes": ""
+                },
+                "drive_endpoint": "https://synthetic.icloud.com/",
+                "docs_endpoint": "https://synthetic.icloud.com/",
+                "cookies": []
+            })
+            .to_string(),
+        );
+
+        let (_op_lock, desired) = suspend_validated_account(&state, &account)?;
+        let save_result =
+            save_reauthenticated_icloud_session(&state, &account, snapshot.clone()).await;
+        complete_icloud_session_save(desired, Some(AccessMode::ReadWrite), save_result)?;
+
+        assert!(!orphaned_session_pending.exists());
+        assert_eq!(
+            std::fs::read(account_dir.join(".icloud-session.pending.quarantined"))?,
+            b"orphaned-session-pending"
+        );
+        let reloaded = SealedSessionVault::new(&state, &account.id)?
+            .load(&credential_id)
+            .await?
+            .context("reloaded session")?;
+        assert_eq!(reloaded.expose_secret(), snapshot.expose_secret());
+        assert_eq!(
+            std::fs::read(&checkpoint_pending)?,
+            b"retained-upload-checkpoint-pending"
+        );
+        assert_eq!(
+            std::fs::read(journal_dir.join("uploads.db"))?,
+            uploads_db_before
+        );
+        assert_eq!(std::fs::read(&sealed_obj_path)?, sealed_obj_before);
+        assert_eq!(std::fs::read(&dirty_wf_path)?, dirty_wf_before);
+        assert!(Settings::load(&state)?.accounts[0].enabled);
+        Ok(())
     }
 
     mod reauth_manager_retained_coupling {

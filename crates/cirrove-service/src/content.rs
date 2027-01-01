@@ -181,6 +181,15 @@ impl ContentCache {
         if length > 8 * 1024 * 1024 {
             return Err(ProviderError::Protocol("read exceeds memory budget"));
         }
+        if node.size == 0 {
+            tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                result = tokio::time::timeout(
+                    provider.content_read_timeout(node).min(Duration::from_secs(360)),
+                    provider.validate_empty_read(scope, node, cancel),
+                ) => result.map_err(|_| ProviderError::Unavailable)??,
+            }
+        }
         if offset >= node.size {
             return Ok(vec![]);
         }

@@ -316,3 +316,95 @@ async fn keep_both_check_never_dispatches_a_recovery_even_with_an_old_daemon() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn icloud_keep_both_cli_advertises_icloud_check_and_runs_against_icloud_label() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let help = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args(["keep-both", "--help"])
+        .output()
+        .await
+        .unwrap();
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help_text.contains(
+            "Check up to 1000 refused OneDrive or iCloud Drive saves without queuing copies"
+        ),
+        "unexpected keep-both --help: {help_text}"
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("control");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert_eq!(line.trim(), r#"keep-both-check {"label":"icloud"}"#);
+        stream
+            .write_all(
+                br#"{"considered":4,"passed":2,"owner_fallback":0,"add_denied":0,"add_unknown":0,"location_mismatch":1}"#,
+            )
+            .await
+            .unwrap();
+        drop(stream);
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert_eq!(line.trim(), r#"keep-both {"label":"icloud"}"#);
+        stream
+            .write_all(br#"{"kept":2,"considered":4}"#)
+            .await
+            .unwrap();
+    });
+
+    let check = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args(["keep-both", "--check", "--label", "icloud", "--socket"])
+        .arg(&socket)
+        .output()
+        .await
+        .unwrap();
+    assert!(check.status.success());
+    let check_text = String::from_utf8(check.stdout).unwrap();
+    assert!(
+        check_text.contains("Refused saves examined: 4"),
+        "{check_text}"
+    );
+    assert!(
+        check_text.contains("Passed preliminary checks: 2"),
+        "{check_text}"
+    );
+    assert!(
+        check_text.contains("Name or folder differs from the index: 1"),
+        "{check_text}"
+    );
+
+    let queue = tokio::process::Command::new(env!("CARGO_BIN_EXE_cirrove"))
+        .args(["keep-both", "--label", "icloud", "--socket"])
+        .arg(&socket)
+        .output()
+        .await
+        .unwrap();
+    assert!(queue.status.success());
+    let queue_text = String::from_utf8(queue.stdout).unwrap();
+    assert!(
+        queue_text.contains(
+            "2 refused save(s) now have a copy queued beside the cloud's version; 2 could not be queued"
+        ),
+        "{queue_text}"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}

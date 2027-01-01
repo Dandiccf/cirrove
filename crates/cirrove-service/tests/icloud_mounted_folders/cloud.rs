@@ -51,6 +51,7 @@ pub struct State {
     pub moves: Vec<(String, String)>,
     pub creates: usize,
     pub registrations: usize,
+    pub reject_auth_status: Option<u16>,
     /// Commit the next request on this route, then drop its response.
     lose: HashSet<&'static str>,
     next: u64,
@@ -101,6 +102,15 @@ impl State {
         self.touch(id);
         self.touch(&old);
         self.touch(parent);
+    }
+    /// Another device updated a file's content or representation.
+    pub fn edit_elsewhere(&mut self, id: &str, package: bool, body: Vec<u8>) {
+        let parent = self.items[id].parent.clone();
+        let item = self.items.get_mut(id).unwrap();
+        item.package = package;
+        item.body = body;
+        self.touch(id);
+        self.touch(&parent);
     }
     /// `None` when absent, so callers can compare a whole path.
     pub fn at(&self, path: &str) -> Option<String> {
@@ -155,6 +165,9 @@ impl State {
         folder
     }
     fn reply(&mut self, path: &str, query: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        if let Some(status) = self.reject_auth_status {
+            return (status, Vec::new());
+        }
         let request: Value = serde_json::from_slice(body).unwrap_or_default();
         let ok = |value: Value| (200, value.to_string().into_bytes());
         let absent = (404, Vec::new());
@@ -503,6 +516,7 @@ async fn serve(
                 .and_then(|range| range.split_once('-'))
                 .unwrap();
             let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+            let last = last.min(reply.len() - 1);
             let header = format!("Content-Range: bytes {first}-{last}/{}\r\n", reply.len());
             (206, header, reply[first..=last].to_vec())
         }

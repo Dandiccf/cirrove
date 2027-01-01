@@ -1387,6 +1387,56 @@ async fn icloud_browser_requests_only_open_drive_without_fetching_cold_package_c
 }
 
 #[tokio::test]
+async fn icloud_browser_opens_drive_for_already_cached_package_artifact_without_fetching_cold_packages()
+ {
+    for writable in [false, true] {
+        let f = Fixture::new("icloud").await;
+        let source_id = "FILE::com.apple.CloudDocs::pkg-1";
+        let cold_id = "FILE::com.apple.CloudDocs::pkg-2";
+        let mut deck = folder(source_id, "root", "Deck.key");
+        deck.package = true;
+        let mut cold = folder(cold_id, "root", "Unopened.pages");
+        cold.package = true;
+        let cached_artifact = file(
+            &format!("icloud-artifact:{source_id}"),
+            source_id,
+            "Deck.key",
+        );
+        f.list("drive", "root", &[deck, cold]);
+        f.list("drive", source_id, std::slice::from_ref(&cached_artifact));
+        let f = if writable {
+            f.writable(|_, _| {}).await
+        } else {
+            f.mounted().await
+        };
+        f.page("drive", source_id, "https://www.icloud.com/iclouddrive/");
+        assert_eq!(
+            f.url("Deck.key/Deck.key").await,
+            "https://www.icloud.com/iclouddrive/"
+        );
+        assert_eq!(
+            f.asked(),
+            [key("drive", source_id)],
+            "cached iCloud package artifact must unwrap to source FILE ID (writable={writable})"
+        );
+        let cold_reply = f.ask("Unopened.pages/Unopened.pages").await;
+        assert_eq!(
+            cold_reply.code,
+            Some(Refusal::NotFound),
+            "cold sibling package must stay uncached (writable={writable})"
+        );
+        assert_eq!(
+            f.provider
+                .children_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "browser lookup must never trigger cold package children fetch (writable={writable})"
+        );
+        assert!(f.asked().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn plugin_browser_pages_require_the_exact_verified_origin() {
     let provider = "ext.vendor.storage";
     let origin = "https://cloud.example.test:8443";

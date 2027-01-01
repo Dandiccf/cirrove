@@ -432,6 +432,9 @@ impl Default for Manager {
 /// changed. Deliberately plain -- a person comparing two versions wants the two
 /// facts that differ, not a paragraph.
 fn describe_remote(node: &cirrove_core::Node) -> String {
+    if node.modified_unix == 0 {
+        return format!("{} bytes", node.size);
+    }
     let when = chrono_date_at(node.modified_unix as i64);
     format!("{} bytes, changed {when}", node.size)
 }
@@ -897,12 +900,14 @@ impl Manager {
     ) -> Result<crate::KeepBothCheck> {
         let (engine, control) = self.recovery_writer(label, selected).await?;
         anyhow::ensure!(
-            engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID
+            (engine.provider.provider_id() == cirrove_onedrive::PROVIDER_ID
                 && matches!(
                     engine.account.drive.drive_type.as_str(),
                     "business" | "documentLibrary" | "personal"
-                ),
-            "folder checks require a writable OneDrive connection"
+                ))
+                || (engine.provider.provider_id() == "icloud"
+                    && engine.account.drive.drive_type == "icloud_drive"),
+            "folder checks require a writable OneDrive or iCloud Drive connection"
         );
         let (report, _, _) = self
             .keep_both_candidates(&engine, &control, selected.is_some())
@@ -939,6 +944,9 @@ impl Manager {
         let mut ready = Vec::new();
         for (scope, plan) in plans {
             engine.check_scope(&scope)?;
+            if !plan.file_bytes {
+                continue;
+            }
             let (parent, name) = match (plan.parent.clone(), plan.name.clone()) {
                 (Some(parent), Some(name)) => (parent, name),
                 _ => {
@@ -976,10 +984,75 @@ impl Manager {
                             continue;
                         }
                         current
-                    } else {
-                        let Ok(node) = engine.node(&scope, item).await else {
+                    } else if scope.provider == "icloud" {
+                        let expected = match plan
+                            .confirmed_source
+                            .clone()
+                            .filter(|(p, n)| !p.is_empty() && !n.is_empty())
+                        {
+                            Some(source) => Some(source),
+                            None => {
+                                engine
+                                    .cached_recovery_node(&scope, item)?
+                                    .and_then(|indexed| {
+                                        if indexed.kind != cirrove_core::NodeKind::File
+                                            || indexed.package
+                                            || indexed.target.is_some()
+                                            || indexed.name.is_empty()
+                                        {
+                                            return None;
+                                        }
+                                        let parent = indexed.parent_id.filter(|p| !p.is_empty())?;
+                                        Some((parent, indexed.name))
+                                    })
+                            }
+                        };
+                        let Some((expected_parent, expected_name)) = expected else {
                             continue;
                         };
+                        if tokio::time::Instant::now() >= deadline {
+                            continue;
+                        }
+                        let Ok(Ok(current)) = tokio::time::timeout_at(
+                            deadline,
+                            engine.provider.node(&scope, item, &engine.cancel),
+                        )
+                        .await
+                        else {
+                            continue;
+                        };
+                        if current.kind != cirrove_core::NodeKind::File
+                            || current.package
+                            || current.target.is_some()
+                            || current.name.is_empty()
+                            || current.parent_id.as_deref().is_none_or(str::is_empty)
+                        {
+                            continue;
+                        }
+                        if current.name != expected_name
+                            || current.parent_id.as_deref() != Some(expected_parent.as_str())
+                        {
+                            reply.location_mismatch += 1;
+                            continue;
+                        }
+                        current
+                    } else {
+                        if tokio::time::Instant::now() >= deadline {
+                            continue;
+                        }
+                        let Ok(Ok(node)) =
+                            tokio::time::timeout_at(deadline, engine.node(&scope, item)).await
+                        else {
+                            continue;
+                        };
+                        if node.kind != cirrove_core::NodeKind::File
+                            || node.package
+                            || node.target.is_some()
+                            || node.name.is_empty()
+                            || node.parent_id.as_deref().is_none_or(str::is_empty)
+                        {
+                            continue;
+                        }
                         node
                     };
                     let Some(parent) = node.parent_id.clone() else {
@@ -991,11 +1064,16 @@ impl Manager {
             // Resolving a save retires its export ID. Check the actual copy
             // destination before touching that save, including failed creates
             // which already carried a parent and skipped the source lookup.
-            if scope.provider == cirrove_onedrive::PROVIDER_ID
-                && engine.account.drive.drive_type == "personal"
+            if (scope.provider == cirrove_onedrive::PROVIDER_ID
+                && engine.account.drive.drive_type == "personal")
+                || scope.provider == "icloud"
             {
-                // Personal drives have no SharePoint listItem rights mask.
-                // Require a live, ordinary parent. This is not a write grant.
+                if scope.provider == "icloud" && engine.account.drive.drive_type != "icloud_drive" {
+                    continue;
+                }
+                // Personal drives and iCloud Drive have no SharePoint listItem
+                // rights mask. Require a live, ordinary parent. This is not a
+                // write grant.
                 if tokio::time::Instant::now() >= deadline {
                     break;
                 }
@@ -2794,7 +2872,10 @@ async fn mount_checked(
     };
     let journal = context.journal();
     let fs = CloudFs::new_experimental_writable(engine.clone(), journal.clone()).await?;
-    let control = fs.write_control()?.with_provider(provider.clone());
+    let control = fs
+        .write_control()?
+        .with_provider(provider.clone())
+        .with_checkpoints(context.checkpoints());
     let session = tokio::task::spawn_blocking(move || {
         validate_mount_directory(&path)?;
         Ok::<_, anyhow::Error>(fs.mount(&path)?)

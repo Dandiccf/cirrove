@@ -42,7 +42,8 @@ impl WriteWorkers {
             control
         } else {
             control.with_provider(provider.clone())
-        };
+        }
+        .with_checkpoints(vault.clone());
         let cancel = parent.child_token();
         let workers = TaskTracker::new();
         let issue = Arc::new(Mutex::new(None));

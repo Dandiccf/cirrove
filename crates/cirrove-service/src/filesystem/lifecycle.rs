@@ -157,6 +157,13 @@ impl WriteControl {
         self.provider = Some(provider);
         self
     }
+    pub(crate) fn with_checkpoints(
+        self,
+        checkpoints: Arc<dyn cirrove_auth::CredentialVault>,
+    ) -> Self {
+        self.writer.set_checkpoints(checkpoints);
+        self
+    }
     pub(crate) fn provider(&self) -> Option<Arc<dyn cirrove_core::mutation::MutationProvider>> {
         self.provider.clone()
     }

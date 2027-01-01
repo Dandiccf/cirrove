@@ -623,6 +623,17 @@ impl MutationProvider for ICloudWriteProvider {
         if cancel.is_cancelled() {
             return Err(MutationError::Uncertain);
         }
+        if !matches!(request.intent, MutationIntent::CreateFolder { .. }) {
+            let preflight = adapter
+                .prepare_mutation_for_operation(&operation.to_string(), request, cancel)
+                .await?;
+            if preflight != saved.prepared {
+                return Err(MutationError::Invalid);
+            }
+            if cancel.is_cancelled() {
+                return Err(MutationError::Uncertain);
+            }
+        }
         // Persist the possibly-sent boundary before dispatch. A crash beyond
         // here authorizes inspection only, including legacy plans with no phase.
         saved.phase = PlanPhase::Sent;
