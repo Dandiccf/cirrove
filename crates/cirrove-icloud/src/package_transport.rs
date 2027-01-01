@@ -1,6 +1,6 @@
 //! Shared public-web-client PACKAGE wire transport; completion needs independent readback.
 use crate::{
-    ICLOUD_ORIGIN, ICloudReadSession, checked_content_url, drive_request_failure,
+    ICLOUD_ORIGIN, ICloudReadSession, checked_content_url, drive_request_failure_with_headers,
     parse_package_upload_receipt,
 };
 use anyhow::{Context, Result, ensure};
@@ -72,7 +72,11 @@ impl Slot {
 }
 async fn bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
     if !response.status().is_success() {
-        return Err(drive_request_failure(response.status(), "package transfer"));
+        return Err(drive_request_failure_with_headers(
+            response.status(),
+            response.headers(),
+            "package transfer",
+        ));
     }
     ensure!(
         response

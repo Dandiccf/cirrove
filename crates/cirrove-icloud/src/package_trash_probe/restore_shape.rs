@@ -225,7 +225,7 @@ mod tests {
             assert_eq!(report.bounded, expected_type == "string");
             assert_eq!(report.matches_owned_relative_form, relative);
             assert_eq!(report.matches_owned_absolute_form, absolute);
-            let encoded = serde_json::to_string(&report).unwrap();
+            let encoded = serde_json::to_string(&report).expect("report json");
             assert!(!encoded.contains(parent) && !encoded.contains(item));
         }
         for excessive in ["x".repeat(4097), "x/".repeat(65)] {

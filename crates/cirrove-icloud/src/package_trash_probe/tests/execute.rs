@@ -574,11 +574,9 @@ async fn package_trash_bound_refusal_requires_durable_evidence_and_unchanged_act
                     "parentId": owner.saved.plan.parent, "etag": "E1"
                 }]}));
             }
-            let error = owner
-                .execute(&CancellationToken::new())
-                .await
-                .err()
-                .expect("must stop");
+            let Err(error) = owner.execute(&CancellationToken::new()).await else {
+                panic!("must stop");
+            };
             if !changed && !corrupted {
                 assert_eq!(error.to_string(), "injected evidence save failure");
             }

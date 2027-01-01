@@ -14,7 +14,7 @@ use cirrove_core::{
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +54,20 @@ pub struct ICloudDrive {
     reads: Arc<Semaphore>,
     packages: Option<packages::Packages>,
     write_targets: std::sync::Mutex<write_target::Cache>,
+    empty_reads: std::sync::Mutex<VecDeque<(String, String)>>,
+    root_poll: std::sync::Mutex<RootPollState>,
+}
+
+#[derive(Default)]
+struct RootPollState {
+    previous: Option<RootPollSnapshot>,
+    changed: Vec<String>,
+}
+
+struct RootPollSnapshot {
+    root_etag: String,
+    root_fingerprint: String,
+    child_folders: BTreeMap<String, String>,
 }
 
 enum SessionState {
@@ -115,6 +129,8 @@ impl ICloudDrive {
             reads: Arc::new(Semaphore::new(4)),
             packages: None,
             write_targets: std::sync::Mutex::new(write_target::Cache::default()),
+            empty_reads: std::sync::Mutex::new(VecDeque::new()),
+            root_poll: std::sync::Mutex::new(RootPollState::default()),
         })
     }
 
@@ -213,6 +229,8 @@ impl ICloudDrive {
             reads: Arc::new(Semaphore::new(4)),
             packages: None,
             write_targets: std::sync::Mutex::new(write_target::Cache::default()),
+            empty_reads: std::sync::Mutex::new(VecDeque::new()),
+            root_poll: std::sync::Mutex::new(RootPollState::default()),
         })
     }
 
@@ -240,6 +258,8 @@ impl ICloudDrive {
             reads: Arc::new(Semaphore::new(4)),
             packages: None,
             write_targets: std::sync::Mutex::new(write_target::Cache::default()),
+            empty_reads: std::sync::Mutex::new(VecDeque::new()),
+            root_poll: std::sync::Mutex::new(RootPollState::default()),
         })
     }
 
@@ -275,11 +295,11 @@ impl ICloudDrive {
         }
     }
 
-    async fn list_folder(
+    async fn folder_metadata(
         &self,
         folder: &str,
         cancel: &CancellationToken,
-    ) -> Result<Vec<DriveEntry>, ProviderError> {
+    ) -> Result<DriveEntry, ProviderError> {
         tokio::select! { biased;
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             result = async {
@@ -288,15 +308,146 @@ impl ICloudDrive {
                     let mut state = self.session.lock().await;
                     Self::active_session(&mut state).await?.read_only_fork()
                 };
-                session.list_folder(folder).await.map_err(|error| map_read_error(&error))
+                session.folder_metadata(folder).await.map_err(|error| map_read_error(&error))
             } => result,
         }
+    }
+
+    async fn list_folder(
+        &self,
+        folder: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<DriveEntry>, ProviderError> {
+        Ok(self.folder_metadata(folder, cancel).await?.items)
+    }
+
+    fn record_root_poll(&self, envelope: &DriveEntry) -> Result<(), ProviderError> {
+        const MAX_POLLED_CHANGED_DIRS: usize = 256;
+        let root_fingerprint = fingerprint(&envelope.items)?;
+        let child_folders: BTreeMap<String, String> = envelope
+            .items
+            .iter()
+            .filter(|entry| entry.is_folder() && !entry.drivewsid.is_empty())
+            .map(|entry| (entry.drivewsid.clone(), entry.etag.clone()))
+            .collect();
+        let mut guard = self
+            .root_poll
+            .lock()
+            .map_err(|_| ProviderError::Unavailable)?;
+        let poll = &mut *guard;
+        let push_changed = |changed: &mut Vec<String>, id: String| {
+            if !changed.iter().any(|existing| existing == &id) {
+                if changed.len() >= MAX_POLLED_CHANGED_DIRS {
+                    changed.remove(0);
+                }
+                changed.push(id);
+            }
+        };
+        if let Some(previous) = &poll.previous {
+            if previous.root_etag != envelope.etag || previous.root_fingerprint != root_fingerprint
+            {
+                push_changed(&mut poll.changed, ROOT_ID.to_string());
+            }
+            for (child_id, current_etag) in &child_folders {
+                if let Some(previous_etag) = previous.child_folders.get(child_id)
+                    && previous_etag != current_etag
+                {
+                    push_changed(&mut poll.changed, child_id.clone());
+                }
+            }
+        }
+        poll.previous = Some(RootPollSnapshot {
+            root_etag: envelope.etag.clone(),
+            root_fingerprint,
+            child_folders,
+        });
+        Ok(())
+    }
+
+    async fn active_file_entry(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, Vec<DriveEntry>, DriveEntry), ProviderError> {
+        // Generated representations need their own projection context. Never
+        // send them through the ordinary FILE lookup.
+        if crate::split_file_id(id).is_err() {
+            return Err(ProviderError::Unavailable);
+        }
+        let direct = tokio::select! { biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.reads.acquire().await.map_err(|_| ProviderError::Unavailable)?;
+                let mut session = {
+                    let mut state = self.session.lock().await;
+                    Self::active_session(&mut state).await?.read_only_fork()
+                };
+                session.item_details(id).await.map_err(|e| map_read_error(&e))
+            } => result?,
+        };
+        // A direct lookup can return recoverable Trash entries. They must not
+        // reappear in the active namespace through a cold metadata observation.
+        if direct
+            .get("restorePath")
+            .is_some_and(|value| !value.is_null())
+        {
+            return Err(ProviderError::NotFound);
+        }
+        if direct
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .is_none()
+        {
+            return Err(ProviderError::Protocol("iCloud file has no explicit size"));
+        }
+        let item: DriveEntry = serde_json::from_value(direct)
+            .map_err(|_| ProviderError::Protocol("invalid iCloud file metadata"))?;
+        let parent = &item.parent_id;
+        if item.kind != "FILE" || item.etag.is_empty() {
+            return Err(ProviderError::Protocol("invalid iCloud file revision"));
+        }
+        if parent == crate::write_transport::TRASH_ROOT || parent == "TRASH_ROOT" {
+            return Err(ProviderError::NotFound);
+        }
+        // Require an actual provider folder identity, not a path or a guessed
+        // namespace for an unqualified parent ID.
+        let parts: Vec<_> = parent.split("::").collect();
+        if !matches!(parts.as_slice(), ["FOLDER", zone, key] if !zone.is_empty() && !key.is_empty())
+        {
+            return Err(ProviderError::Unavailable);
+        }
+        let entries = self.list_folder(parent, cancel).await?;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.drivewsid == id)
+            .collect();
+        let [listed] = matches.as_slice() else {
+            return Err(ProviderError::VersionChanged);
+        };
+        if listed.kind != item.kind
+            || listed.etag != item.etag
+            || listed.size != item.size
+            || listed.display_name() != item.display_name()
+            || (!listed.parent_id.is_empty() && listed.parent_id != *parent)
+        {
+            return Err(ProviderError::VersionChanged);
+        }
+        let listed = (*listed).clone();
+        Ok((parent.clone(), entries, listed))
     }
 }
 
 fn map_read_error(error: &anyhow::Error) -> ProviderError {
     if error.downcast_ref::<SessionRejected>().is_some() {
         ProviderError::Authentication
+    } else if let Some(crate::DriveThrottled(delay)) = error.downcast_ref::<crate::DriveThrottled>()
+    {
+        ProviderError::Throttled(*delay)
+    } else if error
+        .downcast_ref::<crate::PackageRepresentationRefused>()
+        .is_some()
+    {
+        ProviderError::Permission
     } else if error.is::<crate::InactiveFolder>() || error.is::<crate::MissingItem>() {
         ProviderError::NotFound
     } else if error.downcast_ref::<IncompleteFolder>().is_some() {
@@ -502,6 +653,16 @@ impl MetadataProvider for ICloudDrive {
         }
     }
 
+    fn drain_polled_changed_directories(&self, scope: &Scope) -> Vec<String> {
+        if self.check_scope(scope).is_err() {
+            return Vec::new();
+        }
+        let Ok(mut poll) = self.root_poll.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut poll.changed)
+    }
+
     async fn changes(
         &self,
         scope: &Scope,
@@ -516,8 +677,9 @@ impl MetadataProvider for ICloudDrive {
                 // rejects a session that was valid when this mount started.
                 // Keep the existing listing timeout/cancellation and leave
                 // cached directory publication and pending edits untouched.
-                self.list_folder(ROOT_ID, cancel).await?;
+                let root_envelope = self.folder_metadata(ROOT_ID, cancel).await?;
                 self.persist_poll_cookies(cancel).await?;
+                self.record_root_poll(&root_envelope)?;
             }
             return on_demand_page(cursor);
         }
@@ -581,6 +743,111 @@ impl ReadProvider for ICloudDrive {
         self.resolve_selected_native_archive(scope, node, cancel)
             .await
     }
+    async fn validate_empty_read(
+        &self,
+        scope: &Scope,
+        node: &Node,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        const MAX_EMPTY_READ_CACHE: usize = 256;
+        self.check_scope(scope)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        if node.package || node.target.is_some() {
+            return Err(ProviderError::Permission);
+        }
+        if node.kind != NodeKind::File || packages::artifact(node) || node.size != 0 {
+            return Ok(());
+        }
+        if crate::split_file_id(&node.id).is_err() {
+            return Err(ProviderError::Protocol("invalid iCloud file request"));
+        }
+        let parent = node
+            .parent_id
+            .as_deref()
+            .filter(|id| id.starts_with("FOLDER::"))
+            .ok_or(ProviderError::Protocol("iCloud file has no known parent"))?;
+        let etag = node
+            .etag
+            .as_deref()
+            .filter(|etag| !etag.is_empty())
+            .ok_or(ProviderError::Protocol("iCloud file has no revision"))?;
+        if self
+            .empty_reads
+            .lock()
+            .map_err(|_| ProviderError::Unavailable)?
+            .iter()
+            .any(|(id, cached_etag)| id == &node.id && cached_etag == etag)
+        {
+            return Ok(());
+        }
+        if let Some(packages) = &self.packages {
+            let cache = packages.classifications.lock().await;
+            if let Some((_, _, _, is_package)) = cache.iter().find(|(id, cached_etag, size, _)| {
+                id == &node.id && cached_etag == etag && *size == 0
+            }) {
+                if *is_package {
+                    return Err(ProviderError::Permission);
+                }
+                let mut empty_cache = self
+                    .empty_reads
+                    .lock()
+                    .map_err(|_| ProviderError::Unavailable)?;
+                empty_cache.retain(|(id, _)| id != &node.id);
+                if empty_cache.len() >= MAX_EMPTY_READ_CACHE {
+                    empty_cache.pop_front();
+                }
+                empty_cache.push_back((node.id.clone(), etag.to_owned()));
+                return Ok(());
+            }
+        }
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = async {
+                let _permit = self.reads.acquire().await.map_err(|_| ProviderError::Unavailable)?;
+                if self
+                    .empty_reads
+                    .lock()
+                    .map_err(|_| ProviderError::Unavailable)?
+                    .iter()
+                    .any(|(id, cached_etag)| id == &node.id && cached_etag == etag)
+                {
+                    return Ok(());
+                }
+                let mut session = {
+                    let mut state = self.session.lock().await;
+                    Self::active_session(&mut state).await?.read_only_fork()
+                };
+                let before = session
+                    .item_for_read(&node.id, Some(parent))
+                    .await
+                    .map_err(|e| map_read_error(&e))?;
+                crate::check_expected_revision(&before, Some((etag, 0)))
+                    .map_err(|e| map_read_error(&e))?;
+                let _ = session
+                    .ordinary_download_url(&node.id)
+                    .await
+                    .map_err(|e| map_read_error(&e))?;
+                let after = session
+                    .item_for_read(&node.id, Some(parent))
+                    .await
+                    .map_err(|e| map_read_error(&e))?;
+                crate::check_expected_revision(&after, Some((etag, 0)))
+                    .map_err(|e| map_read_error(&e))?;
+                let mut cache = self
+                    .empty_reads
+                    .lock()
+                    .map_err(|_| ProviderError::Unavailable)?;
+                cache.retain(|(id, _)| id != &node.id);
+                if cache.len() >= MAX_EMPTY_READ_CACHE {
+                    cache.pop_front();
+                }
+                cache.push_back((node.id.clone(), etag.to_owned()));
+                Ok(())
+            } => result,
+        }
+    }
     async fn validate_write_target(
         &self,
         scope: &Scope,
@@ -626,12 +893,14 @@ impl ReadProvider for ICloudDrive {
         }
         if id != ROOT_ID {
             // Generated archive children and app containers are local projections.
-            if !id.starts_with("FILE::com.apple.CloudDocs::")
-                && !id.starts_with("FOLDER::com.apple.CloudDocs::")
-            {
+            if id.starts_with("FOLDER::com.apple.CloudDocs::") {
+                self.plain_folder_node(id, cancel).await?;
+            } else if id.starts_with("FILE::com.apple.CloudDocs::") {
+                let (parent, _, listed) = self.active_file_entry(id, cancel).await?;
+                let _ = directory_nodes(&parent, vec![listed])?;
+            } else {
                 return Err(ProviderError::NotFound);
             }
-            self.node(scope, id, cancel).await?;
         }
         Ok(Some(format!("{}/", crate::DRIVE_PAGE)))
     }
@@ -652,74 +921,9 @@ impl ReadProvider for ICloudDrive {
         if id.starts_with("FOLDER::") {
             return self.plain_folder_node(id, cancel).await;
         }
-        // Generated representations need their own projection context. Never
-        // send them through the ordinary FILE lookup.
-        if crate::split_file_id(id).is_err() {
-            return Err(ProviderError::Unavailable);
-        }
-        let direct = tokio::select! { biased;
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            result = async {
-                let _permit = self.reads.acquire().await.map_err(|_| ProviderError::Unavailable)?;
-                let mut session = {
-                    let mut state = self.session.lock().await;
-                    Self::active_session(&mut state).await?.read_only_fork()
-                };
-                session.item_details(id).await.map_err(|e| map_read_error(&e))
-            } => result?,
-        };
-        // A direct lookup can return recoverable Trash entries. They must not
-        // reappear in the active namespace through a cold metadata observation.
-        if direct
-            .get("restorePath")
-            .is_some_and(|value| !value.is_null())
-        {
-            return Err(ProviderError::NotFound);
-        }
-        if direct
-            .get("size")
-            .and_then(serde_json::Value::as_u64)
-            .is_none()
-        {
-            return Err(ProviderError::Protocol("iCloud file has no explicit size"));
-        }
-        let item: DriveEntry = serde_json::from_value(direct)
-            .map_err(|_| ProviderError::Protocol("invalid iCloud file metadata"))?;
-        let parent = &item.parent_id;
-        if item.kind != "FILE" || item.etag.is_empty() {
-            return Err(ProviderError::Protocol("invalid iCloud file revision"));
-        }
-        if parent == crate::write_transport::TRASH_ROOT || parent == "TRASH_ROOT" {
-            return Err(ProviderError::NotFound);
-        }
-        // Require an actual provider folder identity, not a path or a guessed
-        // namespace for an unqualified parent ID.
-        let parts: Vec<_> = parent.split("::").collect();
-        if !matches!(parts.as_slice(), ["FOLDER", zone, key] if !zone.is_empty() && !key.is_empty())
-        {
-            return Err(ProviderError::Unavailable);
-        }
-        let entries = self.list_folder(parent, cancel).await?;
-        let matches: Vec<_> = entries
-            .iter()
-            .filter(|entry| entry.drivewsid == id)
-            .collect();
-        let [listed] = matches.as_slice() else {
-            return Err(ProviderError::VersionChanged);
-        };
-        if listed.kind != item.kind
-            || listed.etag != item.etag
-            || listed.size != item.size
-            || listed.display_name() != item.display_name()
-            || (!listed.parent_id.is_empty() && listed.parent_id != *parent)
-        {
-            return Err(ProviderError::VersionChanged);
-        }
-        self.document_nodes(parent, entries, cancel)
-            .await?
-            .into_iter()
-            .find(|node| node.id == id)
-            .ok_or(ProviderError::VersionChanged)
+        let (parent, entries, listed) = self.active_file_entry(id, cancel).await?;
+        self.single_document_node(&parent, &entries, listed, cancel)
+            .await
     }
 
     async fn children(

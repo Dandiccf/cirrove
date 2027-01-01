@@ -67,6 +67,122 @@ impl SealedSessionVault {
         self.account_dir.join(self.file_name)
     }
 
+    fn is_session_vault(&self) -> bool {
+        self.aad_domain == "icloud-session"
+            && self.file_name == "icloud-session.sealed"
+            && self.temp_prefix == ".icloud-session"
+    }
+
+    fn verify_account_owner_lock(
+        &self,
+        owner: &File,
+        dir_dev: u64,
+        expected_uid: u32,
+    ) -> Result<()> {
+        let lock_path = self.account_dir.join("owner.lock");
+        let lock_meta =
+            fs::symlink_metadata(&lock_path).context("iCloud account owner lock missing")?;
+        if !lock_meta.is_file()
+            || lock_meta.file_type().is_symlink()
+            || lock_meta.dev() != dir_dev
+            || lock_meta.uid() != expected_uid
+            || lock_meta.permissions().mode() & 0o077 != 0
+        {
+            bail!("iCloud account owner lock is not a private regular file");
+        }
+        let owner_meta = owner
+            .metadata()
+            .context("cannot inspect open iCloud account owner lock")?;
+        if !owner_meta.is_file()
+            || (owner_meta.dev(), owner_meta.ino()) != (lock_meta.dev(), lock_meta.ino())
+        {
+            bail!("iCloud account owner lock handle does not match account directory");
+        }
+        let probe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .context("cannot open iCloud account owner lock probe")?;
+        let probe_meta = probe
+            .metadata()
+            .context("cannot inspect iCloud account owner lock probe")?;
+        if (probe_meta.dev(), probe_meta.ino()) != (owner_meta.dev(), owner_meta.ino()) {
+            bail!("iCloud account owner lock changed during verification");
+        }
+        match probe.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Ok(()) => {
+                let _ = probe.unlock();
+                bail!("iCloud account owner lock is not exclusively held");
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("cannot probe iCloud account owner lock");
+            }
+        }
+        match probe.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+            Ok(()) => {
+                let _ = probe.unlock();
+                bail!("iCloud account owner lock is not exclusively held");
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                Err(error).context("cannot probe iCloud account owner lock")
+            }
+        }
+    }
+
+    fn validate_private_pending_entry(
+        meta: &fs::Metadata,
+        dir_dev: u64,
+        expected_uid: u32,
+    ) -> bool {
+        meta.is_file()
+            && !meta.file_type().is_symlink()
+            && meta.dev() == dir_dev
+            && meta.nlink() == 1
+            && meta.len() <= MAX_SEALED_BYTES
+            && meta.uid() == expected_uid
+            && meta.permissions().mode() & 0o077 == 0
+    }
+
+    fn quarantine_orphaned_session_pending(&self, temp: &Path, owner: &File) -> Result<()> {
+        if !self.is_session_vault() {
+            bail!("pending slot quarantine is restricted to the iCloud session vault");
+        }
+        let (dir_dev, dir_ino) = self.existing_directory()?;
+        let expected_uid = fs::metadata("/proc/self")?.uid();
+        self.verify_account_owner_lock(owner, dir_dev, expected_uid)?;
+        let temp_meta =
+            fs::symlink_metadata(temp).context("cannot inspect iCloud session pending slot")?;
+        if !Self::validate_private_pending_entry(&temp_meta, dir_dev, expected_uid) {
+            bail!("iCloud session pending slot is not a safe private regular file");
+        }
+        let quarantined = self
+            .account_dir
+            .join(format!("{}.pending.quarantined", self.temp_prefix));
+        match fs::symlink_metadata(&quarantined) {
+            Ok(quarantined_meta) => {
+                if !Self::validate_private_pending_entry(&quarantined_meta, dir_dev, expected_uid) {
+                    bail!(
+                        "iCloud quarantined session pending slot is not a safe private regular file"
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .context("cannot inspect iCloud quarantined session pending slot");
+            }
+        }
+        fs::rename(temp, &quarantined)
+            .context("cannot quarantine orphaned iCloud session pending slot")?;
+        File::open(&self.account_dir)?.sync_all()?;
+        if self.existing_directory()? != (dir_dev, dir_ino) {
+            bail!("iCloud account directory changed during pending slot quarantine");
+        }
+        Ok(())
+    }
+
     fn aad(&self, credential_id: &str) -> Vec<u8> {
         format!(
             "cirrove:{}:v1:{}:{credential_id}",
@@ -178,21 +294,43 @@ impl SealedSessionVault {
         Ok(SecretString::from(value))
     }
 
+    #[cfg(test)]
     fn write_sealed(
         &self,
         credential_id: &str,
         key: &[u8; 32],
         value: &SecretString,
     ) -> Result<()> {
-        self.private_account_dir()?;
-        self.write_existing(credential_id, key, value)
+        self.write_sealed_with_owner(credential_id, key, value, None)
     }
 
+    fn write_sealed_with_owner(
+        &self,
+        credential_id: &str,
+        key: &[u8; 32],
+        value: &SecretString,
+        owner: Option<&File>,
+    ) -> Result<()> {
+        self.private_account_dir()?;
+        self.write_existing_with_owner(credential_id, key, value, owner)
+    }
+
+    #[cfg(test)]
     fn write_existing(
         &self,
         credential_id: &str,
         key: &[u8; 32],
         value: &SecretString,
+    ) -> Result<()> {
+        self.write_existing_with_owner(credential_id, key, value, None)
+    }
+
+    fn write_existing_with_owner(
+        &self,
+        credential_id: &str,
+        key: &[u8; 32],
+        value: &SecretString,
+        owner: Option<&File>,
     ) -> Result<()> {
         self.existing_directory()?;
         let mut nonce_bytes = [0u8; aead::NONCE_LEN];
@@ -212,22 +350,39 @@ impl SealedSessionVault {
             .join(format!("{}.pending", self.temp_prefix));
         // One exclusive slot bounds unpublished files even across interruption.
         // An occupied slot may belong to another writer or retained recovery
-        // evidence: never remove it when create_new fails. Legacy UUID temps
-        // are likewise retained, rather than swept as part of saving a grant.
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    anyhow::anyhow!(
-                        "iCloud sealed publication blocked by an occupied pending slot; preserve it before manual recovery"
-                    )
-                } else {
-                    anyhow::anyhow!("cannot create private iCloud sealed publication slot")
+        // evidence: unowned and checkpoint writers never remove it when
+        // create_new fails. Only an active verified account owner on the
+        // session vault may atomically rotate it into `.pending.quarantined`.
+        let open_pending = || {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)
+        };
+        let pending_error = |error: std::io::Error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!(
+                    "iCloud sealed publication blocked by an occupied pending slot; preserve it before manual recovery"
+                )
+            } else {
+                anyhow::anyhow!("cannot create private iCloud sealed publication slot")
+            }
+        };
+        let mut file = match open_pending() {
+            Ok(file) => file,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && owner.is_some()
+                    && self.is_session_vault() =>
+            {
+                if let Some(owner) = owner {
+                    self.quarantine_orphaned_session_pending(&temp, owner)?;
                 }
-            })?;
+                open_pending().map_err(pending_error)?
+            }
+            Err(error) => return Err(pending_error(error)),
+        };
         let mut owns_pending = true;
         let result = (|| -> Result<()> {
             #[cfg(test)]
@@ -272,10 +427,53 @@ impl SealedSessionVault {
         }
     }
 
+    pub async fn save_owned(
+        &self,
+        credential_id: &str,
+        value: SecretString,
+        owner: &File,
+    ) -> Result<()> {
+        self.save_owned_with(
+            credential_id,
+            value,
+            owner,
+            wrapping_keys(&self.account_id).as_ref(),
+        )
+        .await
+    }
+
+    pub(crate) async fn save_owned_with(
+        &self,
+        key_id: &str,
+        value: SecretString,
+        owner: &File,
+        key_vault: &dyn CredentialVault,
+    ) -> Result<()> {
+        if !self.is_session_vault() {
+            bail!("owned session save is restricted to the iCloud session vault");
+        }
+        self.private_account_dir()?;
+        let (dir_dev, _) = self.existing_directory()?;
+        let expected_uid = fs::metadata("/proc/self")?.uid();
+        self.verify_account_owner_lock(owner, dir_dev, expected_uid)?;
+        self.save_with_owner(key_id, value, Some(owner), key_vault)
+            .await
+    }
+
     pub(crate) async fn save_with(
         &self,
         key_id: &str,
         value: SecretString,
+        key_vault: &dyn CredentialVault,
+    ) -> Result<()> {
+        self.save_with_owner(key_id, value, None, key_vault).await
+    }
+
+    async fn save_with_owner(
+        &self,
+        key_id: &str,
+        value: SecretString,
+        owner: Option<&File>,
         key_vault: &dyn CredentialVault,
     ) -> Result<()> {
         let existing = key_vault.load(key_id).await?;
@@ -288,13 +486,13 @@ impl SealedSessionVault {
                     .map_err(|_| anyhow::anyhow!("cannot create iCloud sealing key"))?;
                 // Keep a legacy direct-keyring session usable if the new
                 // short-key save fails. An unreferenced sealed file is inert.
-                self.write_sealed(key_id, &key, &value)?;
+                self.write_sealed_with_owner(key_id, &key, &value, owner)?;
                 key_vault.save(key_id, Self::sealed_key(&key)).await?;
                 key
             }
         };
         if existing_key.is_some() {
-            self.write_sealed(key_id, &key, &value)?;
+            self.write_sealed_with_owner(key_id, &key, &value, owner)?;
         }
         let restored = self
             .load_with(key_id, key_vault)
@@ -314,7 +512,7 @@ pub(crate) struct OwnedSealedSession {
     vault: SealedSessionVault,
     key_vault: Arc<dyn CredentialVault>,
     credential: String,
-    _owner: Arc<File>,
+    owner: Arc<File>,
     state: tokio::sync::Mutex<Option<ExistingSession>>,
 }
 struct ExistingSession {
@@ -334,7 +532,7 @@ impl OwnedSealedSession {
         Self {
             vault,
             credential,
-            _owner: owner,
+            owner,
             key_vault,
             state: tokio::sync::Mutex::new(None),
         }
@@ -385,8 +583,12 @@ impl OwnedSealedSession {
         }
         if value.expose_secret() != bound.expected.expose_secret() {
             bound.attempted = Some(value.clone());
-            self.vault
-                .write_existing(&self.credential, &bound.key, &value)?;
+            self.vault.write_existing_with_owner(
+                &self.credential,
+                &bound.key,
+                &value,
+                Some(&self.owner),
+            )?;
             let readback = self.vault.read_sealed(&self.credential, &bound.key)?;
             if readback.expose_secret() != value.expose_secret() {
                 bail!("iCloud session did not survive local readback");

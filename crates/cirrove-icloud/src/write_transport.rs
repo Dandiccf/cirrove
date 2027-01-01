@@ -1,6 +1,9 @@
 //! Conditional iCloud Drive requests shared by the isolated validator and a
 //! future account writer. No normal account constructs a write provider yet.
-use crate::{ICLOUD_ORIGIN, ICloudReadSession, LISTING_TIMEOUT, drive_request_failure, read_json};
+use crate::{
+    ICLOUD_ORIGIN, ICloudReadSession, LISTING_TIMEOUT, drive_request_failure_with_headers,
+    read_json,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{Response, StatusCode};
 use serde::Deserialize;
@@ -109,6 +112,9 @@ fn classify_trash(status: StatusCode, result: Option<&str>) -> Result<bool> {
     if status == StatusCode::INSUFFICIENT_STORAGE {
         return Err(crate::StorageRefused.into());
     }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(crate::DriveThrottled(std::time::Duration::from_secs(30)).into());
+    }
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(crate::SessionRejected.into());
     }
@@ -129,6 +135,9 @@ fn classify_rename(status: StatusCode, result: Option<&str>) -> Result<bool> {
     if status == StatusCode::INSUFFICIENT_STORAGE {
         return Err(crate::StorageRefused.into());
     }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(crate::DriveThrottled(std::time::Duration::from_secs(30)).into());
+    }
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(crate::SessionRejected.into());
     }
@@ -148,6 +157,9 @@ fn classify_rename(status: StatusCode, result: Option<&str>) -> Result<bool> {
 fn classify_move(status: StatusCode, result: Option<&str>) -> Result<bool> {
     if status == StatusCode::INSUFFICIENT_STORAGE {
         return Err(crate::StorageRefused.into());
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(crate::DriveThrottled(std::time::Duration::from_secs(30)).into());
     }
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(crate::SessionRejected.into());
@@ -203,8 +215,9 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud folder creation outcome is uncertain"))?;
         if !response.status().is_success() {
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud folder creation",
             ));
         }
@@ -252,6 +265,11 @@ impl ICloudReadSession {
             .map_err(|_| anyhow!("iCloud conditional move outcome is uncertain"))?;
         let status = response.status();
         if !status.is_success() {
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(
+                    crate::DriveThrottled(crate::retry_after_delay(response.headers())).into(),
+                );
+            }
             return classify_move(status, None);
         }
         let reply: RenameReply = read_json(response, "iCloud conditional move").await?;
@@ -296,6 +314,11 @@ impl ICloudReadSession {
             .map_err(|_| anyhow!("iCloud conditional rename outcome is uncertain"))?;
         let status = response.status();
         if !status.is_success() {
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(
+                    crate::DriveThrottled(crate::retry_after_delay(response.headers())).into(),
+                );
+            }
             return classify_rename(status, None);
         }
         let reply: RenameReply = read_json(response, "iCloud conditional rename").await?;
@@ -324,8 +347,9 @@ impl ICloudReadSession {
             .await
             .map_err(|_| anyhow!("iCloud Trash listing request failed"))?;
         if !response.status().is_success() {
-            return Err(drive_request_failure(
+            return Err(drive_request_failure_with_headers(
                 response.status(),
+                response.headers(),
                 "iCloud Trash listing",
             ));
         }
@@ -408,6 +432,11 @@ impl ICloudReadSession {
         let response = self.trash_response(item_id, etag).await?;
         let status = response.status();
         if !status.is_success() {
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(
+                    crate::DriveThrottled(crate::retry_after_delay(response.headers())).into(),
+                );
+            }
             // Preserve production authentication/storage/uncertainty mapping.
             classify_trash(status, None)?;
             return Ok(match status {
@@ -492,6 +521,11 @@ impl ICloudReadSession {
             if status == StatusCode::INSUFFICIENT_STORAGE {
                 return Err(crate::StorageRefused.into());
             }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(
+                    crate::DriveThrottled(crate::retry_after_delay(response.headers())).into(),
+                );
+            }
             bail!(
                 "owned package restore did not return success (HTTP {})",
                 status.as_u16()
@@ -525,6 +559,11 @@ impl ICloudReadSession {
         let response = self.trash_response(item_id, etag).await?;
         let status = response.status();
         if !status.is_success() {
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(
+                    crate::DriveThrottled(crate::retry_after_delay(response.headers())).into(),
+                );
+            }
             return classify_trash(status, None);
         }
         let reply: TrashReply = read_json(response, "iCloud conditional Trash").await?;
