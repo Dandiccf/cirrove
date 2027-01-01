@@ -4,6 +4,18 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Build a Cirrove provider plugin for Linux. Explore the v1 protocol, GTK4 setup, Rust SDK, sandbox, S3 and WebDAV examples, and verification guide.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Cirrove">
+    <meta property="og:title" content="External provider plugins for Linux — Cirrove">
+    <meta property="og:description" content="Implement one subprocess storage adapter and inherit Cirrove's FUSE mount, SQLite index, GTK4 setup wizard, Omarchy bar panel and seven Linux file managers.">
+    <meta property="og:url" content="https://cirrove.org/plugins.html">
+    <meta property="og:image" content="https://cirrove.org/assets/screenshots/og-preview.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="External provider plugins for Linux — Cirrove">
+    <meta name="twitter:description" content="Build a sandboxed Linux storage plugin in any language with zero desktop UI code.">
+    <meta name="twitter:image" content="https://cirrove.org/assets/screenshots/og-preview.png">
     <title>External provider plugins for Linux — Cirrove</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
@@ -157,6 +169,40 @@
           <p><strong>Open in Browser.</strong> Set <code>"browser_url": true</code> in the <code>capabilities</code> object of <code>manifest.json</code> and implement <code>item_web_url</code>. All seven integrations can then request a supported item’s page.</p>
           <p><strong>Manage Sharing…</strong> With <code>browser_url</code>, answer <code>item_sharing</code> with a browser page. For native links, set <code>"native_sharing": true</code> and implement sharing inquiry, preparation and dispatch. The existing GTK4 and Qt6 dialogs handle confirmation for eligible writable accounts.</p>
           <p><strong>Two origin checks.</strong> The host validates returned URLs against approved HTTPS origins. The desktop client checks the origin again before opening a browser page.</p>
+        </div>
+      </section>
+
+      <section class="section" id="plugin-screens" aria-labelledby="plugin-screens-heading">
+        <div class="section-intro">
+          <p class="eyebrow">Zero UI Code Required</p>
+          <h2 id="plugin-screens-heading">What your plugin gets out of the box</h2>
+          <p>
+            Declare your fields in <code>manifest.json</code> and speak the
+            framed pipe protocol. Cirrove renders the GTK4 connection dialog and
+            surfaces availability across graphical and terminal file managers.
+          </p>
+        </div>
+        <div class="gallery-duo">
+          <figure class="shot-card">
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Auto-generated GTK4 setup form for ext.cirrove.webdav, built directly from its manifest.json fields declaration.">
+              <img src="assets/screenshots/gtk4-plugin-wizard.png" alt="GTK4 Connect a drive dialog showing WebDAV plugin fields generated from manifest.json." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <figcaption>
+              <strong>Declarative GTK4 setup &amp; keyring brokering</strong>
+              Public fields, secret inputs and read-only defaults are built automatically from your plugin manifest.
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Folio 4.6 on Omarchy showing an external WebDAV plugin mount alongside built-in cloud providers with live syncing status.">
+              <img src="assets/screenshots/folio-omarchy-files.png" alt="Folio 4.6 file manager showing Cirrove sidebar drives including WebDAV syncing status and cached availability." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <figcaption>
+              <strong>Instant desktop &amp; terminal file-manager integration</strong>
+              Mounted plugins automatically appear in GNOME Files, Dolphin, Nemo, Thunar, Folio 4.6, Strata, Yazi and the Omarchy bar.
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -326,5 +372,13 @@ Start read-only. Use synthetic loopback tests. Report the failing and passing ca
         <a href="mailto:contact@cirrove.org">contact@cirrove.org</a>
       </div>
     </footer>
+
+    <dialog class="lightbox-dialog" id="screenshot-lightbox" aria-label="Full-resolution screenshot preview">
+      <img src="assets/screenshots/gtk4-plugin-wizard.png" alt="">
+      <div class="lightbox-bar">
+        <span data-lightbox-caption></span>
+        <button class="lightbox-close" type="button" data-lightbox-close>Close (Esc)</button>
+      </div>
+    </dialog>
   </body>
 </html>
