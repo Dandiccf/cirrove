@@ -4,6 +4,19 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Cirrove mounts OneDrive, Google Drive, Dropbox, Nextcloud and iCloud Drive as fast, on-demand local folders on Linux — with selective offline pinning, crash-safe local writeback and zero relay servers.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Cirrove">
+    <meta property="og:title" content="Cirrove — Your clouds, one Linux filesystem">
+    <meta property="og:description" content="Mount OneDrive, Google Drive, Dropbox, Nextcloud, iCloud Drive, S3 and WebDAV as on-demand Linux folders with offline pins, crash-safe writeback and zero relay servers.">
+    <meta property="og:url" content="https://cirrove.org/">
+    <meta property="og:image" content="https://cirrove.org/assets/screenshots/og-preview.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Cirrove GTK4 Linux cloud filesystem window showing five mounted drives and live recent activity.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Cirrove — Your clouds, one Linux filesystem">
+    <meta name="twitter:description" content="Native Rust FUSE cloud filesystem for Linux with GTK4, Folio 4.6, KDE Dolphin, GNOME Files, Omarchy Quickshell and Yazi integration.">
+    <meta name="twitter:image" content="https://cirrove.org/assets/screenshots/og-preview.png">
     <title>Cirrove — Your clouds, one Linux filesystem</title>
     <link rel="icon" href="assets/cirrove.svg" type="image/svg+xml">
     <link rel="stylesheet" href="assets/site.css">
@@ -33,6 +46,7 @@
           <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">v0.9.3</a>
         </div>
         <nav aria-label="Primary navigation">
+          <a href="#tour">Screenshots</a>
           <a aria-current="page" href="#why">Why Cirrove</a>
           <a href="#clouds">Clouds</a>
           <a href="plugins.html">Plugins</a>
@@ -149,6 +163,159 @@
         <div class="trust-stat">
           <strong>Native Linux Packages</strong>
           <span>Arch / Omarchy, signed Ubuntu 24.04 &amp; 26.04 LTS APT &amp; offline Fedora 44 &amp; 45 COPR.</span>
+        </div>
+      </section>
+
+      <!-- Authentic Toolkit Screenshot Showcase -->
+      <section class="section" id="tour" aria-labelledby="tour-heading">
+        <div class="section-intro">
+          <p class="eyebrow">See Cirrove in Action · Real Linux Toolkits</p>
+          <h2 id="tour-heading">Native GTK4, Omarchy Folio 4.6, Quickshell &amp; Yazi</h2>
+          <p>
+            Every screenshot below is rendered directly by the real graphical or
+            terminal toolkit at <code>@2x</code> HiDPI against synthetic sample
+            drives — never hand-drawn mockups. Click any screen to inspect it at
+            full resolution.
+          </p>
+        </div>
+
+        <div class="gallery-box">
+          <div class="install-tabs" role="tablist" aria-label="Cirrove user interface tour">
+            <button class="install-tab" role="tab" id="tab-shot-overview" aria-controls="panel-shot-overview" aria-selected="true" tabindex="0" type="button">GTK4 Drives &amp; Activity</button>
+            <button class="install-tab" role="tab" id="tab-shot-recovery" aria-controls="panel-shot-recovery" aria-selected="false" tabindex="-1" type="button">Offline Pins &amp; Conflict Safety</button>
+            <button class="install-tab" role="tab" id="tab-shot-plugin" aria-controls="panel-shot-plugin" aria-selected="false" tabindex="-1" type="button">Plugin Setup Wizard</button>
+            <button class="install-tab" role="tab" id="tab-shot-sharing" aria-controls="panel-shot-sharing" aria-selected="false" tabindex="-1" type="button">Confirmed Sharing</button>
+            <button class="install-tab" role="tab" id="tab-shot-folio" aria-controls="panel-shot-folio" aria-selected="false" tabindex="-1" type="button">Folio 4.6 (Omarchy)</button>
+            <button class="install-tab" role="tab" id="tab-shot-yazi" aria-controls="panel-shot-yazi" aria-selected="false" tabindex="-1" type="button">Yazi Terminal &amp; SSH</button>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-overview" role="tabpanel" aria-labelledby="tab-shot-overview">
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Cirrove GTK4 / Libadwaita overview showing five mounted drives (OneDrive, Google Drive, Nextcloud, WebDAV and S3) and live transfer activity.">
+              <img src="assets/screenshots/gtk4-drives-overview.png" alt="Cirrove GTK4 window showing five mounted drives and recent cloud and upload activity." width="1600" height="1040">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">GTK4 · LIBADWAITA</span>
+              <h3>All your clouds and live transfers in one window</h3>
+              <p>
+                Built-in cloud providers and sandboxed external storage plugins
+                sit side by side with uniform mount controls, instant local
+                metadata indexing and a live recent-activity feed.
+              </p>
+              <ul class="gallery-points">
+                <li>Mount OneDrive, Google Drive, Dropbox, Nextcloud, iCloud, S3 and WebDAV</li>
+                <li>Byte-level progress for in-flight uploads without polling your full disk</li>
+                <li>Available in English and full 652-string German localization</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-recovery" role="tabpanel" aria-labelledby="tab-shot-recovery" hidden>
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Expanded GTK4 drive card showing an active Keep Offline folder download alongside ETag conflict preservation (Keep both copies and Save a local copy).">
+              <img src="assets/screenshots/gtk4-conflict-recovery.png" alt="Expanded Cirrove drive card showing Keep both copies conflict recovery and a live Keep Offline progress bar." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">ETAG SAFETY · OFFLINE PINS</span>
+              <h3>Zero silent overwrites when reality diverges</h3>
+              <p>
+                If a remote file's ETag changes while you edit offline, Cirrove
+                halts replacement and retains your local bytes safely in its
+                writeback journal until you choose how to proceed.
+              </p>
+              <ul class="gallery-points">
+                <li><strong>Keep both copies</strong> or export your local save outside the mount</li>
+                <li>Track live <strong>Keep offline</strong> folder progress and resident cache budgets</li>
+                <li>Switch connections between read-only and <strong>Allow changes</strong> anytime</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-plugin" role="tabpanel" aria-labelledby="tab-shot-plugin" hidden>
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Connect a drive wizard rendering WebDAV fields directly from ext.cirrove.webdav's manifest.json, with Allow changes safely off by default.">
+              <img src="assets/screenshots/gtk4-plugin-wizard.png" alt="Cirrove Connect a drive dialog showing auto-generated WebDAV plugin credential fields and read-only default switch." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">PROVIDER API V1</span>
+              <h3>Declarative GTK4 setup from a JSON manifest</h3>
+              <p>
+                External plugins declare their public fields and secret inputs
+                in <code>manifest.json</code>. Cirrove builds the native GTK4
+                setup form, brokers Secret Service storage and starts read-only
+                by default.
+              </p>
+              <ul class="gallery-points">
+                <li>Bundled <code>ext.cirrove.s3</code> and <code>ext.cirrove.webdav</code> in core packages (synthetic test coverage)</li>
+                <li>Enroll reviewed bundles via <strong>Install plugin folder…</strong> or CLI</li>
+                <li>SHA-256 executable pinning and optional Bubblewrap isolation</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-sharing" role="tabpanel" aria-labelledby="tab-shot-sharing" hidden>
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Native GTK4 Manage Sharing confirmation window showing explicit audience, view/edit scope, UTC expiration date and created SharePoint link.">
+              <img src="assets/screenshots/gtk4-manage-sharing.png" alt="Cirrove Manage Sharing dialog showing organization view-only link creation with expiration date." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">EXPLICIT CONFIRMATION</span>
+              <h3>Manage cloud sharing without browser guesswork</h3>
+              <p>
+                Right-click an item in your file manager or run
+                <code>cirrove share --dialog</code>. Cirrove states the exact
+                audience, access level and expiration date in plain words before
+                creating a link.
+              </p>
+              <ul class="gallery-points">
+                <li>Available from GNOME Files, Dolphin, Nemo, Thunar, Folio, Strata and Yazi</li>
+                <li>Double HTTPS origin validation before any link opens in your browser</li>
+                <li>Read-only inspection never mutates permissions without confirmation</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-folio" role="tabpanel" aria-labelledby="tab-shot-folio" hidden>
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Native Folio 4.6 file manager on Omarchy showing the Cirrove sidebar section, live syncing badge and cached Cirrove availability in Columns view.">
+              <img src="assets/screenshots/folio-omarchy-files.png" alt="Folio 4.6 file manager displaying Cirrove sidebar drives, syncing status badge and On demand availability details." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">OMARCHY 4.6 · FOLIO</span>
+              <h3>First-class sidebar places &amp; instant column details</h3>
+              <p>
+                On Omarchy 4.6+, Cirrove integrates directly into Folio's
+                sidebar with live drive health badges and cached-only
+                availability inspection that never triggers unintended downloads.
+              </p>
+              <ul class="gallery-points">
+                <li>Live <strong>Cirrove</strong> sidebar places with syncing and review badges</li>
+                <li><strong>Cirrove availability</strong> row right inside Folio's Columns inspector</li>
+                <li>Context actions for <strong>Keep Offline</strong>, <strong>Open in Browser</strong> &amp; <strong>Manage Sharing…</strong></li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="gallery-stage" id="panel-shot-yazi" role="tabpanel" aria-labelledby="tab-shot-yazi" hidden>
+            <button class="shot-zoom" type="button" data-lightbox data-caption="Yazi terminal file manager running inside Foot with cirrove.yazi enabled, displaying Kept, Fetching and On demand linemode labels and live Markdown preview.">
+              <img src="assets/screenshots/yazi-terminal-cloud.png" alt="Yazi terminal file manager showing Kept, Fetching and On demand Cirrove badges alongside a live Markdown preview." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
+            <div class="gallery-caption">
+              <span class="usp-icon">TERMINAL &amp; HEADLESS SSH</span>
+              <h3>Stream the haystack, pin the needle in Yazi</h3>
+              <p>
+                Prefer the keyboard or working over SSH? <code>cirrove.yazi</code>
+                annotates your directory listings asynchronously from the local
+                SQLite index without blocking navigation.
+              </p>
+              <ul class="gallery-points">
+                <li>Per-file <code>Kept</code>, <code>Fetching</code> and <code>On demand</code> linemode badges</li>
+                <li>Live <code>[Cirrove: Kept]</code> status pill and pin/unpin hotkeys</li>
+                <li>Prints verified browser and sharing status cleanly on headless SSH sessions</li>
+              </ul>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -814,6 +981,10 @@ cirrove update</code></pre>
               Cirrove restarts the running <code>cirroved</code> service
               automatically when it can confirm the drives are idle.
             </p>
+            <button class="shot-zoom omarchy-shot-wrap" type="button" data-lightbox data-caption="Native Omarchy Quickshell bar panel (io.github.dandiccf.cirrove) showing connected cloud drives and Folio 4.6, Files and Yazi integrations.">
+              <img src="assets/screenshots/omarchy-bar-panel.png" alt="Cirrove native Quickshell top-bar widget and popup panel on the Omarchy desktop." width="1600" height="1040" loading="lazy">
+              <span class="shot-zoom-hint">Click to zoom</span>
+            </button>
           </div>
           <div class="callout-actions">
             <a class="button" href="https://github.com/Dandiccf/cirrove/blob/main/docs/desktop.md#native-omarchy-bar-panel">Set up the panel</a>
@@ -1023,5 +1194,13 @@ cirrove update</code></pre>
         <a href="mailto:contact@cirrove.org">contact@cirrove.org</a>
       </div>
     </footer>
+
+    <dialog class="lightbox-dialog" id="screenshot-lightbox" aria-label="Full-resolution screenshot preview">
+      <img src="assets/screenshots/gtk4-drives-overview.png" alt="">
+      <div class="lightbox-bar">
+        <span data-lightbox-caption></span>
+        <button class="lightbox-close" type="button" data-lightbox-close>Close (Esc)</button>
+      </div>
+    </dialog>
   </body>
 </html>

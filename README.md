@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://cirrove.org"><strong>Website</strong></a> ·
   <a href="https://github.com/Dandiccf/cirrove/releases/latest"><strong>Download Cirrove</strong></a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#install-cirrove">Install and update</a> ·
   <a href="#cloud-services">Cloud services</a> ·
   <a href="#file-manager-plugins">File managers</a> ·
@@ -18,6 +19,20 @@ Cirrove mounts your cloud drives as ordinary folders on Linux. Browse from a
 local index, open files in your usual apps, and keep selected files or folders
 available offline. A native settings window and tray put your connections and
 transfers in one place.
+
+## Screenshots
+
+Rendered directly from the native GTK4/Libadwaita, Folio 4.6, Yazi/Foot and
+Quickshell toolkits at `@2x` HiDPI using synthetic sample drives
+(`scripts/render-screenshots.py`).
+
+| Native GTK4 multi-cloud overview & live transfers | Offline pins & ETag conflict preservation |
+| --- | --- |
+| ![Cirrove GTK4 overview showing five mounted drives and recent activity](site/assets/screenshots/gtk4-drives-overview.png) | ![Expanded Cirrove drive card showing Keep both copies conflict recovery and Keep Offline progress](site/assets/screenshots/gtk4-conflict-recovery.png) |
+| **Declarative GTK4 external plugin setup (`manifest.json`)** | **Confirmed cloud sharing dialog (`cirrove share --dialog`)** |
+| ![Cirrove Connect a drive wizard showing WebDAV plugin fields](site/assets/screenshots/gtk4-plugin-wizard.png) | ![Cirrove Manage Sharing dialog showing confirmed link creation](site/assets/screenshots/gtk4-manage-sharing.png) |
+| **Folio 4.6 on Omarchy (Cirrove sidebar & availability)** | **Yazi terminal & headless SSH (`cirrove.yazi`)** |
+| ![Folio 4.6 file manager showing Cirrove sidebar drives and cached availability](site/assets/screenshots/folio-omarchy-files.png) | ![Yazi terminal file manager showing Kept, Fetching and On demand badges](site/assets/screenshots/yazi-terminal-cloud.png) |
 
 ## Cloud services
 
@@ -283,6 +298,10 @@ Or install the standalone Marketplace widget directly:
 ```sh
 omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable
 ```
+
+<p align="center">
+  <img src="site/assets/screenshots/omarchy-bar-panel.png" alt="Cirrove native Quickshell top-bar panel on Omarchy" width="88%">
+</p>
 
 Both the Marketplace widget and the 0.9.3 desktop packages support English
 (`en`), German (`de`), Spanish (`es`), French (`fr`), Brazilian Portuguese

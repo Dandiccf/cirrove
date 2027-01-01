@@ -1,6 +1,5 @@
 (() => {
-  const tablist = document.querySelector('[role="tablist"]');
-  if (tablist) {
+  document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
     const tabs = [...tablist.querySelectorAll('[role="tab"]')];
     const panels = tabs.map((tab) => document.getElementById(tab.getAttribute("aria-controls")));
 
@@ -35,7 +34,7 @@
         }
       });
     });
-  }
+  });
 
   document.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -54,4 +53,33 @@
       }, 1600);
     });
   });
+
+  const lightbox = document.getElementById("screenshot-lightbox");
+  if (lightbox && typeof lightbox.showModal === "function") {
+    const lightboxImg = lightbox.querySelector("img");
+    const lightboxCaption = lightbox.querySelector("[data-lightbox-caption]");
+    const closeBtn = lightbox.querySelector("[data-lightbox-close]");
+
+    document.querySelectorAll("[data-lightbox]").forEach((trigger) => {
+      trigger.addEventListener("click", () => {
+        const img = trigger.querySelector("img");
+        if (!img || !lightboxImg) return;
+        lightboxImg.src = img.currentSrc || img.src;
+        lightboxImg.alt = img.alt;
+        if (lightboxCaption) {
+          lightboxCaption.textContent = trigger.getAttribute("data-caption") || img.alt;
+        }
+        lightbox.showModal();
+      });
+    });
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => lightbox.close());
+    }
+    lightbox.addEventListener("click", (event) => {
+      if (event.target === lightbox) {
+        lightbox.close();
+      }
+    });
+  }
 })();
