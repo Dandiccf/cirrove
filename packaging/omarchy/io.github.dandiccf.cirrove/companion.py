@@ -323,6 +323,7 @@ def capture_tray(path, updated):
     hide = "cirrove" in updated
     pinned = set()
     descheduled = False
+    gap = False
 
     def candidates():
         saved = committed_tray(path, updated)
@@ -356,13 +357,17 @@ def capture_tray(path, updated):
                 raise ValueError("Tray settings did not persist")
 
             ambiguous = ambiguous or external_tray_writer(proc.pid, ancestors)
-            # Freeze the last observed identities across a scheduling gap. Check
-            # both the sleep and the scan itself before trusting any new inode.
+            # Freeze the last observed identities only if a new candidate appeared
+            # across a scheduling gap; a VM pause before any save exists is harmless.
             if not descheduled:
                 observed = candidates()
-                descheduled = scheduling_gap()
-                if not descheduled:
+                gap = gap or scheduling_gap()
+                if gap and (observed - pinned):
+                    descheduled = True
+                elif not gap:
                     pinned = observed
+                else:
+                    gap = False
             if handoff is not None:
                 if ambiguous:
                     raise ValueError("Concurrent tray modification; preserving user ownership")
@@ -375,7 +380,7 @@ def capture_tray(path, updated):
 
             mono, cpu = time.monotonic_ns(), time.process_time_ns()
             time.sleep(0.001)
-            descheduled = descheduled or scheduling_gap()
+            gap = gap or scheduling_gap()
             mono, cpu = time.monotonic_ns(), time.process_time_ns()
 
 

@@ -30,7 +30,7 @@
             <img src="assets/cirrove.svg" alt="" width="38" height="38">
             <span>Cirrove</span>
           </a>
-          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2">v0.9.2</a>
+          <a class="version-pill" href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">v0.9.3</a>
         </div>
         <nav aria-label="Primary navigation">
           <a aria-current="page" href="#why">Why Cirrove</a>
@@ -61,7 +61,7 @@
             and zero Cirrove relay servers.
           </p>
           <div class="actions">
-            <a class="button primary" href="#install">Install Cirrove 0.9.2</a>
+            <a class="button primary" href="#install">Install Cirrove 0.9.3</a>
             <a class="button secondary" href="https://github.com/Dandiccf/cirrove">View Source on GitHub</a>
             <a class="button secondary" href="privacy.html">Google Data &amp; Privacy</a>
           </div>
@@ -77,7 +77,7 @@
             <div class="window-bar">
               <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
               <span>~/Cloud — 5 mounted drives ready</span>
-              <span>cirroved 0.9.2</span>
+              <span>cirroved 0.9.3</span>
             </div>
             <ul class="mount-list">
               <li class="mount-item">
@@ -240,7 +240,7 @@
           <p class="eyebrow">Supported Providers</p>
           <h2 id="clouds-heading">Five built-in providers and a plugin platform</h2>
           <p>
-            Cirrove 0.9.2 starts read-only unless you allow changes. OneDrive
+            Cirrove 0.9.3 starts read-only unless you allow changes. OneDrive
             folder moves, writes to Dropbox shares and Nextcloud group folders,
             and native sharing links have synthetic coverage only.
             See the
@@ -429,7 +429,7 @@
 
       <section class="callout" id="plugins" aria-labelledby="plugins-heading">
         <div>
-          <p class="eyebrow">Provider API v1 · Cirrove 0.9.2</p>
+          <p class="eyebrow">Provider API v1 · Cirrove 0.9.3</p>
           <h2 id="plugins-heading">One provider, seven file managers, no UI code</h2>
           <p>
             Mount a storage plugin once. It automatically inherits the installed
@@ -508,7 +508,7 @@
       <!-- Installation Hub -->
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="section-intro">
-          <p class="eyebrow">Install Cirrove 0.9.2</p>
+          <p class="eyebrow">Install Cirrove 0.9.3</p>
           <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; 26.04 LTS &amp; Fedora</h2>
           <p>
             Every official GitHub Release binary carries a cryptographic GitHub
@@ -580,7 +580,7 @@ sudo dnf install cirrove-dolphin</code></pre>
             <p>
               <em>Note:</em> Public COPR source RPMs omit bundled OAuth client
               secrets by policy; install the
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2">GitHub Release RPMs</a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">GitHub Release RPMs</a>
               if you want built-in Google OAuth credentials without supplying a
               custom Desktop OAuth JSON.
             </p>
@@ -590,19 +590,19 @@ sudo dnf install cirrove-dolphin</code></pre>
             <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
             <p>
               Download the attested packages and
-              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.2/SHA256SUMS"><code>SHA256SUMS</code></a>
+              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.3/SHA256SUMS"><code>SHA256SUMS</code></a>
               from
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2">Cirrove 0.9.2 on GitHub Releases</a>,
+              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">Cirrove 0.9.3 on GitHub Releases</a>,
               verify checksums, and install with <code>pacman</code>:
             </p>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code>sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./cirrove-0.9.2-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.3-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.3-1-x86_64.pkg.tar.zst
 
 # Optional KDE Dolphin integration:
-# sudo pacman -U ./cirrove-dolphin-0.9.2-1-x86_64.pkg.tar.zst
+# sudo pacman -U ./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst
 
 # Optional native Omarchy Quickshell bar panel:
 /usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
@@ -619,9 +619,9 @@ sudo pacman -U ./cirrove-0.9.2-1-x86_64.pkg.tar.zst \
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy>Copy</button>
               <pre><code># Verify SLSA v1 build provenance from Dandiccf/cirrove main CI
-gh attestation verify cirrove-0.9.2-1-x86_64.pkg.tar.zst \
+gh attestation verify cirrove-0.9.3-1-x86_64.pkg.tar.zst \
   --repo Dandiccf/cirrove \
-  --source-digest 1312b3e1269b18a10e6c453dda5424041907fa8d \
+  --source-digest 15c3117ca928ff21a5c7f71e5f26c74ef24212cf \
   --source-ref refs/heads/main \
   --signer-workflow Dandiccf/cirrove/.github/workflows/ci.yml \
   --deny-self-hosted-runners
@@ -692,9 +692,9 @@ cirrove update</code></pre>
               adds a Cirrove sidebar section, place status badges and
               <strong>Share → Manage Sharing…</strong> for supported drives.
               Columns view shows cached availability without fetching the file.
-              The Marketplace widget offers the plugin under Integrations.
-              The upcoming Arch desktop package includes it. The 0.9.2 archives
-              only need Folio’s own Cloud location to browse <code>~/Cloud</code>.
+              The 0.9.3 desktop packages include it under
+              <code>/usr/share/folio/plugins/cirrove</code>, and the Marketplace
+              widget also offers user-level synchronization under Integrations.
             </p>
           </article>
           <article class="desktop-card">
@@ -790,17 +790,19 @@ cirrove update</code></pre>
             </p>
             <p>
               Track transfers and review failed saves from the bar.
-              The Marketplace panel and upcoming desktop
+              The Marketplace panel and 0.9.3 desktop
               packages follow your theme and support seven languages
               (<code>en</code>, <code>de</code>, <code>es</code>, <code>fr</code>,
               <code>pt-BR</code>, <code>ja</code>, <code>zh-CN</code>).
               Files on Omarchy 4.0–4.5 uses <code>nautilus-python</code>.
             </p>
             <p>
-              Choose one panel. The 0.9.2 Arch archives ship the earlier
-              English and German widget without the Folio plugin. To enable
-              the packaged widget, run <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>.
-              For the standalone Marketplace version, run this once published.
+              Choose one panel. Starting with 0.9.3, <code>cirrove-desktop</code>
+              ships <code>io.github.dandiccf.cirrove</code> (migrating earlier
+              <code>cirrove.tray</code> placements from 0.9.2) alongside the
+              packaged Folio 4.6 plugin. To enable the packaged widget, run
+              <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>, or
+              install the standalone Marketplace repository:
             </p>
             <pre><code>omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable</code></pre>
             <p>

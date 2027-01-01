@@ -710,10 +710,10 @@ preview does not replace a working file manager or install global custom actions
 
 ## Native Omarchy bar panel
 
-Choose one widget. The 0.9.2 Arch archives include the English and German
-`cirrove.tray` panel. The upcoming desktop package and standalone Marketplace
-widget use `io.github.dandiccf.cirrove` and support `en`, `de`, `es`, `fr`,
-`pt-BR`, `ja` and `zh-CN`. Both follow Omarchy’s theme.
+Choose one widget. Starting with 0.9.3, `cirrove-desktop` and the standalone
+Marketplace widget both ship `io.github.dandiccf.cirrove` (replacing the
+earlier English and German `cirrove.tray` panel from 0.9.2) and support `en`,
+`de`, `es`, `fr`, `pt-BR`, `ja` and `zh-CN`. Both follow Omarchy’s theme.
 
 To enable and inspect the packaged panel, run
 
@@ -727,7 +727,7 @@ and update-check preference. It disables the old widget only after the new
 one answers. A failed migration can be retried with `enable`. To remove
 the packaged panel, run `/usr/lib/cirrove/cirrove-omarchy-panel disable`.
 
-For the Marketplace route, use this command once the repository is published.
+For the standalone Marketplace route, run:
 
 ```sh
 omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable

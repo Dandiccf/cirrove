@@ -21,7 +21,7 @@ transfers in one place.
 
 ## Cloud services
 
-Cirrove 0.9.2 includes five built-in services. Connections start read-only
+Cirrove 0.9.3 includes five built-in services. Connections start read-only
 unless you opt in to changes. The [compatibility matrix](docs/compatibility.md)
 separates bounded live trials from synthetic tests. OneDrive folder moves,
 writes to Dropbox shares and Nextcloud group folders, and native sharing links
@@ -94,7 +94,7 @@ checks the origin again before opening a page.
 
 Download the core and desktop packages for your system, along with `SHA256SUMS`,
 from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.9.2](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.2).
+The commands below use the x86_64 packages from [Cirrove 0.9.3](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3).
 Open a terminal in the download folder and confirm that each package you will
 install reports `OK`.
 
@@ -108,15 +108,15 @@ running your system's package command.
 ### Omarchy and Arch Linux
 
 ```bash
-sudo pacman -U ./cirrove-0.9.2-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./cirrove-0.9.3-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.3-1-x86_64.pkg.tar.zst
 ```
 
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
-**Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
+**Cirrove** or **Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
 to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.2-1-x86_64.pkg.tar.zst` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst` to the same
 command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04 and 26.04 LTS
@@ -162,8 +162,8 @@ sudo apt install cirrove cirrove-desktop
 Or install downloaded release `.deb` files directly after checking `SHA256SUMS`:
 
 ```bash
-sudo apt install ./cirrove_0.9.2-1_amd64.deb \
-  ./cirrove-desktop_0.9.2-1_amd64.deb
+sudo apt install ./cirrove_0.9.3-1_amd64.deb \
+  ./cirrove-desktop_0.9.3-1_amd64.deb
 ```
 
 ### Fedora
@@ -182,15 +182,15 @@ Add `cirrove-dolphin` if you want KDE Dolphin integration. Public COPR SRPMs
 omit bundled Google OAuth secrets, so choose **Use another Google OAuth app**
 for Google Drive on COPR builds or install the GitHub Release RPMs instead.
 
-The 0.9.2 GitHub Release RPMs were built on Fedora 42. CI uses Fedora 45
-for subsequent releases. Use these filenames for the 0.9.2 download.
+Starting with 0.9.3, GitHub Release RPMs are built on Fedora 45 (0.5.0 through
+0.9.2 were built on Fedora 42). Use these filenames for the 0.9.3 download.
 
 ```bash
-sudo dnf install ./cirrove-0.9.2-1.fc42.x86_64.rpm \
-  ./cirrove-desktop-0.9.2-1.fc42.x86_64.rpm
+sudo dnf install ./cirrove-0.9.3-1.fc45.x86_64.rpm \
+  ./cirrove-desktop-0.9.3-1.fc45.x86_64.rpm
 ```
 
-For KDE Dolphin, add `./cirrove-dolphin-0.9.2-1.fc42.x86_64.rpm` to the same
+For KDE Dolphin, add `./cirrove-dolphin-0.9.3-1.fc45.x86_64.rpm` to the same
 command if you want the extension or already have it installed.
 
 After a fresh install, open **Cirrove** from the app menu and
@@ -250,7 +250,7 @@ sessions and cloud accounts still need validation.
 | [KDE Dolphin](docs/desktop.md) | Fetching and kept emblems | Qt6 dialog | Two native KF6 C++ plugins in `cirrove-dolphin` on Arch and Fedora |
 | [Nemo (Linux Mint / Cinnamon)](docs/nemo.md) | Emblems, Cirrove column and GTK3 Properties tab | Separate GTK4 dialog | `cirrove-desktop` and the Nemo Python loader |
 | [Xfce Thunar](docs/thunar.md) | Mount-specific menus and a GTK3 Properties tab. No file-icon emblems in `thunarx-3`. | Separate GTK4 dialog | `cirrove-desktop` and `thunarx-python` |
-| [Folio (Omarchy)](docs/folio.md) | Cirrove sidebar, place badges and cached-only details in Columns view | GTK4 or browser | Included in the Arch desktop build in this tree. Use the widget or `scripts/install-folio.py` for custom paths. |
+| [Folio (Omarchy)](docs/folio.md) | Cirrove sidebar, place badges and cached-only details in Columns view | GTK4 or browser | Bundled in `cirrove-desktop` 0.9.3+. Use the widget or `scripts/install-folio.py` for custom paths. |
 | [Strata](docs/strata.md) | Custom provider icons, fetching and kept badges, Show availability | GTK4 or browser | Run `scripts/install-strata.py` with a provider-enabled build. Stock 0.20.1 lacks that API. |
 | [Yazi (terminal)](docs/yazi.md) | Non-blocking status bar and optional `Linemode:cirrove` labels | GTK4 or sharing status over headless SSH | Core package, Python 3 and Yazi |
 
@@ -273,26 +273,27 @@ and **Keep Both** can recover eligible OneDrive edits as dated conflict copies.
 
 The [Quickshell panel](docs/desktop.md#native-omarchy-bar-panel) shows
 drive status, transfers and failed saves. Choose one installation route.
-The **0.9.2 Arch archives** include the earlier English and German panel
-(`cirrove.tray`). Enable the panel supplied by your desktop package with
+Starting with **0.9.3**, `cirrove-desktop` ships `io.github.dandiccf.cirrove`
+and migrates earlier `cirrove.tray` placements from 0.9.2 or older. Enable
+the panel supplied by your desktop package with
 `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
 
-For the standalone Marketplace widget, use the following command once
-the repository is published.
+Or install the standalone Marketplace widget directly:
 
 ```sh
 omarchy plugin add https://github.com/Dandiccf/omarchy-cirrove.git --enable
 ```
 
-The Marketplace widget and upcoming Arch desktop package support English
+Both the Marketplace widget and the 0.9.3 desktop packages support English
 (`en`), German (`de`), Spanish (`es`), French (`fr`), Brazilian Portuguese
 (`pt-BR`), Japanese (`ja`) and Simplified Chinese (`zh-CN`). On Omarchy 4.6,
-choose **Integrations → Folio → Enable** if the plugin is missing. It adds
+`cirrove-desktop` 0.9.3 installs the system Folio plugin, or you can choose
+**Integrations → Folio → Enable** in the Marketplace widget. It adds
 a **Cirrove** sidebar section, place status badges, **Share → Manage Sharing…**
-and cached availability details in Columns view. The 0.9.2 archives omit
-this plugin. Folio’s own **Cloud** location still lists drives under
-`~/Cloud`. On Omarchy 4.0–4.5, Files uses the `nautilus-python` extension.
-Automatic Folio sync and hiding the duplicate tray icon are opt-in.
+and cached availability details in Columns view. Folio’s own **Cloud**
+location also lists drives under `~/Cloud`. On Omarchy 4.0–4.5, Files uses
+the `nautilus-python` extension. Automatic Folio sync and hiding the duplicate
+tray icon are opt-in.
 
 One click on **Install update…** starts `cirrove update` in a terminal for
 confirmation. It uses `pacman -U`, so Omarchy’s configured pre- and
