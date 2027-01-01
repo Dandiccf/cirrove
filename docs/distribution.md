@@ -34,7 +34,8 @@ opt-in installer. These three integrations have synthetic test coverage.
 Live sessions and cloud accounts still need separate validation.
 
 The 0.9.3 release page provides Linux x86_64 packages built on Arch,
-Ubuntu 24.04 (validated on Ubuntu 24.04 and 26.04 LTS) and Fedora 45. For current APT and COPR targets, see
+Ubuntu 24.04 (validated on Ubuntu 24.04 and 26.04 LTS) and Fedora 45.
+For current Pacman, APT and COPR targets, see
 [Installing](user-guide.md#installing).
 
 ## Canary 3 published snapshot
@@ -96,6 +97,9 @@ for the native host-service delivery model.
 
 ## Release targets
 
+The [signed Pacman repository](#signed-pacman-repository) serves x86_64 Arch
+Linux and Omarchy. Pacman checks signatures on both indexes and packages.
+
 The signed APT repository at `https://dandiccf.github.io/cirrove-apt` targets
 Ubuntu 24.04 LTS (`noble`) and 26.04 LTS (`resolute`). The archive master
 key fingerprint is `D97F2D9EBE1D724CD4594B5A39DF0708C1C8EFCE`. Fedora COPR
@@ -109,7 +113,7 @@ and [publication runbook](apt-and-copr-publication-plan.md). See
 
 | Target | Native package and update route | Validation status |
 | --- | --- | --- |
-| Arch / Omarchy | PKGBUILD, pacman package and AUR recipe | Clean build, install, login, upgrade and removal verified |
+| Arch / Omarchy | Signed `[cirrove]` repository, direct packages and PKGBUILD | [Live signed downloads](#signed-pacman-repository) verified in an Arch container. [Desktop VM tests](#real-desktops-in-virtual-machines) used CI packages. |
 | Ubuntu 24.04 and 26.04 LTS | `.deb`, Debian packaging source and signed APT update channel (`https://dandiccf.github.io/cirrove-apt`) | Ubuntu 24.04 LTS Desktop VM AppArmor, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and purge verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
 | Fedora 44 and 45 | `.rpm`, spec/source RPM and COPR build/update channel (`dandiccf/cirrove`) | Fedora 44 Workstation SELinux-Enforcing VM install, `N-1 -> N` pending-edit upgrade, `N -> N-1` rollback and removal verified ([record](benchmarks/apt-and-copr-live-channels-2026-12-27.md)) |
 
@@ -368,6 +372,56 @@ clean client. Record that evidence separately for each supported distribution.
 
 ## Arch
 
+### Signed Pacman repository
+
+The [Cirrove Arch repository](https://github.com/Dandiccf/cirrove-arch)
+publishes the three x86_64 packages from GitHub Releases. Follow the
+[key verification instructions](../README.md#omarchy-and-arch-linux) before
+enabling it. Check the primary fingerprint independently. Locally signing
+the primary with [pacman-key](https://man.archlinux.org/man/pacman-key.8.en)
+grants trust across Pacman's system keyring.
+
+| Ed25519 key | Fingerprint | Scheduled expiry (UTC) |
+| --- | --- | --- |
+| Certification primary | `349641EC7A4E5CB5BAC6DFD4683B4518363F0F47` | 2029-12-31 |
+| Signing subkey | `2BECE70530E4BE2C885429AFCE9E4E517595688B` | 2028-01-01 |
+
+The public key is available in [binary](https://dandiccf.github.io/cirrove-arch/cirrove-arch-keyring.gpg)
+and [ASCII-armored](https://dandiccf.github.io/cirrove-arch/cirrove-arch-keyring.asc)
+form. After verifying and locally signing it, append this section once after
+the distribution repositories in `/etc/pacman.conf`. Leave `$arch` literal.
+
+```ini
+[cirrove]
+SigLevel = Required TrustedOnly
+Server = https://dandiccf.github.io/cirrove-arch/$arch
+```
+
+Run `sudo pacman -Syu cirrove cirrove-desktop` for the desktop and tray.
+Add `cirrove-dolphin` to that command for KDE Dolphin, or use
+`sudo pacman -Syu cirrove` for the service and CLI alone. Subsequent
+`sudo pacman -Syu` upgrades include Cirrove. Follow the
+[service restart instructions](../README.md#update-cirrove) after upgrading.
+If verification fails, keep the [signature requirements](https://man.archlinux.org/man/pacman.conf.5.en)
+enabled and check the [key rotation and recovery instructions](https://github.com/Dandiccf/cirrove-arch/blob/main/SECURITY.md).
+
+The [publication run](https://github.com/Dandiccf/cirrove-arch/actions/runs/53127937730)
+indexed `0.9.3-1` and retained `0.9.2-1` files for clients with the previous
+database. The [live monitor](https://github.com/Dandiccf/cirrove-arch/actions/runs/53128076016)
+checked the HTTPS repository. An Arch container verified signed downloads of
+all three packages. The [local channel test](#local-signed-pacman-channel-test)
+uses synthetic packages for installation and upgrades. A full desktop upgrade
+and rollback through this channel remain unverified. CachyOS and EndeavourOS
+are [untested](compatibility.md#desktops-and-distributions).
+
+### Direct packages and local builds
+
+For a direct installation, verify the [GitHub Release packages](../README.md#install-cirrove)
+and use `sudo pacman -U` with the exact paths. The
+[cirrove and cirrove-bin recipes](https://github.com/Dandiccf/cirrove-arch/tree/main/aur)
+are available for AUR maintainers to adopt. They are hosted on GitHub and
+do not require an AUR account to build locally.
+
 `packaging/arch/PKGBUILD` builds three packages from one source, because a
 headless host should be able to install the daemon without a desktop library:
 
@@ -415,8 +469,11 @@ systemctl --user enable --now cirroved.service
 cirrove status
 ```
 
-**Switching from a developer install** temporarily unmounts your drives.
-Close files on those drives first. After `sudo pacman -U`, run
+### Switching from a developer install
+
+Switching to the packaged service temporarily unmounts your drives.
+Close files on those drives and let transfers finish first. After installing
+the packages through the repository or with `sudo pacman -U`, run
 `scripts/switch-to-package.sh` from the checkout as your user in place of
 the `systemctl` command above, then check `cirrove status`. The script
 checks compatibility, removes developer files that shadow the packages
@@ -427,6 +484,8 @@ and the journal under `~/.local/state/cirrove`.
 For a developer install with a custom `XDG_DATA_HOME`, launch the translated
 window with `CIRROVE_LOCALE_DIR="$XDG_DATA_HOME/locale" cirrove-desktop`.
 The packaged window finds its translations under `/usr/share/locale` automatically.
+
+### Removal and CI checks
 
 `pacman -R cirrove-dolphin cirrove-desktop cirrove` removes only package-owned files. The state
 directory, the keyring entries and any unsent bytes in the journal stay, which
@@ -441,8 +500,7 @@ an unprivileged user with the distribution's rust, installs all three packages,
 runs the binaries, validates the desktop entries and metainfo from their
 installed locations, removes the packages, and checks nothing package-owned
 survived. A container has no login session: it shows the packages are correct,
-not that the service starts at login. The AUR recipe and `.SRCINFO` follow the
-first tag.
+not that the service starts at login.
 
 ### Local signed Pacman channel test
 
@@ -700,7 +758,8 @@ runs cover the versions listed in the [compatibility matrix](compatibility.md#de
 - Upgrade from the previous supported release. Check interrupted writes,
   schema compatibility and rollback before enabling updates.
 - Verify artifact delivery and the supported-version policy. Check repository
-  signing and key rotation when deploying AUR, APT or COPR channels (see the
+  signing and key rotation when deploying Pacman, APT or COPR channels (see the
+  [Arch signing policy](https://github.com/Dandiccf/cirrove-arch/blob/main/SECURITY.md),
   [APT and COPR publication plan](apt-and-copr-publication-plan.md) and the
   [OneDrive 1.0 release-readiness runbook](onedrive-1.0-release-readiness.md)).
 - Verify removal retains accounts, credentials and unsent bytes unless the

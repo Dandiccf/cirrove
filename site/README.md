@@ -5,7 +5,8 @@ pages served at <https://cirrove.org/> (with `cirrove.com` redirecting via HTTP
 301 to `https://cirrove.org/`):
 
 - [`index.html`](index.html) — Product overview, USPs, provider capability matrix,
-  Arch / Ubuntu 24.04 and 26.04 LTS signed APT (`noble` and `resolute`) /
+  signed Arch and Omarchy Pacman repository, signed Ubuntu 24.04 and
+  26.04 LTS APT repositories (`noble` and `resolute`),
   Fedora 44 and 45 offline COPR installation hub, desktop integration
   overview, Google Drive scope explanation, and FAQ.
 - [`privacy.html`](privacy.html) — Public privacy policy and Google API Services
@@ -16,6 +17,9 @@ pages served at <https://cirrove.org/> (with `cirrove.com` redirecting via HTTP
 - [`CNAME`](CNAME) — Operator-controlled custom domain (`cirrove.org`).
 
 Keep the installation commands in sync with the [README](../README.md#install-cirrove).
+For Arch, compare the primary fingerprint, key verification block and literal
+`$arch` server path with the [channel instructions](https://github.com/Dandiccf/cirrove-arch).
+Keep the Pacman configuration separate from shell commands in the copy buttons.
 The COPR chroots are `fedora-43-x86_64` (transition), `fedora-44-x86_64` and
 `fedora-45-x86_64`. CI targets `ubuntu:24.04`, `ubuntu:26.04` and `fedora:45`.
 The [desktop VM records](../docs/distribution.md#real-desktops-in-virtual-machines)
@@ -35,6 +39,6 @@ banners / `noindex` / placeholders, and custom domain configuration with:
 python3 scripts/check-oauth-site.py --release
 ```
 
-Deployment to GitHub Pages runs through the manually dispatched
-[`.github/workflows/oauth-site.yml`](../.github/workflows/oauth-site.yml)
-workflow after `check-oauth-site.py --release` passes on `main`.
+The [GitHub Pages workflow](../.github/workflows/oauth-site.yml) runs on
+changes to `site/` on `main` or by manual dispatch. It deploys only after
+`check-oauth-site.py --release` passes.

@@ -15,16 +15,27 @@ and what has been checked against a real account, and what has not, in
 
 ## Installing
 
-**On Arch**, `cirrove` contains the service and command line.
-`cirrove-desktop` adds the settings window, tray and file manager extensions.
-The optional `cirrove-dolphin` package supplies the KF6 plugins. The
-[0.9.3 release](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3) provides
-installation and verification commands for each package family.
+**Arch Linux and Omarchy** (`x86_64`). Follow the
+[Pacman setup instructions](../README.md#omarchy-and-arch-linux) to verify
+the primary fingerprint `349641EC7A4E5CB5BAC6DFD4683B4518363F0F47`, trust
+the key and add `[cirrove]` to `/etc/pacman.conf`. Use
+`Server = https://dandiccf.github.io/cirrove-arch/$arch` with
+`SigLevel = Required TrustedOnly`. Local signing grants system-wide Pacman
+trust. Stop if the fingerprint differs or a signature check fails.
+
+Run `sudo pacman -Syu cirrove cirrove-desktop` for the service, CLI, settings
+window, tray and file manager extensions. Add `cirrove-dolphin` for KDE
+Dolphin. For the service and CLI alone, use `sudo pacman -Syu cirrove`.
+Normal `sudo pacman -Syu` upgrades include Cirrove once the repository is
+enabled. To install directly instead, verify the
+[GitHub Release packages](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3)
+and install them together with `sudo pacman -U`.
 
 To update an existing packaged installation, close applications using the
 mounts, install the new core and desktop packages together, and restart the
 Cirrove user service. Include the Dolphin package if you installed it
-previously. Existing accounts and local data stay in their configured state
+previously. Follow the [restart steps](../README.md#update-cirrove).
+Existing accounts and local data stay in their configured state
 directory. See [retained-state upgrades](development.md#retained-state-upgrades)
 for backup and downgrade guidance.
 
@@ -1512,6 +1523,10 @@ install them):
 - **Fedora:** `sudo dnf remove cirrove-dolphin cirrove-desktop cirrove`
 - **Ubuntu / Debian:** `sudo apt purge cirrove-desktop cirrove` (`apt remove`
   leaves `/etc/xdg/autostart/io.github.Dandiccf.Cirrove.Tray.desktop` on disk)
+
+If you enabled the signed Arch repository, remove its entire `[cirrove]`
+section with `sudoedit /etc/pacman.conf`. To remove the key from Pacman's
+keyring, run `sudo pacman-key --delete 349641EC7A4E5CB5BAC6DFD4683B4518363F0F47`.
 
 You can separately revoke consent in your Microsoft account settings or in
 your [Google Account's linked-app controls](https://support.google.com/accounts/answer/13533235).

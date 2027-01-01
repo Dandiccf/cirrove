@@ -965,6 +965,11 @@ filesystem gives in the same situation.
 
 ## Desktops and distributions
 
+The [signed Pacman repository](distribution.md#signed-pacman-repository)
+targets x86_64 Arch Linux and Omarchy. An Arch container verified the live
+repository signatures and all three 0.9.3 package downloads. The Arch VM
+trials below used CI packages directly. CachyOS and EndeavourOS are untested.
+
 The signed APT repository targets Ubuntu 24.04 LTS (`noble`) and 26.04 LTS
 (`resolute`). CI checks the same core and desktop packages in `ubuntu:24.04`
 and `ubuntu:26.04`. Offline COPR builds target Fedora 44 and 45 with Fedora

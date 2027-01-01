@@ -670,6 +670,14 @@ h3 {
   margin-top: 0;
   color: var(--muted);
   font-size: 0.94rem;
+  overflow-wrap: anywhere;
+}
+
+.install-panel summary {
+  color: var(--brand);
+  font-weight: 700;
+  cursor: pointer;
+  margin-bottom: 0.75rem;
 }
 
 .code-wrap {
