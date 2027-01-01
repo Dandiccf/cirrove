@@ -23,7 +23,7 @@ installed.
 ```sh
 scripts/install-developer.sh            # build and install into ~, no root
 scripts/install-developer.sh --no-build # install what is already in target/release
-scripts/switch-to-package.sh            # after pacman -U, move off the developer install
+scripts/switch-to-package.sh            # after installing packages, move off the developer install
 ```
 
 In a separate worktree, set `CARGO_TARGET_DIR` to that worktree's own build
@@ -170,11 +170,10 @@ scheduler: wait for the stated cooldown before retrying a throttled request.
 
 ## Optional user-service installation (after development testing)
 
-The repository does not install or enable anything automatically. On Arch the
-packages are the better route -- `scripts/build-arch-package.sh`, then
-`pacman -U`, see [Distribution](distribution.md#arch) -- and the two must not be
-mixed: the user-local files below shadow a package's. What follows is the
-package-free install.
+On Arch, use the [signed Pacman repository](../README.md#omarchy-and-arch-linux)
+or [build packages locally](distribution.md#direct-packages-and-local-builds)
+and install them with `pacman -U`. The user-local files below shadow installed
+packages. Use these commands only for a package-free installation.
 
 ```sh
 cargo build --release --locked

@@ -192,12 +192,10 @@ kept safe.
 notes saying it is unsigned and what that does and does not protect against.
 Honest, and weaker than the other three.
 
-**A is chosen, by the account owner on 2026-09-17, and it is built.** One
-developer, no update channels yet -- signed APT and COPR are their own
-milestone-6 row and explicitly do not gate this release -- and the failure mode
-of B is a lost or leaked key held by one person, against a mechanism that has no
-key at all. B becomes worth its cost when there is a channel whose metadata must
-be signed, which is the release after this one.
+**The account owner chose A for GitHub Releases on 2026-09-17.**
+Repository signing is a separate step. The [Pacman](distribution.md#signed-pacman-repository)
+and [APT](distribution.md#local-apt-channel-test) channels each use their
+own key for distribution through the package manager.
 
 All three package jobs in `ci.yml` now attest what they build, with
 `actions/attest-build-provenance` pinned to v4.2.2, each job carrying
@@ -248,14 +246,15 @@ where the four lines above come from.
     release body says so with the `gh attestation verify` line above. Verify
     every published package against its attestation before publishing, from a
     checkout that is not the one that built it.
-14. The AUR recipe (`.SRCINFO` from `makepkg --printsrcinfo`) once there is a
-    release to point at; APT and COPR channels are their own milestone-6 rows
-    and do not gate this. It is generated into `packaging/arch/.SRCINFO` and
-    committed, so the recipe and its index move together and a reader can see
-    what the AUR would be given. **Pushing it to the AUR needs an AUR account
-    and its ssh key**, which is the maintainer's and is not in this
-    repository — so that push is the one part of a release this procedure
-    cannot carry out on its own.
+14. For a regular release, update the [Arch channel manifest](https://github.com/Dandiccf/cirrove-arch/blob/main/releases.json)
+    with the attested source commit, CI run, package release and hashes. Keep
+    the previous release for clients with a cached database. Check the
+    [publication and live verification runs](https://github.com/Dandiccf/cirrove-arch/actions)
+    before announcing availability through Pacman. Only 0.9.2 and 0.9.3
+    used the channel's legacy dependency exception.
+    Regenerate `packaging/arch/.SRCINFO` with `makepkg --printsrcinfo` when
+    updating the PKGBUILD. The [source and binary AUR recipes](https://github.com/Dandiccf/cirrove-arch/tree/main/aur)
+    are available for adoption. AUR submission requires a maintainer account and SSH key.
 
 **14b. Publish the documentation for every regular release.** Before reopening
 `-dev`, include the following changes in the post-tag PR with the Arch recipe.

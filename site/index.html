@@ -162,7 +162,7 @@
         </div>
         <div class="trust-stat">
           <strong>Native Linux Packages</strong>
-          <span>Arch / Omarchy, signed Ubuntu 24.04 &amp; 26.04 LTS APT &amp; offline Fedora 44 &amp; 45 COPR.</span>
+          <span>Signed Pacman for Arch and Omarchy, signed Ubuntu APT and offline Fedora COPR builds.</span>
         </div>
       </section>
 
@@ -678,9 +678,9 @@
           <p class="eyebrow">Install Cirrove 0.9.3</p>
           <h2 id="install-heading">Native packages for Arch, Ubuntu 24.04 &amp; 26.04 LTS &amp; Fedora</h2>
           <p>
-            Every official GitHub Release binary carries a cryptographic GitHub
-            OIDC Sigstore provenance attestation. Signed APT and offline-built
-            Fedora COPR repositories keep updates effortless.
+            Get updates through the signed Arch Pacman and Ubuntu APT
+            repositories or the offline-built Fedora COPR packages. You can
+            also verify GitHub Release binaries with Sigstore attestations.
           </p>
         </div>
 
@@ -754,26 +754,104 @@ sudo dnf install cirrove-dolphin</code></pre>
           </div>
 
           <div class="install-panel" id="panel-arch" role="tabpanel" aria-labelledby="tab-arch" hidden>
-            <h3>Omarchy &amp; Arch Linux (x86_64)</h3>
+            <h3>Omarchy &amp; Arch Linux (x86_64) — Signed Pacman Repository</h3>
             <p>
-              Download the attested packages and
-              <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.3/SHA256SUMS"><code>SHA256SUMS</code></a>
-              from
-              <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">Cirrove 0.9.3 on GitHub Releases</a>,
-              verify checksums, and install with <code>pacman</code>:
+              If you have a developer installation, follow the
+              <a href="https://github.com/Dandiccf/cirrove/blob/main/docs/distribution.md#switching-from-a-developer-install">switching instructions</a>
+              to avoid duplicate desktop integrations.
+            </p>
+            <p>
+              <strong>1. Verify and trust the key.</strong>
+              Local signing grants system-wide trust in Pacman's keyring.
+              Independently confirm the <a href="https://github.com/Dandiccf/cirrove-arch">Cirrove repository</a>
+              primary fingerprint <code>349641EC7A4E5CB5BAC6DFD4683B4518363F0F47</code>.
+              Use Bash with curl, GnuPG and an initialized Pacman keyring.
+              Stop if verification fails.
             </p>
             <div class="code-wrap">
-              <button class="copy-btn" type="button" data-copy>Copy</button>
-              <pre><code>sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./cirrove-0.9.3-1-x86_64.pkg.tar.zst \
-  ./cirrove-desktop-0.9.3-1-x86_64.pkg.tar.zst
-
-# Optional KDE Dolphin integration:
-# sudo pacman -U ./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst
-
-# Optional native Omarchy Quickshell bar panel:
-/usr/lib/cirrove/cirrove-omarchy-panel enable</code></pre>
+              <button class="copy-btn" type="button" data-copy aria-label="Copy key verification commands">Copy</button>
+              <pre><code>(
+  set -euo pipefail
+  expected=349641EC7A4E5CB5BAC6DFD4683B4518363F0F47
+  tmp=$(mktemp -d)
+  trap 'rm -f -- "$tmp/cirrove.gpg" "$tmp/pubring.kbx" "$tmp/trustdb.gpg"; rmdir "$tmp"' EXIT
+  status=$(curl --fail --silent --show-error --proto '=https' --max-filesize 1048576 \
+    --output "$tmp/cirrove.gpg" --write-out '%{http_code}' \
+    https://dandiccf.github.io/cirrove-arch/cirrove-arch-keyring.gpg)
+  test "$status" = 200
+  actual=$(
+    gpg --homedir "$tmp" --no-options --batch --no-autostart \
+      --with-colons --show-keys "$tmp/cirrove.gpg" |
+    awk -F: '
+      $1 == "pub" { count++; primary=1; if ($2 ~ /[ider]/) bad=1; next }
+      $1 == "sub" { primary=0 }
+      $1 == "fpr" &amp;&amp; primary { print $10; primary=0 }
+      END { if (count != 1 || bad) exit 1 }
+    '
+  )
+  test "$actual" = "$expected" || { echo "Cirrove key mismatch" &gt;&amp;2; exit 1; }
+  printf 'Verified Cirrove key %s\n' "$actual"
+  sudo pacman-key --add "$tmp/cirrove.gpg"
+  sudo pacman-key --lsign-key "$expected"
+)</code></pre>
             </div>
+            <p>
+              <strong>2. Enable the repository.</strong> Run <code>sudoedit /etc/pacman.conf</code>
+              and append this block once, after the distribution repositories.
+              Keep <code>$arch</code> literal.
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy aria-label="Copy Pacman configuration">Copy</button>
+              <pre><code>[cirrove]
+SigLevel = Required TrustedOnly
+Server = https://dandiccf.github.io/cirrove-arch/$arch</code></pre>
+            </div>
+            <p>
+              <strong>3. Install with a full system upgrade.</strong>
+              Append <code>cirrove-dolphin</code> for KDE Dolphin.
+              Omit <code>cirrove-desktop</code> for the service and CLI alone.
+            </p>
+            <div class="code-wrap">
+              <button class="copy-btn" type="button" data-copy aria-label="Copy Pacman install command">Copy</button>
+              <pre><code># Desktop and tray
+sudo pacman -Syu cirrove cirrove-desktop</code></pre>
+            </div>
+            <p>
+              Open Cirrove to connect a drive. For a fresh CLI-only install, use
+              <code>systemctl --user enable --now cirroved.service</code> to start the service.
+              On Omarchy with the desktop package, you can enable the optional panel
+              with <code>/usr/lib/cirrove/cirrove-omarchy-panel enable</code>.
+            </p>
+            <p>
+              For updates, run <code>sudo pacman -Syu</code> and
+              <a href="https://github.com/Dandiccf/cirrove#update-cirrove">restart the user service</a>
+              after Cirrove upgrades.
+            </p>
+            <details>
+              <summary>Install GitHub Release packages directly</summary>
+              <p>
+                Download the core and desktop packages and
+                <a href="https://github.com/Dandiccf/cirrove/releases/download/v0.9.3/SHA256SUMS"><code>SHA256SUMS</code></a>
+                from <a href="https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3">Cirrove 0.9.3</a>.
+                Run the checksum command in the download directory.
+              </p>
+              <div class="code-wrap">
+                <button class="copy-btn" type="button" data-copy aria-label="Copy checksum command">Copy</button>
+                <pre><code># Verify packages
+sha256sum --check --ignore-missing SHA256SUMS</code></pre>
+              </div>
+              <p>
+                Confirm that each package you will install reports <code>OK</code>. For KDE Dolphin,
+                include <code>./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst</code>
+                in the same transaction.
+              </p>
+              <div class="code-wrap">
+                <button class="copy-btn" type="button" data-copy aria-label="Copy direct install command">Copy</button>
+                <pre><code># Install packages
+sudo pacman -U ./cirrove-0.9.3-1-x86_64.pkg.tar.zst \
+  ./cirrove-desktop-0.9.3-1-x86_64.pkg.tar.zst</code></pre>
+              </div>
+            </details>
           </div>
 
           <div class="install-panel" id="panel-verify" role="tabpanel" aria-labelledby="tab-verify" hidden>

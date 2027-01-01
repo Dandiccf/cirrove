@@ -112,32 +112,94 @@ checks the origin again before opening a page.
 
 ## Install Cirrove
 
-Download the core and desktop packages for your system, along with `SHA256SUMS`,
-from the [latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
-The commands below use the x86_64 packages from [Cirrove 0.9.3](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3).
-Open a terminal in the download folder and confirm that each package you will
-install reports `OK`.
+Choose your x86_64 distribution to install Cirrove and get updates through
+[Pacman](#omarchy-and-arch-linux), [APT](#ubuntu-2404-and-2604-lts) or
+[COPR](#fedora). If Cirrove is already installed, read
+[Update Cirrove](#update-cirrove) first.
+
+**For direct downloads only**, get the packages and `SHA256SUMS` from the
+[latest regular release](https://github.com/Dandiccf/cirrove/releases/latest).
+In the download directory, run the following command and check that every
+package you intend to install reports `OK`. The examples below use
+[Cirrove 0.9.3](https://github.com/Dandiccf/cirrove/releases/tag/v0.9.3).
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-If Cirrove is already installed, follow [Update Cirrove](#update-cirrove) before
-running your system's package command.
-
 ### Omarchy and Arch Linux
+
+The [signed Cirrove repository](https://github.com/Dandiccf/cirrove-arch)
+provides x86_64 packages through `pacman`. If you have a developer installation,
+follow the [switching instructions](docs/distribution.md#switching-from-a-developer-install)
+to avoid duplicate integrations.
+
+**1. Verify and trust the key.** Local signing gives this key system-wide
+trust in Pacman's keyring. Independently confirm the primary fingerprint
+`349641EC7A4E5CB5BAC6DFD4683B4518363F0F47` before proceeding.
+Run this block in Bash with curl, GnuPG and an initialized Pacman keyring.
+Stop if verification fails.
+
+```bash
+(
+  set -euo pipefail
+  expected=349641EC7A4E5CB5BAC6DFD4683B4518363F0F47
+  tmp=$(mktemp -d)
+  trap 'rm -f -- "$tmp/cirrove.gpg" "$tmp/pubring.kbx" "$tmp/trustdb.gpg"; rmdir "$tmp"' EXIT
+  status=$(curl --fail --silent --show-error --proto '=https' --max-filesize 1048576 \
+    --output "$tmp/cirrove.gpg" --write-out '%{http_code}' \
+    https://dandiccf.github.io/cirrove-arch/cirrove-arch-keyring.gpg)
+  test "$status" = 200
+  actual=$(
+    gpg --homedir "$tmp" --no-options --batch --no-autostart \
+      --with-colons --show-keys "$tmp/cirrove.gpg" |
+    awk -F: '
+      $1 == "pub" { count++; primary=1; if ($2 ~ /[ider]/) bad=1; next }
+      $1 == "sub" { primary=0 }
+      $1 == "fpr" && primary { print $10; primary=0 }
+      END { if (count != 1 || bad) exit 1 }
+    '
+  )
+  test "$actual" = "$expected" || { echo "Cirrove key mismatch" >&2; exit 1; }
+  printf 'Verified Cirrove key %s\n' "$actual"
+  sudo pacman-key --add "$tmp/cirrove.gpg"
+  sudo pacman-key --lsign-key "$expected"
+)
+```
+
+**2. Enable the repository.** Run `sudoedit /etc/pacman.conf` and append
+the following block once, after the distribution repositories. Keep `$arch`
+literal. Pacman will require trusted signatures on the database and packages.
+
+```ini
+[cirrove]
+SigLevel = Required TrustedOnly
+Server = https://dandiccf.github.io/cirrove-arch/$arch
+```
+
+**3. Install with a full system upgrade.** For KDE Dolphin, append
+`cirrove-dolphin` to the command. For just the service and CLI, omit
+`cirrove-desktop`.
+
+```bash
+sudo pacman -Syu cirrove cirrove-desktop
+```
+
+**Direct download alternative.** To install the verified GitHub Release files
+without enabling the repository, run the following command. Include
+`./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst` in the same transaction if you
+use Dolphin.
 
 ```bash
 sudo pacman -U ./cirrove-0.9.3-1-x86_64.pkg.tar.zst \
   ./cirrove-desktop-0.9.3-1-x86_64.pkg.tar.zst
 ```
 
+For a fresh CLI-only install, start the service with
+`systemctl --user enable --now cirroved.service` and check `cirrove status`.
 On Omarchy, open **Cirrove** from the app menu to connect a drive, then open
 **Cirrove** or **Cloud** in Folio. To add the [native Quickshell panel](#deep-omarchy-desktop-integration)
 to your top bar, run `/usr/lib/cirrove/cirrove-omarchy-panel enable`.
-
-For KDE Dolphin, add `./cirrove-dolphin-0.9.3-1-x86_64.pkg.tar.zst` to the same
-command if you want the extension or already have it installed.
 
 ### Ubuntu 24.04 and 26.04 LTS
 
@@ -218,22 +280,23 @@ After a fresh install, open **Cirrove** from the app menu and
 
 ### Update Cirrove
 
-Starting with 0.5.0, use **Check for updates** in the Cirrove window.
-**Install update…** opens a terminal to verify and install the new packages
-with your confirmation.
+Before upgrading, close applications using your Cirrove drives and wait for
+pending transfers to finish. Your accounts and local recovery data stay in
+their current directory.
 
-1. Download and verify the new release packages. Use the filenames from that
-   release in place of the examples above.
-2. Close files and applications using your Cirrove drives. Run the same package
-   command for your system with the new files, including Dolphin if you already
-   use it. Your accounts and local recovery data stay in their current directory.
-3. Restart the user service so it runs the new version, then check its status.
+- With the Arch repository enabled, use `sudo pacman -Syu` for normal updates.
+- In the Cirrove window, use **Check for updates** and **Install update…**
+  to verify and install GitHub Release packages with your confirmation.
+- If you download the files yourself, verify them and use your distribution's
+  direct package command with the new filenames. Include Dolphin if installed.
 
-   ```bash
-   systemctl --user daemon-reload
-   systemctl --user restart cirroved.service
-   cirrove status
-   ```
+After a manual upgrade, restart the user service and check its status.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user restart cirroved.service
+cirrove status
+```
 
 For a source or developer installation, see the
 [installation methods](docs/development.md#the-two-ways-to-have-cirrove-installed).

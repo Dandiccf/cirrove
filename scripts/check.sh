@@ -121,6 +121,9 @@ if [[ $fast != --fast ]]; then
 fi
 
 step "scripts"
+# The offline Pacman transactions need the cached Arch image. See docs/distribution.md.
+bash -n scripts/stage-arch-repo.sh
+bash -n scripts/test-arch-channel.sh
 # /usr/bin/python3 on purpose: a version manager's python3 has no PyGObject,
 # and these import the Files extension.
 python=$(command -v /usr/bin/python3 || command -v python3)
